@@ -562,7 +562,8 @@ function createTaskWriteOperation(onProjection?: (read: () => TaskWriteSnapshot)
         if (conflict || !matches) {
           if (edit?.success && result.taskFields !== undefined) {
             publish({ ...snapshot, rebase: { fields: result.taskFields, version: outcome.snapshot.version }, checking: false });
-          } else if (accept !== undefined) {
+          } else if (transition?.success && (accept !== undefined
+            || (expectedVersion === undefined && (transition.data.fieldValues?.length ?? 0) === 0))) {
             publish({ ...snapshot, rebase: { sourceInstanceId: address.sourceInstanceId, state: outcome.snapshot.state,
               transitions: outcome.snapshot.taskCapabilities?.transitions ?? [] }, checking: false });
           }

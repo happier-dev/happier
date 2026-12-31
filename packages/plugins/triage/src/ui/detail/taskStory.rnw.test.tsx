@@ -54,8 +54,8 @@ afterEach(async () => {
 });
 
 /** The page around the story: beside a list its head draws the top's card, on a phone the story does. */
-function TaskPage({ own = false, unstarted = false, running, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Pick<React.ComponentProps<typeof TriageTaskTopScope>, 'running'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
-  return <TriageTaskTopScope task={props.task} review={props.review ?? null} own={own} unstarted={unstarted} running={running} readyForReview={false}
+function TaskPage({ own = false, unstarted = false, running, requestChangesPrompt, ...props }: Omit<React.ComponentProps<typeof TriageTaskStory>, 'top'> & Pick<React.ComponentProps<typeof TriageTaskTopScope>, 'running' | 'requestChangesPrompt'> & Readonly<{ own?: boolean; unstarted?: boolean }>) {
+  return <TriageTaskTopScope task={props.task} review={props.review ?? null} requestChangesPrompt={requestChangesPrompt} own={own} unstarted={unstarted} running={running} readyForReview={false}
     agentName={props.returnedBy} agentMark={<Text value="Agent mark" />} acceptedBy={props.acceptedBy} mergeFailure={props.mergeFailure ?? null} narrow={props.narrow === true}>
     {top => <>{props.narrow === true ? null : top.card}<Text value="Properties" /><TriageTaskStory {...props} top={top} /></>}
   </TriageTaskTopScope>;
@@ -66,7 +66,7 @@ async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: 
 }
 
 async function mountNode(node: React.ReactElement, mountNonce: string,
-  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure']) {
+  presentActionFailure?: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['presentActionFailure'], resolvePrompt?: () => string) {
   const surface = defineUiSurface(() => node);
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -79,7 +79,14 @@ async function mountNode(node: React.ReactElement, mountNonce: string,
       surface,
       surfaceContext: createSurfaceContextFixture(),
       adapter: (bindings) => createPluginUiRnwSemanticSurfaceAdapter({ hostWork: true, overlays: true, actionBindings: { commit: bindings.commit } }),
-      handlers: { ...(presentActionFailure === undefined ? {} : { presentActionFailure }), executeAction: ({ action, input }) => { transitions.push({ action, input }); return { status: 'applied' } as never; } },
+      handlers: { ...(presentActionFailure === undefined ? {} : { presentActionFailure }), executeAction: ({ action, input }) => {
+        if (action === 'prompts.invocation.resolve' && resolvePrompt !== undefined) {
+          expect(input).toEqual({ invocationId: 'draft-changes' });
+          return { status: 'resolved', text: resolvePrompt() };
+        }
+        transitions.push({ action, input });
+        return { status: 'applied' } as never;
+      } },
     });
   });
   mounted.push(fixture);
@@ -217,14 +224,14 @@ it('leads with Accept in a job, where other work waits for the yes', async () =>
 
 type Offered = Extract<TriageTaskChangeRequestControlV1, { offered: true }>;
 /** The page of a Task whose Session takes it back with the words: from then on the Task waits for no answer, until the Session gave its own. */
-function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFailure }: Readonly<{ outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
+function AskedTask({ outcome, sent, comesBack = true, newer, answered, mergeFailure, requestChangesPrompt }: Readonly<{ requestChangesPrompt?: string; outcome: Awaited<ReturnType<Offered['send']>>; sent: string[]; comesBack?: boolean;
   /** Brings another result while the person writes. */ newer?: { bring?: () => void };
   /** The Session's answer comes with this. */ answered?: Promise<void>;
   /** What its merged pull request said; the page asks no more once the Task is taken. */ mergeFailure?: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'] }>) {
   const [edition, setEdition] = React.useState('first');
   if (newer) newer.bring = () => setEdition('second');
   const [taken, setTaken] = React.useState(false);
-  return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude" mergeFailure={taken ? null : mergeFailure}
+  return <TaskPage own entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} returnedBy="Claude" mergeFailure={taken ? null : mergeFailure} requestChangesPrompt={requestChangesPrompt}
     review={{ state: taken ? 'in_progress' : 'ready_for_review', ...(mergeFailure === undefined || taken ? {} : { acceptance: { returnVersion: 3, pullRequest: 'open' as const } }), earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } }}
     task={{ ...placement(true), complete: taken ? null : COMPLETE, askForChange: taken ? { offered: false } : { offered: true, kind: 'returned', recipient: 'agent', edition, async send(words) {
       sent.push(words);
@@ -248,6 +255,18 @@ async function write(words: string) {
     field.dispatchEvent(new Event('input', { bubbles: true }));
   });
 }
+
+it('prepares the Request changes prompt for editing before sending it', async () => {
+  const sent: string[] = [];
+  const fixture = await mountNode(<AskedTask sent={sent} requestChangesPrompt="draft-changes" outcome={{ kind: 'sent' }} />,
+    'asked-with-default', undefined, () => 'Explain the date.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Ask for a change' })); });
+  expect(document.querySelector('textarea')?.value).toBe('Explain the date.');
+  expect(sent).toEqual([]);
+  await write('Explain the date and time.');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Send it to Claude' })); });
+  expect(sent).toEqual(['Explain the date and time.']);
+});
 
 it('sends what should change to the agent, and shows the result once while its Session takes the Task', async () => {
   const sent: string[] = [];

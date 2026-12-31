@@ -1258,7 +1258,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
             },
         } as TriageStartHostV1, { mintCreationKey: () => `task-press-${++key}` }) : undefined;
         const request: TriageEntrySessionStartRequestV1 = {
-            action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['task'],
+            action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['other'],
                 profileId: null, workspaceMode: 'reference_only',
                 target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix this.' } },
             entryRef, display, sourceInstance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance,

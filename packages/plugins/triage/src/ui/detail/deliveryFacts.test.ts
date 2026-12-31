@@ -83,6 +83,7 @@ describe('Where it stands on the triage detail pages', () => {
     expect(projectTriageDeliveryFacts({ header: merged })).toEqual({
       whereItStands: [{ key: 'merged', state: 'done', place: 'main' }],
       whatCameBack: null,
+      suggestSourceCompletion: false,
     });
   });
 
@@ -183,6 +184,7 @@ describe('Where it stands on the triage detail pages', () => {
     })).toEqual({
       whereItStands: [{ key: 'merged', state: 'half' }, { key: 'issueClosed', state: 'open' }],
       whatCameBack: { by: 'Avery', at: 125, open: [{ key: 'merged', state: 'open' }] },
+      suggestSourceCompletion: false,
     });
     expect(projectTriageDeliveryFacts({
       header: header('issue', 'active'), fixes: { kind: 'unreachable' }, primaryFixSnapshot,
@@ -238,6 +240,90 @@ describe('the issue fix’s admitted Task return', () => {
     };
     return projectTriageDeliveryFacts(input).whatCameBack;
   }
+
+  it('suggests closure only when both current Task endings have shipped', () => {
+    const secondUrl = 'https://github.com/acme/widgets/pull/49';
+    const replacementUrl = 'https://github.com/acme/widgets/pull/50';
+    const completed = (id: string, url: string) => ({
+      ...makeTask(id, url), done: true, state: 'completed',
+    });
+    const addressedFix = (id: string, status: TriageFixPullRequestV1['status'], webUrl: string) => ({
+      ...fix(id, status),
+      sourceContext: { sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId, lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl } },
+    });
+    const first = addressedFix('48', 'merged', fixUrl);
+    const old = addressedFix('49', 'closed', secondUrl);
+    const replacement = addressedFix('50', 'merged', replacementUrl);
+    const advise = (presentation: TriageSourceEntrySnapshotV1['state']['presentation'], second: string, previousStatus: TriageFixPullRequestV1['status'] = 'closed') => {
+      const links = projectDetailTaskLinks(authorizedList([completed('first', fixUrl), completed('second', second)]), issueUrl, issueRef);
+      return projectTriageDeliveryFacts({
+        header: header('issue', presentation), fixes: { ...fixes(first, { ...old, status: previousStatus }, replacement) },
+        issueEndings: links.issueEndings,
+      }).suggestSourceCompletion;
+    };
+    expect(advise('active', secondUrl)).toBe(false);
+    expect(advise('active', secondUrl, 'open')).toBe(false);
+    expect(advise('active', replacementUrl)).toBe(true);
+    expect(advise('closed', replacementUrl)).toBe(false);
+  });
+
+  it('shows the reason and proposed comment and suggests closing an accepted result without a PR', () => {
+    const { handoff: _previousPullRequest, ...task } = makeTask('answer');
+    const report = 'This is intended behavior. The exported report uses the configured timezone.';
+    const current = (done: boolean) => projectDetailTaskLinks(authorizedList([{
+      ...task, done, state: done ? 'completed' : 'ready_for_review', report,
+    }]), issueUrl, issueRef);
+    const openIssue = header('issue', 'active');
+    expect(projectTriageDeliveryFacts({
+      header: openIssue, fixes: fixes(), taskReturns: current(false).returns, issueEndings: current(false).issueEndings,
+    }).suggestSourceCompletion).toBe(false);
+    expect(projectTriageDeliveryFacts({
+      header: openIssue, fixes: fixes(), taskReturns: current(true).returns, issueEndings: current(true).issueEndings,
+    })).toMatchObject({
+      suggestSourceCompletion: true, whatCameBack: { firstSentence: 'This is intended behavior.', commentDraft: report },
+    });
+  });
+
+  function completionWith(tasks: unknown[], fixRead: Parameters<typeof projectTriageDeliveryFacts>[0]['fixes'] = fixes()) {
+    return projectTriageDeliveryFacts({
+      header: header('issue', 'active'), fixes: fixRead,
+      issueEndings: projectDetailTaskLinks(authorizedList(tasks), issueUrl, issueRef).issueEndings,
+    }).suggestSourceCompletion;
+  }
+
+  function acceptedAnswer() {
+    const { handoff: _previousPullRequest, ...task } = makeTask('answer');
+    return { ...task, done: true, state: 'completed' };
+  }
+
+  it.each([
+    fixes(fix('49', 'open')),
+    fixes(fix('49', 'unknown')),
+    { ...fixes(), incomplete: true },
+    { kind: 'unreachable' } as const,
+    { kind: 'reading' } as const,
+  ])('does not suggest closing an accepted answer with unresolved fix evidence: %j', fixRead => {
+    expect(completionWith([acceptedAnswer()], fixRead)).toBe(false);
+  });
+
+  it('does not suggest closing a merged fix while another URL-linked Task still needs to return', () => {
+    const completed = { ...makeTask('fix'), done: true, state: 'completed' };
+    const merged = { ...fix('48', 'merged'), sourceContext: {
+      sourceInstanceId: fixture.configuredInstance.instance.sourceInstanceId,
+      lastKnownLocator: { ...fixture.detailInput.observation.locator, webUrl: fixUrl },
+    } };
+    expect(completionWith([completed], fixes(merged))).toBe(true);
+    expect(completionWith([completed, {
+      id: 'ongoing', title: 'More work', done: false, state: 'started',
+      createdAt: 12, updatedAt: 20, version: 2, links: [{ url: issueUrl }],
+    }], fixes(merged))).toBe(false);
+  });
+
+  it('ignores canceled Tasks and requires at least one completed Task', () => {
+    const canceled = { ...acceptedAnswer(), id: 'canceled', state: 'canceled', done: false, about: issueRef, links: [] };
+    expect(completionWith([acceptedAnswer(), canceled])).toBe(true);
+    expect(completionWith([canceled])).toBe(false);
+  });
 
   it('joins the displayed fix to its returned Task without displaying the Task write version', () => {
     const expected = {
@@ -297,6 +383,7 @@ describe('the issue fix’s admitted Task return', () => {
   it('uses the same head and ambiguity rules on the pull request page', () => {
     const snapshot = testkitSnapshot({ reviewRevision: { baseSha: 'c'.repeat(40), headSha, nativeRevision: headSha } });
     const current = {
+      task: { ownerAccountId: 'owner', taskId: 'task' },
       pullRequest: { url: fixUrl, headSha }, sessionId: 'returner', at: 140,
       report: 'Rounding now handles the final cent. I checked the payment flow.',
     };

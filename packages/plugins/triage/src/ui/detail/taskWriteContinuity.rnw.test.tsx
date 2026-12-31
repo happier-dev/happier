@@ -168,7 +168,7 @@ it('retains an uncertain move target across remounts until a source reread confi
   const address = { entryRef, sourceInstanceId: observation.sourceInstanceId };
   let write!: ReturnType<typeof useTriageTaskCommit>;
   let show!: React.Dispatch<React.SetStateAction<boolean>>;
-  let confirmed = false;
+  let answer: 'missing' | 'open' | 'moved' = 'missing';
   const target = { presentation: 'active', nativeLabel: 'Review queue' } as const;
   function Task() {
     write = useTriageTaskCommit(async () => undefined, address);
@@ -187,9 +187,12 @@ it('retains an uncertain move target across remounts until a source reread confi
         if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
           new AbortController().signal).then(applied => ({ status: applied ? 'applied' : 'unavailable' }));
         if (action === 'entries/reobserve-v1') {
-          if (!confirmed || observation.outcome.kind !== 'present') return { kind: 'unavailable' };
+          if (answer === 'missing' || observation.outcome.kind !== 'present') return { kind: 'unavailable' };
           return { kind: 'observed', entryRef, observation: { ...observation,
-            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot, state: target } } } };
+            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot,
+              state: answer === 'moved' ? target : observation.outcome.snapshot.state,
+              taskCapabilities: { transitions: answer === 'moved' ? [] : [{ id: 'review', label: 'Review queue', state: target }] },
+            } } } };
         }
         expect(action).toBe('tasks/transition-v1');
         return { kind: 'uncertain' };
@@ -203,7 +206,12 @@ it('retains an uncertain move target across remounts until a source reread confi
   await act(async () => { show(true); });
   await act(async () => { await write.checkAgain(); });
   expect(write.progress).toBe('Review queue');
-  confirmed = true;
+  expect(write.transitionRead).toBeNull();
+  answer = 'open';
+  await act(async () => { await write.checkAgain(); });
+  expect(write.result?.kind).toBe('uncertain');
+  expect(write.transitionRead?.transitions).toEqual([{ id: 'review', label: 'Review queue', state: target }]);
+  answer = 'moved';
   await act(async () => { await write.checkAgain(); });
   expect(write.result?.kind).toBe('applied');
   expect(write.progress).toBeNull();

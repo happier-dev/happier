@@ -92,7 +92,7 @@ export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
 
 export type DetailTaskReturn = Readonly<{
   task: TaskResourceAddressV1;
-  pullRequest: NonNullable<Task['handoff']>['prRef'];
+  pullRequest?: NonNullable<Task['handoff']>['prRef'];
   sessionId: string;
   at?: number;
   report?: string;
@@ -133,7 +133,20 @@ export type IssueFixBlock =
   | Readonly<{ reason: 'task_claimed' | 'task_review_pending'; task: IssueOwnTask }>
   | Readonly<{ reason: 'task_choices'; tasks: readonly IssueOwnTask[] }>;
 
+export type IssueTaskEnding = Readonly<{
+  completed: boolean;
+  pullRequestUrl?: string;
+}>;
+
+export type IssueTaskWork = IssueLinkedTask & Readonly<{
+  jobTitle?: string;
+  sessionIds: readonly string[];
+  returned: DetailTaskReturn | null;
+}>;
+
 export const UNREAD_DETAIL_TASKS = {
+  work: [] as readonly IssueTaskWork[],
+  issueEndings: [] as readonly IssueTaskEnding[],
   tasks: [] as readonly IssueLinkedTask[], choices: [] as readonly IssueTaskChoice[],
   returns: [] as readonly DetailTaskReturn[], ownTasks: null, fixBlock: null, mergeTask: null,
 };
@@ -155,13 +168,16 @@ function projectTaskMerge(pass: TaskList, task: Task, owner: string): DetailTask
 }
 
 /** Both detail pages consume the same authorized Task inventory; own Tasks, links and choices belong to an issue only. */
-export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | undefined, issueRef: TriageEntryRefV1 | undefined) {
+export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | undefined, issueRef: TriageEntryRefV1 | undefined, trackerUnavailable = false) {
   if (pass === null || (issueRef === undefined && webUrl === undefined)) return UNREAD_DETAIL_TASKS;
   const seen = new Set<string>();
   const ownTasks = new Map<Task, IssueOwnTask>();
   const inventory: { todo: Task; ownerAccountId: string }[] = [];
   const tasks: IssueLinkedTask[] = [];
+  const work: IssueTaskWork[] = [];
+  let jobs: ReturnType<typeof projectInternalTaskJobsV1> | undefined;
   const returns: DetailTaskReturn[] = [];
+  const issueEndings: IssueTaskEnding[] = [];
   let mergeTask: DetailTaskMerge | null = null;
   const openChoices: IssueTaskChoice[] = [];
   const closedChoices: IssueTaskChoice[] = [];
@@ -174,20 +190,38 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const { about, handoff, lastReturned, report } = task;
     const linked = issueRef !== undefined && webUrl !== undefined && task.links?.some(link => link.url === webUrl) === true;
     const isAbout = issueRef !== undefined && about !== undefined && sameTriageEntryReference(about, issueRef);
-    if (handoff !== undefined && lastReturned !== undefined && handoff.returnVersion === lastReturned.version
-      && (issueRef === undefined ? handoff.prRef.url === webUrl : linked || isAbout)) {
+    const currentHandoff = handoff !== undefined && lastReturned !== undefined && handoff.returnVersion === lastReturned.version
+      ? handoff : undefined;
+    if ((isAbout || linked) && task.state !== 'canceled') {
+      issueEndings.push({
+        completed: task.state === 'completed' && lastReturned !== undefined
+          && (handoff === undefined || currentHandoff !== undefined),
+        ...(currentHandoff === undefined ? {} : { pullRequestUrl: currentHandoff.prRef.url }),
+      });
+    }
+    let returned: DetailTaskReturn | null = null;
+    if (lastReturned !== undefined && (issueRef === undefined
+      ? currentHandoff !== undefined && currentHandoff.prRef.url === webUrl
+      : (linked || isAbout) && (handoff === undefined || currentHandoff !== undefined))) {
       if (issueRef === undefined) mergeTask = projectTaskMerge(pass, task, owner);
-      returns.push({
+      returned = {
         task: { ownerAccountId: owner, taskId: task.id },
-        pullRequest: handoff.prRef,
+        ...(currentHandoff === undefined ? {} : { pullRequest: currentHandoff.prRef }),
         sessionId: lastReturned.by.sessionId,
         // Later Task writes advance both the version and the update time.
         ...(task.version === lastReturned.version ? { at: task.updatedAt } : {}),
         ...(report === undefined ? {} : { report }),
-      });
+      };
+      returns.push(returned);
     }
     if (issueRef === undefined) continue;
     const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state, facts: readIssueTaskFacts(task) };
+    if (linked || isAbout) {
+      if (task.parentId !== undefined) jobs ??= projectInternalTaskJobsV1(pass);
+      const jobTitle = jobs?.get(task)?.task.title;
+      const sessionIds = new Set([projected.facts.sessionId, returned?.sessionId].filter(id => id !== undefined));
+      work.push({ ...projected, returned, sessionIds: [...sessionIds], ...(jobTitle === undefined ? {} : { jobTitle }) });
+    }
     if (isAbout) {
       const ownTask: IssueOwnTask = {
         ...projected, version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
@@ -198,7 +232,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
       ownTasks.set(task, ownTask);
       // Mine leads the page through Fix. Another person's, saved here, only stands beside it.
       const theirs = owner === pass.scope.accountId && task.owner !== undefined && task.owner !== owner;
-      if (theirs || lastReturned !== undefined) {
+      if (trackerUnavailable || theirs || lastReturned !== undefined) {
         tasks.push({ ...projected, taken: true, ...(theirs ? { responsibleAccountId: task.owner } : {}) });
       }
       continue;
@@ -219,7 +253,7 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
     const reason = readTodoOutsideTakeWorkBlockV1(todo.readiness);
     if (reason !== undefined) fixBlock = { reason, task: ownTasks.get(todo)! };
   }
-  return { tasks, choices: [...openChoices, ...closedChoices], returns, ownTasks: [...ownTasks.values()], fixBlock, mergeTask: null };
+  return { tasks, work, choices: [...openChoices, ...closedChoices], returns, issueEndings, ownTasks: [...ownTasks.values()], fixBlock, mergeTask: null };
 }
 
 /** A Task or phase page already names the Task whose return it displays. */

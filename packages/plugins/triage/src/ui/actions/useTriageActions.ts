@@ -55,7 +55,7 @@ export type TriageActionsNoticeV1 = Readonly<{
 }>;
 
 type TriageActionResolutionV1 =
-  | Readonly<{ status: 'resolved'; action: TriageActionV1; shippedFix?: boolean }>
+  | Readonly<{ status: 'resolved'; action: TriageActionV1; shippedFix?: boolean; taskDefaults?: TriageActionsReadV1['value']['taskDefaults'] }>
   | Readonly<{ status: 'missing' }>
   | Readonly<{ status: 'unavailable'; failure?: PluginError }>;
 
@@ -234,7 +234,8 @@ export function useTriageActions(): TriageMountedActionsV1 {
         });
         return { status: 'missing' };
       }
-      return { status: 'resolved', action, shippedFix: authoritative.kind === 'absent' || authoritative.shippedFix === true };
+      return { status: 'resolved', action, shippedFix: authoritative.kind === 'absent' || authoritative.shippedFix === true,
+        taskDefaults: authoritative.value.taskDefaults };
     } catch (error) {
       setRead(TRIAGE_UNREAD_ACTIONS_V1);
       setRevision(null);
@@ -274,6 +275,7 @@ export function useTriageActions(): TriageMountedActionsV1 {
         const projection = readTriageActionsProjectionV1({
           availability: input.kind === 'reset' ? 'absent' : 'parsed',
           actions: result.actions ?? [],
+          taskDefaults: result.taskDefaults,
         });
         setRead(projection);
         // The revision the applied value now sits at. Retaining the spent one

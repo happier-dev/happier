@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cloneElement, type ReactElement } from 'react';
 import { expect, it } from 'vitest';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { Text, defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
@@ -13,6 +13,7 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalT
 import type { PluginUiDataClient } from '@happier-dev/plugin-sdk/ui';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
+import { TriageIssueWorkWithoutTracker } from './region.js';
 import { useDetailTaskLinks } from './useDetailTaskLinks.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -112,9 +113,10 @@ it('links existing Tasks with their current version, opens them, refreshes from 
   const issue = { ...observation, locator, workflowSubject: 'issue' as const };
   const pr = { ...observation, workflowSubject: 'pullRequest' as const };
   let entry: Parameters<typeof useDetailTaskLinks>[0]['entry'] = pr;
+  let unavailableIssueRef: typeof observation.entryRef | undefined;
   let controls!: ReturnType<typeof useDetailTaskLinks>;
   const surface = defineUiSurface(() => {
-    controls = useDetailTaskLinks({ entry });
+    controls = useDetailTaskLinks({ entry, ...(unavailableIssueRef === undefined ? {} : { unavailableIssueRef }) });
     return null;
   });
   const adapter = createPluginUiRnwSemanticSurfaceAdapter();
@@ -222,6 +224,14 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     expect(controls.failure).toEqual({ status: 'refused', reason: 'issueAddressMissing' });
     expect(writes).toHaveLength(priorWrites);
 
+    sharedResource.content.v = { ...first, title: 'Shared work without tracker access', about: issue.entryRef };
+    entry = null;
+    unavailableIssueRef = issue.entryRef;
+    await act(async () => { await mount.update(kit.context); });
+    expect(controls.tasks).toMatchObject([{ address: foreign, title: 'Shared work without tracker access' }]);
+    expect(controls.choices).toEqual([]);
+
+    unavailableIssueRef = undefined;
     const errorRef = { ...issue.entryRef, kindId: 'error-issue' };
     const binding = { sessionId: 'worker', runId: 'fix-run' };
     rows.set('todo.fix', { version: 5, value: bindTodoClaimV1(createTodoItemV1({
@@ -237,9 +247,10 @@ it('links existing Tasks with their current version, opens them, refreshes from 
       fixBlock: { reason: 'task_claimed' },
     });
 
+    expect(controls.issueEndings).toEqual([{ completed: false }]);
     listFails = true;
     await act(async () => { emitTaskChange('fix'); });
-    expect(controls).toMatchObject({ readFailed: true, known: true, fixBlock: null,
+    expect(controls).toMatchObject({ readFailed: true, known: true, fixBlock: null, issueEndings: [],
       ownTasks: [{ address: makeAddress('fix') }] });
   } finally {
     await act(async () => { await kit.dispose(); });
@@ -325,6 +336,54 @@ it.each([2, 20])('uses one authorized list per linked pull request with %i Tasks
     await update();
     expect(listCalls).toBe(2);
     expect(controls.returns).toEqual([]);
+  } finally {
+    await act(async () => { await kit.dispose(); });
+  }
+});
+
+it('switches the authorized work and result together when the issue cannot be opened', async () => {
+  const { entryRef } = createTriageSourceV1Fixture().detailInput.observation;
+  const scope = { serverId: 'home', accountId: 'viewer' };
+  const shared = { done: true, state: 'completed', createdAt: 1, updatedAt: 2, version: 3, ownerAccountId: 'owner', access: 'view' };
+  const list = InternalTaskListOutputSchema.parse({
+    status: 'ok', scope, undoneOrder: [], completedOrder: [], unavailableTasks: [],
+    todos: [
+      { ...shared, id: 'alpha', title: 'Packing job', group: true },
+      { ...shared, id: 'beta', title: 'Labels job', group: true },
+      { ...shared, id: 'pack', parentId: 'alpha', title: 'Pack the order', about: entryRef,
+        lastReturned: { by: { sessionId: 'packer' }, version: 3 }, report: 'The order is packed.' },
+      { ...shared, id: 'label', parentId: 'beta', title: 'Label the order', about: entryRef,
+        lastReturned: { by: { sessionId: 'labeler' }, version: 3 }, report: 'The order is labeled.' },
+    ],
+  });
+  const opened: unknown[] = [];
+  let kit!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  await act(async () => {
+    kit = await createPluginUiTestkit({
+      identity: { instanceId: 'shared-task-work', mountNonce: 'shared-task-work' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageIssueWorkWithoutTracker
+        entryRef={entryRef} fallback={<Text>Tracker refused</Text>} />),
+      surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        executeAction: ({ action }) => {
+          expect(action).toBe('tasks.internal.list');
+          return list;
+        },
+        openSurface: ({ subPath }) => { opened.push(parseTriageRouteSubPathV1(subPath).selection); },
+      },
+    });
+  });
+  try {
+    expect(document.body.textContent).toContain("You can’t open this in its tracker");
+    expect(document.body.textContent).toContain('The order is packed.');
+    await act(async () => { await kit.press(await kit.getByRole('button', { name: 'Choose a job' })); });
+    await act(async () => { await kit.press(await kit.getByRole('menuitem', { name: 'Labels job · Label the order' })); });
+    expect(document.body.textContent).toContain('The order is labeled.');
+    expect(document.body.textContent).not.toContain('The order is packed.');
+    await act(async () => { await kit.press(await kit.getByRole('button', { name: 'Open the Task' })); });
+    expect(opened).toMatchObject([{ entryId: 'label' }]);
   } finally {
     await act(async () => { await kit.dispose(); });
   }

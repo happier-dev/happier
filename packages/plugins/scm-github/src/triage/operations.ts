@@ -29,6 +29,7 @@ import {
   type GithubApiClientV1,
 } from '../observations/githubApiClient.js';
 import { GITHUB_PLUGIN_ID, GITHUB_API_ORIGIN } from '../observations/githubProviderContracts.js';
+import { GITHUB_RESPONSE_FAILURE_CODE } from '../observations/githubResponseFailure.js';
 import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 
 import {
@@ -628,7 +629,11 @@ export async function getGithubTriageEntry(
     readViewerLogin: () => readGithubViewerLogin(opened.client),
   });
   const result = toTriageGetResult(read.observation, getInput.instance);
-  if (result.kind === 'unresolved') return unresolved(result.failure);
+  if (result.kind === 'unresolved') {
+    return unresolved(localRef.kindId === 'issue' && result.failure.code === GITHUB_RESPONSE_FAILURE_CODE.notFound
+      ? { ...result.failure, class: 'permission' }
+      : result.failure);
+  }
   return result.kind === 'present' && read.dispatchEvidence !== undefined
     ? withGithubSecurityAlertDispatchEvidence(result, read.dispatchEvidence)
     : result;

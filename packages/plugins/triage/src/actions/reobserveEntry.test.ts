@@ -60,7 +60,10 @@ describe('reobserveTriageEntry', () => {
       }, { entryRef: fixture.detailInput.observation.entryRef }, [], fixture.configuredInstance.instance.sourceInstanceId,
       { onReadFailure });
       expect(row).toBeNull();
-      expect(onReadFailure).toHaveBeenCalledWith(expect.objectContaining({ code, message: source.pluginId }));
+      expect(onReadFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ code, message: source.pluginId }),
+        expect.objectContaining({ class: 'unknown', code }),
+      );
       expect(onReadFailure.mock.calls[0]?.[0]).not.toHaveProperty('details.requestId');
     },
   );

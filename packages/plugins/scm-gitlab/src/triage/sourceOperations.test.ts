@@ -1249,7 +1249,10 @@ describe('GitLab get', () => {
       kind: 'present', localRef, snapshot: { title: mergeRequestList[0]!.title },
     });
     routes[issuePath] = { body: { message: '404 Not found' }, status: 404 };
-    expect(await read(issueRef)).toMatchObject({ kind: 'unresolved', localRef: issueRef, failure: { code: 'item-unreadable' } });
+    expect(await read(issueRef)).toMatchObject({
+      kind: 'unresolved', localRef: issueRef,
+      failure: { class: 'permission', code: 'item-unreadable' },
+    });
     const itemRequests = seam.requested.map((url) => new URL(url).pathname)
       .filter(path => path === issuePath || path === mergeRequestPath);
     expect(itemRequests).toEqual([issuePath, mergeRequestPath, issuePath]);

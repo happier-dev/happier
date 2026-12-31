@@ -83,6 +83,7 @@ export async function prepareTriageActionDefaultsV1(
         kind: 'update', actionId: action.actionId, expectedRevision: current.revision,
         label: input.label, enabled: action.enabled, appliesTo: action.appliesTo, workspaceMode: action.workspaceMode,
         profileId: profile.profileId,
+        ...(action.takesTask === true ? { takesTask: true } : {}),
         target: { kind: 'agent', promptInvocationId, delivery: triageActionDeliveryForLaunchModeV1(input.launchMode) },
         savedDefaults: { promptDocumentId, promptInvocationId, profileId: profile.profileId },
     } };

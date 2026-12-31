@@ -4,7 +4,7 @@ import { activate as activateAccount } from './accountRuntime.js';
 import { LINEAR_PLUGIN } from './manifest.js';
 import { LINEAR_ACTIONS } from './contracts.js';
 import { createLinearIssue, editLinearIssue, transitionLinearIssue, commentLinearIssue } from './mutations.js';
-import { host, instance, issue, localRef, page } from './fixtures.test-support.js';
+import { host, hostGraphql, inaccessibleIssueError, instance, issue, localRef, page } from './fixtures.test-support.js';
 
 describe('Linear native writes', () => {
   it('requires a team for workspace creation and authorizes the selected team before dispatch', async () => {
@@ -65,6 +65,16 @@ describe('Linear native writes', () => {
         .toMatchObject({ kind: 'failed', failure: { class: 'authentication' } });
       expect(h.request).not.toHaveBeenCalled();
     } finally { await kit.dispose(); }
+  });
+
+  it('keeps an inaccessible issue edit preflight rejected', async () => {
+    const h = hostGraphql(({ operationName }) => {
+      if (operationName === 'LinearViewer') return { data: { viewer: { id: 'viewer-1' } } };
+      if (operationName === 'LinearIssue') return { data: null, errors: [inaccessibleIssueError] };
+      throw new Error('Unexpected request after a rejected preflight');
+    });
+    expect(await editLinearIssue({ v: 1, instance, localRef, fields: { title: 'Changed title' } }, h.context))
+      .toMatchObject({ kind: 'failed', failure: { class: 'unsupportedContract', code: 'linear/queryRejected' } });
   });
 
   it('keeps an Account Linear edit cancelled after dispatch uncertain without replay', async () => {

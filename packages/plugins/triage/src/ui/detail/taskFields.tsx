@@ -1117,6 +1117,8 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   markDone?: Readonly<{ label: string; disabled: boolean; action: PluginUiActionBinding<string> }> | null;
   askForChange?: TriageTaskChangeRequestControlV1;
   changeDraftKey?: string;
+  /** The press that ends the source's entry; filled where it is the next thing to do. */
+  sourceCompletion?: ((variant: 'primary' | 'secondary') => React.ReactNode) | null;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1513,6 +1515,24 @@ export function TriageEditTaskScope(props: Readonly<{
       trigger={transitionTrigger} triggerAccessibilityLabel={transitionAccessibilityLabel} triggerAppearance="control" disabled={statusDisabled}
       {...(currentCategory === null ? {} : { triggerTaskStatus: currentCategory })}
       items={statusMenu.items} radioGroups={statusMenu.radioGroups} onSelect={selectStatus} />;
+  const completionChoices = transitions.filter(transition => transition.id === capabilities?.completingTransitionId
+    || (transition.state !== undefined && triageTaskStatusCategoryV1(transition.state) === 'completed'));
+  const sourceDone = completionChoices.find(transition => transition.id === capabilities?.completingTransitionId)
+    ?? (completionChoices.length === 1 ? completionChoices[0] : undefined);
+  // A tracker that only knows open and closed says Close; one with its own states names the one this moves to.
+  const closes = transitions.every(({ id, state }) => id === statusMenu.currentId
+    || ['completed', 'canceled'].includes(String(triageTaskStatusCategoryV1(state))));
+  const closeTitle = snapshot.designation === undefined || sourceDone === undefined ? text('plugins.triage.stands.closeIssue', 'Close the issue')
+    : closes ? text('plugins.triage.stands.closeNamed', 'Close {issue}', { issue: snapshot.designation })
+      : text('plugins.triage.stands.moveNamed', 'Move {issue} to {status}', { issue: snapshot.designation, status: presentTriageStatusWordV1(sourceDone.label, text) });
+  const sourceCompletion = (kind.workflowSubject !== 'issue' && kind.workflowSubject !== 'errorIssue')
+    || currentCategory === 'completed' || currentCategory === 'canceled'
+    || props.disabled || status === null || workflow.form !== null ? null
+    : (variant: 'primary' | 'secondary') => sourceDone === undefined ? <Button title={closeTitle} variant={variant} disabled={statusDisabled} onPress={() => setStatusOpen(true)} />
+      : (sourceDone.requiredFields?.length ?? 0) > 0
+        ? <Button title={closeTitle} variant={variant} disabled={statusDisabled} onPress={() => workflow.select(sourceDone)} />
+        : <Action.Control action={TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1} title={closeTitle} variant={variant}
+          disabled={statusDisabled} controller={workflow.control(sourceDone, () => undefined)} />;
   const propertyValues = values ?? {};
   const priorityFact = snapshot.facts.find((fact) => fact.id === 'priority');
   const properties = editing ? [] : projectTriageTaskPropertiesV1({
@@ -1795,10 +1815,10 @@ export function TriageEditTaskScope(props: Readonly<{
       } };
     } };
   const changeDraftKey = canAskForChange ? taskChangeDraftKey(context.mount, address.entryRef, address.sourceInstanceId) : undefined;
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey }, null);
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey, sourceCompletion },
     { facts: controls, claim: claimFacts });
 }
 

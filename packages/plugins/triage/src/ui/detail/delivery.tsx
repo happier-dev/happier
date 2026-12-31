@@ -1,7 +1,13 @@
 import * as React from 'react';
 
 import {
+  Action,
   BrandMark,
+  Card,
+  Row,
+  Stack,
+  Step,
+  Text,
   WhatCameBack,
   WhereItStands,
   usePluginTranslation,
@@ -38,7 +44,9 @@ function stepLabel(step: TriageDeliveryStep, text: Translate): string {
         : step.state === 'busy' ? text('plugins.triage.stands.deploying', 'Deploying')
           : happened ? text('plugins.triage.stands.deployed', 'Deployed') : text('plugins.triage.stands.deploy', 'Deploy');
     case 'issueClosed':
-      return happened ? text('plugins.triage.stands.issueClosed', 'Issue closed') : text('plugins.triage.stands.closeIssue', 'Close the issue');
+      return happened ? text('plugins.triage.stands.issueClosed', 'Issue closed')
+        : step.suggested === true ? text('plugins.triage.stands.closeIssue', 'Close the issue')
+          : text('plugins.triage.stands.issueOpen', 'Issue open');
   }
 }
 
@@ -94,20 +102,83 @@ export const triageEarlierCode = (text: Translate): string => text('plugins.tria
  * What the Agent gave back, first on the pull request's Overview. Without a sentence for the person there is nothing
  * to say here, and the page starts as it always did.
  */
-export function TriageCameBack(props: Readonly<{ returned: TriageWhatCameBack; narrow?: boolean }>): React.ReactElement | null {
+export function TriageCameBack(props: Readonly<{
+  returned: TriageWhatCameBack; narrow?: boolean;
+  /** Everything it said, where no other part of the page holds the rest. */
+  whole?: boolean;
+}>): React.ReactElement | null {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
   const { returned } = props;
   if (returned?.firstSentence === undefined) return null;
   const time = returned.at === undefined ? undefined : deliveryTime(locale, returned.at, Date.now());
+  const rest = returned.commentDraft?.slice(returned.firstSentence.length).trim();
   // The mark names who brought it; without one its name stands beside the time.
   const when = returned.brandPluginId !== undefined || returned.by === undefined ? time
     : time === undefined ? returned.by : text('plugins.triage.stands.and', '{first}, {second}', { first: returned.by, second: time });
   return (
     <WhatCameBack testID="triage-came-back" narrow={props.narrow === true}
       heading={text('plugins.triage.cameBack.title', 'What came back')} say={returned.firstSentence}
+      {...(props.whole === true && rest ? { more: rest } : {})}
       {...(returned.brandPluginId === undefined ? {} : { mark: <BrandMark pluginId={returned.brandPluginId} size="small" /> })}
       {...(when === undefined ? {} : { when })}
       {...(returned.earlierCode === true ? { version: triageEarlierCode(text) } : {})} />
+  );
+}
+
+/** What the page asks for next, as the card of its step (lab agents-at-work-1227, story 10): the fact, then the press. */
+function NextCard(props: Readonly<{ title: string; line: string; children: React.ReactNode }>): React.ReactElement {
+  return (
+    <Card padding="medium">
+      <Stack gap="medium">
+        <Stack gap="xsmall">
+          <Text variant="label" emphasis="semiBold" value={props.title} />
+          <Text tone="secondary" value={props.line} />
+        </Stack>
+        {props.children}
+      </Stack>
+    </Card>
+  );
+}
+
+/** The fix is in and the issue is still open: the last step before the agent's work (lab story 10, "It’s still open"). */
+export function TriageIssueStillOpen(props: Readonly<{
+  issue?: string; chapter?: number; merged: boolean; close: React.ReactNode;
+}>): React.ReactElement {
+  const text = usePluginTranslation();
+  const title = text('plugins.triage.stands.stillOpen', 'It’s still open');
+  return (
+    <Step marker={props.chapter === undefined ? { kind: 'state', state: 'open', label: title } : { kind: 'number', value: props.chapter }}
+      title={title} testID="triage-story-still-open">
+      <NextCard line={props.merged ? text('plugins.triage.stands.mergeLeftOpen', 'Merging didn’t close it.')
+        : text('plugins.triage.stands.doneLeftOpen', 'The work on it is done.')}
+        title={props.issue === undefined ? text('plugins.triage.stands.issueStillOpen', 'The issue is still open')
+          : text('plugins.triage.stands.namedStillOpen', '{issue} is still open', { issue: props.issue })}>
+        <Row gap="small" wrap>{props.close}</Row>
+      </NextCard>
+    </Step>
+  );
+}
+
+/** Work that ended without a pull request: the reason, and its words for the issue (lab story 10, "The answer"). */
+export function TriageIssueAnswer(props: Readonly<{
+  returned: TriageWhatCameBack; chapter?: number; close: React.ReactNode; narrow?: boolean;
+}>): React.ReactElement | null {
+  const text = usePluginTranslation();
+  const draft = props.returned?.commentDraft;
+  if (draft === undefined) return null;
+  const title = text('plugins.triage.cameBack.answer', 'The answer');
+  return (
+    <Step marker={props.chapter === undefined ? { kind: 'state', state: 'open', label: title } : { kind: 'number', value: props.chapter }}
+      title={title} testID="triage-story-answer">
+      <Stack gap="small">
+        <TriageCameBack returned={props.returned} narrow={props.narrow === true} />
+        <NextCard title={text('plugins.triage.cameBack.comment', 'A comment for the issue')}
+          line={text('plugins.triage.cameBack.commentLine', 'Nothing is posted by itself. Copy it, change what you like, and post it there.')}>
+          <Card padding="medium"><Text selectable value={draft} /></Card>
+          <Row gap="small" wrap><Action.Copy variant="secondary" value={draft} />{props.close}</Row>
+        </NextCard>
+      </Stack>
+    </Step>
   );
 }

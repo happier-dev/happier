@@ -21,7 +21,7 @@ import {
   LinearDetailInputSchema, LinearDetailResultSchema, LinearRelatedIssueSchema,
   type LinearConfiguration, type LinearIssue, type LinearDetailResult, type LinearDetailInput,
 } from './contracts.js';
-import { connection, record, linearFailure, LinearRequestError, failureFrom, requestLinearGraphql, LINEAR_ISSUE_FIELDS, LINEAR_PAGE_INFO, LINEAR_PAGE_SIZE } from './api.js';
+import { connection, record, linearFailure, LinearRequestError, failureFrom, requestLinearGraphql, LINEAR_ISSUE_NOT_FOUND, LINEAR_ISSUE_FIELDS, LINEAR_PAGE_INFO, LINEAR_PAGE_SIZE } from './api.js';
 
 export function admitLinearInstance(instance: TriageConfiguredSourceInstanceV1, localRef?: TriageSourceEntryLocalRefV1): Readonly<{ account: ConnectedAccountRef; configuration: LinearConfiguration }> {
   if (instance.instance.source.pluginId !== LINEAR_PLUGIN_ID || instance.instance.source.localId !== LINEAR_SOURCE_ID) throw linearFailure('instanceMismatch');
@@ -251,13 +251,14 @@ export async function scanLinearSource(input: unknown, context: LinearSourceCont
 export async function readLinearIssue(
   input: Readonly<{ instance: TriageConfiguredSourceInstanceV1; localRef: TriageSourceEntryLocalRefV1 }>,
   context: LinearSourceContext,
-  includeDescription = false,
-  knownViewerId?: string,
+  options: Readonly<{ includeDescription?: boolean; viewerId?: string; exactRead?: boolean }> = {},
 ): Promise<Readonly<{ issue: LinearIssue; viewer: string }>> {
   const { account, configuration } = admitLinearInstance(input.instance, input.localRef);
-  const viewer = knownViewerId !== undefined && knownViewerId.length > 0 ? knownViewerId : await viewerId(context, account);
-  const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue', query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${includeDescription ? 'description' : ''} } }`, variables: { id: input.localRef.entryId, viewerId: viewer } });
-  if (data.issue === null) throw linearFailure('notFoundUnverified', 'unknown');
+  const viewer = options.viewerId ? options.viewerId : await viewerId(context, account);
+  const data = await requestLinearGraphql({ context, account, operationName: 'LinearIssue',
+    query: `query LinearIssue($id: String!, $viewerId: ID!) { issue(id: $id) { ${LINEAR_ISSUE_FIELDS} ${options.includeDescription ? 'description' : ''} } }`,
+    variables: { id: input.localRef.entryId, viewerId: viewer }, exactIssueRead: options.exactRead === true });
+  if (data.issue === null) throw linearFailure(LINEAR_ISSUE_NOT_FOUND, options.exactRead ? 'permission' : 'unknown');
   const decoded = LinearIssueSchema.safeParse(data.issue);
   if (!decoded.success) throw linearFailure('responseInvalid');
   const issue = decoded.data;
@@ -268,7 +269,7 @@ export async function readLinearIssue(
 export async function getLinearEntry(input: unknown, context: LinearSourceContext): Promise<TriageGetResultV1> {
   const parsed = TriageGetInputV1Schema.parse(input);
   try {
-    const read = await readLinearIssue(parsed, context, true);
+    const read = await readLinearIssue(parsed, context, { includeDescription: true, exactRead: true });
     const observation = projectLinearIssue(read.issue, read.viewer);
     const [children, blockedBy, states, labels] = await Promise.all([
       collectLinearDetail(parsed, 'children', context).catch(() => undefined),

@@ -3,7 +3,7 @@ import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageSourceEntrySnapshotV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
 
-import type { DetailTaskReturn } from '../../internalTasks/source.js';
+import type { DetailTaskReturn, IssueTaskEnding } from '../../internalTasks/source.js';
 import { readTriageDetailForgeReviewV1, type TriageDetailHeaderV1 } from './header.js';
 import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
 
@@ -15,6 +15,7 @@ export type TriageDeliveryStep = {
   waitsFor?: string;
   at?: number;
   note?: { kind: 'takenBack'; reference: string };
+  suggested?: true;
 };
 
 export type TriageWhereItStands = readonly TriageDeliveryStep[];
@@ -24,6 +25,7 @@ export type TriageWhatCameBack = Readonly<{
   brandPluginId?: string;
   at?: number;
   firstSentence?: string;
+  commentDraft?: string;
   earlierCode?: true;
   open?: TriageWhereItStands;
 }> | null;
@@ -53,6 +55,8 @@ type DeliveryInput = Readonly<{
   primaryFixUrl?: string;
   pullRequestUrl?: string;
   taskReturns?: readonly DetailTaskReturn[];
+  issueEndings?: readonly IssueTaskEnding[];
+  selectedTaskReturn?: DetailTaskReturn | null;
   returnAgent?: (sessionId: string) => Pick<NonNullable<SessionStateV1['agent']>, 'displayName' | 'brand'> | undefined;
   happierReview?: CurrentTriageHappierReview;
 }>;
@@ -115,6 +119,20 @@ function fixMergeState(fixes: FixLinks | null | undefined): TriageDeliveryStep['
   return closed && complete ? 'bad' : null;
 }
 
+function shouldSuggestIssueCompletion({ header, issueEndings, fixes, readFailed }: DeliveryInput): boolean {
+  if (readFailed || header.presence !== 'present' || header.lifecyclePresentation !== 'active'
+    || (header.workflowSubject !== 'issue' && header.workflowSubject !== 'errorIssue')
+    || issueEndings === undefined || issueEndings.length === 0) return false;
+  if (fixes?.kind !== 'ready' || fixes.incomplete || fixes.nativeFailure !== undefined
+    || fixes.candidates.some(candidate => candidate.status === 'open' || candidate.status === 'unknown')) return false;
+  const merged = new Set(fixes.candidates.flatMap(candidate => {
+    const url = candidate.sourceContext?.lastKnownLocator.webUrl;
+    return candidate.status === 'merged' && url !== undefined ? [url] : [];
+  }));
+  return issueEndings.every(({ completed, pullRequestUrl }) => completed
+    && (pullRequestUrl === undefined || merged.has(pullRequestUrl)));
+}
+
 /** One selected page's settled delivery facts. The page supplies its existing reads. */
 export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItStands {
   const { header, happierReview, statusOfferKind } = input;
@@ -142,7 +160,8 @@ export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItS
     const state = lifecycle === 'closed' || lifecycle === 'resolved' ? 'done' : lifecycle === 'active' ? 'open' : null;
     const designation = input.snapshot?.designation;
     if (state !== null) {
-      steps.push({ key: 'issueClosed', state, ...(designation === undefined ? {} : { place: designation }) });
+      steps.push({ key: 'issueClosed', state, ...(designation === undefined ? {} : { place: designation }),
+        ...(shouldSuggestIssueCompletion(input) ? { suggested: true } : {}) });
     }
   }
   return steps;
@@ -153,10 +172,10 @@ export function selectTriageTaskReturnForPullRequest(
   pullRequestUrl: string,
   headSha: string | undefined,
 ): DetailTaskReturn | undefined {
-  const matching = returns.filter(item => item.pullRequest.url === pullRequestUrl);
+  const matching = returns.filter(item => item.pullRequest?.url === pullRequestUrl);
   if (matching.length <= 1) return matching[0];
   if (headSha === undefined) return undefined;
-  const current = matching.filter(item => item.pullRequest.headSha === headSha);
+  const current = matching.filter(item => item.pullRequest?.headSha === headSha);
   if (current.length <= 1) return current[0];
 
   // Versions are local to each Task. Only recorded return times can order two Tasks at the same head.
@@ -167,20 +186,22 @@ export function selectTriageTaskReturnForPullRequest(
   return newest.length === 1 ? newest[0] : undefined;
 }
 
-function projectTaskReturnValue(
-  input: DeliveryInput,
+export function projectTaskReturnValue(
+  input: Pick<DeliveryInput, 'returnAgent'>,
   returned: DetailTaskReturn,
   headSha: string | undefined,
   open: TriageWhereItStands,
 ): TriageWhatCameBack {
   const agent = input.returnAgent?.(returned.sessionId);
-  const firstSentence = returned.report?.trim().split(/(?<=[.!?])\s/u, 1)[0];
-  const returnedHead = returned.pullRequest.headSha;
+  const report = returned.report?.trim();
+  const firstSentence = report?.split(/(?<=[.!?])\s/u, 1)[0];
+  const returnedHead = returned.pullRequest?.headSha;
   return {
     ...(agent === undefined ? {} : { by: agent.displayName }),
     ...(agent?.brand === undefined ? {} : { brandPluginId: agent.brand.pluginId }),
     ...(returned.at === undefined ? {} : { at: returned.at }),
     ...(firstSentence ? { firstSentence } : {}),
+    ...(returned.pullRequest === undefined && report ? { commentDraft: report } : {}),
     ...(headSha !== undefined && returnedHead !== undefined && headSha !== returnedHead ? { earlierCode: true } : {}),
     ...(open.length === 0 ? {} : { open }),
   };
@@ -221,17 +242,27 @@ function projectAboutReturn(input: DeliveryInput): TriageWhatCameBack {
 export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
   whereItStands: TriageWhereItStands;
   whatCameBack: TriageWhatCameBack;
+  suggestSourceCompletion: boolean;
 }> {
   const whereItStands = projectTriageWhereItStands(input);
   const { header } = input;
   let whatCameBack: TriageWhatCameBack = null;
-  if (!input.readFailed && header.presence === 'present') {
+  if (input.selectedTaskReturn !== undefined) {
+    if (input.selectedTaskReturn !== null) {
+      const matchesPrimary = input.selectedTaskReturn.pullRequest?.url === input.primaryFixUrl;
+      const open: TriageWhereItStands = matchesPrimary && input.fixes?.kind === 'ready' && input.fixes.primary?.status === 'open'
+        ? [{ key: 'merged', state: 'open' }] : [];
+      whatCameBack = projectTaskReturnValue(input, input.selectedTaskReturn,
+        matchesPrimary ? input.primaryFixSnapshot?.reviewRevision?.headSha : undefined, open);
+    }
+  } else if (!input.readFailed && header.presence === 'present') {
     if (header.workflowSubject === 'pullRequest') {
       whatCameBack = projectTaskReturn(input, input.pullRequestUrl, input.snapshot?.reviewRevision?.headSha,
         whereItStands.filter(step => step.state === 'open' || step.state === 'busy'));
     } else if (header.workflowSubject === 'issue' || header.workflowSubject === 'errorIssue') {
-      whatCameBack = projectFixReturn(input) ?? projectAboutReturn(input);
+      const about = projectAboutReturn(input);
+      whatCameBack = about?.commentDraft === undefined ? projectFixReturn(input) ?? about : about;
     }
   }
-  return { whereItStands, whatCameBack };
+  return { whereItStands, whatCameBack, suggestSourceCompletion: whereItStands.some(step => step.suggested === true) };
 }

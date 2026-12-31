@@ -57,7 +57,7 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, requestChangesPrompt, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
@@ -75,9 +75,10 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   acceptedBy: React.ComponentProps<typeof TriageTaskReturned>['acceptedBy'];
   mergeFailure: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
   narrow: boolean;
+  requestChangesPrompt?: string;
   children(top: TriageTaskTopV1): React.ReactElement;
 }>): React.ReactElement {
-  const ask = useAskForChange(task.askForChange, task.changeDraftKey);
+  const ask = useAskForChange(task.askForChange, task.changeDraftKey, requestChangesPrompt);
   const notes = review?.notes;
   const quotes = React.useMemo(() => readDiscussionTaskBody(notes ?? '').quotes, [notes]);
   // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.

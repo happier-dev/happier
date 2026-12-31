@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Button, Form, Row, Stack, Status, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 
 import { useTriageTaskChangeDraft } from '../taskDraftHandoff.js';
+import { readTriageActionPromptV1 } from '../../sessions/actionResolution.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { TriageReturnedStep } from './returnedStep.js';
 import type { TriageTaskChangeRequestControlV1, TriageTaskChangeRequestResultV1 } from './taskChangeRequest.js';
@@ -19,7 +20,7 @@ export type TriageReopenedV1 = Readonly<{ words: string; recipient: AskChange['r
 /** What the person writes about a returned result, and what became of it. */
 export type TriageAskForChangeV1 = ReturnType<typeof useAskForChange>;
 
-export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined, draftKey: string | undefined) {
+export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined, draftKey: string | undefined, invocationId?: string) {
   const offer: AskChange | null = control?.offered === true ? control : null;
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -35,15 +36,34 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const [opening, setOpening] = React.useState(false);
   const openingPress = React.useRef(false);
   const [reopened, setReopened] = React.useState<TriageReopenedV1 | null>(null);
+  const preparing = React.useRef<AbortController | null>(null);
+  const cancelPreparation = () => { preparing.current?.abort(); preparing.current = null; };
+  React.useEffect(() => () => { preparing.current?.abort(); }, []);
   const close = () => {
     if (openingPress.current) return;
+    cancelPreparation();
     offer?.discardRetry?.();
     draft.update(null);
     setAnswer(null);
   };
-  const start = () => {
+  /** The words are about the result that stands there now. */
+  const stand = () => {
     if (offer !== null) draft.update({ about: { kind: offer.kind, edition: offer.edition }, words });
     setAnswer(null);
+  };
+  const start = () => {
+    cancelPreparation();
+    stand();
+    if (offer?.kind !== 'returned' || invocationId === undefined || words !== '') return;
+    const asked = { kind: offer.kind, edition: offer.edition };
+    const controller = new AbortController();
+    preparing.current = controller;
+    void readTriageActionPromptV1(host, invocationId, undefined, { signal: controller.signal }).then(prompt => {
+      if (controller.signal.aborted) return;
+      if (prompt.status === 'resolved') draft.update({ about: asked, words: prompt.text });
+      else void host.notify(text('plugins.triage.surface.actions.promptReadFailed',
+        'Could not read Prompt Library entries.'), { severity: 'warning' }).catch(() => undefined);
+    });
   };
   const reopening = about?.kind === 'finished';
   // The Task is no longer the one the words were about: they stay, and the next press is about what stands there now.
@@ -53,8 +73,9 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const machineId = answer !== null && answer !== 'changed' ? answer.machineId : undefined;
   const failureDetails = React.useMemo(() => machineId === undefined ? undefined : { details: { machineId } }, [machineId]);
   return {
-    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer: moved && !settled ? 'changed' : answer,
-    failureDetails, sending, close, start,
+    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words,
+    setWords: (value: string) => { cancelPreparation(); setWords(value); },
+    answer: moved && !settled ? 'changed' : answer, failureDetails, sending, close, start,
     /** A finished Task is opened again with what is missing. */
     reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
     reopening, opening, canReopen: offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
@@ -66,9 +87,9 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
       if (offer === null || openingPress.current) return;
       if (reopening && offer.kind !== 'finished') return;
       // What a finished Task moved to is on screen already, with the name the words go to now.
-      if (reopening) start();
+      if (reopening) stand();
       else if (offer.edition !== about?.edition) {
-        start();
+        stand();
         setAnswer('changed');
         return;
       }

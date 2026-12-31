@@ -35,7 +35,7 @@ describe('reobserveTriagePostMutationRow', () => {
     expect(row).toBeNull();
     expect(onReadFailure).toHaveBeenCalledWith(expect.objectContaining({
       code: failure.code, message: failure.detail, details: { requestId: failure.requestId },
-    }));
+    }), failure);
   });
   it('opens a first observation without depending on a successful list scan', async () => {
     const executeAction = vi.fn(async () => ({

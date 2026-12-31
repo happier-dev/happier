@@ -21,12 +21,20 @@ export const issue = {
   subscribers: { nodes: [{ id: 'viewer-1' }] },
 };
 export const page = (nodes: unknown[], hasNextPage = false, endCursor: string | null = null) => ({ nodes, pageInfo: { hasNextPage, endCursor } });
-export function host(answer: (request: { query: string; variables: Record<string, unknown>; operationName: string }) => unknown) {
+type LinearTestRequest = { query: string; variables: Record<string, unknown>; operationName: string };
+
+export function host(answer: (request: LinearTestRequest) => unknown) {
+  return hostGraphql(request => ({ data: answer(request) }));
+}
+
+export const inaccessibleIssueError = { message: 'Entity not found: Issue', path: ['issue'], extensions: { code: 'INPUT_ERROR' } };
+
+export function hostGraphql(answer: (request: LinearTestRequest) => unknown, statusFor: (operationName: string) => number = () => 200) {
   const request = vi.fn(async (input: { url: string; body?: Uint8Array }, options?: { signal?: AbortSignal }) => {
     options?.signal?.throwIfAborted();
     const query = JSON.parse(new TextDecoder().decode(input.body));
-    const data = answer(query);
-    return { status: 200, finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data })) };
+    const envelope = answer(query);
+    return { status: statusFor(query.operationName), finalUrl: input.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(envelope)) };
   });
   const materializeListedAccount = vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { authorization: 'test-personal-key' } }));
   // Only the genuine host HTTP/credential boundaries are replaced.

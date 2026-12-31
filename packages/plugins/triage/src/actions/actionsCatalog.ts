@@ -68,6 +68,7 @@ function projectActions(
         appliesTo: [...action.appliesTo],
         profileId: action.profileId,
         workspaceMode: action.workspaceMode,
+        ...(action.takesTask === true ? { takesTask: true as const } : {}),
         ...(action.unavailable === undefined ? {} : { unavailable: { ...action.unavailable } }),
         target: action.target.kind === 'reviewStart'
             ? {
@@ -111,6 +112,7 @@ export async function readTriageActionsForSurface(
         // newer writer instead of offering the seed as a replacement for it.
         availability: read.kind === 'unreadable' ? 'unavailable' : read.kind,
         actions: projectActions(read.value.actions),
+        ...(read.value.taskDefaults === undefined ? {} : { taskDefaults: read.value.taskDefaults }),
         ...(input.button && read.shippedFix ? { shippedFix: true as const } : {}),
         // Carried to the caller unread. It is what makes the NEXT write a
         // statement about the catalogue this reader is looking at, rather than
@@ -121,6 +123,7 @@ export async function readTriageActionsForSurface(
 
 function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'saveDefaults' }>): TriageActionCommandV1 {
     const expectedRevision = input.expectedRevision;
+    if (input.kind === 'taskDefaults') return { kind: 'taskDefaults', expectedRevision, taskDefaults: input.taskDefaults };
     if (input.kind === 'reset') return { kind: 'reset', expectedRevision };
     if (input.kind === 'delete') {
         return { kind: 'delete', actionId: input.actionId, expectedRevision };
@@ -134,6 +137,7 @@ function commandFrom(input: Exclude<TriageAdministerActionInputV1, { kind: 'save
         appliesTo: [...input.appliesTo],
         profileId: input.profileId,
         workspaceMode: input.workspaceMode,
+        ...(input.takesTask === true ? { takesTask: true as const } : {}),
         target: input.target.kind === 'reviewStart'
             ? {
                 kind: 'reviewStart' as const,
@@ -182,6 +186,7 @@ export async function administerTriageAction(
         v: 1,
         status: 'applied',
         actions: projectActions(result.value.actions),
+        ...(result.value.taskDefaults === undefined ? {} : { taskDefaults: result.value.taskDefaults }),
         revision: result.revision,
     };
 }

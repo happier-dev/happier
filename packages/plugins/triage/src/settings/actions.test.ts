@@ -14,6 +14,7 @@ import {
     planTriageOfferedActionsV1,
     projectTriageSubjectActionDeclarationV1,
     readTriageActionLaunchModeV1,
+    readTriageActionTakesTaskV1,
     readTriageActions,
     readTriageContributedActionDeclarationsV1,
     type TriageActionV1,
@@ -839,6 +840,47 @@ describe('plugin-contributed action records', () => {
         { contributor: { pluginId: 'example.bad', contributionId: 'widget' }, descriptor: { ...descriptor, appliesTo: ['widget'] } },
     ]);
     const TRACKER_ID = 'example.tracker/triage-issue';
+
+    it('uses the plugin’s current opt-in for agent buttons and excludes reviews', () => {
+        const optedIn = readTriageContributedActionDeclarationsV1([{ contributor: tracker, descriptor: { ...descriptor, takesTask: true } }]);
+        const button = planTriageOfferedActionsV1(parseTriageActions(undefined, optedIn).value.actions, 'issue')
+            .find(action => action.actionId === TRACKER_ID);
+        expect(button).toBeDefined();
+        expect(readTriageActionTakesTaskV1(button!)).toBe(true);
+        expect(readTriageActionTakesTaskV1({ ...button!, target: REVIEW.target })).toBe(false);
+        const defaultOff = parseTriageActions(undefined, contributed).value.actions.find(action => action.actionId === TRACKER_ID)!;
+        expect(readTriageActionTakesTaskV1(defaultOff)).toBe(false);
+    });
+
+    it('keeps a saved contributed button link-only when a new declaration starts taking Tasks', async () => {
+        const testkit = createTestkitAccountKv();
+        const catalog = testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+        const record = projectTriageSubjectActionDeclarationV1(contributed[0]!);
+        testkit.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, storedFrom([{ ...record, label: 'My issue button' }]));
+        const updated = [{ ...contributed[0]!, takesTask: true as const }, ...contributed.slice(1)];
+        const { value } = await readTriageActions({ catalog, contributed: updated });
+        const saved = value.actions.find(action => action.actionId === TRACKER_ID)!;
+        expect(saved.label).toBe('My issue button');
+        expect(readTriageActionTakesTaskV1(saved)).toBe(false);
+    });
+
+    it('persists and clears the choice to take the Task for a personal button', async () => {
+        const testkit = createTestkitAccountKv();
+        const catalog = testkit.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1);
+        const { actionId: _seededId, ...draft } = ASK;
+        const deps = { catalog, mintActionId: () => 'my-issue-button' };
+        expect((await mutateTriageAction(deps, {
+            kind: 'create', expectedRevision: 'absent', ...draft, takesTask: true,
+        })).status).toBe('applied');
+        const first = await readTriageActions(deps);
+        const saved = first.value.actions.find(action => action.actionId === 'my-issue-button')!;
+        expect(readTriageActionTakesTaskV1(saved)).toBe(true);
+        expect((await mutateTriageAction(deps, {
+            kind: 'update', expectedRevision: first.revision, actionId: saved.actionId, ...draft,
+        })).status).toBe('applied');
+        const second = await readTriageActions(deps);
+        expect(readTriageActionTakesTaskV1(second.value.actions.find(action => action.actionId === saved.actionId)!)).toBe(false);
+    });
 
     it('qualifies each declaration by its contributing plugin and drops descriptors it cannot read', () => {
         expect(contributed.map(declaration => declaration.actionId)).toEqual([TRACKER_ID, 'example.other/triage-issue']);

@@ -113,6 +113,7 @@ export function triageActionDraftV1(action: TriageActionV1): TriageActionEditorD
     appliesTo: action.appliesTo,
     profileId: action.profileId,
     workspaceMode: action.workspaceMode,
+    takesTask: action.takesTask,
     hasSeededFallbackInstruction:
       (action.target.seededFallbackInstruction?.trim().length ?? 0) > 0,
     target: action.target.kind === 'reviewStart'

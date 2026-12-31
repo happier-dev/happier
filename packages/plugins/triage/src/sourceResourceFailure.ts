@@ -26,6 +26,10 @@ export function disconnectedSourceError(): PluginError {
   });
 }
 
+export function isTriageTrackerAccessRefusedV1(failure: TriageSourceFailureV1 | undefined): boolean {
+  return failure?.class === 'authentication' || failure?.class === 'permission';
+}
+
 export function isRetryableTriageSourceFailureV1(failure: TriageSourceFailureV1): boolean {
   return failure.class === 'transient' || failure.class === 'rateLimit';
 }

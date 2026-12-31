@@ -11,6 +11,7 @@ import { planTriageListPreviewDemand, TriageListPreviewBadges } from '../list/pr
 import type { TriageListWindowSnapshotV1, TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import type { CurrentUiCommandDeclarationV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { isTriageTrackerAccessRefusedV1 } from '../../sourceResourceFailure.js';
 import type { TriageLinkedSessionProjectionV1, TriageEntryRefV1, TriageSourceInstanceIdV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageActionEditorLaunchInputV1, formatTriageTimestampV1, presentTriageStatusWordV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageActionEditorLaunchInputV1 } from '@happier-dev/triage-protocol/v1';
 import { openTriageActionEditorV1 } from '../actions/openActionEditor.js';
@@ -60,7 +61,7 @@ import { TriageSourceMark } from '../list/sourceMark.js';
 import { PullRequestFailureDetails } from '../../sessions/pullRequestGlance/PullRequestReadFailure.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
-import { INTERNAL_TASK_SOURCE_LABEL_V1, isInternalTaskReferenceV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_SOURCE_LABEL_V1, isInternalTaskReferenceV1, isOutsideTaskSubjectV1, readInternalTaskSourceNameV1 } from '../../internalTasks/identity.js';
 import { findInternalTaskStartActionV1, readInternalTaskStartBlockV1 } from '../../internalTasks/taskStart.js';
 import type { TriageTakeTaskV1 } from '../../actions/entrySessionProtocol.js';
 import { selectObservationInstance, type CorpusExplicitOpenSelectionV1 } from '../../corpus/selection/selectObservationInstance.js';
@@ -101,6 +102,7 @@ import {
   TriageDetailRouteReading,
   TriageInlineDetailIdentity,
   TriageDetailRegion,
+  TriageIssueWorkWithoutTracker,
 } from '../detail/region.js';
 import { useTriageEntryDetailPrefetch } from '../detail/useTriageEntryDetail.js';
 import {
@@ -1505,7 +1507,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
   // Explicit opens and restored locations share configured-source admission
   // and the same exact read when their entry is outside the list window.
-  const { row: selectedRow, completePostMutation, readFailed, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
+  const { row: selectedRow, completePostMutation, readFailed, accessRefusal, failure: selectedReadFailure, exactRead, taskInventory } = useTriagePostMutationRow(
     selectedWindowRow,
     state.kind === 'window' ? state.window.lanes : [],
     surface.selection,
@@ -2926,8 +2928,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   ]);
   const routedIdentity = openEntry === null || detailRow !== null ? null
     : readTriageDetailRouteIdentityV1(openEntry, readSourceDescriptor(openEntry.source), text);
-  const routeDetailHeader = React.useCallback((entryRef: TriageEntryRefV1) => {
-    const pin = pinsByEntry.get(triageEntryRowKey(entryRef))?.displayAtMark;
+  const routeDetailHeader = React.useCallback((entryRef: TriageEntryRefV1, hidePin = false) => {
+    const pin = hidePin ? undefined : pinsByEntry.get(triageEntryRowKey(entryRef))?.displayAtMark;
     const { kind, sourceLabel, title } = routedIdentity
       ?? readTriageDetailRouteIdentityV1(entryRef, readSourceDescriptor(entryRef.source), text);
     return {
@@ -2980,8 +2982,41 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     },
     subscribeRow: (key, listener) => entryPublication.store?.subscribeRow(key, listener) ?? NOOP_UNSUBSCRIBE,
   }), [entryPublication]);
+  const trackerDescriptor = openEntry === null ? null : readSourceDescriptor(openEntry.source);
+  const noTrackerConnection = absentRoute !== null
+    && (absentRoute.failure === undefined || isTriageTrackerAccessRefusedV1(absentRoute.failure));
+  const trackerReadRefused = accessRefusal !== undefined && !openInternalTask;
+  const issueWithoutTracker = openEntry !== null && (trackerReadRefused || noTrackerConnection)
+    && isOutsideTaskSubjectV1(workflowSubjectOf(openEntry));
+  const trackerSetupOffer = noTrackerConnection && openEntry !== null ? configureOffers.find(offer =>
+    offer.destination.pluginId === openEntry.source.pluginId && offer.destination.localId === trackerDescriptor?.settingsPageId) : undefined;
+  const trackerSetup = trackerSetupOffer === undefined ? null : <Button
+    title={text('plugins.triage.surface.noSources.configure', 'Configure {name}', { name: trackerSetupOffer.displayName })}
+    variant="secondary" busy={connectingSource !== null} onPress={() => configureSource(trackerSetupOffer)} />;
+  const missingRouteNotice = absentRoute === null ? null : <>
+    <Status
+      tone="warning"
+      label={text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded')}
+      value={text('plugins.triage.surface.entryNotLoaded.description', 'This page has not loaded details for this entry.')}
+      action={<Button titleKey="plugins.triage.surface.absentRoute.retry" title="Check again" variant="plain" size="small"
+        busy={refreshState.kind === 'running'} disabled={refreshState.kind === 'blocked'} onPress={requestRefresh} />}
+    />
+    {absentRoute.failure === undefined ? null : <ActionFailureDetails code={absentRoute.failure.code}
+      detail={absentRoute.failure.detail} requestId={absentRoute.failure.requestId} showReason={false} />}
+  </>;
+  const trackerRecovery = (brief?: true) => noTrackerConnection ? trackerSetup : <TriageDetailReadFailure failure={selectedReadFailure}
+    retry={completePostMutation} manageSources={manageSourcesFromDetail} {...(brief === undefined ? {} : { brief })} />;
   const detailContent = (headerHosted: boolean, pushed: boolean): React.ReactNode => openEntry === null ? null : (
-    detailRow !== null ? (
+    issueWithoutTracker ? <TriageIssueWorkWithoutTracker entryRef={openEntry} narrow={pushed} onClose={dismissDetail}
+      recovery={trackerRecovery(true)}
+      fallback={<Stack gap="small">
+        {headerHosted ? null : <TriageInlineDetailIdentity identity={routeDetailHeader(openEntry, true)}
+          controls={<IconButton icon={<Icon name="close" tone="secondary" />}
+            accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={dismissDetail} />} />}
+        {noTrackerConnection ? missingRouteNotice : null}
+        {trackerRecovery()}
+      </Stack>} />
+    : detailRow !== null && !trackerReadRefused ? (
       <TriagePublishedDetail
         publication={entryPublication}
         takeCreatedTaskStart={takeCreatedTaskStart}
@@ -3048,20 +3083,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       />
     ) : (
       <Stack gap="small">
-        {headerHosted ? null : <TriageInlineDetailIdentity identity={routeDetailHeader(openEntry)}
+        {headerHosted ? null : <TriageInlineDetailIdentity identity={routeDetailHeader(openEntry, trackerReadRefused)}
           controls={<IconButton icon={<Icon name="close" tone="secondary" />}
             accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={dismissDetail} />} />}
-        {absentRoute !== null ? <>
-          <Status
-            tone="warning"
-            label={text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded')}
-            value={text('plugins.triage.surface.entryNotLoaded.description', 'This page has not loaded details for this entry.')}
-            action={<Button titleKey="plugins.triage.surface.absentRoute.retry" title="Check again" variant="plain" size="small"
-              busy={refreshState.kind === 'running'} disabled={refreshState.kind === 'blocked'} onPress={requestRefresh} />}
-          />
-          {absentRoute.failure === undefined ? null : <ActionFailureDetails code={absentRoute.failure.code}
-            detail={absentRoute.failure.detail} requestId={absentRoute.failure.requestId} showReason={false} />}
-        </> : readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
+        {absentRoute !== null ? missingRouteNotice : readFailed ? <TriageDetailReadFailure failure={selectedReadFailure}
           retry={completePostMutation} manageSources={manageSourcesFromDetail} />
           : routedRosterFailure !== undefined ? <TriageDetailReadFailure rosterFailure={routedRosterFailure} retry={requestRefresh} />
           : <LoadingState title={readTriageDetailReadingLineV1(text, routedIdentity?.kind?.displayName ?? null, routedIdentity?.sourceLabel ?? null, surfaceContext.locale)} />}
@@ -3123,6 +3148,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const detailHeader = React.useCallback((key: string) => {
     if (key === TRIAGE_TASK_DRAFT_KEY_V1) return { title: text('plugins.triage.tasks.new', 'New task'),
       leading: <TriageTaskDraftCrumb slot={draftCrumbSlot} />, titlePresentation: 'crumb' as const };
+    if (openEntry !== null && (issueWithoutTracker || trackerReadRefused)) return routeDetailHeader(openEntry, true);
     if (selectedHeader === null) return openEntry === null
       ? { title: text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded') }
       : routeDetailHeader(openEntry);
@@ -3130,9 +3156,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return renderTriageDetailHeaderV1({ header: selectedHeader, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
       origin: detailOrigin?.key === key ? detailOrigin.origin : null,
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
-  }, [detailOrigin, draftCrumbSlot, hostApi, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
+  }, [detailOrigin, draftCrumbSlot, hostApi, issueWithoutTracker, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text, trackerReadRefused]);
   const readPublishedHeader = React.useCallback((key: string, row: TriageListRowV1 | null) => {
-    if (row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
+    if (issueWithoutTracker || trackerReadRefused || row === null || key === TRIAGE_TASK_DRAFT_KEY_V1) return detailHeader(key);
     const selected = selectedWindowRow?.selected;
     const detail = selected?.kind === 'selected' && selected.reason === 'override' ? { ...row, selected } : row;
     const header = projectTriageDetailHeaderV1({ row: detail,
@@ -3144,7 +3170,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return renderTriageDetailHeaderV1({ header, host: hostApi, text, locale: surfaceContext.locale, nowMs: Date.now(),
       origin: detailOrigin?.key === key ? detailOrigin.origin : null,
       pin: { row: projectTriageWindowRow(detail, pinsByEntry, { text }), handlers: pinHandlers } });
-  }, [detailHeader, detailOrigin, hostApi, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, window.readOwner]);
+  }, [detailHeader, detailOrigin, hostApi, issueWithoutTracker, listWindow?.window.lanes, pinHandlers, pinsByEntry, readSourceDescriptor, selectedConnectionLabel, selectedWindowRow?.selected, surfaceContext.locale, taskInventory.list, text, trackerReadRefused, window.readOwner]);
   /** The window-honesty line (COLLECTION.md §2): how many rows are loaded and which connections have more. */
   const windowStatement = readTriageWindowStatementV1({
     loadedCount: rowCount,

@@ -69,6 +69,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginUiContextEnrichmentV1, PluginUiPageNavigationV1 } from '@happier-dev/plugin-sdk/ui';
+import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../actions/configuredActionRunProtocol.js';
 import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
 import { TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema } from '../actions/tasksProtocol.js';
@@ -89,7 +90,7 @@ import { readPassInternalTaskList } from '../internalTasks/source.js';
 import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
     TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
-import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageGetResultV1Schema, TriageScanResultV1Schema, type TriageGetResultV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from './navigation/openLinkedEntry.js';
 
 type TaskGraphFixture = Awaited<ReturnType<typeof graphFixture>>;
@@ -154,8 +155,18 @@ import { createTriageEphemeralSharedScopeFixture, createTriageEphemeralSharedSco
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from './window/useTriageListWindowViewDemand.js';
 import { usePersonalTaskOrder } from './list/usePersonalTaskOrder.js';
+import { getLinearEntry } from '../../../linear/src/source.js';
+import { LINEAR_PLUGIN } from '../../../linear/src/manifest.js';
+import { hostGraphql as linearHost, inaccessibleIssueError, instance as linearInstance, localRef as linearLocalRef } from '../../../linear/src/fixtures.test-support.js';
 import { useGithubOverview } from '../../../scm-github/src/ui/detail/panelReaders.js';
-import { GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../scm-github/src/triage/contribution.js';
+import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../scm-github/src/observations/githubProviderContracts.js';
+import { encodeGithubTriageConfiguration } from '../../../scm-github/src/triage/configuration.js';
+import { buildGithubCollisionScope } from '../../../scm-github/src/triage/identity.js';
+import { getGithubTriageEntry } from '../../../scm-github/src/triage/operations.js';
+import { GITHUB_REPOSITORY_RESPONSE } from '../../../scm-github/src/triage/__fixtures__/githubResponses.js';
+import { createStubGithubTransport, GITHUB_TEST_ACCOUNT } from '../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import type { TriageAdmittedGetExecutorV1 } from '../composer/resolveForDispatch.js';
 import { GithubOverviewResultV1Schema } from '../../../scm-github/src/triage/detail/contracts.js';
 import { GithubSecurityAlertBody } from '../../../scm-github/src/ui/securityAlerts/detail.js';
 import { GITHUB_SECURITY_ALERT_ACTION_IDS_V1, GithubSecurityAlertReadResultV1Schema } from '../../../scm-github/src/triage/securityAlerts/actionContracts.js';
@@ -431,8 +442,9 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean; discussionTaskDetail?: boolean;
     sharedTaskEdit?: boolean;
     fixPullRequestState?: 'unprojected' | 'unreachable'; exactPullRequestState?: () => 'open' | 'merged' | 'closed';
-    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
+    taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture; exactSource?: ExactSourceFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
+    const exactSource = options.exactSource;
     return createSurfaceContextFixture({
         ...(options.responsible === undefined ? {} : { accountScope: { serverId: 'task-home', accountId: 'task-viewer' } }),
         ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
@@ -479,7 +491,7 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             if (!admitted.ok) throw new Error(`Public descriptor refused: ${admitted.reason}`);
                             return PluginJsonValueV2Schema.parse(admitted.descriptor);
                         })() : options.fixPullRequestState !== undefined ? {
-                            ...DESCRIPTOR, kinds: [{ ...DESCRIPTOR.kinds[0], workflowSubject: 'issue', detailTabs: [
+                            ...DESCRIPTOR, settingsPageId: 'settings', kinds: [{ ...DESCRIPTOR.kinds[0], workflowSubject: 'issue', detailTabs: [
                                 { kind: 'shared', id: 'overview' }, { kind: 'shared', id: 'activity' },
                             ] }, { id: 'fix-pr', workflowSubject: 'pullRequest', displayName: 'Pull request',
                                 pluralDisplayName: 'Pull requests', detailTabs: [
@@ -496,7 +508,14 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                             contributor: CONTRIBUTOR, role, action: { pluginId: SOURCE.pluginId, localId: role },
                         })) : [],
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
-                    }, ...(options.sharedTask ? [{
+                    }, ...(exactSource === undefined ? [] : [{
+                        contributor: { ...CONTRIBUTOR, pluginId: exactSource.instance.instance.source.pluginId,
+                            contributionId: exactSource.instance.instance.source.localId },
+                        protocol: PROTOCOL,
+                        descriptor: PluginJsonValueV2Schema.parse(exactSource.descriptor),
+                        operations: [],
+                        surfaces: [],
+                    }]), ...(options.sharedTask ? [{
                         contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
                         descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
                         surfaces: options.taskGraph ? [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }] : [],
@@ -597,7 +616,14 @@ const FIXTURE_FIX_REPOSITORY = { kind: 'github', deployment: 'https://example.te
 const FIXTURE_CONFIGURED_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'configured' } } as const;
 const FIXTURE_MAKER_AGENT = { kind: 'agent', identity: { pluginId: 'happier.test-backend', localId: 'maker' } } as const;
 
+type ExactSourceFixture = Readonly<{
+    instance: TriageConfiguredSourceInstanceV1;
+    descriptor: TriageAdmittedSourceV1['descriptor'];
+    executeGet: TriageAdmittedGetExecutorV1;
+}>;
+
 function createHarness(options: Readonly<{
+    exactSource?: ExactSourceFixture;
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
     securityAlert?: boolean;
     nativeRoutingToken?: string;
@@ -621,14 +647,19 @@ function createHarness(options: Readonly<{
     /** The viewer is Responsible for the shared Task. */
     responsible?: boolean;
     absentEntryIds?: readonly string[];
-    exactReadFailure?: TriageSourceFailureV1;
+    exactReadFailure?: TriageSourceFailureV1 | (() => TriageSourceFailureV1 | undefined);
     partialScan?: boolean;
     revokedEntryIds?: readonly string[];
     revokedEntryCode?: string;
 }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     const accountKv = createTestkitAccountKv();
+    const source = options.exactSource?.instance.instance.source ?? SOURCE;
     control.sourceInstances.seed(toCorpusStoredValue({ ...instanceRow(),
+        ...(options.exactSource === undefined ? {} : {
+            sourceQualifiedId: `${source.pluginId}/${source.localId}`,
+            configured: options.exactSource.instance,
+        }),
         ...(options.noActiveSource ? { lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.retired, retiredReason: 'userRemoved' as const } : {}),
     }));
     if (options.secondInstance === true) {
@@ -666,9 +697,9 @@ function createHarness(options: Readonly<{
     let finalLinkedSessionId: string | null = null;
 
     const admitted = [{
-        contributor: CONTRIBUTOR,
+        contributor: { ...CONTRIBUTOR, pluginId: source.pluginId, contributionId: source.localId },
         protocol: PROTOCOL,
-        descriptor: options.securityAlert ? { ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts' }] } : options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR,
+        descriptor: options.exactSource?.descriptor ?? (options.securityAlert ? { ...DESCRIPTOR, kinds: [{ id: 'dependabot-alert', workflowSubject: 'errorIssue', displayName: 'Dependabot alert', pluralDisplayName: 'Dependabot alerts' }] } : options.taskEdit ? TASK_DESCRIPTOR : DESCRIPTOR),
         operations: { listInstances: {}, scan: { role: 'scan' }, get: {} },
         surfaces: { detail: {} },
     } as unknown as TriageAdmittedSourceV1, ...(options.otherSourceEntry === true ? [{
@@ -855,14 +886,16 @@ function createHarness(options: Readonly<{
                 readSourceSnapshot: async () => ({ contributions: admitted }),
                 nowMs: () => observationRevision.current,
                 // The fixture source is the external provider boundary; admission and qualification stay real.
-                executeGet: async (_operation, request) => {
+                executeGet: async (operation, request, cancellation) => {
                     getEntryIds.push(request.localRef.entryId);
+                    if (options.exactSource !== undefined) return options.exactSource.executeGet(operation, request, cancellation);
                     if (options.taskGraph && request.instance.instance.sourceInstanceId
                         === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
                         return TriageGetResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/get-v1', request));
                     }
-                    if (options.exactReadFailure !== undefined) {
-                        return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
+                    const failure = typeof options.exactReadFailure === 'function' ? options.exactReadFailure() : options.exactReadFailure;
+                    if (failure !== undefined) {
+                        return { kind: 'unresolved', localRef: request.localRef, failure };
                     }
                     if (options.revokedEntryIds?.includes(request.localRef.entryId)) {
                         return { kind: 'unresolved', localRef: request.localRef, failure: { class: 'permission', code: options.revokedEntryCode ?? 'task_not_found' } };
@@ -1067,6 +1100,7 @@ function ParentChoices(props: Readonly<{ submenu: MenuSubmenu; onSelect: (id: st
 
 async function mountShell(
     options: Readonly<{
+        exactSource?: ExactSourceFixture;
         exactPullRequestState?: () => 'open' | 'merged' | 'closed';
         contributesDetail?: boolean;
         resource?: boolean;
@@ -1091,7 +1125,7 @@ async function mountShell(
         renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
         renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
         responsible?: boolean;
-        exactReadFailure?: TriageSourceFailureV1;
+        exactReadFailure?: TriageSourceFailureV1 | (() => TriageSourceFailureV1 | undefined);
         partialScan?: boolean;
     revokedEntryIds?: readonly string[];
     revokedEntryCode?: string;
@@ -1166,6 +1200,7 @@ async function mountShell(
     }> = {},
 ): Promise<PluginUiTestkit> {
     const harness = createHarness({
+        ...(options.exactSource === undefined ? {} : { exactSource: options.exactSource }),
         exactPullRequestState: options.exactPullRequestState,
         ...(options.pullRequestFixWrite === undefined ? {} : { authorPullRequest: true }),
         ...(options.securityAlert ? { securityAlert: true, nativeRoutingToken: 'example/repository' } : {}),
@@ -4994,7 +5029,7 @@ describe('opening a row into the source detail', () => {
         }
     });
 
-    it('opens the returned Task handover for an editor with the open findings from its PR head', async () => {
+    it('opens the returned Task handover for an editor with the open findings and Prompt Library default', async () => {
         const selection = { source: INTERNAL_TASK_SOURCE_V1,
             ...internalTaskLocalRefV1('a53badec-991d-4c1a-8747-078c17d09b5f', 'task-owner') };
         const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection });
@@ -5008,9 +5043,19 @@ describe('opening a row into the source detail', () => {
         const open = (editable: boolean) => mountShell({
             subPath, activeSurface: true, automaticDemandOnly: true, accountData: true,
             noScannedEntries: true, sharedTask: true, sharedTaskEdit: editable, sessionTitle: 'Earlier implementation',
+            onHarness({ accountKv }) {
+                accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, {
+                    ...TriageActionsCatalogValueV1Schema.parse(TRIAGE_SEEDED_ACTIONS_V1),
+                    taskDefaults: { handoverPrompt: 'handover-notes' },
+                });
+            },
             detailHost: {
                 openNewSession,
                 async executeAction(request) {
+                    if (request.action === 'prompts.invocation.resolve') {
+                        expect(request.input).toEqual({ invocationId: 'handover-notes' });
+                        return { status: 'resolved', text: 'Explain the follow-up.' };
+                    }
                     if (request.action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
                         const reply = await currentHarness!.executeAction(request);
                         const exact = TriageReobserveEntryResultV1Schema.parse(reply);
@@ -5059,6 +5104,7 @@ describe('opening a row into the source detail', () => {
         });
         expect(seed.prompt).toContain('Check the onboarding flow.');
         expect(seed.prompt).toContain('Implemented the first pass');
+        expect(seed.prompt).toContain('Explain the follow-up.');
         expect(seed.prompt).toContain(`Branch: first-pass
 Returned version: 4
 Its Session: Earlier implementation
@@ -5873,6 +5919,152 @@ ${pullRequestUrl}`);
         await expect(shell.queryByRole('button', {
             name: 'Replace the duplicated normalizer',
         })).resolves.toBeUndefined();
+    });
+
+    it.each(['transient', 'transient without work', 'permission', 'disconnected'] as const)('uses the right issue page when the tracker is %s', async mode => {
+        const scope = { serverId: 'server-a', accountId: 'fixture-account' };
+        const entryRef = { source: SOURCE, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' };
+        const subPath = buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef });
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read';
+        const hasWork = mode !== 'transient without work';
+        let failure: TriageSourceFailureV1 | undefined;
+        let published: PluginUiContextEnrichmentV1 | null = null;
+        const openSurface = vi.fn();
+        const shell = await mountShell({
+            subPath, activeSurface: true, accountData: true, publishCurrentUiContext: context => { published = context; }, fixPullRequestState: 'unprojected',
+            ...(mode === 'disconnected' ? { noActiveSource: true, noScannedEntries: true }
+                : { exactReadFailure: () => failure }),
+            detailHost: { openSurface, async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope, undoneOrder: hasWork ? [id] : [], completedOrder: [],
+                    todos: hasWork ? [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)] : [],
+                };
+            } },
+        });
+        if (mode !== 'disconnected') {
+            await vi.waitFor(async () => { await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined(); });
+            failure = { class: mode === 'permission' ? 'permission' : 'transient', code: 'test-source-refusal' };
+            await act(async () => { await refreshMountedShell(shell, published); });
+        }
+        if (mode === 'transient' || mode === 'transient without work') {
+            await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+            await expect(shell.queryByRole('heading', { name: workTitle })).resolves.toBeUndefined();
+            await expect(shell.getByText(DETAIL_BODY_TEXT)).resolves.toBeDefined();
+        } else {
+            await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+            await expect(shell.findByRole('button', { name: 'Open the Task' })).resolves.toBeDefined();
+            await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+            const recovery = await shell.findByRole('button', { name: mode === 'permission' ? 'Retry' : 'Configure Example forge' });
+            if (mode === 'permission') {
+                failure = { class: 'transient', code: 'test-source-offline' };
+                const reads = currentHarness!.exactReads.length;
+                await act(async () => { await shell.press(recovery); });
+                await vi.waitFor(() => expect(currentHarness!.exactReads.length).toBeGreaterThan(reads));
+                await expect(shell.getByRole('heading', { name: workTitle })).resolves.toBeDefined();
+                await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
+            } else {
+                await act(async () => { await shell.press(recovery); });
+                await vi.waitFor(() => expect(openSurface).toHaveBeenCalledWith(expect.objectContaining({
+                    view: { pluginId: SOURCE.pluginId, localId: 'settings' },
+                })));
+            }
+        }
+    });
+
+    it('shows authorized work when the reader’s own GitHub connection gets an issue HTTP 404', async () => {
+        const repository = GITHUB_REPOSITORY_RESPONSE;
+        const issuePath = `/repos/${repository.full_name}/issues/7`;
+        const transport = createStubGithubTransport({ respond(request) {
+            switch (new URL(request.url).pathname) {
+                case `/repositories/${repository.id}`: return { status: 200, body: repository };
+                case '/user': return { status: 200, body: { login: 'colleague' } };
+                case issuePath: return { status: 404, headers: { 'content-type': 'application/json' }, body: {
+                    message: 'Not Found',
+                    documentation_url: 'https://docs.github.com/rest/issues/issues#get-an-issue',
+                    status: '404',
+                } };
+                default: return undefined;
+            }
+        } });
+        const source = { pluginId: GITHUB_TEST_ACCOUNT.service.pluginId, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 };
+        const entryRef = { source, kindId: 'issue', collisionScope: buildGithubCollisionScope(String(repository.id)), entryId: '7' };
+        const token = encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } });
+        if (token === null) throw new Error('Invalid GitHub test configuration');
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse({
+            v: 1, instance: { source, sourceInstanceId: INSTANCE }, localInstanceKey: 'github.com',
+            binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: GITHUB_TEST_ACCOUNT },
+            configuration: { v: 1, token },
+        });
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read without GitHub access';
+        let exactResult: TriageGetResultV1 | undefined;
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true,
+            exactSource: { instance, descriptor: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1,
+                executeGet: async (_operation, request) => {
+                    exactResult = await getGithubTriageEntry(request, transport.context);
+                    return exactResult;
+                },
+            },
+            detailHost: { async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    undoneOrder: [id], completedOrder: [],
+                    todos: [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)],
+                };
+            } },
+        });
+        await vi.waitFor(() => expect(transport.requests.some(request => new URL(request.url).pathname === issuePath)).toBe(true));
+        await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+        expect(exactResult).toMatchObject({ kind: 'unresolved', failure: { class: 'permission', code: 'github_not_found' } });
+        expect(exactResult).not.toHaveProperty('failure.signIn');
+        await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Manage sources' })).resolves.toBeUndefined();
+    });
+
+    it('shows authorized work when the reader’s own Linear connection gets an issue GraphQL error', async () => {
+        let issueRequested = false;
+        const transport = linearHost(({ operationName }) => {
+            if (operationName === 'LinearViewer') return { data: { viewer: { id: 'viewer-1' } } };
+            if (operationName === 'LinearIssue') {
+                issueRequested = true;
+                return { data: null, errors: [inaccessibleIssueError] };
+            }
+            throw new Error(`Unexpected Linear test operation: ${operationName}`);
+        });
+        const instance = TriageConfiguredSourceInstanceV1Schema.parse(linearInstance);
+        const source = instance.instance.source;
+        const declaration = LINEAR_PLUGIN.manifest.contributes.targetedPluginContributions.find(({ id }) => id === source.localId);
+        const admitted = admitTriageSourceDescriptorV1(declaration?.descriptor);
+        if (!admitted.ok) throw new Error(`Invalid Linear test descriptor: ${admitted.reason}`);
+        const entryRef = { source, ...linearLocalRef };
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const workTitle = 'Shared work that I can read without Linear access';
+        let exactResult: TriageGetResultV1 | undefined;
+        const shell = await mountShell({
+            subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1, selection: entryRef }),
+            activeSurface: true, accountData: true, noScannedEntries: true,
+            exactSource: { instance, descriptor: admitted.descriptor,
+                executeGet: async (_operation, request) => {
+                    exactResult = await getLinearEntry(request, transport.context);
+                    return exactResult;
+                },
+            },
+            detailHost: { async executeAction({ action }) {
+                if (action === 'tasks.internal.list') return {
+                    status: 'ok', scope: { serverId: 'server-a', accountId: 'fixture-account' },
+                    undoneOrder: [id], completedOrder: [],
+                    todos: [createTodoItemV1({ id, title: workTitle, about: entryRef }, 1)],
+                };
+            } },
+        });
+        await vi.waitFor(() => expect(issueRequested).toBe(true));
+        await expect(shell.findByRole('heading', { name: workTitle })).resolves.toBeDefined();
+        expect(exactResult).toMatchObject({ kind: 'unresolved', failure: { class: 'permission', code: 'linear/notFoundUnverified' } });
+        await expect(shell.findByRole('button', { name: 'Retry' })).resolves.toBeDefined();
+        await expect(shell.queryByRole('button', { name: 'Manage sources' })).resolves.toBeUndefined();
     });
 
     it('says the source contributes no detail view rather than mounting nothing', async () => {
@@ -7766,6 +7958,41 @@ it('asks again for a version that came back after an accepted one', async () => 
         expect(document.body.textContent).toContain('An earlier version was accepted. This one is new.');
         expect(document.body.textContent).not.toContain('You accepted it.');
         await expect(page.getByRole('button', { name: 'Accept' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('uses the saved Start at once when sending an unstarted Task to a Session', async () => {
+    const graph = await graphFixture({ childOnly: true, access: 'edit' });
+    const dispatch = vi.fn();
+    const resolvePrompt = vi.fn();
+    try {
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted' };
+        const page = await openGraphPage(graph, 'old', {
+            onHarness({ accountKv }) {
+                accountKv.seed(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1, {
+                    ...TRIAGE_SEEDED_ACTIONS_V1,
+                    taskDefaults: { handoverPrompt: 'handover-notes' },
+                    actions: TRIAGE_SEEDED_ACTIONS_V1.actions.map(action =>
+                        action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1 && action.target.kind === 'agent'
+                            ? { ...action, target: { ...action.target, delivery: 'send' } } : action),
+                });
+            },
+            selectActionInput: async () => ({ kind: 'sessionAddress', session: { serverId: graph.viewer.serverId, sessionId: 'recipient' } }),
+            async executeAction({ action, input }) {
+                if (action === 'prompts.invocation.resolve') {
+                    resolvePrompt(input);
+                    return { status: 'resolved', text: 'Handover instructions' };
+                }
+                if (testkitTriageActionId(action) === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1) {
+                    dispatch(input);
+                    return { v: 1, type: 'sent', sessionId: 'recipient', delivery: 'accepted' };
+                }
+            },
+        });
+        await pressGraphButton(page, 'Send to a Session…');
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ handoff: expect.objectContaining({ delivery: 'send' }) })));
+        expect(resolvePrompt).not.toHaveBeenCalled();
     } finally { await graph.kit.dispose(); }
 });
 

@@ -1,6 +1,6 @@
 import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
-import { triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
+import { isTriageTrackerAccessRefusedV1, triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -12,7 +12,8 @@ import {
   TriageReobserveEntryResultV1Schema,
 } from '../../actions/reobserveEntryProtocol.js';
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
-import type { TriageTaskFieldChoicesV1, TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import type { TriageSourceFailureV1, TriageTaskFieldChoicesV1, TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 
 /** Transient values from the exact read; never part of a retained list row. */
 export type TriageExactEntryReadV1 = Readonly<{ taskFields?: TriageTaskFieldsV1; taskVersion?: number; taskFieldChoices?: TriageTaskFieldChoicesV1; detailData?: JsonValue }>;
@@ -50,7 +51,7 @@ export async function reobserveTriagePostMutationRow(
     includeTaskFieldChoices?: boolean;
     /** A link's title and state. It is not the opened entry's answer, so its caller neither shares nor publishes it. */
     summaryOnly?: true;
-    onReadFailure?: (error: unknown) => void;
+    onReadFailure?: (error: unknown, sourceFailure?: TriageSourceFailureV1) => void;
     onExactRead?: (read: TriageExactEntryReadV1, observation: CorpusQualifiedObservationV1) => void;
     publishObservation?: (observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean) => TriageListRowV1 | null;
   }>,
@@ -122,13 +123,14 @@ export async function reobserveTriagePostMutationRow(
     const failure = result.kind === 'unavailable' ? result.failure
       : result.kind === 'observed' && result.observation.outcome.kind === 'unresolved'
         ? result.observation.outcome.failure : undefined;
-    if (result.kind === 'observed' && !signal?.aborted) {
+    if (result.kind === 'observed' && !signal?.aborted
+      && (prior?.outcome.kind !== 'present' || isInternalTaskReferenceV1(row.entryRef) || isTriageTrackerAccessRefusedV1(failure))) {
       publishObservation?.({ entryRef: result.entryRef, ...result.observation }, keepViewerFacts);
     }
     onReadFailure?.(new PluginError({ code: failure?.code ?? (result.kind === 'rejected' ? 'denied' : result.kind),
       ...(failure?.detail === undefined ? {} : { message: failure.detail }),
       ...(failure?.requestId === undefined ? {} : { details: { requestId: failure.requestId } }),
-    }));
+    }), failure);
     return null;
   }
   const observation: CorpusQualifiedObservationV1 = {

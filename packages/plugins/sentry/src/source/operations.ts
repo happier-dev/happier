@@ -548,7 +548,11 @@ export async function getSentrySourceEntry(
         localRef,
         successor: toTriageLocalRef(resolved.successor),
       });
-    case 'unresolved':
-      return unresolved(toTriageFailure(resolved.failure));
+    case 'unresolved': {
+      const failure = toTriageFailure(resolved.failure);
+      return unresolved(failure.code === SENTRY_FAILURE_CODES.notFoundUnverified
+        ? { ...failure, class: 'permission' }
+        : failure);
+    }
   }
 }

@@ -144,7 +144,7 @@ describe('Sentry Triage source operations', () => {
     const h = host({ responses: [
       onOrigin(issueDetail, origin),
       onOrigin({ ...issueDetail, body: { ...issueDetail.body, status: 'resolved', substatus: null } }, origin),
-      { status: 404, headers: {}, body: {} },
+      { status: 404, headers: {}, body: { detail: 'The requested resource does not exist' } },
     ] });
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: h.context.services });
@@ -157,7 +157,7 @@ describe('Sentry Triage source operations', () => {
         detailData: { kind: 'overview', eventCount: issueDetail.body.count } });
       expect(await readIssue()).toMatchObject({ kind: 'present', snapshot: { state: { presentation: 'resolved' } } });
       expect(await readIssue()).toMatchObject({ kind: 'unresolved', localRef: input.localRef,
-        failure: { code: SENTRY_FAILURE_CODES.notFoundUnverified } });
+        failure: { class: 'permission', code: SENTRY_FAILURE_CODES.notFoundUnverified } });
       expect(h.request.mock.calls.map(([request]) => ({ method: request.method, path: new URL(request.url).pathname })))
         .toEqual(Array.from({ length: 3 }, () => ({ method: 'GET', path: `/api/0/organizations/${ORGANIZATION_ID}/issues/${issueDetail.body.id}/` })));
       expect(projectPluginActionSideEffectClass(PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === SENTRY_ACTION_IDS.get) ?? {}))

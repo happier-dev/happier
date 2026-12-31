@@ -2,7 +2,8 @@ import * as React from 'react';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
 
-import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+import { isTriageTrackerAccessRefusedV1 } from '../../sourceResourceFailure.js';
 
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
@@ -71,6 +72,7 @@ export function useTriagePostMutationRow(
     row: TriageListRowV1 | null;
     readFailed: boolean;
     failure?: PluginError;
+    accessRefusal?: TriageSourceFailureV1;
     exactRead: TriageExactEntryReadV1 | null;
     taskRevision?: TaskRevision;
   }>>({ ownerKey, generation: 0, row: null, readFailed: false, exactRead: null });
@@ -98,8 +100,8 @@ export function useTriagePostMutationRow(
     reobservation.current?.abort();
     const controller = new AbortController();
     reobservation.current = controller;
-    setState(current => current.ownerKey === ownerKey && current.readFailed ? { ...current, readFailed: false } : current);
     let failure: PluginError | undefined;
+    let sourceFailure: TriageSourceFailureV1 | undefined;
     let exactRead: TriageExactEntryReadV1 | null = null;
     let taskRevision: TaskRevision | undefined;
     let taskRead = false;
@@ -132,7 +134,10 @@ export function useTriagePostMutationRow(
       },
       ...(publication == null ? {} : { publishObservation: (observation: CorpusQualifiedObservationV1, preserveViewerFacts?: boolean) =>
         publication.publishObservation(observation, preserveViewerFacts) }),
-      onReadFailure: (error) => { if (isPluginError(error)) failure = error; },
+      onReadFailure: (error, typedFailure) => {
+        if (isPluginError(error)) failure = error;
+        sourceFailure = typedFailure;
+      },
     });
     if (!controller.signal.aborted && reobservation.current === controller) {
       if (taskRead && next !== null) observeTriageTaskRead(sharedScope, entryRef);
@@ -142,8 +147,13 @@ export function useTriagePostMutationRow(
       const publishedInWindow = windowRow !== null && next !== null && retained === next;
       setState((current) => current.ownerKey !== ownerKey || current.generation !== lifecycleGeneration
         ? current
-        : { ...current, ...(next === null || publishedInWindow ? {} : { row: next }), exactRead, taskRevision,
-          readFailed: next === null, failure });
+        : next === null ? {
+          ...current, readFailed: true, failure,
+          accessRefusal: isTriageTrackerAccessRefusedV1(sourceFailure) ? sourceFailure : current.accessRefusal,
+        } : {
+          ...current, ...(publishedInWindow ? {} : { row: next }), exactRead, taskRevision,
+          readFailed: false, failure: undefined, accessRefusal: undefined,
+        });
     }
     if (reobservation.current === controller) reobservation.current = null;
   }, [entryRef, hostApi, includeTaskFieldChoices, internalTask, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
@@ -240,5 +250,6 @@ export function useTriagePostMutationRow(
   }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, taskViewOnly, state, inventoryRevision, taskInventory.authority]);
   return { row, taskInventory, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
     readFailed: state.ownerKey === ownerKey && state.readFailed,
+    accessRefusal: state.ownerKey === ownerKey ? state.accessRefusal : undefined,
     failure: state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined };
 }

@@ -21,8 +21,9 @@ export type IssueTaskLinkFailure =
 
 type DetailTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
 
-export function useDetailTaskLinks({ entry = null, sessionPullRequest, hasLinkedSession = false, pullRequestMerged = false }: Readonly<{
+export function useDetailTaskLinks({ entry = null, unavailableIssueRef, sessionPullRequest, hasLinkedSession = false, pullRequestMerged = false }: Readonly<{
   entry?: DetailTaskLinkEntry | null;
+  unavailableIssueRef?: TriageEntryRefV1;
   sessionPullRequest?: Readonly<{ sessionId: string; bindingId: string; url: string }>;
   hasLinkedSession?: boolean;
   pullRequestMerged?: boolean;
@@ -37,12 +38,13 @@ export function useDetailTaskLinks({ entry = null, sessionPullRequest, hasLinked
   const pullRequest = entry?.workflowSubject === 'pullRequest' ? entry : null;
   const subject = issue ?? (hasLinkedSession || observeMerge ? pullRequest : null);
   const webUrl = subject?.locator.webUrl ?? sessionPullRequest?.url;
-  const issueRef = issue?.entryRef;
+  const issueRef = issue?.entryRef ?? unavailableIssueRef;
   const pullRequestKey = sessionPullRequest !== undefined
     ? JSON.stringify([sessionPullRequest.sessionId, sessionPullRequest.bindingId, sessionPullRequest.url])
     : pullRequest === null ? null : JSON.stringify(entryReferenceComponents(pullRequest.entryRef));
   const key = subject !== null
     ? JSON.stringify([subject.workflowSubject, entryReferenceComponents(subject.entryRef), webUrl])
+    : issueRef !== undefined ? JSON.stringify(entryReferenceComponents(issueRef))
     : sessionPullRequest !== undefined && observeMerge ? pullRequestKey : null;
   const readScope = React.useMemo(() => ({ host, data, key, accountId, serverId }), [host, data, key, accountId, serverId]);
   const [inventory, setInventory] = React.useState<Readonly<{
@@ -90,8 +92,8 @@ export function useDetailTaskLinks({ entry = null, sessionPullRequest, hasLinked
   const read = inventory?.scope === readScope ? inventory : null;
   const taskPass = read?.pass ?? null;
   const links = React.useMemo(
-    () => projectDetailTaskLinks(taskPass, webUrl, issueRef),
-    [issueRef, taskPass, webUrl],
+    () => projectDetailTaskLinks(taskPass, webUrl, issueRef, unavailableIssueRef !== undefined),
+    [issueRef, taskPass, unavailableIssueRef, webUrl],
   );
   const { mergeTask, ...displayLinks } = links;
   const { mergeFailure } = useReturnedTaskMerge(pullRequestKey, observeMerge && read?.readFailed !== true ? mergeTask : null, true);
@@ -139,10 +141,13 @@ export function useDetailTaskLinks({ entry = null, sessionPullRequest, hasLinked
   };
   return {
     ...displayLinks,
+    ...(read?.readFailed === true && unavailableIssueRef !== undefined ? { tasks: UNREAD_DETAIL_TASKS.tasks } : {}),
+    work: read?.readFailed === true ? UNREAD_DETAIL_TASKS.work : links.work,
     mergeFailure,
     /** The returned Task whose merge was asked about. */
     mergeTask,
     returns: read?.readFailed === true ? UNREAD_DETAIL_TASKS.returns : links.returns,
+    issueEndings: read?.readFailed === true ? UNREAD_DETAIL_TASKS.issueEndings : links.issueEndings,
     fixBlock: read?.readFailed === true ? null : links.fixBlock,
     /** The person's Tasks have answered at least once, so an empty list means there are none. */
     known: taskPass !== null,
