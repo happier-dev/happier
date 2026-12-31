@@ -3055,6 +3055,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/changes/schemas',
     '@happier-dev/protocol/sessions/changes/types',
     '@happier-dev/protocol/sessions/context/sessionContextV1',
+    '@happier-dev/protocol/sessions/context/sessionInstructionsV1',
     '@happier-dev/protocol/sessions/continuation/recoveryV1',
     '@happier-dev/protocol/sessions/continueWithReplay',
     '@happier-dev/protocol/sessions/control/checkpoints/index',

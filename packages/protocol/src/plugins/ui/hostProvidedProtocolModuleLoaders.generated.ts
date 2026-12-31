@@ -3056,6 +3056,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/changes/schemas': () => require('@happier-dev/protocol/sessions/changes/schemas'),
     '@happier-dev/protocol/sessions/changes/types': () => require('@happier-dev/protocol/sessions/changes/types'),
     '@happier-dev/protocol/sessions/context/sessionContextV1': () => require('@happier-dev/protocol/sessions/context/sessionContextV1'),
+    '@happier-dev/protocol/sessions/context/sessionInstructionsV1': () => require('@happier-dev/protocol/sessions/context/sessionInstructionsV1'),
     '@happier-dev/protocol/sessions/continuation/recoveryV1': () => require('@happier-dev/protocol/sessions/continuation/recoveryV1'),
     '@happier-dev/protocol/sessions/continueWithReplay': () => require('@happier-dev/protocol/sessions/continueWithReplay'),
     '@happier-dev/protocol/sessions/control/checkpoints/index': () => require('@happier-dev/protocol/sessions/control/checkpoints/index'),

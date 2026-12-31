@@ -2127,6 +2127,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.text.channelFile'
     | 'plugins.channels.text.channels'
     | 'plugins.channels.text.contentFreeHintToRereadTheAuthoritative'
+    | 'plugins.channels.text.conversationAnswerText'
     | 'plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis'
     | 'plugins.channels.text.createBinding'
     | 'plugins.channels.text.createChallenge'
@@ -2177,6 +2178,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.text.retryThisConversationPollQuestion'
     | 'plugins.channels.text.saveBindingState'
     | 'plugins.channels.text.send'
+    | 'plugins.channels.text.sendConversationAnswer'
     | 'plugins.channels.text.setConversationBindingEnabledState'
     | 'plugins.channels.text.startConversation'
     | 'plugins.channels.text.startThisConversationQuestion'
@@ -14864,6 +14866,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.text.channelFile",
   "plugins.channels.text.channels",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative",
+  "plugins.channels.text.conversationAnswerText",
   "plugins.channels.text.conversationIngressAndOutwardDeliveryOnThis",
   "plugins.channels.text.createBinding",
   "plugins.channels.text.createChallenge",
@@ -14914,6 +14917,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.text.retryThisConversationPollQuestion",
   "plugins.channels.text.saveBindingState",
   "plugins.channels.text.send",
+  "plugins.channels.text.sendConversationAnswer",
   "plugins.channels.text.setConversationBindingEnabledState",
   "plugins.channels.text.startConversation",
   "plugins.channels.text.startThisConversationQuestion",

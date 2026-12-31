@@ -60,8 +60,8 @@ export type FilesystemActionInputById = {
             sourceId: string;
             machineId: string;
             serverId: string;
-            sizeBytes: number;
             rootPath: string;
+            sizeBytes: number;
             sha256: string;
             kind: 'entry_tree';
             entryTree: ActionDtoShape_e8e4f5c564087ee6;
@@ -125,8 +125,8 @@ export type FilesystemActionInputById = {
         path: string | {
             workspace: {
                 kind: 'managed';
-                v: 2;
                 serverId: string;
+                v: 2;
                 rootPath: string;
                 managedId: string;
                 controller: ActionDtoShape_76daaff9e5f83ee9;

@@ -65,8 +65,8 @@ export type ProvidersActionInputById = {
         displayName: null | string;
         connectionId: string;
         action: 'createContribution';
-        savedSecretId: null | string;
         contributionKey: string;
+        savedSecretId: null | string;
         enable: boolean;
         authoringReview?: undefined | {
             candidateId: null | string;
@@ -74,9 +74,9 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
+        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
@@ -106,21 +106,21 @@ export type ProvidersActionInputById = {
         displayName?: string | undefined;
         connectionId: string;
         action: 'update';
+        roleModels?: Record<string, string> | null | undefined;
         deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        roleModels?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
         scope: 'account' | 'machine';
         expectedRevision: number;
-        baseUrl?: null | string | undefined;
         endpointTemplateId: string;
         connectionId: string;
         action: 'setEndpointOverride';
+        baseUrl?: null | string | undefined;
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
@@ -159,10 +159,10 @@ export type ProvidersActionInputById = {
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
-        application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        application?: ActionDtoShape_60aff03e69a6ecab;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
+        nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;

@@ -29,8 +29,8 @@ export type MachinePresetsActionInputById = {
             sources: ({
                 kind: 'accountPresetOpaque';
                 presetId: string;
-                presetRevision: number;
                 contentEncryptionMode: 'e2ee' | 'plain';
+                presetRevision: number;
                 setupRevision?: number | undefined;
             } | {
                 kind: 'bundledPreset';
@@ -46,14 +46,14 @@ export type MachinePresetsActionInputById = {
     } | {
         id: string;
         content: ActionDtoShape_52807e1ada1eaa02;
-        owner: ActionDtoShape_563e03b00554c37e;
         homeId: string;
+        owner: ActionDtoShape_563e03b00554c37e;
         contentEncryptionMode: 'e2ee' | 'plain';
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
-        controller?: ActionDtoShape_b1514a53343d4182;
-        lastUsedAt?: number | undefined;
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
+        controller?: ActionDtoShape_b1514a53343d4182;
+        lastUsedAt?: number | undefined;
         configurationRevision?: number | undefined;
         setupRevision?: number | undefined;
         controllerPoolId?: string | undefined;
