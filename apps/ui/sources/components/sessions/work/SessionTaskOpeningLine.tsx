@@ -9,7 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import { NO_SESSION_TASK_LINKS, OnTaskPageContext, PresentedSessionTaskItemsContext } from './sessionWorkTaskItems';
+import { NO_SESSION_TASK_LINKS, OnTaskPageContext, PresentedSessionTaskItemsContext, readTaskWorkedFor } from './sessionWorkTaskItems';
 
 const TITLE = '\ue000';
 
@@ -23,8 +23,8 @@ export const SessionTaskOpeningLine = React.memo(function SessionTaskOpeningLine
     const column = useLayoutMaxWidthStyle();
     const shared = React.useContext(PresentedSessionTaskItemsContext);
     const onTaskPage = React.useContext(OnTaskPageContext);
-    const [task, another] = (shared?.sessionId === sessionId ? shared.links : NO_SESSION_TASK_LINKS).filter(link => link.works);
-    if (!task || another || onTaskPage) return null;
+    const task = readTaskWorkedFor(shared?.sessionId === sessionId ? shared.links : NO_SESSION_TASK_LINKS);
+    if (!task || onTaskPage) return null;
     const [before, after] = t('sessionWork.cameBack.person.forTheTask', { title: TITLE }).split(TITLE);
     return <View testID="transcript-session-task" style={[styles.row, column]}>
         <View style={styles.glyph}><Icon name="check-square" size={16} color={theme.colors.text.secondary} /></View>

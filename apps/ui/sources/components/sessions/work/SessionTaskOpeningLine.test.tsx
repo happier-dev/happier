@@ -12,6 +12,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
 const { ListHeader } = await import('@/components/sessions/transcript/ChatListFrameSlots');
+const { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider } = await import('@/components/sessions/shell/view/SessionHeaderTaskLinks');
 const { OnTaskPageContext, PresentedSessionTaskItemsContext, projectSessionTaskLinks } = await import('./sessionWorkTaskItems');
 
 afterEach(standardCleanup);
@@ -56,4 +57,20 @@ it('names no Task that is only linked, that a background Run or another Session 
 it('stays away inside the small screen on the Task\'s own page, which already names it', async () => {
     const screen = await renderScreen(<OnTaskPageContext.Provider value>{start(itemsOf([linked('7', { claim: { sessionId: 'worker' } })]))}</OnTaskPageContext.Provider>);
     expect(screen.findByTestId('transcript-session-task')).toBeNull();
+});
+
+it('names a Task once: the header leaves out the one the chat begins with, and keeps every other', async () => {
+    const held = { claim: { sessionId: 'worker' } };
+    for (const [tasks, inTheHeader] of [
+        [[linked('7', held), linked('8')], 'Task 8'],
+        [[linked('7', held)], ''],
+        [[linked('7', held), linked('8', held)], 'Task 7 Task 8'],
+    ] as const) {
+        const items = itemsOf(tasks);
+        const screen = await renderScreen(<PresentedSessionTaskItemsContext.Provider value={{ sessionId: 'worker', scope: SCOPE, items, links: projectSessionTaskLinks(items, 'worker', 'home') }}>
+            <SessionHeaderTaskLinksProvider taskSession={{ sessionId: 'worker', scope: SCOPE }}><SessionHeaderTaskLinks folded={false} onWidth={() => undefined} /></SessionHeaderTaskLinksProvider>
+        </PresentedSessionTaskItemsContext.Provider>);
+        expect(screen.getTextContent()).toBe(inTheHeader);
+        await screen.unmount();
+    }
 });

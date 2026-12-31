@@ -88,6 +88,12 @@ export function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string
     });
 }
 
+/** The one Task this Session works for: its chat begins with it, so the header doesn't name it again. None where there are several. */
+export function readTaskWorkedFor(links: readonly SessionTaskLink[]): SessionTaskLink | null {
+    const [task, another] = links.filter(link => link.works);
+    return task && !another ? task : null;
+}
+
 function readTaskPause(taskId: string, state: string | undefined, readiness: TodoReadinessV1 | undefined, accountId: string): Pick<WorkPieceSource, 'pause' | 'pauseReason' | 'pausedByMe'> {
     if (state !== 'backlog' && state !== 'unstarted') return {};
     return readTaskHold(taskId, readiness, accountId);
