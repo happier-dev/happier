@@ -5274,6 +5274,7 @@ const de: BoardsTranslations = {
         needsSchedule: "Lege zuerst fest, wann sie gesendet wird",
         needsDisclosure: "Erlaube Home zuerst, jede Zusammenfassung zu lesen",
         contentHidden: "Je nach Benachrichtigungseinstellungen können einige Ziele den Nachrichteninhalt ausblenden",
+        allWidgets: "Alle Widgets",
         removedTitle: "Entferntes Widget",
         removedSubtitle: "Nicht mehr auf diesem Board. Beim Speichern wird es weggelassen.",
         note: "Gespeichert als Workflow, den du bearbeiten kannst",

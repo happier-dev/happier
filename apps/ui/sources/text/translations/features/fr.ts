@@ -5297,6 +5297,7 @@ const fr: BoardsTranslations = {
         needsSchedule: "Choisissez d’abord quand il est envoyé",
         needsDisclosure: "Autorisez d’abord Home à lire chaque résumé",
         contentHidden: "Certaines destinations peuvent masquer le contenu des messages selon vos réglages de notification",
+        allWidgets: "Tous les widgets",
         removedTitle: "Widget retiré",
         removedSubtitle: "N'est plus sur ce tableau. L'enregistrement le laisse de côté.",
         note: "Enregistré comme un Workflow modifiable",

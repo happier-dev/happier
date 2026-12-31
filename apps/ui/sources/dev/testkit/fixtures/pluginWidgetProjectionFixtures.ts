@@ -44,6 +44,8 @@ export type WidgetFixtureEntry = Readonly<{
     platforms?: readonly ('web' | 'desktop' | 'ios' | 'android')[];
     occurrenceId?: string;
     resources?: readonly PluginContributionIdentityV1[];
+    /** How the widget is drawn; a document unless the plugin's own code draws it. */
+    rendererKind?: 'declarative' | 'reactNative';
 }>;
 
 function entryId(input: WidgetFixtureEntry): string {
@@ -75,7 +77,7 @@ export function widgetProjectionEntry(input: WidgetFixtureEntry): Extract<Plugin
         ...(input.executionOrigin ? { executionOrigin: input.executionOrigin } : {}),
         binding: { ...binding, rendererChain: [...binding.rendererChain], platforms: [...binding.platforms] },
         target: binding.target,
-        renderer: { kind: 'declarative', contributionId: 'widget-native' },
+        renderer: { kind: input.rendererKind ?? 'declarative', contributionId: 'widget-native' },
         display: { title: input.title ?? input.localId, ...(input.description === undefined ? {} : { description: input.description }) },
         ...((input.role ?? WIDGET_ROLE) === WIDGET_ROLE ? { sizeDeclaration: input.sizeDeclaration ?? { sizes: [...WIDGET_SIZE_ORDER_V1], defaultSize: 'medium' } } : {}),
         ...(input.homeDefault ? { home: { default: input.homeDefault } } : {}),

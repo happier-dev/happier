@@ -4,11 +4,11 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
+import { HappierFieldRow, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { AutomationScheduleTriggerInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
@@ -34,6 +34,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { PhoneSheetPushContext, usePhoneSheetPush, type PhoneSheetPushStack } from '@/components/ui/popover/phoneSheetPush';
 import { Text } from '@/components/ui/text/Text';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
@@ -46,6 +47,7 @@ import { useActiveServerAccountScope, useSessionReferenceTarget } from '@/sync/d
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { BoardDigestInputFields, isBoardDigestCallerInput } from '@/components/boards/digest/BoardDigestInputs';
 import { MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
@@ -90,6 +92,8 @@ import {
     isSessionLifecycleWhen,
     type SessionTriggerWhenKind,
     type ExecutableTriggerFormValue,
+    readNotificationSendTo,
+    writeNotificationSendTo,
     type NotificationSendTo,
     type TriggerFormValue,
     type TriggerRunsIn,
@@ -169,6 +173,8 @@ type TriggerPopoverBaseProps = Readonly<{
     recurringOnly?: boolean;
     /** The title of a new trigger's popover; defaults to "New trigger". */
     newTitle?: string;
+    /** What a new trigger is about (the Data View it was opened from), before the line under the title. */
+    subject?: string;
     /** The line under the title (a saved trigger's next occurrence), when its owner knows it. */
     subtitle?: string;
     /** A saved occurrence from the scheduler. Hidden as soon as this schedule draft differs. */
@@ -721,9 +727,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const previewSubtitle = preview?.status === 'failed' ? namesDates ? null : preview.message
         : preview?.status === 'loading' ? t('common.loading') : cronError === null ? scheduleError : null;
     // A saved schedule that isn't running has no occurrence to promise; its rows name its start time.
-    const subtitle = committedSchedule ? undefined : nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
+    const nextLine = committedSchedule ? undefined : nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
         time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
+    const subtitle = joinHappierFacts(props.subject, nextLine) || undefined;
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
         // The saved schedule's own notice says what happened; only the reason is new.
         || committedSchedule ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
@@ -1503,6 +1510,9 @@ export function useStoredSessionItem(params: Readonly<{ sessionId: string; serve
     };
 }
 
+/** The digest inputs drawn by name instead of from their hints. */
+const DIGEST_OWN_FIELDS: ReadonlySet<string> = new Set(['boardId', 'widgets', 'channels', 'channelDestinations']);
+
 /**
  * Do an action (07 S16b): the Actions catalog a workflow's Action step offers (Notify me has its own
  * Then), then the chosen Action's fields from its own input hints, with pickers from its options
@@ -1537,6 +1547,11 @@ function DoActionRows(props: Readonly<{
         enabled: spec !== null,
         requests: fields.map((field) => ({ field, actionId: spec?.id, draftInput: value.input })),
     });
+    // A Board digest reads as its own sheet does: the Board, its widgets and who receives it by name.
+    const digestChannels = value.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1 && !choices ? fields.find(field => field.path === 'channels') : undefined;
+    const channelsState = digestChannels && resolveFieldOptions.state?.(digestChannels);
+    const shownFields = digestChannels === undefined ? fields : fields.filter(({ path }) => !DIGEST_OWN_FIELDS.has(path)
+        && !isBoardDigestCallerInput(value.actionId, path, value.input[path]));
     return (
         <>
             <FieldSelect
@@ -1563,9 +1578,26 @@ function DoActionRows(props: Readonly<{
                     if (action) props.onChange(action);
                 }}
             />
-            {spec === null || fields.length === 0 ? null : (
+            {digestChannels === undefined ? null : <>
+                <BoardDigestInputFields names={['boardId', 'widgets']} input={value.input} editable
+                    onPatch={(patch) => props.onChange({ ...value, input: { ...value.input, ...patch } })}
+                    testID={(name) => `${props.testID}-action-field-${name}`} />
+                <SendToSelect
+                    testID={`${props.testID}-send-to`}
+                    options={resolveFieldOptions(digestChannels).flatMap(option => typeof option.value === 'string'
+                        ? [{ value: option.value, label: option.label }] : [])}
+                    failure={channelsState?.status === 'failed' ? { message: t('common.requestFailed'), retry: () => resolveFieldOptions.retry?.() } : null}
+                    selected={readNotificationSendTo(value.input)}
+                    machineId={props.machineId}
+                    onChange={(selected) => {
+                        const { channels: _channels, channelDestinations: _destinations, ...rest } = value.input;
+                        props.onChange({ ...value, input: { ...rest, ...writeNotificationSendTo(selected) } });
+                    }}
+                />
+            </>}
+            {spec === null || shownFields.length === 0 ? null : (
                 <ActionInputFields
-                    fields={fields}
+                    fields={shownFields}
                     input={{ ...value.input }}
                     editable
                     resolveFieldOptions={resolveFieldOptions}
@@ -1609,23 +1641,26 @@ export function SendToSelect(props: Readonly<{
         return toggle(channelId);
     };
     return (<>
-        <DropdownMenu
-            testID={props.testID}
-            open={open}
-            onOpenChange={setOpen}
-            closeOnSelect={false}
-            items={options.map((option) => ({
-                id: option.value,
-                testID: `${props.testID}:${option.value}`,
-                title: option.label,
-                checked: props.selected.some(entry => entry.channelId === option.value),
-                ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }),
-            }))}
-            onSelect={(id) => { void choose(id); }}
-            itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary,
-                itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout,
-                    ...(props.description === undefined ? {} : { subtitle: props.description, subtitleLines: 0 }) } }}
-        />
+        {/* A chosen address can be longer than its field: a pointer shows it whole. */}
+        <Tooltip label={props.selected.some(({ destination }) => destination) ? summary : ''} focusable={false} hidden={open}>
+            <DropdownMenu
+                testID={props.testID}
+                open={open}
+                onOpenChange={setOpen}
+                closeOnSelect={false}
+                items={options.map((option) => ({
+                    id: option.value,
+                    testID: `${props.testID}:${option.value}`,
+                    title: option.label,
+                    checked: props.selected.some(entry => entry.channelId === option.value),
+                    ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }),
+                }))}
+                onSelect={(id) => { void choose(id); }}
+                itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary,
+                    itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout,
+                        ...(props.description === undefined ? {} : { subtitle: props.description, subtitleLines: 0 }) } }}
+            />
+        </Tooltip>
         {props.failure ? <SurfaceStateCard testID={`${props.testID}-failed`} kind="error" size="line"
             title={t('workflows.triggers.then.sendToFailed')} reason={props.failure.message}
             action={{ testID: `${props.testID}-retry`, label: t('common.retry'), onPress: props.failure.retry }} /> : null}

@@ -5182,6 +5182,7 @@ const zhHant: BoardsTranslations = {
         needsSchedule: "請先選擇傳送時間",
         needsDisclosure: "請先允許 Home 讀取每份摘要",
         contentHidden: "依通知設定，部分目的地可能會隱藏訊息內容",
+        allWidgets: "所有小工具",
         removedTitle: "已移除的小工具",
         removedSubtitle: "已不在此看板上。儲存時會將其排除。",
         note: "儲存為可編輯的 Workflow",

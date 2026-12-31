@@ -97,6 +97,8 @@ export type BoardsTranslations = Readonly<{
         needsSchedule: string;
         needsDisclosure: string;
         contentHidden: string;
+        /** None picked: a digest sends whatever the board holds then. */
+        allWidgets: string;
         removedTitle: string;
         removedSubtitle: string;
         note: string;
@@ -277,6 +279,7 @@ export const en: BoardsTranslations = {
         needsSchedule: "Choose when it goes out first",
         needsDisclosure: "Let Home read each digest first",
         contentHidden: "Some destinations may hide message content according to your notification settings",
+        allWidgets: "Every widget",
         removedTitle: "Removed widget",
         removedSubtitle: "No longer on this board. Saving leaves it out.",
         note: "Saved as a Workflow you can edit",

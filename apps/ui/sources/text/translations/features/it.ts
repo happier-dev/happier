@@ -5270,6 +5270,7 @@ const it: BoardsTranslations = {
         needsSchedule: "Scegli prima quando viene inviato",
         needsDisclosure: "Consenti prima a Home di leggere ogni riepilogo",
         contentHidden: "Alcune destinazioni potrebbero nascondere il contenuto dei messaggi in base alle impostazioni di notifica",
+        allWidgets: "Tutti i widget",
         removedTitle: "Widget rimosso",
         removedSubtitle: "Non è più su questa bacheca. Salvando viene escluso.",
         note: "Salvato come Workflow modificabile",

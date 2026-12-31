@@ -236,6 +236,17 @@ it('downloads a Board as a PDF with the widget nobody scrolled to', async () => 
     } finally { await screen.dispose(); }
 });
 
+it('offers no PDF of a Board whose only widget no report can hold', async () => {
+    const page = WidgetDefinitionV1Schema.parse({ ...sharedTextWidget(), id: 'page-widget', name: 'A page', body: { kind: 'builtin', id: 'usage_period_summary' } });
+    const screen = await mountBoard(undefined, undefined, undefined, true, page);
+    try {
+        await screen.expectReady(`board-widget:${page.id}`);
+        await screen.press('board-header.settings');
+        await screen.expectReady('board-settings.schedule-digest');
+        expect(screen.find('board-settings.download-pdf')).toBeNull();
+    } finally { await screen.dispose(); }
+});
+
 it.each(['edit', 'view'] as const)('uses the owner widget key when a person with %s access moves it by keyboard', async access => {
     const widget = sharedTextWidget();
     let key = '';

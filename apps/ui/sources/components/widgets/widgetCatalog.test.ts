@@ -85,6 +85,14 @@ describe('Widget Add candidates', () => {
             .toEqual([['app', 'app'], ['session', 'session']]);
     });
 
+    it('says which installed widgets their plugin\u2019s own code draws, also behind a saved copy', () => {
+        const drawn = selectWidgetCandidates(projectionOf([
+            { pluginId: 'acme.review', localId: 'document' },
+            { pluginId: 'acme.review', localId: 'code', rendererKind: 'reactNative' },
+        ], { 'acme.review': installedPackage('acme.review', 'Review') }));
+        expect(drawn.map(({ surface, drawnByCode }) => [surface!.localId, drawnByCode === true])).toEqual([['code', true], ['document', false]]);
+    });
+
     it('retains execution targets and declared Home defaults in universal candidates', () => {
         const projection = projectionOf(
             [

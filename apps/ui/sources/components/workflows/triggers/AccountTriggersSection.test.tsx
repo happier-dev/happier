@@ -3411,6 +3411,7 @@ describe('Account Workflow Library and settings', () => {
             .toContain('workflows.triggers.hosted.viewPrompt'));
         expect(screen.findAllByType(TriggerPopover)).toHaveLength(1);
         expect(screen.findByType(TriggerPopover).props.whenKinds).toEqual(['schedule']);
+        expect(screen.getTextContent()).toContain('Orders per day');
         await act(async () => screen.findByType(TriggerPopover).props.onRequestClose());
         await waitForHomeGovernance(() => expect(screen.findAllByType(TriggerPopover)).toHaveLength(0));
         expect(writes()).toHaveLength(0);

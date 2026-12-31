@@ -29,8 +29,11 @@ import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/ac
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BoardDigestInputFields, BoardDigestInputText, boardDigestInputField, isBoardDigestCallerInput, readBoardDigestNamedInput } from '@/components/boards/digest/BoardDigestInputs';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { ActionInputFields, formatActionInputFieldChoice } from '@/components/sessions/actions/ActionInputFields';
 import { findWorkflowActionSpec, type WorkflowActionSpec } from '@/components/workflows/presentation/workflowActionCatalog';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
@@ -97,11 +100,11 @@ function withoutEmptiedFields(value: unknown, path: string, fields: readonly Eff
 const NO_SEND_TO: readonly NotificationSendTo[] = Object.freeze([]);
 
 /**
- * Who a Notify me step sends to, read from both inputs that can hold it, or `null` where that is not one choice here:
+ * Who a Notify me or Board digest step sends to, read from both inputs that can hold it, or `null` where that is not one choice here:
  * another Action, or channels taken from another step.
  */
 function readStepSendTo({ actionId, input: { channels, channelDestinations } }: WorkflowActionLeafV1): readonly NotificationSendTo[] | null {
-    if (actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID || (channels !== undefined && channels.kind !== 'literal')
+    if ((actionId !== NOTIFICATION_NOTIFY_ME_ACTION_ID && actionId !== REPORTS_BOARD_DIGEST_ACTION_ID_V1) || (channels !== undefined && channels.kind !== 'literal')
         || (channelDestinations !== undefined && channelDestinations.kind !== 'literal')) return null;
     return readNotificationSendTo({ channels: channels?.value, channelDestinations: channelDestinations?.value });
 }
@@ -292,7 +295,13 @@ export function WorkflowActionBlockEditor(props: Readonly<{
     const readsSavedView = spec !== null && block.actionId === readDataViewActionId && block.input.definition === undefined;
     const { requests, rows } = React.useMemo(() => {
         const fields = spec === null ? [] : readWorkflowActionFieldRequests({ blocks: [block] }, [spec]).requests;
-        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints);
+        const allRows = resolveActionFieldRows(fields.map(({ field }) => field), block.input, spec?.inputHints)
+            .filter(row => !isBoardDigestCallerInput(block.actionId, row.key, block.input[row.key])).map(row => {
+            const named = readBoardDigestNamedInput(block.actionId, row.key);
+            if (named === null) return row;
+            const hint = boardDigestInputField(named);
+            return { ...row, label: hint.title, hint };
+        });
         const viewRow: ActionFieldRow = { key: 'artifactId', label: t('workflows.triggers.hosted.view'), required: true, hint: null };
         const statementTyped = block.actionId === DATABASE_STATEMENT_RUN_ACTION_ID_V1
             && block.input.savedQuery === undefined && (block.input.statement ?? block.input.statements) !== undefined;
@@ -376,6 +385,12 @@ export function WorkflowActionBlockEditor(props: Readonly<{
         }
         props.onChangeBlock({ ...block, input: binding === undefined ? rest : { ...rest, [key]: binding } });
     };
+    const literalInput = Object.fromEntries(Object.entries(block.input).flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []));
+    const patchLiterals = (patch: Record<string, unknown>) => props.onChangeBlock({ ...block, input: Object.fromEntries([
+        ...Object.entries(block.input).filter(([key]) => !(key in patch)),
+        ...Object.entries(patch).flatMap(([key, value]): [string, WorkflowActionFieldBindingV1][] => value === undefined ? []
+            : [[key, { kind: 'literal', value: value as Extract<WorkflowActionFieldBindingV1, { kind: 'literal' }>['value'] }]]),
+    ]) });
     const setGroupOpen = (key: string, open: boolean) => setOpenGroups(current => {
         if (current.has(key) === open) return current;
         const next = new Set(current);
@@ -440,6 +455,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                 const choosesSavedView = readsSavedView && row.key === 'artifactId';
                 const literalOnly = isWorkflowActionLiteralFieldV1(block.actionId, row.key);
                 const databaseTarget = isDatabaseTargetField(row);
+                const digestInput = readBoardDigestNamedInput(block.actionId, row.key);
                 const fixedConnection = databaseTarget && binding?.kind === 'literal'
                     && DatabaseConnectionTargetV1Schema.safeParse(binding.value).success;
                 const choosesConnection = databaseTarget && (binding === undefined || fixedConnection
@@ -462,6 +478,10 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId}
                             picker={{ testID: `${fieldId}-connection`, onChange }} />
                     );
+                    if (digestInput !== null) return (value: unknown) => (
+                        <BoardDigestInputFields names={[digestInput]} input={{ ...literalInput, [row.key]: value }} editable={editable} frame="none"
+                            onPatch={patchLiterals} testID={() => `${fieldId}-literal`} />
+                    );
                     if (choosesSavedView) return (value: unknown, onChange: (next: unknown) => void) => (
                         <WorkflowDataViewValue artifactId={typeof value === 'string' && value !== '' ? value : null}
                             picker={{ testID: `${fieldId}-literal`, access: 'readable', onChange }} />
@@ -473,8 +493,8 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                                 ? hint : { ...hint, placeholder: t('workflows.condition.literalPlaceholder') },
                     ]);
                     if (!fields) return undefined;
-                    return (value: unknown, onChange: (next: unknown) => void) => (
-                        <ActionInputFields
+                    return (value: unknown, onChange: (next: unknown) => void) => {
+                        const control = <ActionInputFields
                             // An empty value well says what goes in it, like the plain value entry (DESIGN-9 N5): a
                             // typed field asks for a value; a choice keeps its select's own "Choose…" rather than "Type…".
                             fields={fields}
@@ -484,8 +504,12 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                             resolveFieldOptions={resolveRowOptions}
                             onPatch={(patch) => onChange(patch[row.key])}
                             resolveFieldTestID={field => row.nestedFields === undefined ? `${fieldId}-literal` : `${fieldId}-literal:${field.path}`}
-                        />
-                    );
+                        />;
+                        // A recipient's address can be longer than its field: a pointer shows it whole.
+                        return choosesSendTo && hint !== null && sendTo?.some(({ destination }) => destination)
+                            ? <Tooltip label={formatActionInputFieldChoice(hint, value, resolveRowOptions) ?? ''} focusable={false}>{control}</Tooltip>
+                            : control;
+                    };
                 };
                 const defaultLiteral = unsetLabel === undefined ? undefined : literalField(true);
                 const chosenLiteral = literalField(false);
@@ -512,6 +536,7 @@ export function WorkflowActionBlockEditor(props: Readonly<{
                         formatLiteral={(value) => {
                             if (fixedConnection) return <WorkflowDatabaseTargetValue value={value} machineId={catalogScope.machineId} />;
                             if (choosesSavedView && typeof value === 'string') return <WorkflowDataViewValue artifactId={value} />;
+                            if (digestInput !== null) return <BoardDigestInputText name={digestInput} input={literalInput} />;
                             // A declared execution value reads in words even where the spec's
                             // static option label is the wire value (`read_only`).
                             const execution = formatWorkflowExecutionLiteral(value, row.key);

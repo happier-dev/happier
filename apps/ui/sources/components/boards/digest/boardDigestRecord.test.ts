@@ -29,7 +29,9 @@ describe('what a Board digest would send from each widget', () => {
     it('marks widgets the digest Action cannot freeze as unsendable', () => {
         const builtin = { ...installed, definition: { kind: 'builtin', id: 'usage_period_summary' } } as WidgetInstanceV1;
         expect(readBoardDigestWidgetReach({ instance: builtin, bodyKind: undefined, capture: mountedSlot(chart({ period: true })) })).toBe('unsendable');
+        expect(readBoardDigestWidgetReach({ instance: installed, bodyKind: undefined, drawnByCode: true, capture: createWidgetSnapshotCaptureSlot() })).toBe('unsendable');
         const artifact = { ...installed, definition: { kind: 'artifact', artifactId: 'page' } } as WidgetInstanceV1;
+        expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'installed', drawnByCode: true, capture: undefined })).toBe('unsendable');
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'html', capture: undefined })).toBe('unsendable');
         expect(readBoardDigestWidgetReach({ instance: artifact, bodyKind: 'declarative', capture: mountedSlot(chart({ period: true })) })).toBe('sends');
     });

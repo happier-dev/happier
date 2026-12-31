@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import type { ConnectedAccountUiProjectionEntryV1} from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
 import type { PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
@@ -81,6 +82,8 @@ export type WidgetCandidate = WidgetCandidateIdentityV1 & Readonly<{
     authoredDefinition?: WidgetDefinitionV1;
     sourceDefinition?: Extract<WidgetDefinitionRefV1, { kind: 'installed' }>;
     bodyKind?: WidgetDefinitionSummaryV1['bodyKind'];
+    /** An installed widget that its plugin's own code draws: there is no document a report could keep. */
+    drawnByCode?: true;
     /** An Account definition's maker and creation time, as its provenance recorded them. */
     madeBy?: Readonly<{ author: WidgetDefinitionAuthorV1; createdAt?: number }>;
 }>;
@@ -108,6 +111,7 @@ export function describeWidgetDefinitionSummaryV1(summary: WidgetDefinitionSumma
         resources: installed?.resources ?? summary.resources,
         ...(installed?.resourceDeclarations ? { resourceDeclarations: installed.resourceDeclarations } : {}),
         ...(installed?.connectedAccountDescriptors ? { connectedAccountDescriptors: installed.connectedAccountDescriptors } : {}),
+        ...(installed?.drawnByCode ? { drawnByCode: true } : {}),
         ...(summary.sourceDefinition ? { sourceDefinition: summary.sourceDefinition } : {}) };
 }
 
@@ -129,6 +133,7 @@ export function describeAuthoredWidgetDefinitionV1(definition: WidgetDefinitionV
             ...(definition.provenance.createdAt !== undefined ? { createdAt: definition.provenance.createdAt } : {}) } } : {}),
         ...(installed?.resourceDeclarations ? { resourceDeclarations: installed.resourceDeclarations } : {}),
         ...(installed?.connectedAccountDescriptors ? { connectedAccountDescriptors: installed.connectedAccountDescriptors } : {}),
+        ...(installed?.drawnByCode ? { drawnByCode: true } : {}),
         ...(definition.body.kind === 'installed' ? { sourceDefinition: definition.body } : {}),
     };
 }
@@ -359,6 +364,7 @@ function describeWidgetPlacements(
         const sizeDeclaration = WidgetSizeDeclarationV1Schema.safeParse(placement.sizeDeclaration);
         const publicPresentation = WidgetPublicSnapshotPresentationV1Schema.safeParse(placement.publicPresentation);
         if (!sizeDeclaration.success) continue;
+        const rendererKind = isRecord(placement.renderer) ? placement.renderer.kind : undefined;
         // The widget's own purpose line ("Requests, p95 and errors"), as its manifest declares it.
         const declaredDescription = PluginLocalizedStringV2Schema.safeParse(placement.display.description);
         const description = declaredDescription.success ? localize(surface.pluginId, declaredDescription.data).trim() : '';
@@ -373,6 +379,7 @@ function describeWidgetPlacements(
             ...(publicPresentation.success ? { publicPresentation: publicPresentation.data } : {}),
             surface,
             key,
+            ...(typeof rendererKind === 'string' && rendererKind !== 'declarative' ? { drawnByCode: true } : {}),
             title: resolvePluginSurfaceDestinationLabel(placement, localize),
             ...(description ? { description } : {}),
             pluginName,

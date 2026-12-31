@@ -98,7 +98,7 @@ function readDigestAction(set: WorkflowTriggerSetV1) {
     return set.target.definition.blocks.find(step => step.kind === 'action' && step.actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1);
 }
 
-function readWidgetIds(widgets: unknown): readonly string[] {
+export function readBoardDigestWidgetIds(widgets: unknown): readonly string[] {
     return Array.isArray(widgets) ? widgets.flatMap(entry => entry && typeof entry === 'object' && 'widgetId' in entry
         && typeof entry.widgetId === 'string' ? [entry.widgetId] : []) : [];
 }
@@ -115,7 +115,7 @@ function readSheetValue(set: WorkflowTriggerSetV1, boardId: string): Readonly<{ 
         channels: readNotificationSendTo(input),
         message: typeof input['message'] === 'string' ? input['message'] : '',
         project: set.project,
-        widgets: readWidgetIds(input['widgets']),
+        widgets: readBoardDigestWidgetIds(input['widgets']),
         attachPdf: input['attachPdf'] === true,
         discloseToHome: input['discloseSnapshotToHomeForRender'] === true,
     };
@@ -139,7 +139,7 @@ export function readBoardDigests(sets: readonly WorkflowTriggerSetV1[], boardId:
         if (sheet) return [{ kind: 'sheet', set, ...sheet }];
         const widgets = digest.input['widgets'];
         return [{ kind: 'edited', set, triggerId: set.triggers[0]?.id ?? null,
-            widgets: readWidgetIds(widgets?.kind === 'literal' ? widgets.value : undefined) }];
+            widgets: readBoardDigestWidgetIds(widgets?.kind === 'literal' ? widgets.value : undefined) }];
     });
 }
 
@@ -148,7 +148,7 @@ export function readBoardDigests(sets: readonly WorkflowTriggerSetV1[], boardId:
  * - `sends`: its shown document has numbers, dates and labels only;
  * - `text`: it shows text from its data (a string column, metric or category axis), which can include names;
  * - `unknown`: its document isn't on screen to read, so it starts left out;
- * - `unsendable`: the digest Action has no document to freeze for it (a built-in or HTML widget).
+ * - `unsendable`: the digest Action has no document to freeze for it (a built-in, an HTML page or a widget its plugin's code draws).
  */
 export type BoardDigestWidgetReach = 'sends' | 'text' | 'unknown' | 'unsendable';
 export type BoardDigestWidget = Readonly<{ id: string; title: string; reach: BoardDigestWidgetReach; canEstimate?: boolean }>;
@@ -157,13 +157,15 @@ export function readBoardDigestWidgetReach(params: Readonly<{
     instance: WidgetInstanceV1;
     /** The body kind from the widget's loaded definition or header (`widgetCandidateBodyKind`), if known yet. */
     bodyKind: WidgetDefinitionV1['body']['kind'] | undefined;
+    /** Its installed plugin's own code draws it (`WidgetCandidate.drawnByCode`). */
+    drawnByCode?: boolean;
     /** The card's own capture slot: what its mounted declarative body is showing. */
     capture: WidgetSnapshotCaptureSlot | undefined;
 }>): BoardDigestWidgetReach {
     const { definition } = params.instance;
     const kind = definition.kind === 'builtin' || definition.kind === 'installed' ? definition.kind : params.bodyKind;
-    // The capture owner's rule. Whether an installed surface declares a document source shows in what its card captures, below.
-    if (kind && !widgetBodyFreezesV1(kind, true)) return 'unsendable';
+    // The capture owner's rule. Whether an installed document has a source of its own shows in what its card captures, below.
+    if (kind && !widgetBodyFreezesV1(kind, params.drawnByCode !== true)) return 'unsendable';
     const shown = params.capture?.capture();
     if (!shown) return 'unknown';
     return pluginDeclarativeDocumentShowsTextV1(shown.document.root) ? 'text' : 'sends';

@@ -5221,6 +5221,7 @@ const ja: BoardsTranslations = {
         needsSchedule: "先に送信する日時を選んでください",
         needsDisclosure: "先に Home が各ダイジェストを読み取ることを許可してください",
         contentHidden: "通知設定によっては、一部の送信先でメッセージの内容が非表示になります",
+        allWidgets: "すべてのウィジェット",
         removedTitle: "削除されたウィジェット",
         removedSubtitle: "このボードにはもうありません。保存すると除外されます。",
         note: "編集できる Workflow として保存されます",

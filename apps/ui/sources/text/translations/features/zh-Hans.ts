@@ -5161,6 +5161,7 @@ const zhHans: BoardsTranslations = {
         needsSchedule: "请先选择发送时间",
         needsDisclosure: "请先允许 Home 读取每份摘要",
         contentHidden: "根据通知设置，部分目的地可能会隐藏消息内容",
+        allWidgets: "所有小组件",
         removedTitle: "已移除的小组件",
         removedSubtitle: "已不在此看板上。保存时会将其排除。",
         note: "保存为可编辑的 Workflow",

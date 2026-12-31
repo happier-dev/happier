@@ -906,6 +906,31 @@ describe('workflow editor declared bindings', () => {
         expect(changed.mock.lastCall?.[0]).toEqual({ ...block, input: {} });
     });
 
+    it('names who a Board digest step goes to, never its ids or JSON', async () => {
+        const { REPORTS_BOARD_DIGEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const email = 'happier.channel.email/alerts';
+        const block: WorkflowActionLeafV1 = { kind: 'action', id: 'digest', actionId: REPORTS_BOARD_DIGEST_ACTION_ID_V1, input: {
+            boardId: { kind: 'literal', value: 'board-id-1' },
+            widgets: { kind: 'literal', value: [{ widgetId: 'widget-id-1' }] },
+            channelDestinations: { kind: 'literal', value: [{ channelId: email, destination: { connectionId: 'mail-1',
+                endpoint: { kind: 'direct', audience: 'direct', id: 'owner@example.test', label: 'owner@example.test' } } }] },
+        } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'digest', name: 'Digest',
+            definition: createWorkflowDefinitionFixture({ blocks: [block] }) });
+        const props = { block, draft, composerScope: { kind: 'machine', machineId: 'machine-a' } as const, ordinal: 1, total: 1, actions: [],
+            onSelect: () => {}, onChangeBlock: () => {}, resolveFieldOptions: Object.assign(() => [{ value: email, label: 'Email' }], {}), testIDPrefix: 'editor' };
+        for (const selected of [false, true]) {
+            const screen = await renderScreen(<harness.WorkflowActionBlockEditor {...props} selected={selected} />);
+            const text = screen.getTextContent();
+            expect(text).toContain('owner@example.test');
+            expect(text).not.toMatch(/widgetId|board-id-1|channelId/);
+            expect(text).not.toContain('Your delivery default');
+            for (const path of ['channelDestinations', 'admittedSources', 'machineId', 'pricing'])
+                expect(screen.findByTestId(`editor-action-digest-field-${path}`)).toBeNull();
+            await screen.unmount();
+        }
+    });
+
     it('asks who receives a Notify me step sent by Email, and names them in Send to', async () => {
         const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
         const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');

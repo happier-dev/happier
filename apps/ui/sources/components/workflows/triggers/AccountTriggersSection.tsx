@@ -834,6 +834,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 content: <SavedDataViewSchedules schedules={saved} onOpen={savedSchedules.onOpen} />,
             } : undefined}
             newTitle={t(props.scheduleOnly ? 'workflows.triggers.hosted.newSchedule' : 'workflows.triggers.editor.title')}
+            // On Happier Cloud the View has a field of its own.
+            subject={cloud ? undefined : props.initialDataView?.title}
             submitNotice={readEnvironmentScheduleAuthoring(props.scheduleEnvironment).notice}
             submitLabel={t(cloud && delivery.outcome === 'alert' ? 'workflows.bi.scheduledCreateAlert'
                 : cloud && delivery.outcome === 'digest' ? 'workflows.bi.scheduledCreateDigest'
