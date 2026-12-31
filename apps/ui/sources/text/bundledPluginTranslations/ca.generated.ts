@@ -10190,6 +10190,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "1 publicació programada.",
   "plugins.social.posted.view": "Mostra les publicacions",
   "plugins.social.posted.viewQueue": "Mostra la cua",
+  "plugins.social.publish.changedMeanwhile": "Aquesta publicació ha canviat mentrestant, així que aquesta vegada no s’ha enviat res. Revisa-la i torna a prémer «{action}».",
   "plugins.social.publish.unconfirmed": "La xarxa no ha confirmat la publicació. Comprova el perfil abans de tornar-ho a provar.",
   "plugins.social.published": "Publicades",
   "plugins.social.published.empty": "Encara no hi ha res publicat",

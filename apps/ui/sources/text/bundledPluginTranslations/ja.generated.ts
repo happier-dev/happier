@@ -10190,6 +10190,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "1 件の投稿を予約しました。",
   "plugins.social.posted.view": "投稿を見る",
   "plugins.social.posted.viewQueue": "キューを見る",
+  "plugins.social.publish.changedMeanwhile": "この投稿はその間に変更されたため、今回は何も送信されていません。内容を確認してから、もう一度「{action}」を押してください。",
   "plugins.social.publish.unconfirmed": "ネットワークから投稿の確認が取れませんでした。再試行する前にプロフィールを確認してください。",
   "plugins.social.published": "公開済み",
   "plugins.social.published.empty": "公開済みの投稿はまだありません",

@@ -10188,6 +10188,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.posted.scheduledOne'
     | 'plugins.social.posted.view'
     | 'plugins.social.posted.viewQueue'
+    | 'plugins.social.publish.changedMeanwhile'
     | 'plugins.social.publish.unconfirmed'
     | 'plugins.social.published'
     | 'plugins.social.published.empty'
@@ -22960,6 +22961,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.posted.scheduledOne",
   "plugins.social.posted.view",
   "plugins.social.posted.viewQueue",
+  "plugins.social.publish.changedMeanwhile",
   "plugins.social.publish.unconfirmed",
   "plugins.social.published",
   "plugins.social.published.empty",

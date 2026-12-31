@@ -10190,6 +10190,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.social.posted.scheduledOne": "已排程 1 則貼文。",
   "plugins.social.posted.view": "查看貼文",
   "plugins.social.posted.viewQueue": "查看佇列",
+  "plugins.social.publish.changedMeanwhile": "這則貼文在此期間已被修改，因此這次沒有送出任何內容。請查看後再次點按「{action}」。",
   "plugins.social.publish.unconfirmed": "網路平台未確認這則貼文。請先檢查個人檔案，再重試。",
   "plugins.social.published": "已發佈",
   "plugins.social.published.empty": "尚未發佈任何內容",
