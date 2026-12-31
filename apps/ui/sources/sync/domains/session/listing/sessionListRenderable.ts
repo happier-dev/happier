@@ -1,3 +1,4 @@
+import { projectPersonExplicitStopAtMs, readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { sessionRuntimeScheduledWakesEqual } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -8,7 +9,6 @@ import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection
 import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
 import { isSessionProcessLost } from '../control/sessionStopHold';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
-import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import type { SessionWorkspaceLocationV1 } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
@@ -41,7 +41,7 @@ import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/pr
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
-import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { isSessionAccessOwner, isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isSessionListRenderableOwnerProjection } from './sessionListRenderableSessionProjection';
 import { computeHasUnreadActivity } from "@happier-dev/session-core/messages";
 import type { Message } from "@happier-dev/session-core/messages";
@@ -188,6 +188,7 @@ export function projectSessionListGuardState(
 export interface SessionListRenderableSession {
     [SESSION_LIST_DOCUMENT_ADMISSION]?: SessionListDocumentAdmission;
     [SESSION_OWNER_METADATA_PROJECTION]?: Session[typeof SESSION_OWNER_METADATA_PROJECTION];
+    personExplicitStopAtMs?: number;
     forkV1?: NonNullable<SessionSemanticDisplayV1['owner']>['forkV1'];
     /** Admitted canonical Agent target; memory only, never a wire or warm-cache field. */
     agentTargetKey?: BackendTargetKeyV2 | null;
@@ -887,8 +888,17 @@ export function buildSessionListRenderableFromSession(
         : metadataUndecided || preserveMetadata
             ? previousTargetCurrent ? previous?.agentTargetKey : undefined
             : agentTarget ? buildBackendTargetKeyV2(agentTarget) : null;
+    const personExplicitStopAtMs = (() => {
+        if (!isSessionAccessOwner(session.access, session.accessLevel)) return undefined;
+        if (display) return display.owner?.personExplicitStopAtMs;
+        if (retainsCompactMetadata || preserveMetadata) return previous?.personExplicitStopAtMs;
+        return readSessionMetadataLayoutVersion(session.metadataLayoutVersion) === 0
+            ? projectPersonExplicitStopAtMs(readSessionExplicitStopV1FromMetadata(readSessionOwnerMetadataView(session)))
+            : undefined;
+    })();
     const next: SessionListRenderableSession = {
         ...(displayAdmission ? { [SESSION_LIST_DOCUMENT_ADMISSION]: displayAdmission } : {}),
+        personExplicitStopAtMs,
         forkV1: display ? display.owner?.forkV1 : renderableSourceMetadata?.forkV1,
         agentTargetKey,
         imageInputAvailability: display
@@ -1232,6 +1242,8 @@ export function preserveSessionListRenderableStaleFields(
 
     return reconcileSessionListRenderableUnread(previous, incoming, {
         ...next,
+        personExplicitStopAtMs: preserveMetadata && isSessionAccessOwner(next.access, next.accessLevel)
+            ? previous.personExplicitStopAtMs : next.personExplicitStopAtMs,
         imageInputAvailability: preserveMetadata ? previous.imageInputAvailability : next.imageInputAvailability,
         agentTargetKey: preserveMetadata && previous.metadataVersion >= next.metadataVersion
             && areSessionListDocumentAdmissionsEqual(previous[SESSION_LIST_DOCUMENT_ADMISSION], next[SESSION_LIST_DOCUMENT_ADMISSION])
@@ -1291,6 +1303,7 @@ export function areSessionListRenderablesEqual(
     if ((previous.lockedDisplayTitle ?? null) !== (next.lockedDisplayTitle ?? null)) return false;
     if (previous.agentTargetKey !== next.agentTargetKey) return false;
     if (previous.imageInputAvailability !== next.imageInputAvailability) return false;
+    if (previous.personExplicitStopAtMs !== next.personExplicitStopAtMs) return false;
     if (!sameNullableJsonValue(previous.forkV1, next.forkV1)) return false;
     if (!sameNullableJsonValue(previous.workDisplay, next.workDisplay)) return false;
     if (!sameNullableJsonValue(previous.workflowHeadline, next.workflowHeadline)) return false;
@@ -1623,6 +1636,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.encryptedContentAvailability !== next.encryptedContentAvailability) return false;
     if ((previous.lockedDisplayTitle ?? null) !== (next.lockedDisplayTitle ?? null)) return false;
     if (!sameNullableJsonValue(previous.agentActivityHeadline, next.agentActivityHeadline)) return false;
+    if (previous.personExplicitStopAtMs !== next.personExplicitStopAtMs) return false;
     if (!sameNullableJsonValue(previous.forkV1, next.forkV1)) return false;
     if (previous.workDisplay !== next.workDisplay) return false;
     if (previous.asksTopic !== next.asksTopic) return false;

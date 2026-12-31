@@ -287,9 +287,12 @@ describe('the Session Work operation source', () => {
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });
 
-    it('reads who stopped each helper of a stopped lead before any panel opens, so Go on with all reaches everyone', async () => {
+    it('projects stopped helpers from compact displays without opening them when the lead stops', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { buildSessionStopHoldV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1');
+        const { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
+        const { projectSessionDisplayV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1');
         const read: string[] = [];
         const connection = await restoreServerAccountForTest({
             serverUrl: 'https://crew-stopped.test', serverIdentityId: 'srv_crew_stopped', accountId: 'account',
@@ -306,8 +309,17 @@ describe('the Session Work operation source', () => {
         const session = (id: string, facts: Partial<Parameters<typeof createSessionFixture>[0]>) => createSessionFixture({ id, serverId, encryptionMode: 'plain',
             active: false, lastViewedSessionSeq: 1, viewer: createSessionViewerFixture({ attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }), metadata: { path: '/work', host: 'runner', lifecycleState: 'stopped' }, ...(id === 'lead' ? {} : { manager: { sessionId: 'lead' } }), ...facts });
         const lead = session('lead', { latestTurnId: 'turn-lead', latestTurnStatus: 'cancelled' });
-        const rows = [lead, session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'cancelled' }), session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' })]
-            .map(entry => buildSessionListRenderableFromSession(entry));
+        const page = session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'completed' });
+        const codes = session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' });
+        const stop = buildSessionStopHoldV1({ rawSession: { id: page.id }, executionAuthority: 'present_user',
+            stopIntent: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 });
+        if (stop.kind !== 'hold') throw new Error('Expected the person’s Stop to hold');
+        const owner = createSessionOwnerMetadataV1({ metadata: { ...page.metadata!, sessionExplicitStopV1: stop.stop } });
+        if (!owner.ok) throw new Error('Expected valid owner metadata');
+        const shared = projectSessionSharedMetadataV1({ metadata: page.metadata });
+        const stoppedPage = buildSessionListRenderableFromSession({ ...page, metadata: { ...page.metadata!, ...shared }, metadataLayoutVersion: 1 },
+            undefined, undefined, undefined, projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata }));
+        const rows = [buildSessionListRenderableFromSession(lead), stoppedPage, buildSessionListRenderableFromSession(codes)];
         const working = { ...lead, active: true, activeAt: Date.now(), latestTurnStatus: 'in_progress' as const };
         storage.setState({ sessions: { lead: working }, sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
         try {
@@ -318,14 +330,17 @@ describe('the Session Work operation source', () => {
                 expect(read).toEqual([]);
                 await act(async () => { storage.setState({ sessions: { lead } }); });
                 expect(hook.getCurrent().leadStatus?.state).toBe('stopped');
-                await vi.waitFor(() => expect([...new Set(read)]).toEqual(['page']));
+                expect(hook.getCurrent().projection.sessions).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ key: 'session:page', personExplicitStopAtMs: 42, status: expect.objectContaining({ state: 'stopped' }) }),
+                    expect.objectContaining({ key: 'session:codes', personExplicitStopAtMs: undefined, status: expect.objectContaining({ state: 'ready' }) }),
+                ]));
+                expect(read).toEqual([]);
 
                 // It had just finished its turn, so only the person's Stop kept in its record tells that it stands still.
                 const ready = { ...lead, latestTurnStatus: 'completed' as const, latestTurnStatusObservedAt: Date.now(), meaningfulActivityAt: lead.createdAt };
                 await act(async () => { storage.setState({ sessions: { lead: ready } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'ready' });
-                const stop = { v: 1 as const, cause: 'explicit_stop' as const, requestId: 'stop', requestedAtMs: 1 };
-                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop } };
+                const held = { ...ready, metadata: { ...lead.metadata!, sessionExplicitStopV1: stop.stop } };
                 await act(async () => { storage.setState({ sessions: { lead: held } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ state: 'stopped', tone: 'neutral' });
                 // What was sent to it meanwhile and couldn't be delivered goes out once it goes on, so it asks nothing.

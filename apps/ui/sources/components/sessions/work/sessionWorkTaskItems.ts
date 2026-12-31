@@ -107,7 +107,11 @@ function readTaskHold(taskId: string, readiness: TodoReadinessV1 | undefined, ac
     return { pause: 'held', ...(reason ? { pauseReason: reason } : {}), ...(by.kind === 'person' && by.accountId === accountId ? { pausedByMe: true } : {}) };
 }
 
-export type SavedJobPause = Readonly<{ address: TaskResourceAddressV1; title: string }> & ReturnType<typeof readTaskHold>;
+function isSpendingLimitHold({ workSpendingLimitReachedAt, hold }: Pick<NonNullable<PluginWorkItemV1['task']>, 'workSpendingLimitReachedAt' | 'hold'>): boolean {
+    return workSpendingLimitReachedAt !== undefined && hold?.at === workSpendingLimitReachedAt;
+}
+
+export type SavedJobPause = Readonly<{ address: TaskResourceAddressV1; title: string; heldBySpendingLimit: boolean }> & ReturnType<typeof readTaskHold>;
 const NO_JOB_PAUSES: readonly SavedJobPause[] = Object.freeze([]);
 
 /** The saved jobs this chat leads that still have work, and whether their new work is held. Only their owner reads who leads them. */
@@ -119,7 +123,8 @@ export function readSavedJobPauses(taskItems: PresentedSessionTaskItems | null |
         const task = item?.task;
         if (!task || task.savedTaskHandover?.leadSessionId !== sessionId || (task.readiness?.ready === false && task.readiness.reason === 'task_terminal')) return [];
         const pause = readTaskHold(task.address.taskId, task.readiness, scope.accountId);
-        return pause.pause === undefined ? [] : [{ address: task.address, title: item.title, ...pause }];
+        return pause.pause === undefined ? [] : [{ address: task.address, title: item.title,
+            heldBySpendingLimit: pause.pause === 'held' && isSpendingLimitHold(task), ...pause }];
     });
 }
 
@@ -216,7 +221,7 @@ export function readWorkSpendingJob(taskItems: PresentedSessionTaskItems | null 
     if (!task.group) return undefined;
     const reachedAt = task.workSpendingLimitReachedAt;
     return { address: task.address, title, mine: task.address.ownerAccountId === taskItems.scope.accountId, limit: task.workSpendingLimit ?? null, reached: reachedAt !== undefined,
-        held: reachedAt !== undefined && task.hold?.at === reachedAt };
+        held: isSpendingLimitHold(task) };
 }
 
 export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItems | null): readonly WorkPieceSource[] | undefined {

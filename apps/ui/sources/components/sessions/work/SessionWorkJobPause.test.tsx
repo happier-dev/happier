@@ -2,6 +2,9 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { readTodoReadinessGraphV1 } from '@happier-dev/protocol/todos/todoReadinessGraphV1';
+import { TodoItemV1Schema, type TodoItemV1, type TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { applyTodoWorkSpendingLimitV1 } from '@happier-dev/protocol/todos/todoWorkSpendingV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
@@ -82,7 +85,10 @@ afterEach(async () => {
     await connection.dispose();
 });
 
-function Pane(props: Readonly<{ saved: boolean; ledBy: string; wide?: boolean }>) {
+type SavedPauseFacts = Pick<TodoItemV1, 'hold' | 'workSpendingLimitReachedAt'> & { readiness: TodoReadinessV1 };
+type PaneOptions = Readonly<{ saved: boolean; ledBy: string; wide?: boolean; savedPause?: SavedPauseFacts }>;
+
+function Pane(props: PaneOptions) {
     const { serverId } = connection;
     const [, again] = React.useReducer((count: number) => count + 1, 0);
     changed = again;
@@ -92,7 +98,7 @@ function Pane(props: Readonly<{ saved: boolean; ledBy: string; wide?: boolean }>
     const ref = { kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId, id: 'job' } } as const;
     const task = { address: { ownerAccountId: 'nora', taskId: 'job' }, group: true, savedTaskHandover: { leadSessionId: props.ledBy, expectedVersion: 2 },
         readiness: done ? { ready: false, reason: 'task_terminal' }
-            : hold ? { ready: false, reason: 'on_hold', taskId: 'job', hold } : { ready: false, reason: 'task_group' } };
+            : hold ? { ready: false, reason: 'on_hold', taskId: 'job', hold } : { ready: false, reason: 'task_group' }, ...props.savedPause };
     const taskItems = { sessionId: 'lead', scope: { serverId, accountId: 'nora' }, items: { linkedRefs: [ref], complete: true,
         items: new Map([[buildWorkBoardItemKeyV1(ref), { title: 'Gift cards', task }]]) } } as unknown as typeof sources.taskItems;
     return <SessionWorkSourcesProvider value={props.saved ? { ...sources, taskItems } : sources}>
@@ -113,7 +119,8 @@ function Menu() {
 }
 const entry = () => menu.find(({ inlineTestID }) => inlineTestID === MENU);
 const press = () => act(async () => { entry()!.onPress!(); });
-const open = ({ saved = true, ledBy = 'lead', wide = false } = {}) => renderScreen(<Pane saved={saved} ledBy={ledBy} wide={wide} />, {
+const open = ({ saved = true, ledBy = 'lead', wide = false, savedPause }: Partial<PaneOptions> = {}) =>
+    renderScreen(<Pane saved={saved} ledBy={ledBy} wide={wide} savedPause={savedPause} />, {
     wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider> });
 const edits = () => execute.mock.calls.filter(([action]) => action === 'tasks.internal.edit').map(([, input]) => input);
 const edit = (hold: unknown) => ({ ownerAccountId: 'nora', taskId: 'job', fields: { hold } });
@@ -144,6 +151,31 @@ it('pauses new work of the saved job from the menu, says so in the pane, and all
         .toEqual([['lead', 'paused', [{ name: 'Gift cards' }]]]);
     expect(execute.mock.calls.filter(([action]) => action === 'session.message.send').map(([, input]) => input))
         .toEqual([expect.objectContaining({ sessionId: 'lead', reply: 'none', localId: expect.any(String) })]);
+});
+
+it('shows why a saved spending limit paused new work', async () => {
+    const scope = { serverId: connection.serverId, accountId: 'nora' };
+    const todo = TodoItemV1Schema.parse({ id: 'job', title: 'Gift cards', group: true, done: false, createdAt: 1, updatedAt: 1,
+        workSpendingLimit: { basis: 'tokens', unit: 'total_tokens', amount: '10', period: { kind: 'job' }, response: 'pause' } });
+    const applied = await applyTodoWorkSpendingLimitV1({
+        scope, job: { todo, version: 1 }, intent: 'observe',
+        port: { check: async () => ({ status: 'reached', response: 'pause', amount: 10, bound: 'exact' }), notice: async () => {} },
+        membership: async () => ({ rows: [{ ownerAccountId: scope.accountId, todo }], unavailable: [] }),
+        save: async next => ({ saved: true, job: { todo: next, version: 2 } }),
+        requireCurrent: () => {},
+    });
+    if (applied.status !== 'changed') throw new Error('Expected a saved spending hold');
+    const row = { ownerAccountId: scope.accountId, todo: applied.job.todo };
+    const graph = await readTodoReadinessGraphV1([row], { rows: [row], unavailable: [] }, scope.accountId);
+    const savedPause = { readiness: graph.readiness(row), hold: row.todo.hold, workSpendingLimitReachedAt: row.todo.workSpendingLimitReachedAt };
+    const pane = await open({ savedPause });
+    expect(pane.findByTestId(PAUSED)).not.toBeNull();
+    expect(pane.getTextContent()).toContain('stayInCharge.limitPaused');
+    await pane.unmount();
+
+    const page = await open({ savedPause, wide: true });
+    await act(async () => { page.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 900, height: 0 } } }); });
+    expect(page.getTextContent()).toContain('stayInCharge.limitPaused');
 });
 
 it.each([

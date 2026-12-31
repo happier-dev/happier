@@ -218,6 +218,7 @@ export type WorkItem = Readonly<{
     runStep?: true;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
+    personExplicitStopAtMs?: number;
     /** When the owner recorded the delivered outcome or settlement, when known. */
     outcomeAtMs?: number | null;
     /** The provider's recovery for this Session's interruption. */
@@ -318,6 +319,7 @@ export const readWorkSessionKey = (sessionId: string): string => `session:${sess
 
 export type WorkReportSessionSource = Readonly<{
     sessionId: string;
+    personExplicitStopAtMs?: number;
     /** The run that started this Session as a Workflow step, when the owner supplied it. */
     workflowRunId?: string | null;
     /** The Session it reports to (`manager.sessionId`), or null for a root. */
@@ -548,6 +550,7 @@ function projectReportSessions(
                 ...(source.machineId ? { machineId: source.machineId } : {}),
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,
+                personExplicitStopAtMs: source.personExplicitStopAtMs,
                 ...(usageLimit ? { usageLimit } : {}),
                 ...(cause ? { cause } : {}),
                 ...(source.stalled ? { stalled: true } : {}),
@@ -880,6 +883,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)
+            && item.personExplicitStopAtMs === old.personExplicitStopAtMs
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
             && shallow(item.usageLimit, old.usageLimit) && retainDeep(old.cause, item.cause) === old.cause && item.stalled === old.stalled
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)

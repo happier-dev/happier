@@ -40,7 +40,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import {
-    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionListPresentationRuntime, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay, readSessionPresentationInputRelations,
+    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionListPresentationRuntime, readSessionPresentationPersonStopAtMs, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay, readSessionPresentationInputRelations,
     type SessionRelationRecord, type SessionPresentationRecord,
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowsForServerId, resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -90,7 +90,6 @@ import { useSessionLedReports, type SessionReportsMembership } from './useSessio
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readSessionAwarenessPresentationV1, SESSION_STATUS_LABEL_KEYS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
-import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { useWorkReportFailureDiagnostics } from './useWorkReportFailureDiagnostics';
 import { WorkStopsProvider } from './workStops';
 import { WorkTasksPressProvider } from './workTasksPress';
@@ -251,7 +250,9 @@ export function toWorkReportSessionSource(
     // only when this report runs somewhere else.
     const { locationLabel: location, machinePhrase } = getSessionWorkContextParts(display, display.serverId);
     const machineId = resolveSessionMachineId(display.metadata);
-    const statusFacts = withReadFailure(readSessionWorkStatusFacts(session, nowMs, presentationSource));
+    const personExplicitStopAtMs = readSessionPresentationPersonStopAtMs(input);
+    const facts = withReadFailure(readSessionWorkStatusFacts(session, nowMs, presentationSource));
+    const statusFacts = personExplicitStopAtMs === undefined ? facts : withPersonStop(input, facts);
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
@@ -273,6 +274,7 @@ export function toWorkReportSessionSource(
         : undefined;
     return {
         sessionId: session.id,
+        personExplicitStopAtMs,
         createdAt: session.createdAt,
         workflowRunId: readSessionWorkflowStepRunId(session),
         managerSessionId: normalizeId(readSessionManagerSessionIdV1(presentationSource?.relations ?? session)),
@@ -337,12 +339,12 @@ function withReadFailure(facts: SessionWorkStatusFacts): SessionWorkStatusFacts 
 /** A lead that had finished its turn when a person stopped it stands still like its helpers; it isn't done. */
 function withPersonStop(input: SessionRelationRecord, facts: SessionWorkStatusFacts): SessionWorkStatusFacts {
     const { awareness, viewer } = facts;
-    // The list row doesn't keep who stopped it; the open Session does.
     const session = 'record' in input ? input.baseSession ?? input.record : input;
     // What couldn't be delivered to it goes out once it goes on: until then it asks nothing of the person.
     const { primary, reasons: operational } = awareness.operational;
     const onlyBlockedInput = primary === 'action_required' && operational.includes('blocked_input') && !operational.includes('action_required');
-    if ((primary !== 'ready' && !onlyBlockedInput) || readSessionPresentationRecord(input).active || !isSessionHeldByPersonStop(session)) return facts;
+    if ((primary !== 'ready' && !onlyBlockedInput) || readSessionPresentationRecord(input).active
+        || (readSessionPresentationPersonStopAtMs(input) === undefined && !isSessionHeldByPersonStop(session))) return facts;
     const reasons = viewer?.attention.reasons.filter(reason => reason !== 'pending_blocked') ?? [];
     return {
         ...facts, settled: false,
@@ -702,11 +704,6 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             transcriptLoaded: readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(serverId, params.sessionId))?.isLoaded ?? false,
         };
     });
-    // Who stopped a helper stands only in its whole record. While the lead stands still, the chat alone offers to go on
-    // with everybody, so it needs what an open Work panel reads.
-    const stoppedWithLead = React.useMemo(() => leadStatus?.state === 'stopped'
-        ? projection.sessions.filter(item => item.status.state === 'stopped') : undefined, [leadStatus?.state, projection.sessions]);
-    useWorkReportContentDemand(stoppedWithLead, effectiveServerId, namedSessionsDemandActive, true);
     const listeners = React.useMemo(() => new Set<() => void>(), [lifetime, operationBinding, params.sessionId]);
     React.useLayoutEffect(() => {
         for (const listener of listeners) listener();

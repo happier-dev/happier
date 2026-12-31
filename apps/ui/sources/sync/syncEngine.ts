@@ -8525,25 +8525,36 @@ class Sync {
     public hydrateSessionSnapshots = async (
         sessionIds: readonly string[], lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
     ): Promise<void> => {
+        const isCurrent = () => lifetime.isCurrent() && !signal.aborted
+            && areServerAccountScopesEqual(storage.getState().sessionLocalStateScope, lifetime.scope);
+        const sessions = await this.readSessionSnapshots(sessionIds, lifetime, signal, isCurrent);
+        if (sessions.size > 0 && isCurrent()) this.applyReadSessions([...sessions.values()]);
+    };
+
+    /** Read chosen Sessions under their Home authority without publishing into another Home's store. */
+    public readSessionSnapshots = async (
+        sessionIds: readonly string[], lifetime: ServerAccountScopeLifetime, signal: AbortSignal,
+        isCurrent = () => !signal.aborted && lifetime.isCurrent(),
+    ): Promise<ReadonlyMap<string, Session>> => {
+        const sessions = new Map<string, Session>();
+        if (!sessionIds.length || !isCurrent()) return sessions;
         const { scope } = lifetime;
-        const isCurrent = () => !signal.aborted && lifetime.isCurrent()
-            && areServerAccountScopesEqual(storage.getState().sessionLocalStateScope, scope);
-        if (!sessionIds.length || !isCurrent()) return;
         await runWithServerRequestAuthorityForServerAccountScope({
             scope, signal, activeRequest: this.requestViaConfiguredSocket,
         }, async authority => {
+            const activeScope = areServerAccountScopesEqual(storage.getState().sessionLocalStateScope, scope);
             const results = await readSessionSnapshotsForAuthority({
                 authority, sessionIds, signal, isCurrent, includeTurns: false,
                 includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false,
                 processingConcurrencyLimit: this.syncTuning.sessionListHydrationConcurrencyLimit,
                 isHistoricalSessionDemandCurrent: id => this.isSessionHydrationDemanded(id, scope.serverId),
-                sessionDataKeys: this.sessionDataKeys, sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
-                getExistingSession: id => selectHomeQualifiedSession(storage.getState(), id, scope.serverId, scope.serverId),
+                ...(activeScope ? { sessionDataKeys: this.sessionDataKeys, sessionDataKeyEnvelopes: this.sessionDataKeyEnvelopes,
+                    getExistingSession: id => selectHomeQualifiedSession(storage.getState(), id, scope.serverId, scope.serverId) } : {}),
             });
             if (!isCurrent()) return;
-            const sessions = [...results.values()].flatMap(result => result.ok ? [result.snapshot.session] : []);
-            if (sessions.length > 0) this.applyReadSessions(sessions);
+            for (const [id, result] of results) if (result.ok) sessions.set(id, result.snapshot.session);
         });
+        return sessions;
     };
 
     public readSessionListLatestMessages = async (

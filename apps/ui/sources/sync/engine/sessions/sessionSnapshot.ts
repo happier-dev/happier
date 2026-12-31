@@ -883,6 +883,9 @@ function buildHydratedSessionRenderablePatch(
         if (hydratedRenderable.metadata != null && hydratedRenderable.imageInputAvailability !== currentRenderable.imageInputAvailability) {
             patch.imageInputAvailability = hydratedRenderable.imageInputAvailability;
         }
+        if (hydratedRenderable.personExplicitStopAtMs !== currentRenderable.personExplicitStopAtMs) {
+            patch.personExplicitStopAtMs = hydratedRenderable.personExplicitStopAtMs;
+        }
         if (hydratedRenderable.metadata != null
             && hydratedRenderable.forkV1 !== currentRenderable.forkV1
             && !sameStrictJsonValue(hydratedRenderable.forkV1 ?? null, currentRenderable.forkV1 ?? null)) {

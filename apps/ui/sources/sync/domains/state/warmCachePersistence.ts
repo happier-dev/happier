@@ -544,6 +544,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     workDisplay: zMini.optional(zMini.nullable(SessionWorkDisplayV1Schema)),
     workflowHeadline: zMini.optional(zMini.nullable(SessionWorkflowActivityHeadlineV1Schema)),
     guardState: zMini.optional(zMini.nullable(SessionGuardNoticeStateV1Schema)),
+    personExplicitStopAtMs: SessionOwnerDisplayV1Schema.shape.personExplicitStopAtMs,
     forkV1: SessionOwnerDisplayV1Schema.shape.forkV1,
     lifecycleState: z.optional(z.string()),
     sessionTurnProgressV1: SessionSharedDisplayV1Schema.shape.sessionTurnProgressV1,

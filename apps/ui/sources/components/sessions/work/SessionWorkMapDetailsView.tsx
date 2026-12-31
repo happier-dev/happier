@@ -202,7 +202,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 && view !== 'map' ? null : view === 'list' && groups ? <SessionWorkList groups={groups} sessionId={props.sessionId} serverId={props.serverId} projection={projection} show={show} onOpenItem={openItem} />
                 : view === 'board' ? <>
-                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} paused={pause.paused} onOpenItem={openItem} />
+                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} pauseLabel={pause.overviewLabel} onOpenItem={openItem} />
                 <View style={wide ? styles.wideBoard : null}><SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} /></View>
             </>
                 : view === 'flow' ? <SessionWorkFlow projection={projection} show={show} lead={lead} onOpenItem={openItem} />

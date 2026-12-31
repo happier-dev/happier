@@ -31,12 +31,12 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     projection: WorkProjection;
     size: 'pane' | 'page';
     /** New work of the whole job is held: said where it otherwise says how many work. */
-    paused?: boolean;
+    pauseLabel?: string;
     /** On a phone: what needs the person, before the picture. */
     asking?: React.ReactNode;
     onOpenItem: (item: WorkItem) => void;
 }>) {
-    const { onOpenItem, paused, projection } = props;
+    const { onOpenItem, pauseLabel, projection } = props;
     const theme = useWorkTheme();
     const page = props.size === 'page';
     const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
@@ -94,8 +94,8 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
     }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
-    const said = paused ? t('stepIn.newPaused', { count: working }) : working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '';
-    if (!hasWorkOverview(projection, agents)) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
+    const said = pauseLabel ?? (working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '');
+    if (!hasWorkOverview(projection, agents)) return pauseLabel ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const total = String(marks.length);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })

@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import { createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayProjectionV1';
 import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -44,7 +47,7 @@ vi.mock('@/sync/api/session/sessionMessageInvocationApi', async importOriginal =
 
 type Bucket = 'working' | 'needsYou' | 'recent';
 const address = { serverId: 'home', expectedAccountId: 'person' } as const;
-const binding = { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true } as React.ComponentProps<typeof WorkStopsProvider>['binding'];
+const binding = { scope: { serverId: 'home', accountId: 'person' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } as React.ComponentProps<typeof WorkStopsProvider>['binding'];
 type Agent = Readonly<{ id: string; bucket: Bucket; parent?: string; run?: true; session?: Partial<Session> }>;
 
 const item = ({ id, bucket, parent, run }: Agent): WorkItem => ({
@@ -431,10 +434,8 @@ async function reopenChat(readable: (id: string) => boolean) {
         sessionListRowsByServerId: { home: Object.fromEntries(helpers.slice(1).map(id => [id, listed(id)])) } });
     await crew.end(['lead', ...helpers]);
     // The read that leaves for the Home.
-    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
-        if (!readable(id)) throw new Error('connection lost');
-        storage.setState(state => ({ sessions: { ...state.sessions, [id]: { ...whole[id]!, active: false, latestTurnStatus: 'cancelled' } } }));
-        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async ids => {
+        return new Map(ids.filter(readable).map(id => [id, { ...whole[id]!, active: false, latestTurnStatus: 'cancelled' }]));
     });
     return { ...crew, helpers, read };
 }
@@ -468,6 +469,41 @@ it('names the one it could not read, and goes on with only that one from there',
     } finally { read.mockRestore(); }
 });
 
+it('offers Go on from the owner displays and reads only the chosen helper on press', async () => {
+    const stopped = buildSessionStopHoldV1({ rawSession: { id: 'builder' }, executionAuthority: 'present_user',
+        stopIntent: 'explicit_stop', requestId: 'private-stop', requestedAtMs: 1_700_000_000_000 });
+    if (stopped.kind !== 'hold') throw new Error('Expected the person’s Stop to hold');
+    const helper = { metadata: { ...RESUMABLE.metadata!, sessionExplicitStopV1: stopped.stop } };
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: helper },
+        { id: 'writer', bucket: 'working', session: helper }, { id: 'tester', bucket: 'working', session: helper }]);
+    await crew.end(['builder', 'writer', 'tester']);
+    const { lead, builder, writer, tester } = storage.getState().sessions;
+    const listed = (session: Session, older = false) => {
+        const owner = createSessionOwnerMetadataV1({ metadata: session.metadata! });
+        if (!owner.ok) throw new Error('Expected valid owner metadata');
+        const shared = projectSessionSharedMetadataV1({ metadata: session.metadata });
+        const display = projectSessionDisplayV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+        return buildSessionListRenderableFromSession({ ...session, metadata: { ...session.metadata, ...shared }, metadataLayoutVersion: 1 },
+            undefined, undefined, undefined, older ? { ...display, owner: { ...display.owner!, personExplicitStopAtMs: undefined } } : display);
+    };
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async () => {
+        return new Map([['builder', builder!]]);
+    });
+    try {
+        await crew.reopen();
+        await act(async () => { storage.setState({ sessions: { lead: lead! },
+            sessionListRowsByServerId: { home: { builder: listed(builder!), writer: listed(writer!), tester: listed(tester!, true) } } }); });
+        await crew.end(['builder', 'writer', 'tester']);
+        expect(read).not.toHaveBeenCalled();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).not.toBeNull();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:writer')).not.toBeNull();
+        expect(crew.screen.findHostByTestId('session-crew-go-on:tester')).toBeNull();
+        await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
+        expect(read.mock.calls.map(([ids]) => ids)).toEqual([['builder']]);
+        expect(asked()).toEqual(['builder']);
+    } finally { read.mockRestore(); }
+});
+
 it('goes on with a helper stopped here whose Session the App holds only by its list name by now', async () => {
     const builderAndWriter = [{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }] as const;
     const crew = await renderCrew(builderAndWriter, RESUMABLE);
@@ -479,10 +515,8 @@ it('goes on with a helper stopped here whose Session the App holds only by its l
     const listed = (id: string) => ({ ...buildSessionListRenderableFromSession(whole[id]!), metadata: { path: '/work', host: 'runner', name: id } });
     await act(async () => { storage.setState({ sessions: { lead: whole.lead! },
         sessionListRowsByServerId: { home: { builder: listed('builder'), writer: listed('writer') } } }); });
-    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
-        if (id === 'writer') throw new Error('connection lost');
-        storage.setState(state => ({ sessions: { ...state.sessions, [id]: whole[id]! } }));
-        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    const read = vi.spyOn(sync, 'readSessionSnapshots').mockImplementation(async ids => {
+        return new Map(ids.filter(id => id !== 'writer').map(id => [id, whole[id]!]));
     });
     try {
         await crew.screen.pressByTestIdAsync('session-work-standstill-go-on');
@@ -503,13 +537,13 @@ it('offers one helper a person stopped earlier to go on while the others work', 
     expect(lines()).toEqual([['lead', 'went_on', 'builder']]);
 });
 
-it('takes the button away when the helper can no longer go on by the time of the press', async () => {
+it('explains why a helper can no longer go on by the time of the press', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }]);
     await crew.end(['builder']);
     await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions, builder: { ...state.sessions.builder!, archivedAt: 1 } } })); });
     await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
     expect(boundary.goOn).not.toHaveBeenCalled();
-    expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).toBeNull();
+    expect(crew.screen.getTextContent()).toContain(t('session.participants.bulk.reasonCannotResume'));
 });
 
 it('leaves a lead that was stopped alone to its own chat', async () => {
