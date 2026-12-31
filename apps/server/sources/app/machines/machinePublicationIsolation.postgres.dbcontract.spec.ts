@@ -7,12 +7,15 @@ import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_ST
     computeContentPublicKeyFingerprint, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     sealEncryptedDataKeyEnvelopeV1, signMachineInstallationProof } from '@happier-dev/protocol';
 import { packSessionDataKeyBundle, serializeSessionDataKeyValue, SESSION_DATA_KEY_NONCE_BYTES } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContention.testkit';
 import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
+import { storeOpaquePresetLaunch } from './managed/managedMachineProjection';
 import { transitionMachineContentKeyInTx } from './transitionMachineContentKeyInTx';
 import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { registerMachineDaemonStateHandler } from '@/app/api/socket/machineDaemonStateHandler';
@@ -75,14 +78,22 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
     });
     afterAll(async () => { await shutdownDbClient(); });
 
-    async function fixture() {
-        const binding = createSignedAccountContentBinding();
-        const account = await db.account.create({ data: { ...binding, encryptionMode: 'e2ee' } });
-        const dataKey = randomBytes(32);
+    async function fixture(encryptionMode: 'e2ee' | 'plain' = 'e2ee') {
+        const binding = encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : undefined;
+        const account = await db.account.create({ data: { ...binding, encryptionMode } });
+        const content = binding ? (() => {
+            const dataKey = randomBytes(32);
+            return {
+                metadata: encodeBase64(encryptFixtureContent({ host: 'old' }, dataKey)),
+                dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey,
+                    recipientPublicKey: binding.contentPublicKey, randomBytes }),
+            };
+        })() : {
+            metadata: encodePlainMachineStoredContent({ host: 'old' }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+        };
         const old = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
-            metadata: encodeBase64(encryptFixtureContent({ host: 'old' }, dataKey)),
-            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey, randomBytes }),
-            active: true, lastActiveAt: new Date() } });
+            ...content, active: true, lastActiveAt: new Date() } });
         const replacement = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
             metadata: old.metadata, dataEncryptionKey: old.dataEncryptionKey, active: true, lastActiveAt: new Date() } });
         const app = createAuthenticatedTestApp();
@@ -92,15 +103,16 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
         machinesRoutes(app); await app.ready();
         const headers = { 'x-test-user-id': account.id,
             ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
-        return { account, binding, old, replacement, app, headers, close: async () => {
+        const contentPublicKeyFingerprint = binding && computeContentPublicKeyFingerprint(binding.contentPublicKey);
+        return { account, contentPublicKeyFingerprint, old, replacement, app, headers, close: async () => {
             await app.close(); await db.machine.deleteMany({ where: { accountId: account.id } });
             await db.account.delete({ where: { id: account.id } });
         } };
     }
 
-    it.each(['revoke', 'replace', 'clear', 'presence recovery', 'automatic replacement', 'deployment revocation'] as const)(
+    it.each(['revoke', 'replace', 'clear', 'presence recovery', 'automatic replacement', 'managed re-enrollment', 'deployment revocation'] as const)(
         '%s publishes to the retained guest audience across Accounts', async operation => {
-        const current = await fixture();
+        const current = await fixture(operation === 'managed re-enrollment' ? 'plain' : 'e2ee');
         const guestOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const guestId = randomUUID();
         try {
@@ -149,19 +161,49 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                     await db.artifact.delete({ where: { id: artifact.id } });
                     await db.projectSource.delete({ where: { id: source.id } });
                 }
-            } else if (operation === 'automatic replacement') {
+            } else if (operation === 'automatic replacement' || operation === 'managed re-enrollment') {
+                let managedEnrollment: ManagedEnrollmentCorrelationV1 | undefined;
+                if (operation === 'managed re-enrollment') {
+                    const homeId = await getOrCreateServerIdentityId();
+                    const managedId = randomUUID();
+                    const requestId = randomUUID();
+                    const managed = await db.managedMachine.create({ data: {
+                        id: managedId, homeId, custodianAccountId: current.account.id, admittedActionRequestId: randomUUID(),
+                        admittedInput: { enrollmentAccountId: current.account.id, replacementEnrollment: { machineId: controller.id },
+                            currentAdmission: { kind: 'control', rebuildSettled: true, request: {
+                                action: MANAGED_REBUILD_ACTION_ID_V1, requestId,
+                                input: { homeId, managedMachineId: managedId, kind: 'rebuild', expectedRevision: 1 },
+                            } } },
+                        allocation: 'bound', intentRevision: 2, presetId: randomUUID(), presetRevision: 1,
+                        launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', recipients: [],
+                            content: { t: 'plain', v: { v: 1, name: 'Rebuilt computer', launch: {
+                                provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1,
+                                name: 'Rebuilt computer', choices: {},
+                            } } } }),
+                        retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                    } });
+                    managedEnrollment = { homeId, managedId, requestId, expectedIntentRevision: managed.intentRevision };
+                }
+
                 const installation = tweetnacl.sign.keyPair();
                 replacementId = randomUUID();
-                const identity = { installationId: randomUUID(), replacesMachineId: controller.id, replacementReason: 'reauth' as const,
-                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(current.binding.contentPublicKey) };
+                const identity = { installationId: randomUUID(), ...(managedEnrollment ? {} : {
+                    replacesMachineId: controller.id, replacementReason: 'reauth' as const,
+                    contentPublicKeyFingerprint: current.contentPublicKeyFingerprint,
+                }) };
                 const response = await current.app.inject({ method: 'POST', url: '/v1/machines', headers: current.headers,
-                    payload: { ...identity, id: replacementId, metadata: controller.metadata,
+                    payload: { ...identity, id: replacementId, metadata: controller.metadata, managedEnrollment,
                         dataEncryptionKey: encodeBase64(controller.dataEncryptionKey!),
                         installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
                         installationProof: signMachineInstallationProof({ payload: { version: 1, ...identity,
                             accountId: current.account.id, machineId: replacementId }, privateKey: installation.secretKey }) } });
                 expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toMatchObject({ machineReplacement: { status: 'applied', replacesMachineId: controller.id } });
+                if (managedEnrollment) {
+                    expect(response.json()).toMatchObject({ machine: { id: replacementId,
+                        managedMachineRef: { homeId: managedEnrollment.homeId, managedId: managedEnrollment.managedId } } });
+                } else {
+                    expect(response.json()).toMatchObject({ machineReplacement: { status: 'applied', replacesMachineId: controller.id } });
+                }
             } else if (operation === 'presence recovery') {
                 const socket = createFakeSocket({ data: { clientType: 'machine-scoped', machineId: controller.id,
                     [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: controller.installationId } });
@@ -188,7 +230,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Machine publica
                 select: { accountId: true }, orderBy: { accountId: 'asc' } });
             expect(recipients.map(recipient => recipient.accountId)).toEqual([current.account.id, guestOwner.id].sort());
         } finally {
-            await db.managedMachine.deleteMany({ where: { enrolledMachineId: guestId } });
+            await db.managedMachine.deleteMany({ where: { custodianAccountId: current.account.id } });
             await db.machine.deleteMany({ where: { id: guestId } });
             await db.account.delete({ where: { id: guestOwner.id } });
             await current.close();

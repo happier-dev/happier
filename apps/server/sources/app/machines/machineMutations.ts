@@ -122,10 +122,10 @@ export async function acquireMachineRegistrationAccountsInTx(tx: Tx, input: Read
     if (managedEnrollment) {
         await acquireManagedMachinePublicationAccountsInTx(tx, managedEnrollment,
             { intent, additionalAccountIds: registrationAccounts, additionalMachineIds: [input.machineId],
-                readAdditionalAccountIdsInTx: (client, row) => {
+                readAdditionalAudienceInTx: async (client, row) => {
                     const previousId = readManagedAdmissionState(row.admittedInput).replacementEnrollment?.machineId;
-                    return readManagedWakeControllerPublicationAccountIdsInTx(client,
-                        previousId && previousId !== input.machineId ? [...replacementControllers, previousId] : replacementControllers);
+                    return { accountIds: await readManagedWakeControllerPublicationAccountIdsInTx(client,
+                        previousId && previousId !== input.machineId ? [...replacementControllers, previousId] : replacementControllers) };
                 },
             });
     } else {
