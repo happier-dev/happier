@@ -11459,6 +11459,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.surface.detail.agent.permission": "Necessita el teu permís",
   "plugins.triage.surface.detail.agent.reading": "Llegint la feina de l’agent",
   "plugins.triage.surface.detail.agent.ready": "Acabada",
+  "plugins.triage.surface.detail.agent.returned": "A punt perquè ho miris",
   "plugins.triage.surface.detail.agent.seeAll": "Mostra-ho tot",
   "plugins.triage.surface.detail.agent.start": "Inicia una sessió",
   "plugins.triage.surface.detail.agent.tookOn": "T’ocupes d’això a Happier. A {source} no ho té ningú.",

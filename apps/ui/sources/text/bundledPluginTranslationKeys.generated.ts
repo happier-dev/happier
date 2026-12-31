@@ -11469,6 +11469,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.agent.permission'
     | 'plugins.triage.surface.detail.agent.reading'
     | 'plugins.triage.surface.detail.agent.ready'
+    | 'plugins.triage.surface.detail.agent.returned'
     | 'plugins.triage.surface.detail.agent.seeAll'
     | 'plugins.triage.surface.detail.agent.start'
     | 'plugins.triage.surface.detail.agent.tookOn'
@@ -24153,6 +24154,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.agent.permission",
   "plugins.triage.surface.detail.agent.reading",
   "plugins.triage.surface.detail.agent.ready",
+  "plugins.triage.surface.detail.agent.returned",
   "plugins.triage.surface.detail.agent.seeAll",
   "plugins.triage.surface.detail.agent.start",
   "plugins.triage.surface.detail.agent.tookOn",
