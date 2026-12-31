@@ -908,7 +908,7 @@ const selectedResourceSchema = lazyZodSchema(() => z.strictObject({
 const scopedClaimWorkflowDefinitionSchema: z.ZodMiniType<AutomationStoredWorkflowDefinitionV2> =
   AutomationStoredWorkflowDefinitionV2ReadSchema;
 // Named types keep the claim's declaration within the compiler's length limit.
-const scopedClaimSignInsSchema: z.ZodMiniType<WorkflowRunSignInsV1> = WorkflowRunSignInsV1Schema;
+const scopedClaimSignInsSchema: z.ZodMiniType<WorkflowRunSignInsV1> = lazyZodSchema(() => WorkflowRunSignInsV1Schema);
 const scopedClaimLaunchFactsSchema: z.ZodMiniType<z.infer<typeof WorkflowMaterializationLaunchFactsSchema>> =
   WorkflowMaterializationLaunchFactsSchema;
 
