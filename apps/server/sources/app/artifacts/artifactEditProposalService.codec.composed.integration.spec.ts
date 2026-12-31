@@ -159,7 +159,7 @@ describe('Doc decision host codec → C3 transaction → Artifact writer', () =>
     it('stores host-prepared E2EE text made for a later Doc version, and refuses text made for a version that is gone', async () => {
         const f = await fixture('e2ee');
         const save = (body: string, expectedVersion: number) => inTx(tx => updateArtifactTx(tx, { actorUserId: f.owner.id,
-            artifactId: f.doc.ref.artifactId, body: { bytes: f.encodeArtifact({ body }), expectedVersion } }));
+            artifactId: f.doc.ref.artifactId, expectedHeaderVersion: 1, body: { bytes: f.encodeArtifact({ body }), expectedVersion } }));
         const accept = (bodyVersion: number, body: string) => {
             const revision = { headerVersion: 1, bodyVersion };
             return decideArtifactEditProposal({ actorAccountId: f.owner.id, authentication, decision: 'accept', ...f.packet, expectedRevision: revision,
