@@ -125,7 +125,7 @@ import {
 } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodeBase64 } from '@/encryption/base64';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactStoreBoundary, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -1334,6 +1334,61 @@ function serveWeeklyReviewListing(source: Readonly<{ sourceId: string; itemId: s
         return request.path === `${listing}/versions/2` ? Response.json({ summary, payload: publication, fetchedAt: 1 }) : undefined;
     };
 }
+
+it('names the unreadable Preset and its Defaults field after a refused Team Workflow Save', async () => {
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    const definition = createCompleteWorkflowDefinitionFixture();
+    const boundary = await serveMountedDraftActionHome(definition, true, undefined, undefined, 'plain',
+        [], [], undefined, undefined, undefined, undefined, {
+            handle(path, init) {
+                const url = new URL(path, 'https://workflow-mcp.test');
+                if (url.pathname === '/v1/artifacts' && init?.method === 'GET'
+                    && url.searchParams.get('sharedWithTeamId') === workflowRouteTeam.id) {
+                    return Promise.resolve(createArtifactListHttpResponse(url, []));
+                }
+                return artifacts.handle(path, init);
+            },
+        });
+    const owner = { kind: 'team', teamId: workflowRouteTeam.id } as const;
+    const { ownerAccountId, ...stored } = boundary.artifact;
+    artifacts.replaceStoredRow({ ...stored, owner, bodyWrittenBy: ownerAccountId });
+    artifacts.seedAccountGrant(stored.id, ownerAccountId, 'edit');
+    const presetId = 'private-release-preset';
+    const presetName = 'Personal release preset';
+    const { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+    artifacts.replaceStoredRow({
+        ...boundary.artifact,
+        id: 'private-release-preset-artifact',
+        kindHint: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+        header: encodePlainArtifactStoredContent({ kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, profileId: presetId, name: presetName }),
+    });
+    const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+    const edit = (name: string, profileId?: string) => act(async () => {
+        const body = readBodyProps()!;
+        const draft = body.draftStore.get()!;
+        body.onChange({ ...draft, name, defaults: { ...draft.defaults, profileId } });
+    });
+    const title = 'Team release workflow';
+    await edit(title);
+    await saveDirectlyFromUi();
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+    const accepted = artifacts.read(SAVED_TRIGGER_WORKFLOW_ID);
+    expect(accepted?.bodyVersion).toBe(2);
+
+    await edit(title, presetId);
+    await saveDirectlyFromUi();
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus.kind).toBe('failed'));
+    expect(artifacts.read(SAVED_TRIGGER_WORKFLOW_ID)).toEqual(accepted);
+    expect(readBodyProps()?.draftStore.get()?.defaults.profileId).toBe(presetId);
+    const banner = screen.findByTestId('workflow-editor-save-reason')?.props.children;
+    expect(banner).toContain(presetName);
+    expect(banner).toContain(
+        t('workflows.page.saveStatus.compareFieldOf', {
+            part: presetName, field: [t('workflows.editor.defaultsTitle'), t('artifacts.teamReferences.kinds.preset')].join(' · '),
+        }),
+    );
+});
 
 /** Account HTTP boundary; Workflow admission, codecs and Artifact CAS stay real. */
 async function serveMountedDraftActionHome(definition = createWorkflowDefinitionFixture({ defaults: {

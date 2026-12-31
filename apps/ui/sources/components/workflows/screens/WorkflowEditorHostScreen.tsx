@@ -170,7 +170,7 @@ import { createExecutionRunStartContentChip } from '@/components/sessions/runs/l
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
-import { formatWorkflowProblemMessage, readWorkflowSaveStepIssues, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, formatWorkflowSaveFieldIssues, readWorkflowSaveIssues, resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { localizeWorkflowBuiltinDefinition } from '../presentation/workflowBuiltinInputPresentation';
 import { useWorkflowRunsStartingComputer } from '@/components/workflows/presentation/useWorkflowRunsStartingComputer';
 import { exportWorkflowDocumentViaAction } from '@/sync/domains/workflows/workflowInterchange';
@@ -805,6 +805,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         kind: 'definition_refused';
         message: string;
         stepIssues: NonNullable<WorkflowEditorBodyProps['saveStepIssues']>;
+    }> | Readonly<{
+        kind: 'definition_fields_refused';
+        issues: NonNullable<ReturnType<typeof readWorkflowSaveIssues>>['issues'];
     }> | null | undefined>(undefined);
     // Every host-carried intent goes through the page's own command gate, so
     // it can never bypass the reason the page shows beside the visible action.
@@ -2152,10 +2155,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 // cannot open. It stays in the save status (no alert, no toast),
                 // with the edits kept and Try again beside it.
                 const failure = `${formatWorkflowProblemMessage(error)} ${t('workflows.save.failedBody')}`;
-                const issues = readWorkflowSaveStepIssues(error);
-                if (issues.length > 0 && history.getRevision() === draftRevision) {
-                    setSaveFailure({ kind: 'definition_refused', message: failure, stepIssues: { draft, issues } });
+                const refusal = readWorkflowSaveIssues(error);
+                if (refusal?.kind === 'steps' && history.getRevision() === draftRevision) {
+                    setSaveFailure({ kind: 'definition_refused', message: failure, stepIssues: { draft, issues: refusal.issues } });
                     setView(current => current === 'sentence' ? 'steps' : current);
+                } else if (refusal?.kind === 'fields') {
+                    setSaveFailure({ kind: 'definition_fields_refused', issues: refusal.issues });
                 } else {
                     setSaveFailure(failure);
                 }
@@ -2677,6 +2682,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (activeSaveFailure !== undefined && routeDraftDirty) {
             if (activeSaveFailure === null || typeof activeSaveFailure === 'string') return { kind: 'failed', reason: activeSaveFailure };
             if (activeSaveFailure.kind === 'definition_refused') return { kind: 'failed', reason: activeSaveFailure.message };
+            if (activeSaveFailure.kind === 'definition_fields_refused') return {
+                kind: 'failed',
+                reason: `${formatWorkflowSaveFieldIssues(activeSaveFailure.issues)}\n${t('workflows.save.failedBody')}`,
+            };
             if (activeSaveFailure.code === WORKFLOW_TRIGGER_PROJECT_REQUIRED) {
                 return { kind: 'triggerPlacementRequired', reason: missingMachineReason === undefined ? activeSaveFailure.message
                     : t('workflows.triggers.editor.partialSaveBecause', { cause: missingMachineReason }) };

@@ -1089,15 +1089,42 @@ export function formatWorkflowVisibilityTeamFailure(code: string | null | undefi
         : t('workflows.start.visibility.loadFailed');
 }
 
-/** A Save can name the exact step and operand whose Action is unavailable. */
-export function readWorkflowSaveStepIssues(error: unknown): readonly WorkflowValidationIssue[] {
-    if (!(error instanceof WorkflowActionError) || error.code !== 'target_unavailable') return [];
+/** Definition Save refusals can identify a step Action or an unreadable Team reference. */
+export function readWorkflowSaveIssues(error: unknown): Readonly<{
+    kind: 'steps' | 'fields';
+    issues: readonly WorkflowValidationIssue[];
+}> | null {
+    if (!(error instanceof WorkflowActionError)) return null;
+    const kind = error.code === 'target_unavailable' ? 'steps' : error.code === 'invalid_input' ? 'fields' : null;
+    if (kind === null) return null;
     const { rawDetails } = error;
-    if (!rawDetails || typeof rawDetails !== 'object' || !('issues' in rawDetails) || !Array.isArray(rawDetails.issues)) return [];
-    return rawDetails.issues.flatMap((value: unknown) => {
+    if (!rawDetails || typeof rawDetails !== 'object' || !('issues' in rawDetails) || !Array.isArray(rawDetails.issues)) return null;
+    const issues = rawDetails.issues.flatMap((value: unknown) => {
         const { data: issue } = WorkflowValidationIssueV1Schema.safeParse(value);
-        return issue?.code === 'target_unavailable' && issue.severity === 'error' && issue.blockId && issue.path ? [issue] : [];
+        if (issue?.code !== 'target_unavailable' || issue.severity !== 'error' || !issue.path) return [];
+        return (kind === 'steps' ? Boolean(issue.blockId) : !issue.blockId && issue.path.startsWith('/')) ? [issue] : [];
     });
+    return issues.length > 0 ? { kind, issues } : null;
+}
+
+function formatWorkflowSaveFieldSegment(segment: string): string {
+    switch (segment) {
+        case 'defaults': return t('workflows.editor.defaultsTitle');
+        case 'profileId': return t('artifacts.teamReferences.kinds.preset');
+        case 'roleId': return t('artifacts.teamReferences.kinds.role');
+        default: return formatWorkflowFieldLabel(segment);
+    }
+}
+
+export function formatWorkflowSaveFieldIssues(issues: readonly WorkflowValidationIssue[]): string {
+    return [
+        t('artifacts.teamReferences.title'),
+        ...issues.map(issue => {
+            const field = issue.path.slice(1).split('/').map(segment =>
+                formatWorkflowSaveFieldSegment(segment.replaceAll('~1', '/').replaceAll('~0', '~'))).join(' · ');
+            return t('workflows.page.saveStatus.compareFieldOf', { part: issue.message, field });
+        }),
+    ].join('\n');
 }
 
 /** Convenience for the surfaces that show one sentence rather than a state card. */
