@@ -2370,7 +2370,7 @@ describe('Environment Telemetry capability views', () => {
     const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true }, transport));
     const reads = (id: string) => calls.filter(call => call.actionId === id).length;
     const expectPreviousBreakdownReads = () => {
-      const overview = calls.findLast(call => call.actionId === TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
+      const overview = calls.filter(call => call.actionId === TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1).at(-1);
       const { since } = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(overview?.input);
       // The overview carries the current lists. Each displayed card reads only the preceding window for its deltas.
       const listEnds = calls
