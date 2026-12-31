@@ -594,14 +594,19 @@ serve() { # checkout-id folder size places needs command...
   # The caller names every file with its content, and sends the contents this worker does not have.
   read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
   case "$run" in *.own) ;; *) tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1 ;; esac
-  kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
+  # In parts beside each other: 30,000 links one after the other took 3 to 8 of a small test's 12 to 20 seconds.
+  split -l 8000 "$list/files" "$list/part."; parts=()
+  for part in "$list"/part.*; do kept_files "$part" "$run" "$copied" </dev/null >"$part.missing" & parts+=($!); done
+  for part in "${parts[@]}"; do wait "$part" || { rm -rf "$list"; exit 1; }; done
+  LC_ALL=C sort -u "$list"/part.*.missing >"$list/missing"
   if [ -s "$list/missing" ]; then
     # One run at a time receives contents: those that come together to a worker without them would each write all.
     exec 6>files.lock; lock 6
     kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
   fi
   wc -l <"$list/missing"; cat "$list/missing"; read -r bytes || { rm -rf "$list"; exit 1; }
-  head -c "$bytes" | gzip -dc | kept_files "$list/files" "$run" "$copied" take >/dev/null || { rm -rf "$list"; exit 1; }
+  head -c "$bytes" | gzip -dc | if [ -s "$list/missing" ]; then kept_files "$list/files" "$run" "$copied" take; else cat; fi >/dev/null \
+    || { rm -rf "$list"; exit 1; }
   exec 6>&-
   cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
@@ -647,9 +652,11 @@ serve() { # checkout-id folder size places needs command...
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
-      rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"
-      # Not what an earlier installation made, which the place still has.
-      (cd "$installed/files" && sed 's/^[0-9]* [0-9]* //' .git/made 2>/dev/null | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git)
+      rm -rf "$installed"; mkdir -p "$installed/files"
+      # Links and copies as this run has them: copies of all took 80 to 100 of 170 seconds on 31 December 2026.
+      # A postinstall script writes canvaskit.wasm again in place.
+      left=$(kept_files "$list/files" "$installed/files" "$copied|\.wasm\$" </dev/null) \
+        && [ -z "$left" ] || { say 'the sources for the installation are not there'; rm -rf "$list"; discard "$installed"; exit 1; }
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
       earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1)

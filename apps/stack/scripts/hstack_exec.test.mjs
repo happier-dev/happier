@@ -1460,6 +1460,17 @@ test('a run that brings a generated file along does not take it from those that 
   assert.equal(read(), 'installed\n');
 });
 
+test('an installation that writes a .wasm file again in place leaves the shared one alone', { skip }, t => {
+  const { run, write } = checkout(t);
+  write('public/a.wasm', 'sent');
+  write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { postinstall: 'printf installed >public/a.wasm' } }));
+  for (const time of ['first', 'again']) {
+    const result = run('--target=w', '--', 'sh', '-c', 'vitest() { :; }; vitest run; cat public/a.wasm');
+    assert.equal(result.stdout, 'sent', `${time} ${result.stderr}`);
+    assert.doesNotMatch(result.stderr, /wrote into/);
+  }
+});
+
 test('a place keeps what the installation made until a run changes it or another installation makes it differently', { skip }, t => {
   const { base, run, write } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }] }));
