@@ -51,6 +51,8 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validatePendingDeploymentInputForHost } from './pendingDeploy';
+import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
+import { projectActionActivationFailure } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createContributedDeploymentTargetForHost } from './targets/contributedDeploymentTargetForHost';
@@ -971,6 +973,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         let rolloutInvocations = 0;
         let terminalWrites = 0;
         let providerReady = false;
+        let observerRefusal: Awaited<ReturnType<typeof projectContributedActionFailure>> | undefined;
         let readReceiptCalls = 0;
         let readEnvironmentCalls = 0;
         let leaseAcquisitions = 0;
@@ -1045,6 +1048,7 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
                         };
                     }
                     observeInvocations += 1;
+                    if (observerRefusal) return observerRefusal;
                     return {
                         ok: true as const,
                         result: { v: 1, state: providerReady ? 'succeeded' : 'running', providerDeploymentId: 'dpl_1', observedAtMs: 20 + observeInvocations },
@@ -1098,15 +1102,33 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         expect(readEnvironmentCalls, 'admitted pending wake must not re-read environment').toBe(0);
         expect(leaseAcquisitions, 'admitted pending wake must not re-acquire plugin registry lease').toBe(0);
 
-        providerReady = true;
-        await expect(waitForPlatformDeploymentReceiptForHost({
+        const follow = () => waitForPlatformDeploymentReceiptForHost({
             serverId: detail.environment.serverId, initial: pending.pendingPlatformReceipt,
             events: pending.events, statusIntervalMs: pending.statusIntervalMs, context,
         }, {
             readReceipt: async () => currentReceipt.deployment,
             readEnvironmentRevision: async () => detail.environment.revision,
             observeReceipt: () => pending.observePending(context),
-        })).resolves.toMatchObject({ state: 'succeeded', deploymentId: currentReceipt.deployment.id });
+        });
+        // The platform took the release, then its plugin no longer loads: the wait ends and the receipt says so.
+        const running = currentReceipt;
+        observerRefusal = projectContributedActionFailure(projectActionActivationFailure({
+            code: 'plugin_daemon_module_load_failed', message: 'plugin_daemon_module_load_failed',
+            details: { cause: { code: 'SyntaxError', phase: 'evaluate', retryable: false } },
+        }));
+        await expect(follow()).resolves.toMatchObject({ state: 'outcome_unknown', deploymentId: running.deployment.id });
+        expect(currentReceipt).toMatchObject({ deployment: { state: 'outcome_unknown' }, content: {
+            failure: { code: 'plugin_daemon_module_load_failed', phase: 'observe', failureCause: { phase: 'plugin.activation' } },
+            platform: { observation: { providerDeploymentId: 'dpl_1' } } } });
+
+        // A later look with a working plugin still records the platform's answer on the same receipt.
+        observerRefusal = undefined;
+        providerReady = true;
+        await expect(pending.observePending(context)).resolves.toMatchObject({ ok: true, result: { state: 'succeeded' } });
+        currentReceipt = running;
+        terminalWrites = 0;
+
+        await expect(follow()).resolves.toMatchObject({ state: 'succeeded', deploymentId: currentReceipt.deployment.id });
         expect(rolloutInvocations).toBe(1);
         expect(terminalWrites).toBe(1);
     });

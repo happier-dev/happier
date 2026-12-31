@@ -602,9 +602,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
         controller: NonNullable<DeploymentReceiptDetailV1['deployment']['acceptedExecution']>['controller'];
         expectedTargetLinkRevision: number;
         afterStop?: true;
+        /** The deploy's own follow-up: nobody looks again after a refusal that ends it. */
+        following?: true;
         context: ActionExecutorContext;
     }>): Promise<PlatformDeploymentObservationResult> {
-        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context, afterStop } = request;
+        const { action, input, receipt, content, environmentRevision, controller, expectedTargetLinkRevision, context, afterStop, following } = request;
         const stopping = receipt.deployment.operation === 'deploy' && (afterStop || receipt.deployment.cancelRequestedAtMs !== undefined);
         try {
             if (!context.hostReviewedChild) return failure('unsupported_action');
@@ -619,9 +621,12 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                     return written.ok ? { ok: true, result: written } : written;
                 }
                 const disposition = classifyContributedObservationFailure(result);
+                // A look that never started says nothing about the release, unless it was the last one: the platform's
+                // plugin no longer loads, or its connection is gone. The receipt can't stay running then.
+                const notStarted = result.effectAttempted === false
+                    || result.failureCause?.phase?.startsWith('deployment.target.admission');
                 if (!deploymentInProgressStates().includes(receipt.deployment.state)
-                    || result.effectAttempted === false
-                    || result.failureCause?.phase?.startsWith('deployment.target.admission')
+                    || (notStarted && !following)
                     || disposition.kind === 'retry') return result;
                 // The provider already accepted the operation (deploy, rollback, promote, or teardown).
                 // A terminal status refusal ends automatic follow and releases Environment occupancy
@@ -987,6 +992,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                                         action: observeAction, input: observeInput, receipt: latestReceipt, content: latestContent,
                                         environmentRevision: environment.environment.revision, controller: accepted.controller,
                                         expectedTargetLinkRevision: scope.common.expectedTargetLinkRevision, context: wakeContext,
+                                        following: true,
                                     });
                                 } catch (error) { return projectDeploymentException(error, { signal: wakeContext.signal }); }
                             },
