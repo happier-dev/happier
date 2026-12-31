@@ -853,7 +853,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
       const result = await runWithRealGitScmRuntime(() => getGitSnapshot({
         context: { ...makeContext(cwd), detection: { isRepo: true, rootPath: cwd, mode: '.git' } },
       }), { hostingProviderRuntimeServices: services });
-      if (!result.success) throw new Error('Git snapshot failed');
+      if (!result.success || !result.snapshot) throw new Error('Git snapshot failed');
       return result.snapshot.hostingProvider?.kind ?? null;
     };
     expect(await status('https://github.com/acme/repo.git')).toBe('github');
