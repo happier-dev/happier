@@ -1,23 +1,23 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { SESSION_MODEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
-import { createSessionWithCiphertexts, fetchSessionV2, patchSessionMetadataWithRetry } from '../../src/testkit/sessions';
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
+import {
+  ENROLLED_DAEMON_SETUP_TIMEOUT_MS,
+  startCliEnrolledDaemonFixture,
+  startFixtureForegroundSession,
+  type CliEnrolledDaemonFixture,
+} from '../../src/testkit/daemon/cliEnrolledDaemonFixture';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { repoRootDir } from '../../src/testkit/paths';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
-import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
 
@@ -25,7 +25,7 @@ const run = createRunDirs({ runLabel: 'core' });
 
 type FakeGeminiLogLine =
   | Readonly<{ kind: 'boot'; model: string | null }>
-  | Readonly<{ kind: 'prompt'; model: string | null; prompt: string }>
+  | Readonly<{ kind: 'prompt'; sessionId: string; model: string | null; prompt: string; loadedHistory: string[] }>
   | Readonly<{ kind: 'error'; message: string }>;
 
 function parseJsonl(raw: string): FakeGeminiLogLine[] {
@@ -42,51 +42,31 @@ function parseJsonl(raw: string): FakeGeminiLogLine[] {
     });
 }
 
-describe('core e2e: Gemini modelOverrideV1 applies from metadata', () => {
-  let server: StartedServer | null = null;
+describe('core e2e: Gemini saved model selection applies to the next prompt', () => {
+  let enrolledFixture: CliEnrolledDaemonFixture | undefined;
+  let foreground: Awaited<ReturnType<typeof startFixtureForegroundSession>> | undefined;
+  let setup: {
+    sessionId: string;
+    cipher: Awaited<ReturnType<typeof readEncryptedSessionFixture>>;
+    fakeGeminiLog: string;
+    execute: Awaited<ReturnType<CliEnrolledDaemonFixture['fixture']['resolveSessionControlExecute']>>;
+  };
 
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
+  afterEach(async ({ task }) => {
+    try {
+      try {
+        await foreground?.stop();
+      } finally {
+        await enrolledFixture?.stop();
+      }
+    } finally {
+      if (task.result?.state === 'fail') await foreground?.reportFailureLogs();
+    }
   });
 
-  it('uses modelOverrideV1 for the next prompt, and preserves context on model change', async () => {
+  beforeEach(async () => {
     const testDir = run.testDir('gemini-modeloverride-metadata');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const auth = await createTestAuth(server.baseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
-
-    const secret = Uint8Array.from(randomBytes(32));
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'gemini-modeloverride-metadata',
-        createdAt: Date.now(),
-        // Start on pro, switch to flash via metadata.
-        modelOverrideV1: { v: 1, updatedAt: 1000, modelId: 'gemini-2.5-pro' },
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      tag: `e2e-gemini-modeloverride-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
-
+    const startedAt = new Date();
     const fakeBinDir = resolve(join(testDir, 'fake-bin'));
     await mkdir(fakeBinDir, { recursive: true });
     const fakeGeminiPath = resolve(join(fakeBinDir, 'gemini'));
@@ -97,7 +77,7 @@ describe('core e2e: Gemini modelOverrideV1 applies from metadata', () => {
     await writeFile(
       fakeGeminiPath,
       `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { Readable, Writable } from "node:stream";
@@ -116,8 +96,15 @@ const adapterEntry = process.env.HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY ?? ${JS
 if (!adapterEntry) throw new Error("Missing HAPPIER_E2E_ACP_AGENT_APP_ADAPTER_ENTRY");
 const { connectAcpTestAgentApp } = await import(pathToFileURL(adapterEntry).href);
 
+const modelChoices = [
+  { modelId: "gemini-2.5-pro", name: "Gemini 2.5 Pro" },
+  { modelId: "gemini-2.5-flash", name: "Gemini 2.5 Flash" },
+];
+
 class FakeAgent {
   connection;
+  models = new Map();
+  loadedHistory = new Map();
   constructor(connection) { this.connection = connection; }
   async initialize(_params) {
     // Happier CLI's ACP client may request auth via a specific methodId. Real Gemini CLI
@@ -125,20 +112,43 @@ class FakeAgent {
     // the ACP handshake in e2e (and to keep the fake agent protocol-accurate).
     return {
       protocolVersion: acp.PROTOCOL_VERSION,
-      agentCapabilities: { loadSession: false },
+      agentCapabilities: { loadSession: true },
       authMethods: [{ id: "oauth-personal" }, { id: "gemini-api-key" }],
     };
   }
   async newSession(_params) {
-    return { sessionId: randomUUID() };
+    const sessionId = randomUUID();
+    const currentModelId = process.env.GEMINI_MODEL ?? "gemini-2.5-pro";
+    this.models.set(sessionId, currentModelId);
+    return { sessionId, models: { currentModelId, availableModels: modelChoices } };
   }
   async authenticate(_params) { return {}; }
+  async loadSession({ sessionId }) {
+    const journal = readFileSync(process.env.HAPPIER_E2E_GEMINI_LOG, "utf8").trim().split("\\n").map((line) => JSON.parse(line));
+    const history = journal.filter((event) => event.kind === "prompt" && event.sessionId === sessionId);
+    if (!history.length) throw new Error("Cannot load an unknown Gemini conversation");
+    this.loadedHistory.set(sessionId, history.map((event) => event.prompt));
+    const currentModelId = history.at(-1).model;
+    this.models.set(sessionId, currentModelId);
+    return { models: { currentModelId, availableModels: modelChoices } };
+  }
+  async setSessionModel(params) {
+    this.models.set(params.sessionId, params.modelId);
+    return { models: { currentModelId: params.modelId, availableModels: modelChoices } };
+  }
   async prompt(params) {
     const blocks = Array.isArray(params?.prompt) ? params.prompt : [];
     const prompt = blocks
       .map((b) => (b && typeof b === "object" && b.type === "text" && typeof b.text === "string" ? b.text : ""))
       .join("");
-    log({ kind: "prompt", model: process.env.GEMINI_MODEL ?? null, prompt });
+    if (!this.models.has(params.sessionId)) throw new Error("Prompt received for an unopened Gemini conversation");
+    log({
+      kind: "prompt",
+      sessionId: params.sessionId,
+      model: this.models.get(params.sessionId),
+      prompt,
+      loadedHistory: this.loadedHistory.get(params.sessionId) ?? [],
+    });
     // Emit at least one session update so the client can observe idle and complete the turn.
     await this.connection.sessionUpdate({
       sessionId: params.sessionId,
@@ -160,142 +170,119 @@ await connection.closed;
     );
     await chmod(fakeGeminiPath, 0o755);
 
+    const daemonEnv = {
+      HAPPIER_GEMINI_PATH: fakeGeminiPath,
+      GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
+      PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
+      HAPPIER_E2E_GEMINI_LOG: fakeGeminiLog,
+    };
+    enrolledFixture = await startCliEnrolledDaemonFixture({
+      testDir,
+      accountName: 'gemini-model-override',
+      daemonEnv,
+    });
+    const { fixture, server, account, machine } = enrolledFixture;
+    const execute = await fixture.resolveSessionControlExecute(account, machine);
+    foreground = await startFixtureForegroundSession({
+      enrolled: enrolledFixture, testDir,
+      args: ['gemini', '--model', 'gemini-2.5-pro', '--happy-starting-mode', 'remote'],
+    });
+    const sessionId = await foreground.waitForSession(ENROLLED_DAEMON_SETUP_TIMEOUT_MS - (Date.now() - startedAt.getTime()));
+    const cipher = await readEncryptedSessionFixture({
+      baseUrl: server.baseUrl, auth: account.auth, sessionId, credentials: account.credentials,
+    });
+    setup = { sessionId, cipher, fakeGeminiLog, execute };
+
     writeTestManifestForServer({
       testDir,
       server,
-      startedAt,
+      startedAt: startedAt.toISOString(),
       runId: run.runId,
       testName: 'gemini-modeloverride-metadata',
       sessionIds: [sessionId],
       env: {},
     });
 
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
-      HAPPIER_GEMINI_PATH: fakeGeminiPath,
-      GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
-      // Ensure the fake gemini CLI is used.
-      PATH: `${fakeBinDir}:${process.env.PATH ?? ''}`,
-      HAPPIER_E2E_GEMINI_LOG: fakeGeminiLog,
-    };
+  }, ENROLLED_DAEMON_SETUP_TIMEOUT_MS);
 
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: cliEnv });
+  it('uses the saved model for the next prompt, and preserves context on model change', async () => {
+    if (!enrolledFixture) throw new Error('Enrolled CLI fixture did not start');
+    const { server, account: { auth } } = enrolledFixture;
+    const { sessionId, cipher, fakeGeminiLog, execute } = setup;
+    const baseline = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+    const baselineAgentStateVersion = baseline.agentStateVersion;
 
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: process.execPath,
-      args: [
-        cliDistEntrypoint,
-        'gemini',
-        '--existing-session',
-        sessionId,
-        '--started-by',
-        'terminal',
-        '--happy-starting-mode',
-        'remote',
-      ],
-      cwd: repoRootDir(),
-      env: cliEnv,
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
-    });
-
-    try {
-      const baseline = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
-      const baselineAgentStateVersion = baseline.agentStateVersion;
-
-      await waitFor(async () => {
-        const snap: any = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.active === true || (
-          typeof snap.agentStateVersion === 'number' &&
-          snap.agentStateVersion > baselineAgentStateVersion
-        );
-      }, { timeoutMs: 45_000 });
-
-      // First message should use the seeded model override (pro).
-      const localId1 = `pending-${randomUUID()}`;
-      const pending1 = {
-        role: 'user',
-        content: { type: 'text', text: 'FIRST' },
-        localId: localId1,
-        meta: { source: 'ui', sentFrom: 'e2e' },
-      };
-      const pendingCiphertext1 = encryptLegacyBase64(pending1, secret);
-      const enqueue1 = await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: localId1,
-        ciphertext: pendingCiphertext1,
-        timeoutMs: 20_000,
-      });
-      expect(enqueue1.status).toBe(200);
-
-      await waitFor(async () => {
-        if (!existsSync(fakeGeminiLog)) return false;
-        const raw = await readFile(fakeGeminiLog, 'utf8').catch(() => '');
-        const events = parseJsonl(raw);
-        return events.some((e) => e.kind === 'prompt' && e.model === 'gemini-2.5-pro');
-      }, { timeoutMs: 30_000 });
-
-      // Patch metadata to a new model override while idle.
-      const snap1 = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
-      const meta1 = decryptLegacyBase64(snap1.metadata, secret) as any;
-      const ciphertext2 = encryptLegacyBase64(
-        {
-          ...meta1,
-          modelOverrideV1: { v: 1, updatedAt: 2000, modelId: 'gemini-2.5-flash' },
-        },
-        secret,
+    await waitForApi(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      return snap.active === true || (
+        typeof snap.agentStateVersion === 'number' &&
+        snap.agentStateVersion > baselineAgentStateVersion
       );
-      await patchSessionMetadataWithRetry({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        ciphertext: ciphertext2,
-        expectedVersion: snap1.metadataVersion,
-      });
+    }, { timeoutMs: 45_000 });
 
-      // Second message should use flash and include previous context prefix (Gemini model-change preservation).
-      const localId2 = `pending-${randomUUID()}`;
-      const pending2 = {
-        role: 'user',
-        content: { type: 'text', text: 'SECOND' },
-        localId: localId2,
-        meta: { source: 'ui', sentFrom: 'e2e' },
-      };
-      const pendingCiphertext2 = encryptLegacyBase64(pending2, secret);
-      const enqueue2 = await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: localId2,
-        ciphertext: pendingCiphertext2,
-        timeoutMs: 20_000,
-      });
-      expect(enqueue2.status).toBe(200);
+    // First message should use the seeded model override (pro).
+    const localId1 = `pending-${randomUUID()}`;
+    const pending1 = {
+      role: 'user',
+      content: { type: 'text', text: 'FIRST' },
+      localId: localId1,
+      meta: { source: 'ui', sentFrom: 'e2e' },
+    };
+    const pendingCiphertext1 = cipher.encrypt(pending1);
+    const enqueue1 = await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      localId: localId1,
+      ciphertext: pendingCiphertext1,
+      timeoutMs: 20_000,
+    });
+    expect(enqueue1.status).toBe(200);
 
-      await waitFor(async () => {
-        if (!existsSync(fakeGeminiLog)) return false;
-        const raw = await readFile(fakeGeminiLog, 'utf8').catch(() => '');
-        const events = parseJsonl(raw);
-        return events.some(
-          (e) =>
-            e.kind === 'prompt' &&
-            e.model === 'gemini-2.5-flash' &&
-            typeof e.prompt === 'string' &&
-            e.prompt.includes('[PREVIOUS CONVERSATION CONTEXT]') &&
-            e.prompt.includes('User: FIRST'),
-        );
-      }, { timeoutMs: 45_000 });
-    } finally {
-      await proc.stop();
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
-    }
+    await waitFor(async () => {
+      if (!existsSync(fakeGeminiLog)) return false;
+      const raw = await readFile(fakeGeminiLog, 'utf8').catch(() => '');
+      const events = parseJsonl(raw);
+      return events.some((e) => e.kind === 'prompt' && e.model === 'gemini-2.5-pro' && e.prompt.includes('FIRST'));
+    }, { timeoutMs: 30_000 });
+
+    const changed = await execute(SESSION_MODEL_SET_ACTION_ID_V1, {
+      sessionId,
+      modelId: 'gemini-2.5-flash',
+      applyTiming: 'next_prompt',
+    });
+    if (!changed.ok) throw new Error(`Gemini model change refused (${changed.errorCode})`);
+
+    // The replacement must reload the previous conversation and answer with Flash.
+    const localId2 = `pending-${randomUUID()}`;
+    const pending2 = {
+      role: 'user',
+      content: { type: 'text', text: 'SECOND' },
+      localId: localId2,
+      meta: { source: 'ui', sentFrom: 'e2e' },
+    };
+    const pendingCiphertext2 = cipher.encrypt(pending2);
+    const enqueue2 = await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      localId: localId2,
+      ciphertext: pendingCiphertext2,
+      timeoutMs: 20_000,
+    });
+    expect(enqueue2.status).toBe(200);
+
+    await waitFor(async () => {
+      if (!existsSync(fakeGeminiLog)) return false;
+      const raw = await readFile(fakeGeminiLog, 'utf8').catch(() => '');
+      const events = parseJsonl(raw);
+      return events.some(
+        (e) =>
+          e.kind === 'prompt' &&
+          e.model === 'gemini-2.5-flash' &&
+          e.prompt.includes('SECOND') &&
+          e.loadedHistory.some((prompt) => prompt.includes('FIRST')),
+      );
+    }, { timeoutMs: 45_000 });
   }, 240_000);
 });
