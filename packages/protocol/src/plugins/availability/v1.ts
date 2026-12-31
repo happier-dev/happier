@@ -1,6 +1,7 @@
 import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import type { ActionFailureCauseV1 } from '../../actions/actionFailureCauseV1.js';
 import { ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1 } from '../../machines/managed/managedDependencyV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { preparePluginContributionPointDeclarationsV1 } from '../contributions/targetedContributions.js';
@@ -94,6 +95,16 @@ const TimestampMsSchema = lazyZodSchema(() => z.number().check(z.int(), z.nonneg
  * page size, not a limit on the Account census or its encoded bytes.
  */
 export const PLUGIN_ACCOUNT_AVAILABILITY_INTENT_PAGE_SIZE = 200;
+
+/** The Home returned a successful intent list with this plugin's facts unavailable. */
+export const UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1 = Object.freeze({
+  phase: 'plugins.account_census', errorClass: 'Error', errorCode: null, httpStatus: 200,
+} as const satisfies ActionFailureCauseV1);
+
+export function isUnreadableAccountPluginIntentCauseV1(cause: ActionFailureCauseV1 | undefined): boolean {
+  return cause?.phase === UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1.phase
+    && cause.httpStatus === UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1.httpStatus;
+}
 
 export {
   MAX_PLUGIN_RELEASE_VERSION_BYTES,

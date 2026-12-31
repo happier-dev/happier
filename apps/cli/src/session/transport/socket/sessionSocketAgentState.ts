@@ -1,3 +1,4 @@
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -45,9 +46,8 @@ export function observeSessionSocketEvents(
           return createSessionScopedSocketConnection({ ...opts, sessionId: opts.sessionId });
         })();
         const update = (value: unknown) => {
-          const parsed = updateReader.safeParse(value);
-          if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token,
-            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: parsed.data.body });
+          applyCliActionAutomationUpdateV1({ token: opts.token,
+            serverHttpBaseUrl: opts.serverUrl ?? resolveServerHttpBaseUrl(), body: readRecord(value).body });
           handlers.onUpdate?.(value);
         };
         const ephemeral = (value: unknown) => handlers.onEphemeral?.(value);
@@ -106,8 +106,7 @@ export function observeSessionSocketEvents(
       const serverHttpBaseUrl = opts.serverUrl ?? resolveServerHttpBaseUrl();
       const update = (value: unknown) => {
         if (disposed || fallback) return;
-        const parsed = updateReader.safeParse(value);
-        if (parsed.success) applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: parsed.data.body });
+        applyCliActionAutomationUpdateV1({ token: opts.token, serverHttpBaseUrl, body: readRecord(value).body });
         handlers.onUpdate?.(value);
       };
       const ephemeral = (value: unknown) => {

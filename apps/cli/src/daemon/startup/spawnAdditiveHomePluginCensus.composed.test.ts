@@ -69,7 +69,10 @@ it('starts sibling Sessions when one plugin has unreadable exact Home fields', a
     }, { timeoutMs: null });
     expect(pi).toMatchObject({
       success: false,
-      errorDetail: { code: 'plugin_account_census_failed', message: expect.stringContaining(unavailablePlugin) },
+      errorDetail: { code: 'plugin_account_census_failed',
+        message: "Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.",
+        failureCause: { actionCause: { phase: 'plugins.account_census', httpStatus: 200 } },
+      },
     });
     expect(pluginReloadController.getState().activeRegistry?.contributes.pluginEnablementById?.[unavailablePlugin])
       .toMatchObject({ enabled: false, unavailableCode: 'plugin_account_census_failed' });

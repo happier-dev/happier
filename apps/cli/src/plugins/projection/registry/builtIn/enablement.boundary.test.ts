@@ -260,6 +260,43 @@ describe('bundled admission Account boundary', () => {
         }
     });
 
+    it('explains an unreadable plugin from a successful Home census without refusing its siblings', async () => {
+        const failedPlugin = 'happier.agent.pi';
+        const app = fastify();
+        app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async request => {
+            const pluginIds = readRequestedIntentPluginIds(request.body);
+            return { availabilityCursor: 1, pluginIds, failedPluginIds: pluginIds.filter(id => id === failedPlugin),
+                intentReads: pluginIds.filter(id => id !== failedPlugin).map(pluginId => ({ pluginId,
+                    response: { availabilityCursor: 1, hostingCapability: { enabled: false }, release: null,
+                        uiArtifacts: [], packageAssets: [], intent: null },
+                })),
+            };
+        });
+        await app.ready();
+        const origin = 'http://bundled-unreadable-intent.test';
+        const restore = installAxiosFastifyAdapter({ app, origin });
+        try {
+            const facts = await readCurrentBundledPluginEnablement({ machineEnabledById: {},
+                accountStorageDependencies: { readCredentials: async () => ({ token: 'fixture', encryption: null }),
+                    resolveBaseUrl: () => origin },
+            });
+            expect(facts['happier.agent.claude']?.enabled).toBe(true);
+            const registry = getResolvedContributionRegistry({ pluginEnablementById: facts });
+            let failure: unknown;
+            try {
+                resolveSessionCreationAgentTarget({ kind: 'agent', identity: { pluginId: failedPlugin, localId: 'pi' } }, registry);
+            } catch (error) { failure = error; }
+            expect(normalizeActionExecutorThrownError(failure)).toMatchObject({
+                errorCode: 'plugin_account_census_failed',
+                error: "Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.",
+                failureCause: { phase: 'plugins.account_census', httpStatus: 200 },
+            });
+        } finally {
+            restore();
+            await app.close();
+        }
+    });
+
     it('cancels a merged registry census without converting cancellation to plugin unavailability', async () => {
         const lifetime = new AbortController();
         const reason = new Error('Requester canceled Provider admission');

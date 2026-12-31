@@ -3,7 +3,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createResolvedContributionRegistry, selectPluginContributionInputs } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveUnavailableAgentPluginsByBackendId } from '@/plugins/projection/registry/builtIn/snapshot';
-import type { PluginProjectAdmissionRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1, type PluginProjectAdmissionRefusalV1 } from '@happier-dev/protocol/plugins/availability/v1';
 
 export type SessionPluginAdmissionRefusal = PluginProjectAdmissionRefusalV1 | 'plugin_account_census_failed';
 
@@ -47,7 +47,11 @@ export function createSpawnPluginRuntimeLease(
                 const enablement = { ...registry.contributes.pluginEnablementById };
                 for (const [pluginId, unavailableCode] of refusals) {
                     const previous = enablement[pluginId] ?? { machineEnabled: true };
-                    enablement[pluginId] = { ...previous, enabled: false, unavailableCode };
+                    enablement[pluginId] = {
+                        ...previous, enabled: false, unavailableCode, unavailableRequestId: undefined,
+                        unavailableCause: unavailableCode === 'plugin_account_census_failed'
+                            ? UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1 : undefined,
+                    };
                 }
                 const included = (pluginId: string | undefined) => pluginId === undefined || !refusals.has(pluginId);
                 const selected = selectPluginContributionInputs(registry.contributes, included);

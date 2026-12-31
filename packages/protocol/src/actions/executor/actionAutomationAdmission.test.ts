@@ -131,6 +131,66 @@ it('matches a Machine subject from the admitted external target', async () => {
   expect(selection.before.map(row => row.automationId)).toEqual(['own']);
 });
 
+it('keeps Before checks through additive Home answers and index pushes', async () => {
+  const actionId = 'session.spawn_new';
+  const triggerId = AutomationTriggerIdSchema.parse('check');
+  const row = { automationId: 'own', triggerId, triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'actor', actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse',
+    ownDefinitionEnvelope: { t: 'plain', v: { retained: 'definition' } } };
+  const consent = { automationId: 'consent', triggerId: 'consent-trigger', triggerRevision: 1, workflowId: 'shared',
+    workflowRevision: 1, ownerAccountId: 'actor', consentFor: { automationId: 'shared', triggerId },
+    consentedWorkflowRevision: 1 };
+  const port = createActionAutomationHttpPortV1({ accountId: 'actor', request: async (_path, { method }) =>
+    method === 'GET'
+      ? { v: 1, zzNewField: true, rows: [{ ...row, zzNewField: true }, { ...consent, zzNewField: true }] }
+      : { zzNewField: true, results: [{ automationId: row.automationId, triggerId, kind: 'admitted', runId: 'run', zzNewField: true }] },
+  });
+  const args = { actionId, input: {}, context: { actionRequestId: 'request' } };
+  const selection = await port.select(args);
+  expect(selection.status).toBe('ready');
+  expect(selection.before).toEqual([row]);
+
+  const admitted = await port.admitOccurrence!({
+    evidence: { v: 1, kind: 'action', actionId, requestId: 'request', phase: 'before', occurredAt: 1, subjects: [] },
+    triggers: [{ automationId: row.automationId, triggerId, triggerRevision: 1 }],
+  }, args.context);
+  expect(admitted).toEqual({ results: [{ automationId: row.automationId, triggerId, kind: 'admitted', runId: 'run' }] });
+
+  const replacement = { ...row, triggerRevision: 2 };
+  port.applyUpdate({ t: 'automation-upsert',
+    actionIndex: { automationId: row.automationId, zzNewField: true, rows: [{ ...replacement, zzNewField: true }] },
+  });
+  expect((await port.select(args)).before).toEqual([replacement]);
+});
+
+it('refuses an unknown Before restriction and reads again when the next answer is usable', async () => {
+  const actionId = 'session.spawn_new';
+  const row = { automationId: 'own', triggerId: 'check', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'actor', actionIds: [actionId], phase: 'before', mode: 'wait', onFailure: 'refuse' };
+  const unreadable = { ...row, onFailure: 'new_restriction',
+    consentFor: { automationId: 'shared', triggerId: 'shared-check' }, consentedWorkflowRevision: 1 };
+  let reads = 0;
+  let rows: unknown[] = [];
+  const port = createActionAutomationHttpPortV1({ accountId: 'actor', request: async () => {
+    reads++;
+    return { v: 1, rows };
+  } });
+  const args = { actionId, input: {}, context: {} };
+  expect(await port.select(args)).toMatchObject({ status: 'ready', before: [] });
+  rows = [unreadable];
+  port.applyUpdate({ t: 'automation-upsert', actionIndex: { automationId: row.automationId, rows } });
+
+  for (const selection of await Promise.all([port.select(args), port.select(args)])) {
+    expect(selection).toMatchObject({ status: 'unavailable', notices: [{
+      code: 'action_automations_not_checked', reason: 'automation_index_unavailable',
+    }] });
+  }
+  expect(reads).toBe(2);
+  rows = [row];
+  expect(await port.select(args)).toMatchObject({ status: 'ready', before: [{ triggerId: row.triggerId }] });
+  expect(reads).toBe(3);
+});
+
 it.each(['database_connection_unavailable', 'server_unreachable', 'action_account_scope_changed'])(
   'reopens the Action index on the next admission after %s without retrying the failed request', async reason => {
     const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine' };

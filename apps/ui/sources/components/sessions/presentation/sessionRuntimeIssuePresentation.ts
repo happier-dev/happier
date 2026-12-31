@@ -1,3 +1,5 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isUnreadableAccountPluginIntentCauseV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
@@ -203,6 +205,10 @@ export function presentExecutionRunStartupUnavailable(code: unknown): string | n
  * presented until every locale has its copy. Broker reachability reuses the
  * credential owner's recovery; other broker refusals share the Team message.
  */
+export function presentUnreadableAccountPluginIntent(cause: ActionFailureCauseV1 | undefined): string | null {
+    return isUnreadableAccountPluginIntentCauseV1(cause) ? t('session.startFailure.cause.unreadableAccountPluginIntent') : null;
+}
+
 function resolveSessionStartupFailureCause(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -224,7 +230,8 @@ function resolveSessionStartupFailureCause(
     }
     if (code === 'organization_policy_plugin_blocked') return t('organizationPolicy.pluginBlocked');
     if (code === 'plugin_account_census_failed') {
-        return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
+        return presentUnreadableAccountPluginIntent(failureCause?.actionCause)
+            ?? `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }
     if (code === 'cloud_account_required') return t('session.startFailure.cloudAccountRequired', { connect: t('settings.connectAccount') });
     if (code === 'workflow_startup_owner_absent') return t('workflows.problem.interruptedSessionStartup');

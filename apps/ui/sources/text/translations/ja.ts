@@ -10780,6 +10780,7 @@ localTailscale: {
         connected_account_not_lent: "このセッションの Run で使えるのは、開始時に選んだ自分の AI アカウントだけです。チームの認証情報やアカウントプールは使えません。そのアカウントの中から選ぶか、別のアカウントで新しいセッションを開始してください。",
         lent_accounts_session_restart_required: "このコンピューターで Happier が再起動しました。このセッションを停止し、メッセージを送って続けてください。その後、Run が再び使えます。",
         context_source_unavailable: "親セッションのコンテキストを利用できなかったため、新しいセッションを開始できませんでした。",
+        unreadableAccountPluginIntent: "Home は応答しましたが、このコンピューターはこのプラグインの情報を読み取れませんでした。このコンピューターの Happier を更新してから、もう一度お試しください。",
         mention_reference_unresolved: "このメッセージでメンションしている項目を利用できません。メンションを変更または削除してから、もう一度お試しください。",
         database_transaction_timeout: "このセッションの作成中にサーバーがタイムアウトしました。もう一度開始してください。",
         home_refused_session_request: "Home がこのセッションの作成リクエストを受け付けませんでした。Home とこのマシンの Happier のバージョンが異なる可能性があります。両方を更新してから、もう一度お試しください。",

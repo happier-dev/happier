@@ -388,6 +388,21 @@ it('keeps the Codex startup diagnostic behind Details in saved Session history',
         .toEqual(expect.arrayContaining([expect.objectContaining({ key: 'output', value: diagnostic })]));
 });
 
+it('distinguishes one unreadable plugin from a failed Home list in a Session start', async () => {
+    await useLanguage('en');
+    const code = 'plugin_account_census_failed';
+    const actionCause = { phase: 'plugins.account_census', errorClass: 'Error', errorCode: null, httpStatus: 200 } as const;
+    const spawn = { type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+        kind: 'launch_error', code, message: 'A downstream launch explanation',
+        failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause },
+    } } as const;
+    expect(resolveSessionSpawnNewResultFailureMessage(spawn, undefined, 'unknown-only'))
+        .toBe("Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.");
+    expect(presentSessionStartupFailureCause(code, undefined, {
+        ...spawn.launchError.failureCause, actionCause: { ...actionCause, httpStatus: 503 },
+    })).toBe(`${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`);
+});
+
 it('says that the organization blocks the Agent of a refused start', () => {
     expect(presentSessionStartupFailureCause('organization_policy_plugin_blocked')).toBe(t('organizationPolicy.pluginBlocked'));
 });

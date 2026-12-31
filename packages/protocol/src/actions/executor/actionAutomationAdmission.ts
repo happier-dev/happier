@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { answerReader } from '../../json/storedReadSchema.js';
 import { automationSubjectKeyV1, automationSubjectSharedKeyV1,
   type AutomationSubjectV1, type AutomationSubjectContextV1 } from '../../automations/automationSubjectV1.js';
 import type { ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
@@ -24,6 +25,10 @@ import { isSharedRequesterActionV1, readActionWorkflowOriginRunIdV1 } from '../a
 import type { FeaturesResponse } from '../../features/payload/featuresResponseSchema.js';
 import { readServerEnabledBit } from '../../features/serverEnabledBit.js';
 
+const indexReader = answerReader(ActionAutomationIndexV1Schema);
+const indexChangeReader = answerReader(ActionAutomationIndexChangeV1Schema);
+const admitResultReader = answerReader(AutomationActionAdmitResultV1Schema);
+
 export { ActionAutomationTriggerReferenceV1Schema } from '../../automations/automationActionTriggerV1.js';
 export { ActionAutomationIndexV1Schema, ActionAutomationIndexChangeV1Schema,
   AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '../../automations/automationActionTriggerV1.js';
@@ -47,12 +52,17 @@ export type ActionAutomationIndexChangeV1 = Readonly<{
 
 /** Both hosts consume the structural tuple carried by the existing Automation update. */
 export function readActionAutomationIndexUpdateV1(body: unknown): ActionAutomationIndexChangeV1 | undefined {
+  return decodeActionAutomationIndexUpdate(body) ?? undefined;
+}
+
+function decodeActionAutomationIndexUpdate(body: unknown): ActionAutomationIndexChangeV1 | null | undefined {
   const record = readRecord(body);
   if (record.t === 'automation-delete' && typeof record.automationId === 'string') {
     return { automationId: record.automationId, rows: [] };
   }
-  const parsed = ActionAutomationIndexChangeV1Schema.safeParse(record.actionIndex);
-  return parsed.success ? parsed.data : undefined;
+  if (record.t !== 'automation-upsert' || record.actionIndex === undefined) return undefined;
+  const parsed = indexChangeReader.safeParse(record.actionIndex);
+  return parsed.success ? parsed.data : null;
 }
 export type ActionAutomationSelectedTriggerV1 = ActionAutomationTriggerReferenceV1 & Readonly<{
   consent?: Readonly<{ status: 'current' | 'missing' | 'stale'; row?: ActionAutomationTriggerReferenceV1;
@@ -329,7 +339,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   settle: ActionAutomationPortV1['settle'];
   start?: ActionAutomationPortV1['start'];
   allowConsent?: ActionAutomationPortV1['allowConsent'];
-}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void;
+}>): ActionAutomationPortV1 & Readonly<{ dispose(): void; reconnect(): void; invalidate(selection?: ActionAutomationIndexSelectionV1): void; apply(change: ActionAutomationIndexChangeV1): void; applyUpdate(body: unknown): void;
   refreshChanges(changes: readonly Pick<ChangeEntry, 'kind' | 'entityId' | 'hint'>[]): Promise<void>;
   retainConsent(row: ActionAutomationTriggerReferenceV1): void;
   readOwnActionTriggers(actionId: string, signal?: AbortSignal): Promise<ActionAutomationTriggerReferenceV1[]> }> {
@@ -340,7 +350,6 @@ export function createActionAutomationPortV1(options: Readonly<{
   const changedWhileSeeding = new Set<string>();
   let loading: Promise<string | undefined> | undefined;
   let state: 'unloaded' | 'loading' | 'ready' | 'unavailable' = 'unloaded';
-  let failureReason = 'automation_index_unavailable';
   let featuresVerified = false;
   let fullRefreshPending = false;
   let pendingRefreshSelection: { automationIds: Set<string>; workflowDefinitionIds: Set<string> } | undefined;
@@ -480,7 +489,7 @@ export function createActionAutomationPortV1(options: Readonly<{
   ) => {
     state = 'loading';
     try {
-      const seed = ActionAutomationIndexV1Schema.parse(await read());
+      const seed = indexReader.parse(await read());
       const grouped = new Map<string, ActionAutomationIndexRowV1[]>();
       for (const row of seed.rows) {
         const group = grouped.get(row.automationId) ?? [];
@@ -511,9 +520,8 @@ export function createActionAutomationPortV1(options: Readonly<{
       return undefined;
     } catch (error) {
       // Report only a typed boundary code. Exception text may contain private HTTP data.
-      failureReason = readActionErrorCodeV1(error) ?? 'automation_index_unavailable';
       state = 'unavailable';
-      return failureReason;
+      return readActionErrorCodeV1(error) ?? 'automation_index_unavailable';
     } finally { changedWhileSeeding.clear(); }
   };
   const load = () => loading ??= readRows(async () => {
@@ -525,7 +533,6 @@ export function createActionAutomationPortV1(options: Readonly<{
     unsubscribe = undefined;
     loading = undefined;
     state = 'unloaded';
-    failureReason = 'automation_index_unavailable';
     featuresVerified = false;
     fullRefreshPending = false;
     pendingRefreshSelection = undefined;
@@ -555,11 +562,8 @@ export function createActionAutomationPortV1(options: Readonly<{
     });
     try {
       if (indexEnabled && !featuresVerified && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
-      // A new invocation can recover transport or Home availability and has its own credential.
-      // Callers already awaiting the failed read still receive that read's refusal.
-      if (state === 'unavailable' && (failureReason === 'database_connection_unavailable'
-        || failureReason === 'server_unreachable' || failureReason === 'action_account_scope_changed')) loading = undefined;
-      if (state === 'unavailable' && loading === undefined) resetIndex();
+      // Retry on a new invocation. Callers already awaiting the failed read still receive its refusal.
+      if (state === 'unavailable') resetIndex();
       if (state === 'ready') {
         if (fullRefreshPending) {
           fullRefreshPending = false;
@@ -577,7 +581,7 @@ export function createActionAutomationPortV1(options: Readonly<{
           resetIndex();
         }
       }
-      let refusal = state === 'unavailable' ? failureReason : undefined;
+      let refusal: string | undefined;
       if (state === 'unloaded' || state === 'loading') {
         showChecking?.();
         const pending = load();
@@ -720,6 +724,12 @@ export function createActionAutomationPortV1(options: Readonly<{
     ...(options.start ? { start: options.start } : {}),
     ...(options.allowConsent ? { allowConsent: options.allowConsent } : {}),
     apply: applyPushed,
+    applyUpdate(body) {
+      const change = decodeActionAutomationIndexUpdate(body);
+      if (change) applyPushed(change);
+      // A newer row may add a Before check. Stale rows cannot decide admission.
+      else if (change === null) invalidate();
+    },
     async refreshChanges(changes) {
       const refresh = options.refresh;
       if (!refresh || state === 'unloaded' || state === 'unavailable' || state === 'ready' && loading === undefined) return;
@@ -791,7 +801,7 @@ export function createActionAutomationHttpPortV1(options: Readonly<{
   allowConsent?: ActionAutomationAllowConsentV1;
 }>): ReturnType<typeof createActionAutomationPortV1> {
   const admitOccurrence: NonNullable<ActionAutomationPortV1['admitOccurrence']> = async (input, context) => (
-    AutomationActionAdmitResultV1Schema.parse(await options.request(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1,
+    admitResultReader.parse(await options.request(AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1,
       { method: 'POST', body: AutomationActionAdmitRequestV1Schema.parse(input), signal: context.signal }))
   );
   const port = createActionAutomationPortV1({ accountId: options.accountId, readHomeFeatures: options.readHomeFeatures,

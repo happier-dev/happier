@@ -1,6 +1,7 @@
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
-  readActionAutomationIndexUpdateV1, readOwnActionTriggerReferencesV1, type MatchingActionAutomationPortV1, type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+  readOwnActionTriggerReferencesV1, type MatchingActionAutomationPortV1, type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ActionAutomationIndexV1Schema, type OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAutomationJsonOrThrow } from '@/sync/api/automations/apiAutomationHttp';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
@@ -18,6 +19,7 @@ type HostedIndex = Readonly<{
   dispose(): void;
 }>;
 const indexes = new Map<string, HostedIndex>();
+const indexReader = answerReader(ActionAutomationIndexV1Schema);
 
 /** The Account owns the index; mounted executor instances borrow it. */
 export function createUiActionAutomationPortV1(account: LazyActionAccountContext,
@@ -121,7 +123,7 @@ export async function hasSessionStartBeforeTriggers(scope: ServerAccountScope): 
 export async function readOwnSessionStartRulesInContext(account: LazyActionAccountContext, signal?: AbortSignal): Promise<OpenedActionTriggerV1[]> {
   const response = await account.request(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { method: 'GET', ...(signal ? { signal } : {}) },
     { includeAuth: true, retry: 'none' });
-  const index = ActionAutomationIndexV1Schema.parse(await readAutomationJsonOrThrow(response));
+  const index = indexReader.parse(await readAutomationJsonOrThrow(response));
   const own = readOwnActionTriggerReferencesV1(account.accountId, SESSION_SPAWN_NEW_ACTION_ID_V1, index.rows);
   return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own);
 }
@@ -132,8 +134,7 @@ export function applyUiActionAutomationUpdateV1(input: Readonly<{
 }>): void {
   const index = indexes.get(serverAccountScopeKeySuffix(input));
   if (!index) return;
-  const change = readActionAutomationIndexUpdateV1(input.body);
-  if (change) index.port.apply(change);
+  index.port.applyUpdate(input.body);
 }
 
 /** Transport recovery changes availability, while the Account retains ownership. */

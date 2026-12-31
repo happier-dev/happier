@@ -16,7 +16,7 @@ import { SessionCreationCurrentnessFailureV1Schema, type SessionSpawnLaunchError
 import { readTeamCredentialRefusalCodeV1, TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 
-import { presentDirectSharedSignInStartupRefusal, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentDirectSharedSignInStartupRefusal, presentSessionStartupFailureCause, presentSessionStartupFailureCauseFromRedactedText, presentSessionStartupFailureRecovery, presentSessionTeamCredentialBindingRejection, presentUnreadableAccountPluginIntent } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { presentProjectCrewStartRefusal } from '@/components/projects/sessionDefaults/presentProjectCrewReference';
 import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
@@ -379,7 +379,7 @@ export function presentSavedCheckoutRefusal(code: string): string | null {
 }
 
 function presentSessionCreationRefusal(code: string, cause?: ActionFailureCauseV1): string | null {
-    const known = describeCrewRowStartRefusal(code) ?? presentCancelledStart(code) ?? presentSavedCheckoutRefusal(code);
+    const known = presentUnreadableAccountPluginIntent(cause) ?? describeCrewRowStartRefusal(code) ?? presentCancelledStart(code) ?? presentSavedCheckoutRefusal(code);
     if (known) return known;
     switch (code) {
         case 'organization_invalid':

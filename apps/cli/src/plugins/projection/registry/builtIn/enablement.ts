@@ -1,7 +1,7 @@
 import type { ResolvedPluginEnablement, UnavailableAgentPlugin } from '../types';
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
-import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { isUnreadableAccountPluginIntentCauseV1, UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1, type PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { getOrganizationPolicyPluginRule, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -9,6 +9,7 @@ import { configuration } from '@/configuration';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 
 const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = "Couldn't check your plugins with your Home. Make sure it is running and reachable, then try again.";
+const UNREADABLE_ACCOUNT_PLUGIN_INTENT_MESSAGE = "Your Home answered, but this computer couldn't read what it says about this plugin. Update Happier on this computer, then try again.";
 export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
 
 /** What a person reads when an Agent's plugin is not in use; each entry point words only the switched-off case. */
@@ -26,6 +27,7 @@ export function describeUnavailableAgentPlugin(
 
 /** A refused or unusable Home certificate stops this read before any plugin is involved; only its owner's words help. */
 export function describeAccountPluginCensusFailure(cause: ActionFailureCauseV1 | undefined): string {
+    if (isUnreadableAccountPluginIntentCauseV1(cause)) return UNREADABLE_ACCOUNT_PLUGIN_INTENT_MESSAGE;
     return describeHomeCertificateActionFailure(cause, configuration.activeServerId) ?? ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE;
 }
 
@@ -60,7 +62,7 @@ export function resolveBundledPluginEnablement(params: Readonly<{
         return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: accountEnabled === true && machineEnabled,
             ...(accountUnavailable && machineEnabled ? {
                 unavailableCode: 'plugin_account_census_failed' as const,
-                ...(params.accountFailure ? { unavailableCause: params.accountFailure.failureCause } : {}),
+                unavailableCause: params.accountFailure?.failureCause ?? UNREADABLE_ACCOUNT_PLUGIN_INTENT_CAUSE_V1,
                 ...(params.accountFailure?.requestId ? { unavailableRequestId: params.accountFailure.requestId } : {}),
             } : {}),
         })];
@@ -109,7 +111,7 @@ export function projectAccountPluginCensusLaunchError(error: unknown, pluginId?:
     return {
         kind: 'launch_error',
         code: error.errorCode,
-        message: pluginId ? `${pluginId} — ${message}` : message,
+        message: pluginId && !isUnreadableAccountPluginIntentCauseV1(error.failureCause) ? `${pluginId} — ${message}` : message,
         failureCause: {
             phase: 'client_start',
             failureReason: 'unknown',

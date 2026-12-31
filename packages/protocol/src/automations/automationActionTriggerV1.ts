@@ -1,4 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
+import { exactAnswerPart } from '../json/storedReadSchema.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
 export { AutomationTriggerActionIdV1Schema } from './automationActionIdentityV1.js';
@@ -85,7 +86,7 @@ export function projectAutomationActionTriggerStructuralV1(trigger: AutomationAc
 /** An actor's consent refers to the shared link; it is never a second matching trigger. */
 export const AutomationActionConsentTriggerSchema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('action'),
-  consentFor: z.strictObject({ automationId: z.string().check(z.minLength(1)), triggerId: AutomationTriggerIdSchema }),
+  consentFor: exactAnswerPart(z.strictObject({ automationId: z.string().check(z.minLength(1)), triggerId: AutomationTriggerIdSchema })),
   consentedWorkflowRevision: AutomationTriggerRevisionSchema,
 }));
 export type AutomationActionConsentTrigger = z.infer<typeof AutomationActionConsentTriggerSchema>;
@@ -104,8 +105,8 @@ export const ActionAutomationTriggerReferenceV1Schema = lazyZodSchema(() => {
     workflowId: z.string(), workflowRevision: AutomationTriggerRevisionSchema, ownerAccountId: z.string(),
     consentFor: z.optional(AutomationActionConsentTriggerSchema.shape.consentFor),
     consentedWorkflowRevision: z.optional(AutomationActionConsentTriggerSchema.shape.consentedWorkflowRevision),
-    sharedDefinitionEnvelope: z.optional(StoredContentEnvelopeV1Schema),
-    ownDefinitionEnvelope: z.optional(AutomationActionTriggerDefinitionEnvelopeV1Schema),
+    sharedDefinitionEnvelope: z.optional(exactAnswerPart(StoredContentEnvelopeV1Schema)),
+    ownDefinitionEnvelope: z.optional(exactAnswerPart(AutomationActionTriggerDefinitionEnvelopeV1Schema)),
   });
 });
 
