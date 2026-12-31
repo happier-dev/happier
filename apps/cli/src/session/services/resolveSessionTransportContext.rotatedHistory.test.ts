@@ -584,10 +584,10 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         .toMatchObject({ result: null, historyReads: 0 });
       expect(await f.counted(() => read())).toMatchObject({ result: { keyCustody: 'predecessor' }, historyReads: 1 });
       f.home.state.historyStatus = 503;
-      expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 1 });
+      expect(await f.counted(() => read())).toMatchObject({ result: { thrown: 'account_kv_unavailable' }, historyReads: 1 });
       f.home.state.historyStatus = 200;
       f.home.state.currentnessStatus = 503;
-      expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 0 });
+      expect(await f.counted(() => read())).toMatchObject({ result: { thrown: 'account_encryption_currentness_unavailable' }, historyReads: 0 });
       f.home.state.currentnessStatus = 200;
       f.home.state.phase = 'original';
       expect(await f.counted(() => read())).toMatchObject({ result: { crypto: null }, historyReads: 0 });
