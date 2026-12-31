@@ -50,7 +50,7 @@ export function ArtifactVersionShareChoice(props: Readonly<{
             <SegmentedTabBar testIDPrefix="document-share:subject" accessibilityLabel={t('shareSheet.documents.version.choice')}
                 tabs={[{ id: 'document', label: t('shareSheet.documents.version.whole') },
                     { id: 'version', label: t('shareSheet.documents.version.only', { n: version.bodyVersion }) },
-                    ...(tasks.length > 0 ? [{ id: 'task' as const, label: t('sessionWork.cameBack.toTask.choice') }] : [])]}
+                    ...(tasks.length > 0 || taskOpened ? [{ id: 'task' as const, label: t('sessionWork.cameBack.toTask.choice') }] : [])]}
                 activeTabId={subject} onSelectTab={setSubject} />
             {tasksFailed ? <View style={styles.noteRow}>
                 <Text style={styles.note} accessibilityLiveRegion="polite" testID="document-share:tasks-failed">

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildTaskAddressKeyV1, InternalTaskAccessOutputSchema, InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { buildTaskAddressKeyV1, InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -21,7 +21,8 @@ import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField'
 import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { retryAccountTaskInventory, useAccountTaskInventory } from '@/sync/ops/actions/accountTaskInventory';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readTaskReturnAudience, returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
@@ -41,31 +42,21 @@ type ReturnableTasks = Readonly<{ tasks: readonly ReturnableTask[]; /** They cou
 const NO_READERS: readonly SharePrincipalPresentation[] = [];
 const readContext = (scope: ServerAccountScope) => ({ surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }) as const;
 
-/** Other people's open Tasks the person is Responsible for, read once for the sheet, and again when the Home is back after a read that failed. */
+/** Other people's open Tasks the person is Responsible for, as the App's own list of Tasks has them now. */
 export function useReturnableTasks(scope: ServerAccountScope): ReturnableTasks {
     const { serverId, accountId } = scope;
-    const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; tasks: readonly ReturnableTask[] | null }> | null>(null);
-    const [attempt, setAttempt] = React.useState(0);
-    const retry = React.useCallback(() => setAttempt(count => count + 1), []);
-    const current = read?.serverId === serverId && read.accountId === accountId ? read : null;
-    const failed = current !== null && current.tasks === null;
-    React.useEffect(() => failed ? subscribeHomeAccountChange(retry, { serverIds: [serverId], reconnect: { readNotCurrent: () => true } }) : undefined, [failed, retry, serverId]);
-    React.useEffect(() => {
-        let shown = true;
-        const settle = (tasks: readonly ReturnableTask[] | null) => { if (shown) setRead({ serverId, accountId, tasks }); };
-        void createFrontDoorActionExecute()('tasks.internal.list', {}, readContext({ serverId, accountId })).then(result => {
-            const list = result.ok ? InternalTaskListOutputSchema.safeParse(result.result) : null;
-            // Without the list there is nowhere to return to; the other two ways to share stand on their own.
-            if (!list?.success || list.data.status === 'failed') { settle(null); return; }
-            settle(list.data.status !== 'ok' ? NO_TASKS : list.data.todos.flatMap(task => {
-                if (task.done || readTodoResponsibleAccountIdV1(task) !== accountId || !task.ownerAccountId || task.ownerAccountId === accountId) return [];
-                const address = { taskId: task.id, ownerAccountId: task.ownerAccountId };
-                return [{ ...address, key: buildTaskAddressKeyV1(address), ownerName: task.ownerDisplayName ?? null, title: task.title }];
-            }));
-        }, () => settle(null));
-        return () => { shown = false; };
-    }, [serverId, accountId, attempt]);
-    return { tasks: current?.tasks ?? NO_TASKS, failed, retry };
+    const { binding } = useServerCredentialAccountScopeBinding(serverId);
+    const lifetime = binding?.accountId === accountId ? binding : null;
+    const read = useAccountTaskInventory(lifetime);
+    const inventory = 'inventory' in read ? read.inventory : null;
+    const tasks = React.useMemo(() => inventory?.todos.flatMap(task => {
+        if (task.done || readTodoResponsibleAccountIdV1(task) !== accountId || !task.ownerAccountId || task.ownerAccountId === accountId) return [];
+        const address = { taskId: task.id, ownerAccountId: task.ownerAccountId };
+        return [{ ...address, key: buildTaskAddressKeyV1(address), ownerName: task.ownerDisplayName ?? null, title: task.title }];
+    }) ?? NO_TASKS, [inventory, accountId]);
+    const retry = React.useCallback(() => { if (lifetime) retryAccountTaskInventory(lifetime); }, [lifetime]);
+    // Without the list there is nowhere to return to; the other two ways to share stand on their own.
+    return { tasks, failed: read.status === 'unavailable' && inventory === null, retry };
 }
 
 /** Who reads the Task: whoever it belongs to and everyone it is shared with. A suggestion the person changes freely. */
@@ -113,8 +104,9 @@ export function ReturnVersionToTask(props: Readonly<{
 }>) {
     const { version, scope, tasks } = props;
     const router = useRouter();
-    const [chosen, setChosen] = React.useState<ReturnableTask | null>(null);
-    const task = chosen ?? (tasks.length === 1 ? tasks[0]! : null);
+    // The list follows the Home; the Task somebody is writing to stays, and sending says if it isn't theirs anymore.
+    const [task, setTask] = React.useState<ReturnableTask | null>(null);
+    if (!task && tasks.length === 1) setTask(tasks[0]!);
     const readers = useTaskReaders(task, scope);
     const [words, setWords] = React.useState('');
     const [submission, setSubmission] = React.useState(newSubmission);
@@ -203,7 +195,7 @@ export function ReturnVersionToTask(props: Readonly<{
             <FlowSelectField testID="document-return:task" label={t('sessionWork.cameBack.toTask.task')}
                 items={tasks.map(item => ({ id: item.key, title: item.title, ...(item.ownerName ? { subtitle: item.ownerName } : {}) }))}
                 selectedId={task?.key ?? null} value={task?.title ?? t('sessionWork.cameBack.toTask.chooseTask')} prompt={task === null}
-                readOnly={held || submission.copied !== undefined || tasks.length === 1} onSelect={key => setChosen(tasks.find(item => item.key === key) ?? null)} />
+                readOnly={held || submission.copied !== undefined || tasks.every(item => item.key === task?.key)} onSelect={key => setTask(tasks.find(item => item.key === key) ?? null)} />
             <FieldTextInput testID="document-return:words" value={words} onChangeText={setWords} multiline minLines={2} growWithText
                 editable={!held} autoCapitalize="sentences" accessibilityLabel={t('sessionWork.cameBack.toTask.words')}
                 placeholder={t('sessionWork.cameBack.toTask.words')} />

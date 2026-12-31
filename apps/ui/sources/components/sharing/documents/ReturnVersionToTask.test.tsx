@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TriageEntryRefV1Schema, buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -55,7 +56,7 @@ async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
     audienceFailure?: 'Discussion' | 'Task grants' | 'missing preview' | 'discussion_archived' | 'discussion_publication_read_only';
 }> = {}) {
     const home = {
-        tasksDown: people.tasksDown === true, responsible: undefined as string | undefined, losesAnswer: false, refusesPost: false,
+        taskReads: 0, tasksDown: people.tasksDown === true, responsible: undefined as string | undefined, losesAnswer: false, refusesPost: false,
         readersWait: undefined as Promise<void> | undefined, copiesAtPost: 0, posts: [] as string[], postReceipts: [] as (string | undefined)[],
         audienceFailure: people.audienceFailure,
         namedReaders: people.discussionReaders ?? [{ accountId: 'sarah', name: 'Sarah' }, { accountId: 'mira', name: 'Mira' }],
@@ -103,6 +104,7 @@ async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
         if (person) return Response.json({ user: { id: person, firstName: person, lastName: null, avatar: null, username: person, bio: null, status: 'friend', publicKey: null,
             recipientEnvelopeReadiness: people.closedTo?.includes(person) ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } });
         if (url.pathname === '/v1/tasks' && home.tasksDown) return Response.json({ error: 'unavailable' }, { status: 503 });
+        if (url.pathname === '/v1/tasks') home.taskReads += 1;
         if (url.pathname === '/v1/tasks') return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(row) }));
         for (const task of tasks) {
             const base = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
@@ -205,7 +207,11 @@ it('returns the chosen version to a colleague’s Task, and shares nothing while
     await act(async () => { screen.changeTextByTestId('document-return:words', 'The drop starts on step two.'); });
     expect(submit().props.disabled).toBeFalsy();
 
+    // Given to somebody else meanwhile: what is written stays, and sending it says why it can't go there.
     home.responsible = 'mira';
+    const reads = home.taskReads;
+    await act(async () => { publishHomeAccountChange(store.home.id, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+    await waitForHomeGovernance(() => expect(home.taskReads).toBeGreaterThan(reads));
     await screen.pressByTestIdAsync('document-share-submit');
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.givenAway')));
     expect(copies()).toEqual([]);
@@ -337,6 +343,16 @@ it.each(['the Home is back', 'Retry is pressed'] as const)('reads the Tasks agai
     else await act(async () => { publishHomeAccountChange(store.home.id, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
     expect(screen.findByTestId('document-share:tasks-failed')).toBeFalsy();
+    await screen.unmount();
+});
+
+it('offers the way back once a Task becomes the person’s while the sheet is open', async () => {
+    const { home, store, screen } = await openSheet([elsewhere]);
+    await waitForHomeGovernance(() => expect(home.taskReads).toBeGreaterThan(0));
+    expect(screen.findByTestId('document-share:subject:task')).toBeFalsy();
+    home.responsible = me;
+    await act(async () => { publishHomeAccountChange(store.home.id, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
     await screen.unmount();
 });
 
