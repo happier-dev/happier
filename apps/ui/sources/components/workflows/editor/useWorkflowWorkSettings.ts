@@ -4,7 +4,7 @@ import type { LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams/levele
 import type { WorkflowStep, WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
-import { OFFERED_LEVELED_SETTING_IDS, OFFERED_WITHOUT_SESSION_IDS, WORK_START_SETTING_IDS, type OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import { WORKFLOW_SETTING_IDS, WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS, WORK_START_SETTING_IDS, type WorkflowSettingId } from '@/components/settings/levels/offeredLeveledSettings';
 import { decideWorkSetting, type DecideWorkSetting, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { useRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { useFolderProjectSelection } from '@/hooks/projects/useWorkProjectTeam';
@@ -19,8 +19,8 @@ import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/do
 import type { WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
 import { WorkflowStepPlaceContext } from './WorkflowProjectTargetControl';
 
-const isWorkStartSetting = (id: OfferedLeveledSettingId) => WORK_START_SETTING_IDS.some(settingId => settingId === id);
-const OFFERED_WITHOUT_WORK_START_IDS = OFFERED_LEVELED_SETTING_IDS.filter(id => !isWorkStartSetting(id));
+const isWorkStartSetting = (id: WorkflowSettingId) => WORK_START_SETTING_IDS.some(settingId => settingId === id);
+const WITHOUT_WORK_START_IDS = WORKFLOW_SETTING_IDS.filter(id => !isWorkStartSetting(id));
 
 /**
  * What the places behind a workflow say for work in its folder, read once for the whole editor. Null while that isn't
@@ -39,10 +39,10 @@ export function useWorkflowWorkSettings(target: WorkflowAuthoringTarget | null |
     const context = selection !== null && read.status === 'ready' ? read.context : null;
     const projectName = projectRead.data?.source?.name;
     const teamName = projectRead.data?.teamName;
-    const groupNames = useLeveledSettingGroupNames(scope, context, OFFERED_LEVELED_SETTING_IDS);
+    const groupNames = useLeveledSettingGroupNames(scope, context, WORKFLOW_SETTING_IDS);
     return React.useMemo(() => context && {
         context, names: { projectName, teamName, organization: context.policyDefaults?.organization },
-        groupNames: Object.fromEntries(OFFERED_LEVELED_SETTING_IDS.map(id => [id,
+        groupNames: Object.fromEntries(WORKFLOW_SETTING_IDS.map(id => [id,
             leveledSettingCandidates(context, id, {}, [], groupNames).find(({ source }) => source === 'group')?.names.groupName])),
     }, [context, groupNames, projectName, teamName]);
 }
@@ -72,7 +72,7 @@ export function useStepWorkSettings(input: Readonly<{
     effective: Pick<WorkflowStepExecutionSelection, 'profileId' | 'conversation'>;
     facts: SessionAuthoringControlFacts | undefined;
     target: WorkflowRunAsTargetKind;
-}>): Readonly<{ ids: readonly OfferedLeveledSettingId[]; decide: DecideWorkSetting }> {
+}>): Readonly<{ ids: readonly WorkflowSettingId[]; decide: DecideWorkSetting }> {
     const reading = React.useContext(WorkflowStepPlaceContext)?.workSettings;
     const own = input.step.execution?.settings;
     const { effective, facts, workflowSettings } = input;
@@ -87,8 +87,8 @@ export function useStepWorkSettings(input: Readonly<{
                 nearer: [step, { source: 'workflow', settings: workflowSettings }, preset.layer] });
         };
     }, [conversation, facts, own, profileId, reading, workflowSettings]);
-    const ids = input.target === 'detached_run' ? OFFERED_WITHOUT_SESSION_IDS
-        : input.step.inputMode === 'none' ? OFFERED_WITHOUT_WORK_START_IDS : OFFERED_LEVELED_SETTING_IDS;
+    const ids = input.target === 'detached_run' ? WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS
+        : input.step.inputMode === 'none' ? WITHOUT_WORK_START_IDS : WORKFLOW_SETTING_IDS;
     return { ids, decide };
 }
 
@@ -103,7 +103,7 @@ export function useWorkflowOwnWorkSettings(input: Readonly<{
     return React.useMemo(() => {
         const preset = readPreset(profileId, facts);
         const places = { reading, complete: preset.known };
-        return <Id extends OfferedLeveledSettingId>(id: Id) => ({
+        return <Id extends WorkflowSettingId>(id: Id) => ({
             decision: decideWorkSetting(id, { ...places, nearer: [{ source: 'workflow', settings }, preset.layer] }),
             next: decideWorkSetting(id, { ...places, nearer: [preset.layer] }),
             names: { ...reading?.names, groupName: reading?.groupNames?.[id], ...(preset.name === undefined ? {} : { presetName: preset.name }) },

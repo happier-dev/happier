@@ -289,7 +289,7 @@ import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel, PrepareManagedMachinePresetForFirstStart } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
-import { createNewSessionOptionsChip } from '@/components/sessions/new/components/createNewSessionOptionsChip';
+import { createNewSessionOptionsChip, NEW_SESSION_OPTIONS_CHIP_KEY } from '@/components/sessions/new/components/createNewSessionOptionsChip';
 import { createNewSessionInstructionsChip, type NewSessionInstructionsChipBridge } from '@/components/sessions/new/components/NewSessionInstructions';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -5418,6 +5418,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentLaunchRefusal,
         botStartRefusal,
         startFailureLine: actionStartFailureLine,
+        refusedStartSetting: actionRefusedStartSetting,
         profileLaunchFailure,
         retryProviderLaunch,
         useOwnAccountForThisStart,
@@ -5991,7 +5992,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Only the Account's inline Presets carry environment values. Shared Artifact Presets carry requirements.
     const ownsFailedPreset = Boolean(accountSettingsScope && failedPreset && !failedPreset.artifactId
         && !failedPreset.shared && !isEmbedWindowContext());
+    // The refused setting has a place in Options: they open at it, and no line above the composer says it again.
+    const offersStartOptions = Boolean(targetServerId) && hostBoundMachineId === null;
+    const refusedStartSetting = offersStartOptions && !cloudHomeSelected ? actionRefusedStartSetting : null;
+    const refusedSetting = refusedStartSetting?.setting;
+    React.useEffect(() => {
+        if (refusedSetting) setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: NEW_SESSION_OPTIONS_CHIP_KEY });
+    }, [refusedSetting]);
     const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+        if (refusedSetting) return null;
         if (actionStartFailureLine?.refusalSource === 'worktreeName' && checkoutCreationDraft && selectedMachineId) {
             const name = checkoutCreationDraft.displayName;
             const existing = checkoutChipModel.options.find(option => option.kind === 'linked_checkout'
@@ -6024,7 +6033,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : { action: failedProgram.details }),
         };
     }, [actionStartFailureLine, checkoutChipModel, checkoutCreationDraft, commitLinkedCheckout, failedPreset, failedProgram, openProfileEdit,
-        openRequiredModelPicker, ownsFailedPreset, profileLaunchFailure, selectedMachineId]);
+        openRequiredModelPicker, ownsFailedPreset, profileLaunchFailure, refusedSetting, selectedMachineId]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
@@ -6191,14 +6200,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const startScope = managedSessionDefaults.binding.kind === 'bound' ? managedSessionDefaults.binding.scope : null;
     const startGroupNames = useLeveledSettingGroupNames(startScope, managedSessionDefaults.read.context, OFFERED_LEVELED_SETTING_IDS);
     const optionsChip = React.useMemo(() => {
-        if (!targetServerId || hostBoundMachineId !== null) return null;
+        if (!targetServerId || !offersStartOptions) return null;
         const { context } = managedSessionDefaults.read;
         return createNewSessionOptionsChip({
             serverId: targetServerId,
             refusal: cloudHomeSelected ? t('leveledSettings.start.cloud') : null,
             openPreset: ownPresetId ? () => openProfileEdit({ profileId: ownPresetId }) : undefined,
             start: {
-                settings: startSettings, onChange: setStartSettings, context, scope: startScope, groupNames: startGroupNames,
+                settings: startSettings, onChange: setStartSettings, refused: refusedStartSetting, context, scope: startScope, groupNames: startGroupNames,
                 setup: [{ source: 'preset', settings: preset?.settings }, { source: 'crew-row', settings: crewLeadSetup?.settings }],
                 names: {
                     projectName: launchProjectName,
@@ -6208,7 +6217,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 },
             },
         });
-    }, [cloudHomeSelected, crewLeadSetup, hostBoundMachineId, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
+    }, [cloudHomeSelected, crewLeadSetup, offersStartOptions, refusedStartSetting, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
         previewCrew?.name, setStartSettings, startGroupNames, startScope, startSettings, targetServerId]);
     const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(
@@ -6809,7 +6818,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     ...(botCanAttemptOfflinePreparation ? { canAttemptOfflinePreparation: true as const } : {}),
                     ...(botWaiting ? { waiting: { machineId: botWaiting.machineId, withdraw: () => { void withdrawBotStart(); } } } : {}),
                     ...(botResendRequired ? { resendRequired: { reason: botResendRequired, withdraw: () => { void withdrawBotStart(); } } } : {}),
-                    ...(botStartRefusal ? { refusal: botStartRefusal } : {}),
+                    ...(botStartRefusal && !refusedSetting ? { refusal: botStartRefusal } : {}),
                     computers: botStartComputers,
                 } } : {}),
                 instructions: templateDraft.instructions ?? {

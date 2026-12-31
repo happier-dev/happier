@@ -1,4 +1,4 @@
-import type { OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import type { WorkflowSettingId } from '@/components/settings/levels/offeredLeveledSettings';
 import { hasOwnWorkSetting, WorkSettingOptions } from '@/components/settings/levels/WorkLeveledSettings';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import * as React from 'react';
@@ -1027,7 +1027,7 @@ export function WorkflowStepWhoChips(props: WorkflowInspectorProps & Readonly<{
     /** A subset of the fields beside the engine (the Step tab splits them into its disclosures). */
     fields?: readonly SessionAuthoringFieldId[];
     /** Which of the step's work settings this subset also holds; the whole set always holds them all. */
-    workSettings?: readonly OfferedLeveledSettingId[];
+    workSettings?: readonly WorkflowSettingId[];
 }>): React.ReactElement {
     const { draft, onChange, step, testIDPrefix } = props;
     const effectiveExecution = resolveEffectiveWorkflowStepExecution(draft, step);

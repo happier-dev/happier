@@ -130,6 +130,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { moveSessionApprovalConsentsOnContinue } from '@/sync/ops/actions/moveSessionApprovalConsentsOnContinue';
 import { takeOutWaitingMessages } from '@/components/sessions/new/sourceContext/takeOutWaitingMessages';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readRefusedStartSetting, type RefusedStartSetting } from '@/components/settings/levels/leveledSettingStartWords';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -424,8 +425,8 @@ type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'connectedAccount'; purpose: QualifiedConnectedAccountPurposeV1; intent: string }>
     | Readonly<{ kind: 'provider'; error: ProviderErrorV1 }>
     | Readonly<{ kind: 'agent'; refusal: AgentLaunchRefusal }>
-    | Readonly<{ kind: 'botStart'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; intent: string }>
-    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean;
+    | Readonly<{ kind: 'botStart'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; intent: string; setting: RefusedStartSetting | null }>
+    | Readonly<{ kind: 'start'; failure: Parameters<typeof alertActionFailure>[0]; retryable: boolean; setting: RefusedStartSetting | null;
         poolRecovery?: Pick<AgentSessionStartBlockLine, 'action' | 'secondaryAction'> }>
     | (ProfileLaunchFailure & Readonly<{ kind: 'profile'; profile: AIBackendProfile | null }>)
 );
@@ -802,7 +803,9 @@ export function useCreateNewSession(params: Readonly<{
     /** Why the last start from this composer failed, for the line above it. */
     startFailureLine: NewSessionActionFailureLine | null;
     profileLaunchFailure: ProfileLaunchFailure | null;
-    retryProviderLaunch: () => void;
+    /** The fixed setting the last start was refused for. The list of this start's options shows it, with the same retry. */
+    refusedStartSetting: Readonly<{ setting: RefusedStartSetting; retry: () => Promise<void> }> | null;
+    retryProviderLaunch: () => Promise<void>;
     useOwnAccountForThisStart: (() => void) | undefined;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
     preparingManagedPreset: boolean;
@@ -2237,7 +2240,8 @@ export function useCreateNewSession(params: Readonly<{
             const scopeKey = buildLaunchErrorScopeKey(current, undefined, 'botStart');
             const latest = latestParamsRef.current;
             if (scopeKey === buildLaunchErrorScopeKey(latest, undefined, 'botStart') && botStartIntent === readLaunchIntent(latest)) {
-                setLaunchFailure({ kind: 'botStart', failure: readableActionFailure(failure), retryable, intent: botStartIntent, scopeKey });
+                setLaunchFailure({ kind: 'botStart', failure: readableActionFailure(failure), retryable, intent: botStartIntent, scopeKey,
+                    setting: readRefusedStartSetting(launchRefusal?.failure) });
             }
             return true;
         };
@@ -2268,7 +2272,8 @@ export function useCreateNewSession(params: Readonly<{
                 alertActionFailure(failure, launchDialogs.alert);
                 return;
             }
-            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey, poolRecovery });
+            setLaunchFailure({ kind: 'start', failure: readableActionFailure(failure), retryable, scopeKey, poolRecovery,
+                setting: readRefusedStartSetting(launchRefusal?.failure) });
         };
         const showCreatedSessionPrerequisiteRefusal = (error: unknown): boolean => {
             if (!createdSessionPrerequisiteRefusal || createdSessionPrerequisiteRefusal.failure !== error) return false;
@@ -4642,11 +4647,13 @@ export function useCreateNewSession(params: Readonly<{
     const profileLaunchFailure = React.useMemo(() => visibleLaunchFailure?.kind === 'profile'
         ? { profileId: visibleLaunchFailure.profileId, message: visibleLaunchFailure.message, missingProgram: visibleLaunchFailure.missingProgram }
         : null, [visibleLaunchFailure]);
-    const retryProviderLaunch = React.useCallback(() => {
+    const retryProviderLaunch = React.useCallback(async () => {
         const kind = readCurrentLaunchFailure(launchFailure, latestParamsRef.current)?.kind;
         if (kind !== 'provider' && kind !== 'start' && kind !== 'botStart') return;
-        void handleCreateSession(lastCreateOptionsRef.current);
+        await handleCreateSession(lastCreateOptionsRef.current);
     }, [handleCreateSession, launchFailure]);
+    const refusedSetting = visibleLaunchFailure?.kind === 'start' || visibleLaunchFailure?.kind === 'botStart' ? visibleLaunchFailure.setting : null;
+    const refusedStartSetting = React.useMemo(() => refusedSetting && { setting: refusedSetting, retry: retryProviderLaunch }, [refusedSetting, retryProviderLaunch]);
     const showStartFailureDetails = React.useMemo(() => {
         if (visibleLaunchFailure?.kind !== 'start' && visibleLaunchFailure?.kind !== 'botStart') return undefined;
         const { code, context, failureCause, requestId } = visibleLaunchFailure.failure;
@@ -4818,7 +4825,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, botStartRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, botStartRefusal, startFailureLine, refusedStartSetting, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
         retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

@@ -57,6 +57,7 @@ import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/conne
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { describeRequesterAccountMaterialUnavailable } from './describeRequesterAccountMaterialUnavailable';
 import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
+import { describeLeveledSettingStartRefusal } from '@/components/settings/levels/leveledSettingStartWords';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
@@ -374,6 +375,8 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     const record = asRecord(value);
     if (!record) return null;
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    const settingRefusal = options?.detailsAudience === 'recipient' ? null : describeLeveledSettingStartRefusal(code, record.details);
+    if (settingRefusal) return settingRefusal;
     if (code === 'task_claimed') return t('inbox.actionOperations.taskAlreadyClaimed');
     if (code === 'task_choices') return t('plugins.triage.surface.actions.severalTasks');
     if (code === 'on_hold') return t('plugins.triage.tasks.hold.startDisabled');

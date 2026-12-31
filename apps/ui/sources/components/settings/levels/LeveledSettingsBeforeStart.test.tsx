@@ -48,6 +48,28 @@ it('says that nobody set anything, and still offers every option', async () => {
     expect(screen.findByTestId('before-start.nobody')).toBeTruthy();
 });
 
+it('says every choice of a start in whole sentences, with repair and check-in in their groups', async () => {
+    const { screen, chosen } = await renderStart({});
+    await screen.pressByTestIdAsync('before-start.all');
+    const said = screen.getTextContent();
+    const places = ['Big work · start right away', 'Save as tasks · when it helps', 'Messages from other sessions · wait together for 2 minutes',
+        'If a helper goes quiet · tell the lead after 10 minutes', 'Check-in · pause after 5 turns without you',
+        'Rounds of repair · up to three, then ask me'].map(sentence => said.indexOf(sentence));
+    expect(places.every(at => at >= 0), said).toBe(true);
+    expect([...places].sort((left, right) => left - right)).toEqual(places);
+
+    await screen.pressByTestIdAsync('before-start.automaticFixRounds');
+    await screen.pressByTestIdAsync('before-start.automaticFixRounds:0');
+    await screen.pressByTestIdAsync('before-start.coordinationAutonomousCheckIn');
+    await screen.pressByTestIdAsync('before-start.coordinationAutonomousCheckIn:never');
+    await screen.pressByTestIdAsync('before-start.coordinationSaveAsTasks');
+    await screen.pressByTestIdAsync('before-start.coordinationSaveAsTasks:only_when_i_ask');
+    expect(chosen.current).toEqual({ automaticFixRounds: { maxRounds: 0 }, coordinationAutonomousCheckIn: { afterTurns: null }, coordinationSaveAsTasks: 'only_when_i_ask' });
+    for (const sentence of ['Rounds of repair · none, ask me first', 'Check-in · never pause', 'Save as tasks · only when I ask']) {
+        expect(screen.getTextContent()).toContain(sentence);
+    }
+});
+
 it('counts what somebody chose or fixed, and not what Happier ships', () => {
     expect(counted({})).toEqual([]);
     expect(counted({ context: mine })).toEqual([id]);
@@ -110,4 +132,37 @@ it('only gives a choice back when the start cannot take it', async () => {
     expect(chosen.current).toEqual({});
     expect(screen.findByTestId(`${line}.back`)).toBeNull();
     expect(screen.findByTestId(`${line}.useMine`)).toBeNull();
+});
+
+it('opens at the fixed setting a start was refused for, and looks for it again', async () => {
+    const big = 'before-start.coordinationBigWork';
+    const refusal = (code: string): NonNullable<LeveledSettingsOfStart['refused']>['setting'] => ({ settingId: 'coordinationBigWork', source: 'team',
+        organization: 'Little Kiln', failure: { ok: false, errorCode: code, error: code } });
+    let settle = () => {};
+    const retry = vi.fn(() => new Promise<void>(resolve => { settle = resolve; }));
+    // This app reads the Team's choice; the computer that would start couldn't.
+    const start: LeveledSettingsOfStart = { settings: undefined, onChange: () => {}, setup: [], names: { teamName: 'Little Kiln' },
+        context: { primaryTeamId: 'team', teamName: 'Little Kiln', teamDefaults: { team: { fixedSettings: { coordinationBigWork: 'show_plan_first' } }, groups: {} } } };
+    const list = (refused: LeveledSettingsOfStart['refused']) => <LeveledSettingsBeforeStart {...start} refused={refused} all={false} onAllChange={() => {}} maxHeight={600} />;
+    const screen = await renderScreen(list({ setting: refusal('network_error'), retry }));
+
+    expect(screen.getTextContent()).toContain('Big work · not known yet');
+    expect(screen.findByTestId(`${big}.from`)?.props.children).toBe('Fixed by Little Kiln, but it can’t be read here yet');
+    expect(screen.getTextContent()).toContain('Little Kiln fixed this for everybody in the Team. It can’t be read here yet, so a start that needs it waits.');
+    expect(screen.findByTestId(`${big}:start_right_away`)).toBeNull();
+
+    await screen.pressByTestIdAsync(`${big}.tryAgain`);
+    expect(retry).toHaveBeenCalledOnce();
+    // The refusal leaves with the new try, its line waits for the answer.
+    await screen.update(list(null));
+    expect(screen.getTextContent()).toContain('Looking for it');
+    expect(screen.getTextContent()).toContain('Big work · not known yet');
+    await act(async () => { settle(); });
+    expect(screen.getTextContent()).toContain('Big work · show me the plan first');
+    expect(screen.findByTestId(`${big}.tryAgain`)).toBeNull();
+
+    // A value from a newer release needs more than another look.
+    await screen.update(list({ setting: refusal('settings_repair_required'), retry }));
+    expect(screen.getTextContent()).toContain('Update this app, then try again.');
+    await screen.unmount();
 });

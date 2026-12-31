@@ -69,7 +69,7 @@ import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation
 import { readSessionBirthSettingHoldV1, resolveSessionBirthSettingsV1,
   type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext,
   type ManagedSessionDefaultsV1 } from '../teams/managedDefaults.js';
-import type { LeveledSettingChoicesV1 } from '../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingChoicesV1 } from '../teams/leveledSettingsV1.js';
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '../sessions/creation/projectSessionSpawnStartV1.js';
@@ -264,7 +264,7 @@ function projectHelperQuietReport(blockId: string, decision: WorkflowBirthSettin
   WorkflowMaterializationFailure | { ok: true; report: NonNullable<WorkflowResolvedStepSelectionV1['helperQuietReport']> } {
   if (decision.status !== 'available') {
     if (sessionBirth && readSessionBirthSettingHoldV1(decision)) return { ok: true, report: projectHeldBirthSetting(decision) };
-    return unavailable(blockId, { code: 'target_unavailable', reason: 'selection_unavailable', settingSource: decision.source,
+    return unavailable(blockId, { code: 'target_unavailable', reason: 'selection_unavailable', settingSource: decision.source, settingId: HELPER_QUIET_REPORT_SETTING_ID,
       errorCode: decision.status === 'unavailable' ? decision.failure.errorCode : 'settings_repair_required' });
   }
   const { value, source, lock, groupConflict } = decision;
@@ -1590,7 +1590,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             || typeof error.errorCode !== 'string') throw error;
           const source = LeveledSettingDecisionSourceV1Schema.parse(error.settingSource);
           return unavailable(leaf.id, { code: 'target_unavailable', reason: 'selection_unavailable',
-            settingSource: source, errorCode: error.errorCode });
+            settingSource: source, ...('settingId' in error && typeof error.settingId === 'string' ? { settingId: error.settingId } : {}),
+            errorCode: error.errorCode });
         }
         if (!settings) return { ok: true as const, selection: {
           ...choice, ...(workStartPreferencesV1 ? { workStartPreferencesV1 } : {}),

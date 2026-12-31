@@ -99,7 +99,7 @@ describe('accepted Workflow selection bindings', () => {
     });
     if (source === 'fixed-unreadable') {
       expect(result).toMatchObject({ ok: false, error: {
-        blockId: 'work', settingSource: 'team', errorCode: 'settings_repair_required',
+        blockId: 'work', settingSource: 'team', settingId: 'coordinationBigWork', errorCode: 'settings_repair_required',
       } });
       return;
     }
@@ -172,7 +172,7 @@ describe('accepted Workflow selection bindings', () => {
     });
     if (source === 'broken') {
       expect(accepted).toMatchObject({ ok: false, error: {
-        code: 'target_unavailable', blockId: 'work', settingSource: 'step',
+        code: 'target_unavailable', blockId: 'work', settingSource: 'step', settingId: 'coordinationHelperQuietReport',
         errorCode: 'settings_repair_required',
       } });
       return;

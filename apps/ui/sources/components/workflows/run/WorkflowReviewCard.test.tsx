@@ -299,6 +299,13 @@ describe('WorkflowReviewCard', () => {
         expect(read.includes('@source')).toBe(false);
         expect(screen.findHostByTestId('input-value-input-0')).toBeFalsy();
     });
+    it('says under the accepted input which choices could not be read and what it used', async () => {
+        const authored = { document: { text: 'Build the shop', references: [], attachments: [] }, input: [], workStartPreferencesV1: { v: 1, notices: [
+            { id: 'coordinationBigWork', status: 'repair_required', source: 'project' }, { id: 'coordinationSaveAsTasks', status: 'unavailable', source: 'team' }] } };
+        const screen = await renderScreen(<WorkflowReviewValue value={authored} contract={undefined} testIDPrefix="input" />);
+        expect(screen.findAllByTestId('input-work-start').length).toBeGreaterThan(0);
+        expect(screen.getTextContent().split('leveledSettings.unread.usedInstead')).toHaveLength(3);
+    });
     it('leads with the result and one decision; Edit and Discuss are quiet words, Generate states its consequence (07 §Hold card, audit F9)', async () => {
         const { screen } = await mount({ onDiscuss: () => {} });
         const text = screen.getTextContent();

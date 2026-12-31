@@ -262,8 +262,14 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
     const pending = React.useRef<string | null>(null);
     const [savingKey, setSavingKey] = React.useState<string | null>(null);
     const [refusal, setRefusal] = React.useState<Save | null>(null);
+    // A press while the last one is still saving (a stepper, a switch): the newest one is saved right after it.
+    const waiting = React.useRef<Omit<Save, 'failure'> | null>(null);
     const save = async (intent: Save['intent']) => {
-        if (!write || pending.current) return;
+        if (!write) return;
+        if (pending.current) {
+            waiting.current = { key: intentKey, intent };
+            return;
+        }
         if ('fixed' in intent ? own.state !== 'chosen' || intent.fixed === teamFixed
             : intent.value === undefined ? own.state === 'unset' : own.state === 'chosen' && sameStrictJsonValue(own.value, intent.value)) return;
         pending.current = intentKey;
@@ -280,12 +286,22 @@ export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: 
             await write(intent.value);
         } catch (error) {
             if (isTeamActionApprovalPendingError(error)) onApprovalPending?.(error.registration);
-            else setRefusal({ key: intentKey, intent, failure: readFailure(error) });
+            else {
+                const newest = waiting.current?.key === intentKey ? waiting.current.intent : intent;
+                waiting.current = null;
+                setRefusal({ key: intentKey, intent: newest, failure: readFailure(error) });
+            }
         } finally {
             pending.current = null;
             setSavingKey(null);
         }
     };
+    React.useEffect(() => {
+        const next = waiting.current;
+        if (savingKey !== null || !next) return;
+        waiting.current = null;
+        if (next.key === intentKey) void save(next.intent);
+    }, [savingKey]);
     return {
         status, own, counts, next, candidates: leveledSettingCandidates(admittedContext, id, names, [], groupNames),
         names: groupName == null ? names : { ...names, groupName }, lock: counts.lock,

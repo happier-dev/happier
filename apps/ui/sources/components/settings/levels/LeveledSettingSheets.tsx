@@ -142,7 +142,7 @@ function Sheet(props: Readonly<{
     const front = kind === 'front';
     const row = size === 'narrow' && !front;
     const color = front ? theme.colors.text.primary : theme.colors.text.secondary;
-    const note = front ? sheet.value === null ? t('leveledSettings.source.unreadable') : t('leveledSettings.countsHere')
+    const note = front ? sheet.value === null ? t(props.locked ? 'leveledSettings.source.notReadYet' : 'leveledSettings.source.unreadable') : t('leveledSettings.countsHere')
         : kind === 'apart' ? t('leveledSettings.setAside') : null;
     const words = sheet.value === null ? '' : sheet.figure ? sheet.figure.amount : sheet.value;
     const long = !sheet.figure && wordWidth(words) > SHORT_WORD_WIDTH;

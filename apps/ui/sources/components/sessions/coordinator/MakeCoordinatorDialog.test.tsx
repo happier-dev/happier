@@ -245,6 +245,16 @@ it('retries the Project choices captured for the coordinator and uses the edit o
     expect(reopened.findByTestId('make-coordinator-rule-home')).not.toBeNull();
 });
 
+it('says whose choice couldn’t be read and that Happier’s stands there instead', async () => {
+    const scope = getStorage().getState().profileScope;
+    if (!scope) throw new Error('Expected the restored Account scope');
+    retainAccountSettingsRawSnapshot(scope, 1, { coordinationCoordinatorKeep: 'on_the_moon' });
+    const screen = await renderScreen(<MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(readPresentationNotice()).toMatchObject({ severity: 'warning',
+        message: 'leveledSettings.unread.mine leveledSettings.unread.coordinator' }));
+    await screen.unmount();
+});
+
 it.each([
     { name: 'a rule is on', suggest: true, message: 'sessionCoordinator.make.done' },
     { name: 'no rule is on', suggest: false, message: 'sessionCoordinator.make.doneNoRule' },

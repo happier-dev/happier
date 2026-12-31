@@ -170,6 +170,7 @@ describe('submitSessionDraft', () => {
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
         { name: 'asleep with saved work choices', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'available' },
         { name: 'asleep with choices kept from the start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'kept_from_start' },
+        { name: 'asleep with a Bot changed after its start', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'bot_after_start' },
         { name: 'asleep with an unobserved Project choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'project_unobserved' },
         { name: 'asleep with a fixed unreadable Team choice', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'team_fixed_unreadable' },
         { name: 'asleep after Home choices were refused', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues', workChoices: 'home_refused' },
@@ -231,7 +232,10 @@ describe('submitSessionDraft', () => {
                 ...(workChoices === 'kept_from_start' ? { work: { sessionStartSettingsV1: {
                     coordinationBigWork: { value: 'start_right_away', source: 'request' },
                     coordinationSaveAsTasks: { value: 'only_when_i_ask', source: 'preset' },
-                } } } : {}) },
+                } } } : workChoices === 'bot_after_start' ? { bot: { kind: 'bot' }, work: {
+                    settings: { coordinationBigWork: 'show_plan_first' },
+                    sessionStartSettingsV1: { coordinationBigWork: { value: 'start_right_away', source: 'request' } },
+                } } : {}) },
         } });
         const pending = createSessionPendingHttpBoundary(sessionId);
         homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
@@ -301,6 +305,11 @@ describe('submitSessionDraft', () => {
             const pendingInput = pending.enqueued.get(localId);
             expect(pendingInput).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
             expect(pendingInput).toHaveProperty('content.v.meta.workStartPreferencesV1', preferences);
+        }
+        if (workChoices === 'bot_after_start') {
+            expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {
+                v: 1, bigWork: 'show_plan_first', bigWorkSource: 'bot', saveAsTasks: 'always', saveAsTasksSource: 'home',
+            });
         }
         if (workChoices === 'kept_from_start') {
             expect(pending.enqueued.get(localId)).toHaveProperty('content.v.meta.workStartPreferencesV1', {

@@ -80,6 +80,8 @@ export type FieldValueItemProps = Omit<ItemProps, 'rightElement' | 'onPress' | '
 
 const stylesheet = StyleSheet.create((theme) => ({
     save: { gap: theme.space.s8 },
+    // As a disabled row fades its control.
+    off: { opacity: 0.5 },
     saveNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));
 
@@ -145,7 +147,6 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
     const field = useHappierFieldValueDraft({ value, committedValue, onCommit: save, onDraftChange, kind, signed, allowEmpty, stepper });
     React.useImperativeHandle(readDraftRef, () => () => field.draft, [field.draft]);
     const unsaved = saveButton !== undefined && field.draft !== (committedValue ?? value);
-    const { theme } = useUnistyles();
 
     const title = typeof itemProps.title === 'string' ? itemProps.title : undefined;
     // The subtitle sits beside the field, so it is attached for a screen reader focused on the field.
@@ -159,25 +160,8 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             style={[stepper ? { minWidth: 0, width: FIELD_BOX_METRICS.triggerMinWidthPx } : undefined, fieldStyle]} />
     );
     const compact = stepper !== undefined && compactStepper === true;
-    const compactValue = compact ? (
-        <TextInput
-            ref={fieldRef}
-            testID={fieldTestID}
-            value={field.draft}
-            onChangeText={field.change}
-            accessibilityLabel={fieldAccessibilityLabel ?? (unit ? `${title ?? ''} (${unit})` : title ?? '')}
-            accessibilityHint={description}
-            keyboardType={resolveHappierFieldKeyboardType(kind, signed)}
-            // A count that follows a default shows it muted, never an empty box between − and + (R2 defaults).
-            placeholder={placeholder}
-            placeholderTextColor={theme.colors.input.placeholder}
-            editable={itemProps.disabled !== true}
-            onBlur={field.commit}
-            onSubmitEditing={field.commit}
-            onKeyPress={event => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
-            style={[compactValueStyle, { color: theme.colors.text.primary }]}
-        />
-    ) : null;
+    const compactValue = compact ? <CompactCountInput field={field} inputTestID={fieldTestID} inputRef={fieldRef} description={description} placeholder={placeholder}
+        accessibilityLabel={fieldAccessibilityLabel ?? (unit ? `${title ?? ''} (${unit})` : title ?? '')} kind={kind} signed={signed} disabled={itemProps.disabled} /> : null;
     return (
         <Item
             {...itemProps}
@@ -202,17 +186,63 @@ export const FieldValueItem = React.memo(function FieldValueItem(props: FieldVal
             bottomElementInset="text"
             // A compact count is a short value: it stays beside its label on a phone too.
             accessoryLayout={compact ? 'inline' : accessoryLayout}
-            rightElement={stepper ? <HappierFieldStepper
-                testID={fieldTestID} colors={resolveFieldBoxColors(theme, error ? 'invalid' : 'idle')}
-                focusColor={theme.colors.border.focus}
-                decreaseLabel={`${t('common.decrease')}: ${title ?? ''}`}
-                increaseLabel={`${t('common.increase')}: ${title ?? ''}`}
-                compact={compact} disabled={itemProps.disabled} canDecrement={field.canDecrement} canIncrement={field.canIncrement}
-                onStep={field.stepBy} renderSymbol={(symbol) => <Text style={{ color: theme.colors.text.primary }}>{symbol}</Text>}
-            >{compactValue ?? input}</HappierFieldStepper> : input}
+            rightElement={stepper ? <StepperBox field={field} testID={fieldTestID} title={title} compact={compact} disabled={itemProps.disabled}
+                invalid={Boolean(error)}>{compactValue ?? input}</StepperBox> : input}
         />
     );
 });
+
+/** The compact − count + box on its own, for a row that brings its own words. It saves as the row above does. */
+export function FieldCountStepper(props: Readonly<{
+    testID: string; title: string; description?: string; value: string; stepper: HappierFieldStepperBounds; disabled?: boolean;
+    onCommit: HappierFieldValueDraftInput['onCommit'];
+}>) {
+    const field = useHappierFieldValueDraft({ value: props.value, onCommit: props.onCommit, kind: 'integer', stepper: props.stepper });
+    const box = <StepperBox field={field} testID={props.testID} title={props.title} compact disabled={props.disabled}>
+        <CompactCountInput field={field} inputTestID={props.testID} accessibilityLabel={props.title} description={props.description} kind="integer" signed={false} disabled={props.disabled} />
+    </StepperBox>;
+    return props.disabled ? <View style={stylesheet.off}>{box}</View> : box;
+}
+
+function StepperBox(props: Readonly<{
+    field: ReturnType<typeof useHappierFieldValueDraft>; testID?: string; title?: string; compact: boolean; disabled?: boolean; invalid?: boolean; children: React.ReactNode;
+}>) {
+    const { theme } = useUnistyles();
+    const { field, title = '' } = props;
+    return <HappierFieldStepper
+        testID={props.testID} colors={resolveFieldBoxColors(theme, props.invalid ? 'invalid' : 'idle')}
+        focusColor={theme.colors.border.focus}
+        decreaseLabel={`${t('common.decrease')}: ${title}`}
+        increaseLabel={`${t('common.increase')}: ${title}`}
+        compact={props.compact} disabled={props.disabled} canDecrement={field.canDecrement} canIncrement={field.canIncrement}
+        onStep={field.stepBy} renderSymbol={(symbol) => <Text style={{ color: theme.colors.text.primary }}>{symbol}</Text>}
+    >{props.children}</HappierFieldStepper>;
+}
+
+function CompactCountInput(props: Readonly<{
+    field: ReturnType<typeof useHappierFieldValueDraft>; inputTestID?: string; inputRef?: FieldValueItemProps['fieldRef']; accessibilityLabel: string; description?: string;
+    placeholder?: string; kind: FieldValueKind; signed: boolean; disabled?: boolean;
+}>) {
+    const { theme } = useUnistyles();
+    const { field } = props;
+    return <TextInput
+        ref={props.inputRef}
+        testID={props.inputTestID}
+        value={field.draft}
+        onChangeText={field.change}
+        accessibilityLabel={props.accessibilityLabel}
+        accessibilityHint={props.description}
+        keyboardType={resolveHappierFieldKeyboardType(props.kind, props.signed)}
+        // A count that follows a default shows it muted, never an empty box between − and + (R2 defaults).
+        placeholder={props.placeholder}
+        placeholderTextColor={theme.colors.input.placeholder}
+        editable={props.disabled !== true}
+        onBlur={field.commit}
+        onSubmitEditing={field.commit}
+        onKeyPress={event => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
+        style={[compactValueStyle, { color: theme.colors.text.primary }]}
+    />;
+}
 
 type FieldValueInputViewProps = Readonly<{
     inputRef?: FieldValueItemProps['fieldRef'];

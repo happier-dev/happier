@@ -52,6 +52,8 @@ const socketBoundary = vi.hoisted(() => ({
     emits: vi.fn(),
     fetches: vi.fn(),
     result: null as SessionSpawnNewResultV1 | null,
+    /** The Machine refuses the start with this typed Action failure instead of a creation result. */
+    refusal: null as Error | null,
     providerProjection: null as import('@happier-dev/protocol/rpc').DaemonProviderModelProjectionResponseV1 | null,
     exactTeamProjection: null as ReturnType<typeof buildDeferredDaemonProjectionSections> | null,
     cliInventory: null as (() => Promise<void>) | null,
@@ -434,6 +436,7 @@ describe('multi-Home Session creation composition', () => {
         workspaceSyncSources.clear();
         sessionCreationEffects.length = 0;
         socketBoundary.result = null;
+        socketBoundary.refusal = null;
         socketBoundary.providerProjection = null;
         socketBoundary.exactTeamProjection = null;
         socketBoundary.cliInventory = null;
@@ -691,6 +694,7 @@ describe('multi-Home Session creation composition', () => {
                     const requestHeaders = received.remote.requestHeaders;
                     sessionCreationEffects.push({ serverUrl: targetProfile.serverUrl,
                         token: requestHeaders.get('authorization')?.replace(/^Bearer /, '') ?? '', input: admittedInput, requestHeaders });
+                    if (socketBoundary.refusal) throw socketBoundary.refusal;
                     return socketBoundary.result ?? { type: 'error', code: 'spawn_failed', retryable: false };
                 },
             });
@@ -7508,6 +7512,40 @@ describe('multi-Home Session creation composition', () => {
                     expect(composer.readDraft()?.selectedPath ?? otherWorktree).toBe(otherWorktree);
                     expect(JSON.stringify(next)).toContain(otherWorktree);
                 }
+            } finally { await composer.hook.unmount(); }
+        });
+
+        it('opens Options at the fixed setting a start was refused for, keeps the draft, and tries again from there', async () => {
+            const { createLeveledSettingStartErrorV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
+            const composer = await openWorktreeComposer({ git: true });
+            const simple = () => {
+                const model = composer.hook.getCurrent();
+                if (model.variant !== 'simple') throw new Error('Expected the simple composer');
+                return model.simpleProps;
+            };
+            const renderOptions = () => {
+                const render = simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover?.renderContent;
+                if (typeof render !== 'function') throw new Error('Expected the Options list');
+                return <>{render({ requestClose: () => {}, maxHeight: 560 })}</>;
+            };
+            try {
+                socketBoundary.refusal = createLeveledSettingStartErrorV1({ status: 'repair_required', source: 'team', groupConflict: false,
+                    lock: { organization: 'Little Kiln' } }, 'coordinationBigWork');
+                await composer.start(composer.hook);
+                await vi.waitFor(() => expect(simple().composerPickerRequest).toMatchObject({ kind: 'chip', chipKey: 'new-session-options' }));
+                expect(simple().promptStore.getPrompt()).toBe('Work on it.');
+                expect(simple().connectionStatus?.action).toBeUndefined();
+                const asked = simple().composerPickerRequest?.key;
+                const options = await renderScreen(renderOptions());
+                expect(options.findByTestId('before-start.coordinationBigWork.why')).toBeTruthy();
+
+                const starts = sessionSpawnCalls().length;
+                socketBoundary.refusal = null;
+                await options.pressByTestIdAsync('before-start.coordinationBigWork.tryAgain');
+                await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(starts + 1));
+                // Closing the list or drawing the page again doesn't open it by itself.
+                expect(simple().composerPickerRequest?.key).toBe(asked);
+                await options.unmount();
             } finally { await composer.hook.unmount(); }
         });
 

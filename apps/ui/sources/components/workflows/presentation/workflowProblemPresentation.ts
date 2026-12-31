@@ -66,6 +66,7 @@ import { readWorkflowStepRefusedNameV1 } from '@happier-dev/protocol/workflows/w
 import { isSessionAttentionResponseActionId } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { leveledSettingTitle } from '@/components/settings/levels/leveledSettingStartWords';
 import { describeLeveledSettingPlace, isOwnLeveledSettingSource } from '@/components/settings/levels/leveledSettingWords';
 import { describeMachinePoolUnavailable } from '@/components/machines/pools/machinePoolRowPresentation';
 import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -781,6 +782,7 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
     platformReason?: 'os' | 'arch';
     agentId?: string;
     settingSource?: WorkflowTargetUnavailableDetailsV1['settingSource'];
+    settingId?: WorkflowTargetUnavailableDetailsV1['settingId'];
     roleId?: string;
 }> & RoleEngineUnavailableDisplayV1): WorkflowProblemPresentation {
     const reason = diagnostic?.reason;
@@ -789,9 +791,12 @@ export function describeWorkflowTargetUnavailableProblem(diagnostic?: Readonly<{
         ...(reason === undefined ? {} : WORKFLOW_TARGET_REASON_SHAPES[reason]),
         ...(reason === 'platform_unsupported' && diagnostic?.platformReason === 'arch'
             ? { messageKey: 'machineAgents.unsupportedArch' } : {}) });
-    if (reason === 'selection_unavailable' && diagnostic?.settingSource) return { ...presentation,
-        message: isOwnLeveledSettingSource(diagnostic.settingSource) ? t('workflows.problem.preExecution.ownSettingUnreadable')
-            : t('workflows.problem.preExecution.settingUnreadable', { place: describeLeveledSettingPlace(diagnostic.settingSource, {}) }) };
+    if (reason === 'selection_unavailable' && diagnostic?.settingSource) {
+        const message = isOwnLeveledSettingSource(diagnostic.settingSource) ? t('workflows.problem.preExecution.ownSettingUnreadable')
+            : t('workflows.problem.preExecution.settingUnreadable', { place: describeLeveledSettingPlace(diagnostic.settingSource, {}) });
+        const setting = leveledSettingTitle(diagnostic.settingId);
+        return { ...presentation, message: setting ? `${setting} · ${message}` : message };
+    }
     if (reason === 'agent_not_installed' && diagnostic?.agentId) return { ...presentation, missingAgentId: diagnostic.agentId };
     if (reason !== 'engine_unavailable' || !diagnostic?.roleName) return presentation;
     const roleName = roleDisplayName({ roleId: diagnostic.roleId ?? '', name: diagnostic.roleName });

@@ -26,6 +26,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { VirtualizedList, type VirtualizedListProps } from '@/components/ui/lists/virtualized';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { WorkStartNotice } from '@/components/settings/levels/WorkStartNotice';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -123,6 +124,7 @@ export type WorkflowReviewCardProps = Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     root: { minWidth: 0 },
+    workStartNotice: { marginTop: theme.space.s8 },
     filled: { flex: 1, minHeight: 0 },
     /** Sized to its content inside a bounded region, and the first thing to give way when the region is short. */
     fitted: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
@@ -213,6 +215,9 @@ function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: pref
     return <>
         <SectionContentRow><View testID={`${prefix}-value`}>
             <AgentInputDocumentPreviewText value={received.text} references={received.references} placeholder="" fieldInset={false} />
+            {authored.workStartPreferencesV1?.notices ? <View style={styles.workStartNotice}>
+                <WorkStartNotice testID={`${prefix}-work-start`} notices={authored.workStartPreferencesV1.notices} />
+            </View> : null}
         </View></SectionContentRow>
         {received.values.map(({ key, label, reference, value }, index) => {
             const name = label ?? (definition ? formatWorkflowValueReference(definition, reference) : null);

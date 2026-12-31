@@ -12,7 +12,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
-import type { OfferedLeveledSettingId } from '@/components/settings/levels/offeredLeveledSettings';
+import type { WorkflowSettingId } from '@/components/settings/levels/offeredLeveledSettings';
 import { describeWorkSettingDecision, hasOwnWorkSetting } from '@/components/settings/levels/WorkLeveledSettings';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -320,7 +320,7 @@ function StepSessionFields(
   const { ids, decide } = useStepWorkSettings({ step, workflowSettings: draft.defaults.settings, effective: props.effective, facts: inspector.authoringFacts, target });
   const ownWork = ids.filter((id) => hasOwnWorkSetting(step.execution?.settings, id));
   const inheritedWork = ids.filter((id) => !ownWork.includes(id));
-  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, workSettings: readonly OfferedLeveledSettingId[] = []) => (
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, workSettings: readonly WorkflowSettingId[] = []) => (
     <WorkflowStepWhoChips
       {...inspector}
       draft={draft}

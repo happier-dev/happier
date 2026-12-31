@@ -74,6 +74,8 @@ export function WorkflowInspectorGroup(props: Readonly<{
                     onPress={headerProps.onPress}
                     accessibilityRole="button"
                     accessibilityLabel={props.title}
+                    // Closed, its line says its values; the button's own name hides them from a screen reader.
+                    accessibilityValue={expanded || typeof props.summary !== 'string' ? undefined : { text: props.summary }}
                     expanded={expanded}
                     style={(state) => [
                         line ? styles.line : null,

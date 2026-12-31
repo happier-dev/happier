@@ -29,8 +29,7 @@ import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/c
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1, sessionAccessProjectionRoleFromLevelV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { SessionStartSettingsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import { projectSessionObservedControlsV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -311,10 +310,7 @@ export async function getSessionStatus(params: Readonly<{
   params.signal?.throwIfAborted();
   const rollbackModes = readPublishedAgentSessionRollbackModes(ownerMetadata);
   if (params.captureReviewSessionStartSettings && explicitAccess && accessRole === 'owner') {
-    const work = ownerMetadata?.work;
-    const start = SessionStartSettingsV1Schema.safeParse(work && typeof work === 'object'
-      ? Reflect.get(work, 'sessionStartSettingsV1') : undefined);
-    params.captureReviewSessionStartSettings(start.data?.automaticFixRounds);
+    params.captureReviewSessionStartSettings(readSessionOwnLeveledSettingV1(ownerMetadata, 'automaticFixRounds'));
   }
 
   return {

@@ -108,6 +108,15 @@ it('keeps how long a Bot collects messages from other sessions after reopening, 
     await act(async () => { await vi.waitFor(() => expect(again.findByTestId(collectRow)).toBeNull()); });
 });
 
+it.each([['automaticFixRounds', '0', { maxRounds: 0 }], ['coordinationAutonomousCheckIn', 'never', { afterTurns: null }]])('stores the Bot’s own %s', async (settingId, option, value) => {
+    const { screen, stored } = await renderBot();
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', settingId);
+    await act(async () => { await vi.waitFor(() => expect(stored()).toHaveProperty(settingId)); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`session-bot-settings-${settingId}`)?.props.disabled).toBeFalsy()); });
+    await chooseDropdownMenuItem(screen, `session-bot-settings-${settingId}`, option);
+    await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [settingId]: value })); });
+});
+
 it('calls the Project what its lists do, not what its shared source is called', async () => {
     const { screen } = await renderBot('Storefront');
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);

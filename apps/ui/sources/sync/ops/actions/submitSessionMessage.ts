@@ -1,5 +1,5 @@
-import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readWorkStartPreferencesV1, resolveWorkStartPreferencesV1, WORK_START_SETTING_IDS } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -149,15 +149,10 @@ function readAuthoredWorkStartPreferences(
     const context = !projectContext && (project || options.session.projectKey)
         ? markManagedSessionDefaultsUnavailable(read.context, 'project') : read.context;
     const metadata = readSessionOwnerMetadataView(options.session);
-    const bot = readSessionBotSettingsV1(metadata);
-    const startSettings = readSessionOwnerMetadataStartSettings(metadata);
-    const startedWith = (source: 'request' | 'preset') => ({ source, settings: Object.fromEntries(WORK_START_SETTING_IDS.flatMap(id => {
-        const choice = startSettings?.[id];
-        return choice?.source === source ? [[id, choice.value]] : [];
+    const own = WORK_START_SETTING_IDS.map(id => [id, readSessionOwnLeveledSettingV1(metadata, id)] as const);
+    return resolveWorkStartPreferencesV1({ context, nearer: (['request', 'bot', 'preset'] as const).map(source => ({
+        source, settings: Object.fromEntries(own.flatMap(([id, choice]) => choice?.source === source ? [[id, choice.value]] : [])),
     })) });
-    return resolveWorkStartPreferencesV1({ context, nearer: [
-        startedWith('request'), { source: 'bot', settings: bot }, startedWith('preset'),
-    ] });
 }
 
 /** Keep the same authored input and intent through the saved Pending owner when Home did not take custody. */

@@ -158,6 +158,8 @@ import { useManagerNoticeText } from './useManagerNoticeText';
 import { readHostManagerNotice, type HostManagerNotice } from '@happier-dev/session-core/messages';
 import { readExternalSessionInputProvenance } from '@/sync/domains/session/input/readExternalSessionInputProvenance';
 import { UserMessageBubble, userMessageBubbleAlignerStyle } from './UserMessageBubble';
+import { WorkStartNotice } from '@/components/settings/levels/WorkStartNotice';
+import { readWorkStartPreferencesV1 } from '@happier-dev/protocol/sessions/workStartPreferencesV1';
 
 const EMPTY_FOLLOW_DELIVERY_BY_LOCAL_ID: ReadonlyMap<string, FollowDeliveryProjectionV1 | null> = new Map();
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -1206,6 +1208,14 @@ function UserTextBlock(props: {
     return uploadIds ? { serverId: homePictureServerId, messageId: homePictureMessageId, uploadIds } : null;
   }, [transcriptSource.kind, homePictureServerId, homePictureMessageId, homePictureRefs]);
   const isStructuredOnly = structuredNode != null;
+  const workStartNotices = React.useMemo(() => props.message.meta?.workStartPreferencesV1 === undefined
+    ? undefined : readWorkStartPreferencesV1(props.message.meta)?.notices, [props.message.meta]);
+  // Under the bubble, on its edge and no wider: this is about the request, not part of its words.
+  const workStartNotice = workStartNotices ? (
+    <View style={styles.workStartNotice}>
+      <WorkStartNotice testID={`transcript-work-start:${props.message.id}`} notices={workStartNotices} />
+    </View>
+  ) : null;
 
   const attachmentsMeta = React.useMemo(() => readTranscriptAttachmentsMeta(props.message.meta), [props.message.meta]);
 
@@ -1410,6 +1420,7 @@ function UserTextBlock(props: {
               <Text selectable style={styles.discardedCommittedMessageLabel}>{undeliveredLabel}</Text>
             ) : null}
           </TranscriptJumpAttention>
+          {workStartNotice}
           {actionsRow}
         </View>
       )}
@@ -1536,6 +1547,7 @@ function UserTextBlock(props: {
           </UserMessageBubble>
           </View>
           )}
+          {workStartNotice}
           {actionsRow}
         </View>
       </View>
@@ -2450,6 +2462,7 @@ const styles = StyleSheet.create((theme) => ({
     // Hug + right-align the bubble within the full-width wrapper, capped to the shared prompt
     // silhouette (queued prompts use the same aligner, so the crossover keeps its width).
     userMessageBubbleAligner: userMessageBubbleAlignerStyle,
+    workStartNotice: { ...userMessageBubbleAlignerStyle, marginTop: theme.space.s6 },
   userStructuredMessageWrapper: {
     maxWidth: '100%',
   },

@@ -100,7 +100,7 @@ import { createSessionTranscriptStoredContentUnavailableError } from './sessionT
 import { TranscriptOpenedAgentStateV1Schema, TranscriptOpenedSharedMetadataV1Schema } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
 import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
-import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionSharedMetadataV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { TranscriptOpenedSharedMetadataV1 } from '@happier-dev/protocol';
 import { isExecutionRunActive, type ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import {
@@ -3595,7 +3595,7 @@ export class ApiSessionClient extends EventEmitter {
         const choose = (settings: LeveledSettingChoicesV1 | undefined, nearer: readonly LeveledSettingNearerLayerV1[] | undefined) =>
             resolveLeveledSettingV1({
                 ...defaults, id, memberDefaults: { ...defaults?.memberDefaults, settings }, nearer,
-                sessionStartSetting: this.metadata?.work?.sessionStartSettingsV1?.[id],
+                sessionStartSetting: readSessionOwnLeveledSettingV1(this.metadata, id),
             });
         const protectedSettings = this.getProtectedSessionSettings();
         if (protectedSettings !== undefined) {

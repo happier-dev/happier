@@ -94,4 +94,20 @@ describe('MessageView (discarded label)', () => {
     )[0]!;
     expect(discarded.props.selectable).toBe(true);
   });
+
+  it('says under the message which choices its accepted start could not read', async () => {
+    const { MessageView } = await import('./MessageView');
+    const read = async (workStartPreferencesV1: unknown) => {
+      const message: any = { kind: 'user-text', localId: 'local-1', id: 'm1', text: 'Build the shop', meta: { workStartPreferencesV1 } };
+      const screen = await renderScreen(<MessageView message={message} metadata={{} as any} sessionId="s1" />);
+      return screen.findAll((node: any) => node.type === 'Text' && String(node.props?.children).includes('leveledSettings.unread.usedInstead'))
+        .map((node: any) => String(node.props.children));
+    };
+    const notice = { id: 'coordinationBigWork', status: 'repair_required', source: 'project' };
+    expect(await read({ v: 1, saveAsTasks: 'always', saveAsTasksSource: 'member' })).toEqual([]);
+    expect(await read({ v: 1, notices: [notice] })).toHaveLength(1);
+    const both = await read({ v: 1, notices: [notice, { ...notice, id: 'coordinationSaveAsTasks', source: 'team' }] });
+    expect(both).toHaveLength(1);
+    expect(both[0]?.split('leveledSettings.unread.usedInstead')).toHaveLength(3);
+  });
 });

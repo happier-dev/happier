@@ -1,4 +1,5 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -11,6 +12,8 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { WorkSettingRow } = await import('./WorkSettingRow');
+const { LeveledSettingRow } = await import('./LeveledSettingRow');
+const { autonomousCheckInWords, AUTONOMOUS_CHECK_IN_OPTIONS } = await import('./coordinationWords');
 const { retainAccountSettingsRawSnapshot } = await import('@/sync/engine/settings/accountSettingsRawSnapshot');
 const id = 'coordinationHelperQuietReport';
 
@@ -58,4 +61,19 @@ it('shows whose value counts, explains it, and gives the person’s own value ba
     } finally {
         await connection.dispose();
     }
+});
+
+it('shows a check-in the Team fixed as words, with who fixed it, and nothing to change', async () => {
+    const setting = 'coordinationAutonomousCheckIn';
+    const context = { primaryTeamId: 'team', teamName: 'Little Kiln', memberDefaults: { settings: { [setting]: { afterTurns: 1 } } },
+        teamDefaults: { team: { fixedSettings: { [setting]: { afterTurns: null } } }, groups: {} } };
+    const counts = resolveLeveledSettingV1({ ...context, id: setting });
+    const choose = vi.fn(async () => {});
+    const screen = await renderScreen(<LeveledSettingRow<typeof setting> testID="check-in" title="Check-in" options={AUTONOMOUS_CHECK_IN_OPTIONS} words={autonomousCheckInWords}
+        state={{ status: 'ready', own: { state: 'chosen', value: { afterTurns: 1 } }, counts, next: counts, candidates: [], names: { teamName: 'Little Kiln' },
+            lock: counts.lock, canEdit: false, binding: null, saving: false, failure: null, choose, reset: async () => {}, retry: async () => {} }} />);
+    expect(screen.getTextContent(screen.findByTestId('check-in')!)).toContain('Never pause');
+    expect(screen.getTextContent()).toContain('Fixed by Little Kiln');
+    expect(screen.findByTestId('check-in:1')).toBeNull();
+    await screen.unmount();
 });

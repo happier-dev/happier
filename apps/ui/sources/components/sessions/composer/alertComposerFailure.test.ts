@@ -11,6 +11,8 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 
+import { createLeveledSettingStartErrorV1 } from '@happier-dev/protocol/teams/managedDefaults';
+
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -57,6 +59,21 @@ describe('the composer failure presenter', () => {
             message: 'tools.exitPlanMode.planChangeOwnerOnly',
             disclosed: { code: 'permission_response_invalid', phase, causeCode: errorCode },
         });
+    });
+
+    it.each([
+        ['settings_repair_required', 'leveledSettings.unread.update', { status: 'repair_required' as const }],
+        ['permission_denied', 'leveledSettings.unread.reach', { status: 'unavailable' as const,
+            failure: { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false } }],
+    ])('names the Fixed setting that can’t be read when it refuses a Send (%s)', (errorCode, helps, issue) => {
+        const refusal = createLeveledSettingStartErrorV1({ ...issue, source: 'team', lock: { organization: 'Engineering' }, groupConflict: false }, 'coordinationBigWork');
+        const details = 'details' in refusal ? refusal.details : undefined;
+        const reason = `${t('leveledSettings.unread.fixed', { setting: t('leveledSettings.bigWork.title'), name: 'Engineering' })} ${t(helps as 'leveledSettings.unread.update')}`;
+        alertComposerError(new HappyError(errorCode, false, { code: errorCode, details }));
+        expect(openedAlert()).toMatchObject({ message: reason, disclosed: { code: errorCode } });
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure({ ok: false, errorCode, error: errorCode, details });
+        expect(openedAlert().message).toBe(reason);
     });
 
     it('gives the reason of a refused Ask to one Session', () => {

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import 'fake-indexeddb/auto';
+import { LEVELED_SETTING_IDS_V1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createMachineFixture, createPlainProjectAccountRowListFixture, renderHook, renderScreen, standardCleanup, teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture } from '@/dev/testkit';
@@ -53,8 +54,9 @@ describe('shared Team defaults through New Session', () => {
         const scope = { serverId: home.id, accountId: 'member' };
         const sourceProfile = { id: 'project-profile', name: 'Project profile' };
         const machineProfile = { id: 'machine-profile', name: 'Machine profile' };
-        // Somebody who never chose when messages arrive has nothing stored for it.
-        const { sessionMessageCollect: _unset, ...stored } = settingsDefaults;
+        // Somebody who never chose what counts for a start has nothing stored for it.
+        const stored: Partial<typeof settingsDefaults> = { ...settingsDefaults };
+        for (const id of LEVELED_SETTING_IDS_V1) delete stored[id];
         const settings = { ...stored, useEnhancedSessionWizard: false,
             actionsSettingsV1: { ...settingsDefaults.actionsSettingsV1, machineApprovalProfiles: { 'machine-1': machineProfile.id } } };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });

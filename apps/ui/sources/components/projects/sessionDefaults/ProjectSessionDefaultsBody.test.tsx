@@ -200,6 +200,11 @@ describe('Project session defaults', () => {
         for (const words of ['howWorkStarts', 'bigWork.title', 'bigWork.startRightAway', 'saveAsTasks.whenItHelps'] as const) {
             expect(howWorkStarts()).toContain(t(`leveledSettings.${words}`));
         }
+        const rowOf = (name: string) => screen.getTextContent(screen.findByTestId(`project-session-defaults.editor-${name}`)!);
+        expect(rowOf('checkIn')).toContain('Pause after 5 turns');
+        expect(rowOf('fixRounds')).toContain('Up to three rounds');
+        expect(rowOf('coordinationCoordinatorKeep')).toContain('Top of your list');
+        expect(rowOf('coordinationCoordinatorSuggestHomeRule')).toContain(t('common.on'));
         await choose(screen, '5');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(5)));
         expect(personalWrites).toHaveBeenCalledExactlyOnceWith(defaults(5));
@@ -219,6 +224,7 @@ describe('Project session defaults', () => {
         // Everybody's part shows only what stands there.
         expect(howWorkStarts()).toContain(t('leveledSettings.notSet'));
         expect(howWorkStarts()).not.toContain(t('leveledSettings.bigWork.startRightAway'));
+        expect(rowOf('coordinationCoordinatorKeep')).toContain(t('leveledSettings.notSet'));
         await choose(screen, 'never');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('leveledSettings.quiet.never')));
         expect(sharedWrites).toHaveBeenCalledExactlyOnceWith(defaults(null));

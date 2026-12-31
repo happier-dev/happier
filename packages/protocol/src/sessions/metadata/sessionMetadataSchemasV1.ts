@@ -2,7 +2,7 @@ import { answerReader } from '../../json/storedReadSchema.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { RoleWorkspaceWritesV1Schema } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
-import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
+import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema, type LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
@@ -130,7 +130,7 @@ import { VoiceProviderIdSchema } from '../../voice/realtime/providerSettings.js'
 import { AgentSessionStartupInstructionsMarkerV1Schema } from '../../runtime/agentSessionStartupInstructionsV1.js';
 import { ContentPublicKeyFingerprintSchema } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import { SessionWorkspaceLocationV1Schema } from './sessionWorkspaceLocationV1.js';
-import { SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema } from '../creation/sessionStartProvenanceV1.js';
+import { SessionStartProvenanceV1Schema, SessionStartSettingsV1Schema, type SessionStartSettingsV1 } from '../creation/sessionStartProvenanceV1.js';
 import { SessionCreationCorrespondenceV1Schema } from '../creation/sessionCreationCorrespondenceV1.js';
 import { SessionAttestedContextV1Schema } from '../creation/sessionAttestedContextV1.js';
 import { MachinePoolSelectionOriginV1Schema } from '../../machines/pools/v1.js';
@@ -1696,6 +1696,16 @@ function readRecord(value: unknown): UnknownRecord | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? value as UnknownRecord
     : null;
+}
+
+/** The Session's own choice from its private metadata: one fixed at its start, then what a Bot says now, then its start. */
+export function readSessionOwnLeveledSettingV1(
+  metadata: unknown, id: LeveledSettingIdV1,
+): SessionStartSettingsV1[string] | undefined {
+  const started = SessionStartSettingsV1Schema.safeParse(readRecord(readRecord(metadata)?.work)?.sessionStartSettingsV1).data?.[id];
+  if (started?.fixed) return started;
+  const bot = readSessionBotSettingsV1(metadata)?.[id];
+  return bot === undefined ? started : { value: bot, source: 'bot' };
 }
 
 /** Reads the receiving Session's birth choice from its private metadata or the flattened runtime view. */

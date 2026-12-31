@@ -105,10 +105,11 @@ describe('workflowProblemPresentation', () => {
         ['project', 'leveledSettings.place.project'], ['home', 'leveledSettings.place.home'],
     ] as const)('says that nothing was started and names the %s whose setting could not be read', (settingSource, place) => {
         const cause: ActionFailureCauseV1 = { phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable',
-            httpStatus: null, diagnostic: { reason: 'selection_unavailable', settingSource } };
+            httpStatus: null, diagnostic: { reason: 'selection_unavailable', settingSource, settingId: 'coordinationBigWork' } };
         const problem = resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: 'target_unavailable' }, cause);
         expect(problem?.message).toContain('workflows.problem.preExecution.settingUnreadable');
         expect(problem?.message).toContain(place);
+        expect(problem?.message).toContain('leveledSettings.bigWork.title');
     });
 
     it.each(['member', 'personal-project'] as const)('says it is the person’s own setting when their %s choice could not be read', settingSource => {

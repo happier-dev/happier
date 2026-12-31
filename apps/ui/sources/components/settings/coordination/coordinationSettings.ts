@@ -9,6 +9,7 @@ export const COORDINATION_SETTINGS = defineSettingsPage({
             settings: {
                 helperQuietReport: {},
                 sessionMessageCollect: {},
+                automaticFixRounds: {},
             },
         },
         howWorkStarts: {

@@ -19,6 +19,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { DEFAULT_AUTONOMOUS_EXCHANGE_AFTER_TURNS, readAutonomousExchangeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, SessionFollowObservePendingRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { writeSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { ApiSessionClientOptions } from './sessionClient';
 import type { ObserveProtectedSessionLiveSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
@@ -579,6 +580,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         { source: 'preset', expected: [10, 10, 10] },
         { source: 'bot', expected: [10, 10, 10] },
         { source: 'request', expected: [10, 10, 10] },
+        { source: 'bot settings', expected: [6, 6, 6] },
     ] as const)('uses the admitted $source choice or the next Project check-in after a settings push', async ({ source, expected }) => {
         const token = ['e30', Buffer.from(JSON.stringify({ sub: 'check-in-owner' })).toString('base64url'), 'fixture'].join('.');
         const credentials = { token, encryption: null } as const;
@@ -592,11 +594,14 @@ describe('ApiSessionClient live account settings convergence', () => {
             teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
         }));
         const birth = source && resolveSessionBirthSettingsV1({
-            nearer: [{ source, settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
+            nearer: [{ source: source === 'bot settings' ? 'preset' : source, settings: { coordinationAutonomousCheckIn: { afterTurns: 10 } } }],
             projectDefaults: { settings: { coordinationAutonomousCheckIn: { afterTurns: 4 } } },
             memberDefaults: { settings: rawSettings },
         }, {}, { record: {} });
-        const metadata = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
+        const launched = birth && JSON.parse(JSON.stringify(buildCommittedLaunchMetadata({ options: birth })));
+        // What the person set on this Bot after it started.
+        const metadata = source !== 'bot settings' ? launched
+            : writeSessionBotSettingsV1({ ...launched, work: { ...launched.work, bot: { kind: 'bot' } } }, { settings: { coordinationAutonomousCheckIn: { afterTurns: 6 } } });
         const { client, userSocket, sessionSocket } = createClient({
             readManagedDefaults,
             getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({

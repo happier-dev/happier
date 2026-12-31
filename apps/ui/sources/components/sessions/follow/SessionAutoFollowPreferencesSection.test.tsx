@@ -113,18 +113,17 @@ it('settles a failed coordinator Role catalog read as failure and recovers throu
     expect(control, JSON.stringify(control)).toMatchObject({ ok: true });
     failRoles = true;
     const screen = await renderSettingsView(<CoordinationSettingsView />);
-    const role = () => screen.findAll(node => node.props.testID === 'settings-coordination-role'
-        && typeof node.props.onSelect === 'function')[0]!;
     const { t } = await import('@/text');
-    await vi.waitFor(() => expect(role().props.items).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'retry' }),
-    ])));
-    expect(role().props.itemTrigger.detailFormatter()).toBe(t('roles.settings.loadFailed'));
+    const shown = () => screen.getTextContent(screen.findByTestId('settings-coordination-role')!);
+    const failure = () => screen.findAll(node => node.props.testID === 'settings-coordination-role.options' && node.props.action)[0];
+    await vi.waitFor(() => expect(failure()).toBeDefined());
+    expect(failure()!.props.title).toBe(t('roles.settings.loadFailed'));
+    expect(shown()).toContain(t('common.unavailable'));
     failRoles = false;
-    act(() => role().props.onSelect('retry'));
-    await vi.waitFor(() => expect(role().props.items.some((item: Readonly<{ id: string }>) => item.id === 'retry')).toBe(false));
-    expect(role().props.itemTrigger.detailFormatter()).not.toBe(t('common.loading'));
-    expect(role().props.itemTrigger.detailFormatter()).not.toBe(t('roles.settings.loadFailed'));
+    act(() => failure()!.props.action.onPress());
+    await vi.waitFor(() => expect(failure()).toBeUndefined());
+    // The chosen Role by its name again.
+    expect(shown()).toContain('Orchestrator');
     await screen.unmount();
 });
 

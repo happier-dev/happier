@@ -2,7 +2,8 @@ import { expect, it } from 'vitest';
 
 import { t } from '@/text';
 
-import { describeWhyLeveledSettingCounts } from './leveledSettingWords';
+import { FIX_ROUNDS_OPTIONS, fixRoundsWords } from './coordinationWords';
+import { describeUnreadFixedReviewRounds, describeUnreadLeveledSettingChoice, describeUnreadReviewRounds, describeWhyLeveledSettingCounts } from './leveledSettingWords';
 
 type Input = Parameters<typeof describeWhyLeveledSettingCounts>[0];
 type Source = Input['sources'][number];
@@ -38,4 +39,26 @@ it.each([
     ['that your Group suggests it', why('group'), t('leveledSettings.why.group')],
 ])('says %s', (_case, said, expected) => {
     expect(said).toBe(expected);
+});
+
+it('says whose choice couldn’t be read, and what counts for the review instead', () => {
+    expect(describeUnreadLeveledSettingChoice('team', names)).toBe('Couldn’t read Little Kiln’s choice.');
+    expect(describeUnreadLeveledSettingChoice('personal-project', names)).toBe('Couldn’t read your choice.');
+    // A place without a known name is never called by its kind.
+    expect(describeUnreadLeveledSettingChoice('team', {})).toBe('Couldn’t read what was chosen for this.');
+    expect(describeUnreadReviewRounds()).toBe('Couldn’t read what was chosen for this. Up to three rounds count for this review.');
+});
+
+it('says that a review waits for a fixed number it can’t read, and what helps', () => {
+    const issue = { source: 'team', lock: { organization: 'Little Kiln' }, groupConflict: false } as const;
+    const waits = 'Little Kiln fixed how many rounds count, but this can’t be read here. The review waits for it.';
+    expect(describeUnreadFixedReviewRounds({ ...issue, status: 'repair_required' })).toBe(`${waits} Update this app, then try again.`);
+    expect(describeUnreadFixedReviewRounds({ ...issue, status: 'unavailable', failure: { ok: false, errorCode: 'home_unreachable', error: 'home_unreachable' } }))
+        .toBe(`${waits} Try again when the Home can be reached.`);
+});
+
+it('offers None for rounds of repair, and still says a saved "no limit" as what it is', () => {
+    expect(FIX_ROUNDS_OPTIONS.map(({ value }) => [fixRoundsWords.field(value), fixRoundsWords.short(value)])).toEqual([
+        ['None, ask me first', 'None'], ['One round', 'One'], ['Up to three rounds', 'Up to three'], ['Up to five rounds', 'Up to five']]);
+    expect(fixRoundsWords.field({ maxRounds: null })).toBe('No limit');
 });

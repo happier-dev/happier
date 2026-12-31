@@ -16,7 +16,8 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { LeveledSettingAnswer, QUIET_ICON_PX, readLeveledSettingAnswer } from './LeveledSettingAnswer';
 import { LeveledSettingAskBox, useLeveledSettingAsk } from './LeveledSettingAsk';
-import type { LeveledSettingNames } from './leveledSettingWords';
+import type { RefusedStartSetting } from './leveledSettingStartWords';
+import { describeLeveledSettingPlace, insideSentence, type LeveledSettingNames } from './leveledSettingWords';
 import { LEVELED_SETTING_GROUPS, OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS, type OfferedLeveledSettingId } from './offeredLeveledSettings';
 
 /** What a start brings with it: its own choices, and everything they are weighed against. */
@@ -30,11 +31,20 @@ export type LeveledSettingsOfStart = Readonly<{
     /** The Account this start belongs to, and what it calls the Groups it is in. */
     scope?: ServerAccountScope | null;
     groupNames?: ReadonlyMap<string, string | null>;
+    /** The last start was refused, because this fixed setting can't be read where it would start. */
+    refused?: Readonly<{ setting: RefusedStartSetting; retry: () => Promise<void> }> | null;
 }>;
 
 function stateOf<Id extends OfferedLeveledSettingId>(start: LeveledSettingsOfStart, id: Id) {
-    return authoredLeveledSettingState({ id, source: 'request', settings: start.settings, onChange: start.onChange,
+    const state = authoredLeveledSettingState({ id, source: 'request', settings: start.settings, onChange: start.onChange,
         context: start.context, others: start.setup, names: start.names, scope: start.scope, groupNames: start.groupNames });
+    const refused = start.refused?.setting;
+    if (refused?.settingId !== id) return state;
+    // This app may read what the computer can't. What the refusal says counts for the start.
+    const { failure, source } = refused;
+    const lock = { organization: refused.organization ?? describeLeveledSettingPlace(source, start.names) };
+    const issue = failure.errorCode === 'settings_repair_required' ? { status: 'repair_required' as const } : { status: 'unavailable' as const, failure };
+    return { ...state, counts: { ...issue, source, lock, groupConflict: false }, lock, canEdit: false };
 }
 
 /** The settings somebody chose or fixed for this start; the others are as Happier ships them. */
@@ -62,10 +72,24 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
     const { theme } = useUnistyles();
     const { all, onAllChange: setAll } = props;
     const [open, setOpen] = React.useState<OfferedLeveledSettingId | null>(null);
+    // The refusal is gone while the next try runs; its line stays until that try is over.
+    const [looking, setLooking] = React.useState<LeveledSettingsOfStart['refused']>(null);
+    const refused = looking ?? props.refused;
+    const start = refused === props.refused ? props : { ...props, refused };
+    const refusedSetting = props.refused?.setting;
+    React.useEffect(() => {
+        if (!refusedSetting) return;
+        setAll(false);
+        setOpen(refusedSetting.settingId);
+    }, [refusedSetting, setAll]);
+    const tryAgain = refused ? { looking: looking !== null, press: () => {
+        setLooking(refused);
+        void refused.retry().finally(() => setLooking(null));
+    } } : undefined;
     const phone = isMobileLayoutWidth(useWindowWidth());
-    const list = (ids: readonly OfferedLeveledSettingId[]) => ids.map((id, index) => <StartLine key={id} id={id} start={props} refused={!!props.refusal} first={index === 0}
+    const list = (ids: readonly OfferedLeveledSettingId[]) => ids.map((id, index) => <StartLine key={id} id={id} start={start} tryAgain={id === refused?.setting.settingId ? tryAgain : undefined} refused={!!props.refusal} first={index === 0}
         open={open === id} phone={phone} onToggle={() => setOpen(current => current === id ? null : id)} />);
-    const set = leveledSettingsSetForStart(props);
+    const set = leveledSettingsSetForStart(start);
     // Each list's own button leaves with it. The other one takes the focus, so the picker isn't left without it and stays open.
     const backRef = React.useRef<HappierFocusable | null>(null);
     const allRef = React.useRef<HappierFocusable | null>(null);
@@ -100,6 +124,7 @@ export const LeveledSettingsBeforeStart = React.memo(function LeveledSettingsBef
 
 function StartLine<Id extends OfferedLeveledSettingId>(props: Readonly<{
     id: Id; start: LeveledSettingsOfStart; refused: boolean; first: boolean; open: boolean; phone: boolean; onToggle: () => void;
+    tryAgain?: React.ComponentProps<typeof LeveledSettingAnswer>['tryAgain'];
 }>) {
     const { theme } = useUnistyles();
     const { id, open } = props;
@@ -111,7 +136,7 @@ function StartLine<Id extends OfferedLeveledSettingId>(props: Readonly<{
     const answer = readLeveledSettingAnswer({ state, words, names });
     const testID = `before-start.${id}`;
     const ask = useLeveledSettingAsk({ state, title: t(setting.title), words, mine: answer.mine, open });
-    const said = answer.shown === undefined ? t('leveledSettings.start.unknown') : words.say?.(answer.shown) ?? words.short(answer.shown).toLocaleLowerCase();
+    const said = answer.shown === undefined ? t('leveledSettings.start.unknown') : words.say?.(answer.shown) ?? insideSentence(words.short(answer.shown));
     const mark = counts.lock ? 'lock' : answer.unreadable ? 'key' : null;
     const brief = (value: (typeof options)[number]['value']) => {
         const figure = words.figure?.(value);
@@ -142,8 +167,8 @@ function StartLine<Id extends OfferedLeveledSettingId>(props: Readonly<{
                     </HappierPressable>;
                 })}
             </View> : null}
-            <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names} compact ask={ask} />
-            {ask.box ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
+            <LeveledSettingAnswer testID={testID} state={state} answer={answer} words={words} names={names} compact ask={ask} tryAgain={props.tryAgain} />
+            {ask.box && !props.tryAgain ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
         </> : null}
     </View>;
 }

@@ -13,6 +13,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { describeSessionRoleRefusal } from '@/components/roles/session/sessionRole';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
+import { describeUnreadLeveledSettingChoice } from '@/components/settings/levels/leveledSettingWords';
 import { CoordinatorKeepListPreview } from '@/components/settings/coordination/CoordinatorKeepPreviews';
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
@@ -108,14 +109,17 @@ export function MakeCoordinatorDialogBody(props: MakeCoordinatorDialogProps) {
     }, [serverId, sessionId, projectSelection, managedDefaults, ruleIds]);
     const failure = setup?.error ?? (projectRead.status === 'unavailable' ? projectRead.error : null);
     const settingsIssue = setup?.draft?.settingsIssue;
+    const unreadChoice = settingsIssue ? describeUnreadLeveledSettingChoice(settingsIssue.source, { projectName: projectRead.data?.source?.name,
+        teamName: projectRead.data?.teamName ?? undefined, organization: managedDefaults?.policyDefaults?.organization }) : null;
     React.useEffect(() => {
         if (!failure && !settingsIssue) return;
         publishPresentationNotice({ key: `session-coordinator:${serverId}:${sessionId}`,
             severity: failure ? 'error' : 'warning',
-            message: failure ? t('sessionCoordinator.make.failed') : t('common.unavailable'),
+            message: failure ? t('sessionCoordinator.make.failed')
+                : `${unreadChoice} ${t('leveledSettings.unread.coordinator')}`,
             code: settingsIssue?.status === 'unavailable' ? settingsIssue.failure.errorCode : settingsIssue?.status });
         if (failure) props.onClose();
-    }, [failure, settingsIssue, props.onClose, serverId, sessionId]);
+    }, [failure, settingsIssue, unreadChoice, props.onClose, serverId, sessionId]);
     if (!setup?.draft) return null;
     return <MakeCoordinatorAdmittedDialog {...props} preparedDraft={setup.draft} session={session}
         ownerMetadata={ownerMetadata} defaultsReady={readyDefaults !== null} />;
@@ -352,7 +356,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
                 title: t('sessionCoordinator.make.role'),
                 subtitle: t('sessionCoordinator.make.roleDescription'),
                 showSelectedSubtitle: false,
-                detailFormatter: () => selected ? roleDisplayName(selected.role) : (catalog.status === 'ready' ? t('common.unavailable') : t('common.loading')),
+                detailFormatter: () => selected ? roleDisplayName(selected.role) : (catalog.status === 'ready' ? t('leveledSettings.roleGone') : t('common.loading')),
                 field: selected ? { leading: mark(selected.role, 16, selected.roleId) } : undefined,
                 itemProps: { subtitleLines: 0 },
             }}

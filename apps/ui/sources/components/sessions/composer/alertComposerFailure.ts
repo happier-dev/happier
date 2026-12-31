@@ -8,6 +8,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
+import { describeLeveledSettingStartRefusal } from '@/components/settings/levels/leveledSettingStartWords';
 import { readPlanChangeOwnerOnly } from '@/components/sessions/plans/offeredPlanAnswer';
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
@@ -35,6 +36,9 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
         if (code === 'session_access_forbidden') {
             return { reason: t(sessionInputFailureLabelKeys[code]), code };
         }
+        // Its own code may be a missing access; the sentence about the setting says more.
+        const setting = describeLeveledSettingStartRefusal(code, 'details' in error ? error.details : undefined);
+        if (setting && typeof code === 'string') return { reason: setting, code };
         if (homePicture && typeof code === 'string') {
             const pictureLabel = getHomeSessionPictureFailureLabelKey(code);
             if (pictureLabel) return { reason: t(pictureLabel), code };

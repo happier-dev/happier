@@ -13,7 +13,7 @@ import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/perm
 import type { SessionModelSelectionV1 } from '@happier-dev/protocol/providers/selection/v1';
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 
-import { WORK_START_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
+import { NEW_COORDINATOR_SETTING_IDS, WORK_START_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 
 /**
  * Whose defaults a "Defaults for members" section edits. The Team's own layer, or
@@ -44,13 +44,15 @@ export function readMemberDefaults(
 /**
  * What a defaults layer sets, for a row that summarizes it before opening the editor: whether it
  * names a Machine, how many Agents carry any default, whether it sets an approval profile or explicit None, and
- * whether it says anything about how agents work or how work starts.
+ * whether it says anything about how agents work, how work starts or what a new coordinator starts with.
  */
 export function memberDefaultsSummary(
   defaults: ManagedSessionDefaultsV1,
-): Readonly<{ machine: boolean; agents: number; approvalProfile: 'unset' | 'none' | 'set'; work: boolean; workStart: boolean }> {
+): Readonly<{ machine: boolean; agents: number; approvalProfile: 'unset' | 'none' | 'set'; work: boolean; workStart: boolean; newCoordinators: boolean }> {
   const settings = Object.keys(defaults.settings ?? {});
-  const startSettings = settings.filter(id => WORK_START_SETTING_IDS.some(startId => startId === id));
+  const among = (ids: readonly string[]) => settings.filter(id => ids.includes(id)).length;
+  const start = among(WORK_START_SETTING_IDS);
+  const newCoordinators = among(NEW_COORDINATOR_SETTING_IDS);
   const agents = new Set<string>([
     ...Object.keys(defaults.permissionModeByAgentTargetKey ?? {}),
     ...Object.keys(defaults.modelByAgentTargetKey ?? {}),
@@ -61,7 +63,7 @@ export function memberDefaultsSummary(
   const approvalProfile = defaults.approvalProfileId === undefined ? 'unset'
     : defaults.approvalProfileId === null ? 'none' : 'set';
   return { machine: defaults.placement !== undefined, agents: agents.size, approvalProfile,
-    work: settings.length > startSettings.length, workStart: startSettings.length > 0 };
+    work: settings.length > start + newCoordinators, workStart: start > 0, newCoordinators: newCoordinators > 0 };
 }
 
 function withAgentEntry<

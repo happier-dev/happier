@@ -21,8 +21,9 @@ export const WorkflowTargetUnavailableDiagnosticV1Schema = lazyZodSchema(() => z
   platformReason: z.optional(z.enum(['os', 'arch'])),
   /** The Agent the reason is about. Stored only inside the Run's sealed failure detail. */
   agentId: z.optional(z.string().check(z.minLength(1))),
-  /** The unreadable setting source. Stored only inside the Run's sealed failure detail. */
+  /** The setting that couldn't be read, and where it comes from. Stored only inside the Run's sealed failure detail. */
   settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
+  settingId: z.optional(z.string().check(z.minLength(1))),
 }));
 export type WorkflowTargetUnavailableDiagnosticV1 = z.infer<typeof WorkflowTargetUnavailableDiagnosticV1Schema>;
 

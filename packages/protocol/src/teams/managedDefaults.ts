@@ -7,6 +7,7 @@ import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import type { SessionModelSelectionV1 } from '../providers/selection/v1.js';
 import { projectSessionModelSelectionV2ToV1, type SessionModelSelectionV2 } from '../providers/selection/v2.js';
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
@@ -17,7 +18,7 @@ import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from 
 import { OrganizationPolicyActionError } from '../organizationPolicy/organizationPolicyV1.js';
 import type { SessionStartSettingsV1 } from '../sessions/creation/sessionStartProvenanceV1.js';
 import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTING_IDS_V1, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
-  LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
+  isLeveledSettingIdV1, LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
   type LeveledSettingValueV1 } from './leveledSettingsV1.js';
 import { LeveledSettingDecisionSourceV1Schema, MANAGED_DEFAULT_SOURCES_V1, nearerSourcesV1 } from './leveledSettingChoicesV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
@@ -574,11 +575,30 @@ export function readLeveledSettingStartValueV1<Value>(decision: LeveledSettingDe
   return decision.lock ? { ok: false, issue: decision } : { ok: true, value: ordinaryValue, issue: decision };
 }
 
+/** What a refused start carries, whatever its error code: which setting could not be read, and who fixed it. */
+const LeveledSettingStartRefusalV1Schema = lazyZodSchema(() => z.object({
+  settingId: z.string().check(z.refine(isLeveledSettingIdV1)),
+  source: LeveledSettingDecisionSourceV1Schema,
+  organization: z.optional(z.string()),
+}));
+export type LeveledSettingStartRefusalV1 = Readonly<{
+  settingId: LeveledSettingIdV1; source: LeveledSettingDecisionV1<unknown>['source']; organization?: string;
+}>;
+
+export function readLeveledSettingStartRefusalV1(details: unknown): LeveledSettingStartRefusalV1 | undefined {
+  const read = LeveledSettingStartRefusalV1Schema.safeParse(details).data;
+  return read && isLeveledSettingIdV1(read.settingId) ? { ...read, settingId: read.settingId } : undefined;
+}
+
 export function createLeveledSettingStartErrorV1(issue: LeveledSettingStartIssueV1, settingId?: LeveledSettingIdV1) {
-  if (settingId !== undefined) return Object.assign(createActionExecuteFailureError(issue.status === 'unavailable' ? issue.failure : {
-    ok: false, errorCode: 'settings_repair_required', error: 'settings_repair_required', effectAttempted: false,
-    details: { settingId, source: issue.source },
-  }), { settingSource: issue.source });
+  if (settingId !== undefined) {
+    const failure: ActionExecuteFailure = issue.status === 'unavailable' ? issue.failure : {
+      ok: false, errorCode: 'settings_repair_required', error: 'settings_repair_required', effectAttempted: false };
+    return Object.assign(createActionExecuteFailureError({ ...failure, details: {
+      ...readRecord(failure.details), settingId, source: issue.source,
+      ...(issue.lock?.organization ? { organization: issue.lock.organization } : {}),
+    } }), { settingSource: issue.source, settingId });
+  }
   return issue.status === 'unavailable' ? createActionExecuteFailureError(issue.failure)
     : Object.assign(new Error('repair_required'), { code: 'repair_required' });
 }

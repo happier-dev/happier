@@ -1,4 +1,5 @@
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { afterEach, expect, it } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -21,6 +22,112 @@ const collectRow = 'settings-coordination-collect-messages';
 afterEach(async () => {
     standardCleanup();
     await homes.reset();
+});
+
+async function openPage(name: string, options: Readonly<{ stored: Record<string, unknown>; homeSettings?: Record<string, unknown> }>) {
+    const accountId = `account-${name}`;
+    const serverUrl = `https://${name}.test`;
+    const serverId = await homes.addHome({ name: 'Home', serverUrl, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    let saved: Record<string, unknown> = options.stored;
+    let version = 1;
+    homes.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { version, content: { t: 'plain', v: saved } } }) });
+    homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: options.homeSettings ? { settings: options.homeSettings } : null } });
+    const roleChanges = { revision: 1, content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } };
+    homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{ key: 'role-overrides', ...roleChanges }] } });
+    homes.answer(serverId, `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/role-overrides`, { body: { status: 'present', ...roleChanges } });
+    const writes: unknown[] = [];
+    let held: Promise<void> | null = null;
+    homes.answer(serverId, 'POST /v2/account/settings', { select: async input => {
+        await held;
+        const update = AccountSettingsV2UpdateRequestSchema.parse(input);
+        if (update.content?.t !== 'plain') throw new Error('Expected plain settings');
+        saved = update.content.v as Record<string, unknown>;
+        writes.push(saved);
+        return { body: { success: true, version: ++version } };
+    } });
+    const connection = await restoreServerAccountForTest({ serverUrl, accountId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: homes.request });
+    await act(async () => { retainAccountSettingsRawSnapshot({ serverId, accountId }, 1, options.stored); });
+    const screen = await renderScreen(<CoordinationSettingsView />);
+    const holdSaves = () => { let release = () => {}; held = new Promise<void>(resolve => { release = resolve; }); return () => { held = null; release(); }; };
+    return { screen, writes, holdSaves, saved: () => saved, row: (id: string) => screen.getTextContent(screen.findByTestId(`settings-coordination-${id}`)!),
+        dispose: async () => { await screen.unmount(); await connection.dispose(); } };
+}
+
+it('shows what the Home suggests for a check-in on the stepper, keeps Never as my own choice, and gives it back', async () => {
+    const page = await openPage('check-in-levels', { stored: {}, homeSettings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } });
+    const turns = () => page.screen.findAll(node => node.props.testID === 'settings-coordination-pause-after-input' && node.props.onChangeText)[0]?.props.value;
+    const flipNever = async (next: boolean) => act(async () => { page.screen.findAll(node => node.props.accessibilityLabel === t('settingsCoordination.neverPause')
+        && typeof node.props.onValueChange === 'function')[0]!.props.onValueChange(next); });
+    const stored = () => page.saved()?.coordinationAutonomousCheckIn;
+    try {
+        await waitForHomeGovernance(() => expect(turns()).toBe('7'));
+        expect(page.row('pause-after.source')).toBe('From Home');
+        expect(page.screen.findByTestId('settings-coordination-check-in-preview')).toBeTruthy();
+
+        await flipNever(true);
+        await waitForHomeGovernance(() => expect(stored()).toEqual({ afterTurns: null }));
+        expect(page.writes).toHaveLength(1);
+        await waitForHomeGovernance(() => expect(page.row('pause-after.source')).toBe('Yours'));
+        expect(page.row('never-pause')).toContain(t('settingsCoordination.neverPauseWarning'));
+        expect(page.screen.findByTestId('settings-coordination-check-in-preview')).toBeNull();
+        // The stepper keeps the last count, and turning Never off brings it back.
+        expect(turns()).toBe('7');
+        await flipNever(false);
+        await waitForHomeGovernance(() => expect(stored()).toEqual({ afterTurns: 7 }));
+
+        // Two quick presses: the second one isn't lost while the first is still saving.
+        await waitForHomeGovernance(() => expect(page.screen.findByTestId('settings-coordination-check-in-preview')).toBeTruthy());
+        const save = page.holdSaves();
+        const more = () => act(async () => { page.screen.findAll(node => node.props.testID === 'settings-coordination-pause-after-input.increment'
+            && typeof node.props.onPress === 'function')[0]!.props.onPress(); });
+        await more();
+        await more();
+        expect(turns()).toBe('9');
+        await act(async () => { save(); });
+        await waitForHomeGovernance(() => expect(stored()).toEqual({ afterTurns: 9 }));
+        expect(turns()).toBe('9');
+
+        await page.screen.pressByTestIdAsync('settings-coordination-pause-after.source');
+        await page.screen.pressByTestIdAsync('settings-coordination-pause-after.back');
+        await waitForHomeGovernance(() => expect(turns()).toBe('7'));
+        expect(page.saved()).not.toHaveProperty('coordinationAutonomousCheckIn');
+    } finally {
+        await page.dispose();
+    }
+});
+
+it('stores one choice per press of a tile, and says a choice a newer release saved can’t be read instead of guessing a switch', async () => {
+    const page = await openPage('coordinator-controls', { stored: { coordinationCoordinatorSuggestHomeRule: 'when_the_moon_is_full' } });
+    try {
+        await waitForHomeGovernance(() => expect(page.row('suggest-home-rule')).toContain('Can’t be read here'));
+        await page.screen.pressByTestIdAsync('settings-coordination-keep:none');
+        await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ coordinationCoordinatorKeep: 'none', coordinationCoordinatorSuggestHomeRule: 'when_the_moon_is_full' }));
+        await waitForHomeGovernance(() => expect(page.row('keep.source')).toBe('Yours'));
+        expect(page.writes).toHaveLength(1);
+    } finally {
+        await page.dispose();
+    }
+});
+
+it('says a coordinator’s Role by its name, a gone one as gone, and rounds a newer release saved as unreadable', async () => {
+    const page = await openPage('coordinator-levels', { stored: { automaticFixRounds: { maxRounds: 'a few' } }, homeSettings: { coordinationCoordinatorRoleId: 'kiln-chief' } });
+    try {
+        await waitForHomeGovernance(() => expect(page.row('role')).toContain('This role no longer exists'));
+        expect(page.screen.getTextContent()).not.toContain('kiln-chief');
+        expect(page.row('role.source')).toBe('From Home');
+        expect(page.row('fix-rounds')).toContain('Can’t be read here');
+        expect(page.row('keep')).toContain('Top of your list');
+
+        await chooseDropdownMenuItem(page.screen, 'settings-coordination-role', 'orchestrator');
+        await waitForHomeGovernance(() => expect(page.row('role')).toContain('Orchestrator'));
+        await chooseDropdownMenuItem(page.screen, 'settings-coordination-fix-rounds', '1');
+        await waitForHomeGovernance(() => expect(page.row('fix-rounds')).toContain('One round'));
+        await waitForHomeGovernance(() => expect(page.saved()).toMatchObject({ coordinationCoordinatorRoleId: 'orchestrator', automaticFixRounds: { maxRounds: 1 } }));
+        expect(page.writes).toHaveLength(2);
+    } finally {
+        await page.dispose();
+    }
 });
 
 it('offers to collect messages from other sessions right below the quiet helper, and stores Off as a choice', async () => {

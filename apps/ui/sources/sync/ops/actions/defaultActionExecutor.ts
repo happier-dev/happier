@@ -157,6 +157,7 @@ import {
 } from '@/sync/ops/sessionUsageLimitRecovery';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { observeSentApprovalDecision } from './observeSentApprovalDecision';
+import { describeUnreadReviewRounds } from '@/components/settings/levels/leveledSettingWords';
 import { REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { requiresReviewWorkflowCompositionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildActionExecuteResultFromRecordedApprovalExecution, completeActionResult, createActionExecutor, prepareVoiceNamedModelSpawn, readConfirmedRequesterDisclosureV1, readHostReviewedChildOperationV1, readHostReviewedParentV1, readNativeServiceStartApproval, readRestrictedSpawnBeforeActionSelectionV1, settleActionOutput } from '@happier-dev/protocol/actions/actionExecutor';
@@ -5593,7 +5594,7 @@ function deferActionPort<T>(create: () => T): () => T {
       ? createUiProjectSessionDefaultsActionDeps(accountContext, homeDomainAction) : {}),
     recordActionOutputDiagnostic: diagnostic => {
       if (diagnostic.source === REVIEW_IMPROVE_DEFAULTS_DIAGNOSTIC) {
-        publishPresentationNotice({ key: diagnostic.source, severity: 'warning', message: t('common.unavailable'),
+        publishPresentationNotice({ key: diagnostic.source, severity: 'warning', message: describeUnreadReviewRounds(),
           code: diagnostic.failureCause?.errorCode ?? undefined });
       }
     },

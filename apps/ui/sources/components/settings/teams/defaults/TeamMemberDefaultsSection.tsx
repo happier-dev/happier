@@ -23,6 +23,7 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { NEW_COORDINATOR_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { WorkSettingRow } from '@/components/settings/levels/WorkSettingRow';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
@@ -375,6 +376,8 @@ function DefaultsEditor(props: Readonly<{
   const work = workPlace ? <>
     <WorkSettingRow id="coordinationHelperQuietReport" testID={`${testID}-helperQuiet`} place={workPlace} {...workRow} />
     <WorkSettingRow id="sessionMessageCollect" testID={`${testID}-collectMessages`} place={workPlace} {...workRow} />
+    <WorkSettingRow id="coordinationAutonomousCheckIn" testID={`${testID}-checkIn`} place={workPlace} {...workRow} />
+    <WorkSettingRow id="automaticFixRounds" testID={`${testID}-fixRounds`} place={workPlace} {...workRow} />
   </> : null;
   const workStart = workPlace ? <>
     <WorkSettingRow id="coordinationBigWork" testID={`${testID}-bigWork`} place={workPlace} {...workRow} />
@@ -396,6 +399,9 @@ function DefaultsEditor(props: Readonly<{
       </ItemGroup>
       {props.workSection && work ? <ItemGroup testID={`${testID}-work`} title={t('leveledSettings.whileAgentsWork')}>{work}</ItemGroup> : null}
       {props.workSection && workStart ? <ItemGroup testID={`${testID}-workStart`} title={t('leveledSettings.howWorkStarts')}>{workStart}</ItemGroup> : null}
+      {workPlace ? <ItemGroup testID={`${testID}-newCoordinators`} title={t('settingsCoordination.newCoordinatorDefaults')}>
+        {NEW_COORDINATOR_SETTING_IDS.map(id => <WorkSettingRow key={id} id={id} testID={`${testID}-${id}`} place={workPlace} {...workRow} />)}
+      </ItemGroup> : null}
       <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
         conflictsFor={props.conflictsFor} testID={testID} />
     </>

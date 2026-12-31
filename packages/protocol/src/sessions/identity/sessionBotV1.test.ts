@@ -14,6 +14,9 @@ describe('session.bot.set', () => {
     const reopened = JSON.parse(JSON.stringify(saved));
     expect(readSessionBotSettingsV1(reopened)).toEqual({ coordinationBigWork: 'show_plan_first', coordinationSaveAsTasks: 'always' });
     expect(readSessionBotSettingsV1(writeSessionBotSettingsV1(reopened, { settings: reset }))).toEqual({ coordinationSaveAsTasks: 'always' });
+    for (const settings of [{ automaticFixRounds: { maxRounds: 0 } }, { coordinationAutonomousCheckIn: { afterTurns: null } }]) {
+      expect(BotSetInputSchema.parse({ ...input, settings }).settings).toEqual(settings);
+    }
   });
 
   it('admits a pause and an explicit resume while preserving the original promotion input', () => {

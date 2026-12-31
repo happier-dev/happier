@@ -33,12 +33,13 @@ import { ContextualStartComposerBody, ContextualStartWhere, useContextualStartCo
 import { ContextualStartLead } from '@/components/sessions/authoring/ContextualStartLead';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
-import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { leafFolderName } from '@/utils/path/pathUtils';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useSessionManagedDefaults } from '@/hooks/session/useSessionManagedDefaults';
+import { describeUnreadFixedReviewRounds } from '@/components/settings/levels/leveledSettingWords';
 import { REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1, resolveReviewImproveFixRoundsV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS, useSessionExecutionRunLaunchability } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
@@ -133,7 +134,7 @@ import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ReviewStartFooterReason } from './ReviewStartFooterReason';
-import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionOwnLeveledSettingV1, StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -498,7 +499,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : readReviewLauncherFixRounds(roundsDraft) ?? REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1;
     const automaticFixRounds = improvingReview
         ? resolveReviewImproveFixRoundsV1(improveDefaults.read.context, requestedRounds,
-            readSessionOwnerMetadataStartSettings(improveDefaults.ownerMetadata)?.automaticFixRounds) : undefined;
+            readSessionOwnLeveledSettingV1(improveDefaults.ownerMetadata, 'automaticFixRounds')) : undefined;
     const fixedRounds = automaticFixRounds?.ok === true && automaticFixRounds.lock !== null;
     const invalidFixRounds = improvingReview && !fixedRounds && requestedRounds !== undefined
         && (!Number.isSafeInteger(requestedRounds) || requestedRounds < 0 || requestedRounds > REVIEW_IMPROVE_MAX_FIX_ROUNDS_V1);
@@ -694,7 +695,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const retryUnanswered = retryReviewInventory || detachedProtocol?.lost ? retryUnansweredReads : undefined;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
-        : automaticFixRounds?.ok === false ? t('common.unavailable')
+        : automaticFixRounds?.ok === false ? describeUnreadFixedReviewRounds(automaticFixRounds.issue)
         : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
         : wakesDetachedMachine ? tryItBlock
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'

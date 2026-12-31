@@ -8,6 +8,7 @@ import {
   projectSessionSharedMetadataV1,
   projectSessionObservedControlsV1,
   readSessionMessageCollectV1,
+  readSessionOwnLeveledSettingV1,
   readSessionModesMetadata,
   removeSessionShareAccountV1,
   SessionOwnerModeCatalogV1Schema,
@@ -87,6 +88,18 @@ describe('Session message collection metadata', () => {
     expect(readSessionMessageCollectV1({ v: 1, work, runtime: {
       sessionMessageCollect: { afterMinutes: 3, fixedAtBirth: true },
     } })).toBe(3);
+  });
+
+  it('lets a current Bot choice override its start for repair and check-in except a fixed one', () => {
+    const bot = { kind: 'bot' };
+    const started = { value: { maxRounds: 1 }, source: 'preset' };
+    const chosen = { automaticFixRounds: { maxRounds: 0 } };
+    const read = (work: object) => readSessionOwnLeveledSettingV1(JSON.parse(JSON.stringify({ v: 1, work })), 'automaticFixRounds');
+    expect(read({ sessionStartSettingsV1: { automaticFixRounds: started } })).toEqual(started);
+    expect(read({ bot, settings: chosen, sessionStartSettingsV1: { automaticFixRounds: started } })).toEqual({ value: { maxRounds: 0 }, source: 'bot' });
+    const fixed = { value: { maxRounds: 5 }, source: 'team', fixed: true };
+    expect(read({ bot, settings: chosen, sessionStartSettingsV1: { automaticFixRounds: fixed } })).toEqual(fixed);
+    expect(read({ bot })).toBeUndefined();
   });
 
   it.each([0, -1, 1.5])('refuses a collection interval of %s minutes on write', afterMinutes => {

@@ -2877,6 +2877,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   /** Why this computer's installer could not add the missing Agent. */
   agentInstallErrorCode?: string;
   targetUnavailableSettingSource?: WorkflowTargetUnavailableDiagnosticV1['settingSource'];
+  targetUnavailableSettingId?: WorkflowTargetUnavailableDiagnosticV1['settingId'];
   workflowInputReason?: WorkflowValidationIssueCode;
   workflowActionInputFields?: readonly string[];
   /** The Trigger belongs to an Environment's Previews settings, where the person saves it again. */
@@ -3203,8 +3204,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(platformReason === 'os' || platformReason === 'arch' ? { platformReason } : {}),
             ...(typeof agentId === 'string' && agentId ? { agentId } : {}),
             settingSource: nested.settingSource ?? details.settingSource,
+            settingId: nested.settingId ?? details.settingId,
           }).data : undefined;
-        const { settingSource, ...logDiagnostic } = diagnostic ?? {};
+        const { settingSource, settingId, ...logDiagnostic } = diagnostic ?? {};
         logger.debug('[WORKFLOW] Trigger admission refused before initialization', {
           runId: claim.runId, automationId: claim.automationId, machineId: params.machineId,
           attempt: claim.attempt, stage, reason, ...(diagnostic === undefined ? {} : { diagnostic: logDiagnostic }),
@@ -3218,6 +3220,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(diagnostic?.reason === 'agent_not_installed' && typeof details.errorCode === 'string'
             ? { agentInstallErrorCode: details.errorCode } : {}),
           ...(settingSource === undefined ? {} : { targetUnavailableSettingSource: settingSource }),
+          ...(settingId === undefined ? {} : { targetUnavailableSettingId: settingId }),
           ...(failure?.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || (failure?.errorCode === 'target_unavailable' && failure.error !== failure.errorCode) ? {
             message: failure.error,
             ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }),

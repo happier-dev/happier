@@ -48,6 +48,8 @@ const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ [SESSION_MESSAGE_COLLECT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID].schema) }),
   z.strictObject({ coordinationBigWork: z.nullable(LEVELED_SETTINGS_V1.coordinationBigWork.schema) }),
   z.strictObject({ coordinationSaveAsTasks: z.nullable(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema) }),
+  z.strictObject({ automaticFixRounds: z.nullable(LEVELED_SETTINGS_V1.automaticFixRounds.schema) }),
+  z.strictObject({ coordinationAutonomousCheckIn: z.nullable(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema) }),
 ]));
 export type SessionBotSettingsWriteV1 = Readonly<{
   settings: z.infer<typeof SessionBotSettingsChangeV1Schema>;

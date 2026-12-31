@@ -3,7 +3,7 @@ import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/proto
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
-import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionObservedControlsV1, readSessionOwnLeveledSettingV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { composeSessionReadinessV1, isSessionReadinessNativeSelectionV1,
   type SessionCredentialReadinessV1 } from '@happier-dev/protocol/sessions/control/sessionReadinessV1';
@@ -32,7 +32,7 @@ import { resolveProjectedConnectedAccountServiceKeys } from '@/sync/domains/conn
 import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
 import { readTeamCredentialResourceCatalogs } from '@/sync/store/teams/teamsSnapshots';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTargetKey } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { readSessionOwnerMetadataStartSettings, readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionAcceptedWorkspaceContext } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { projectProtocolSessionAwareness, type ProtocolSessionAwarenessResult } from '@/sync/domains/session/awareness/sessionAwareness';
@@ -84,7 +84,7 @@ export async function readUiSessionStatus(
       ...(access.primaryTeamId !== undefined ? { primaryTeamId: access.primaryTeamId } : {}) } : null;
     const metadata = readSessionOwnerMetadataView(session);
     if (context?.captureReviewSessionStartSettings && invocation?.level === 'owner') {
-      context.captureReviewSessionStartSettings(readSessionOwnerMetadataStartSettings(metadata)?.automaticFixRounds);
+      context.captureReviewSessionStartSettings(readSessionOwnLeveledSettingV1(metadata, 'automaticFixRounds'));
     }
     const observedControls = invocation?.level === 'owner' ? projectSessionObservedControlsV1(metadata) : undefined;
     const presentationMetadata = metadata ?? session.metadata;

@@ -3,7 +3,7 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../../profil
 import { readSessionBotSettingsV1 } from '../identity/sessionBotV1.js';
 import { buildBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { readAiLaunchProfileRecords } from '../../profiles/read.js';
-import { readLeveledSettingStartValueV1, resolveLeveledSettingV1 } from '../../teams/managedDefaults.js';
+import { readLeveledSettingStartRefusalV1, readLeveledSettingStartValueV1, resolveLeveledSettingV1 } from '../../teams/managedDefaults.js';
 import { SessionStartSettingsV1Schema } from './sessionStartProvenanceV1.js';
 import { prepareSessionSpawnStartV1, projectSessionSpawnStartV1 } from './projectSessionSpawnStartV1.js';
 import {
@@ -139,12 +139,23 @@ describe('work settings at Session start', () => {
     });
   });
 
-  it('does not accept a first input when its known Team lock is unreadable', () => {
+  it.each([
+    { state: 'saved by a newer Happier', choice: null, readFailures: undefined, errorCode: 'settings_repair_required' },
+    { state: 'refused by the Home', choice: 'show_plan_first', readFailures: { team: {
+      ok: false as const, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false, details: { retryable: true } } },
+      errorCode: 'permission_denied' },
+  ])('refuses a first input and names the setting and its Team when a known lock is $state', ({ choice, readFailures, errorCode }) => {
     const input = SessionSpawnNewMachineActionInputV2Schema.parse({ agentTarget, executionTarget, directory,
       initialInput: { text: 'Start this work' } });
-    expect(() => projectSessionSpawnStartV1(input, { routingFor, managed: {
-      teamName: 'Engineering', teamDefaults: { team: { fixedSettings: { coordinationBigWork: null } }, groups: {} },
-    } })).toThrow(expect.objectContaining({ errorCode: 'settings_repair_required', settingSource: 'team' }));
+    let refusal: unknown;
+    try {
+      projectSessionSpawnStartV1(input, { routingFor, managed: { readFailures,
+        teamName: 'Engineering', teamDefaults: { team: { fixedSettings: { coordinationBigWork: choice } }, groups: {} } } });
+    } catch (error) { refusal = error; }
+    expect(refusal).toMatchObject({ errorCode, settingSource: 'team',
+      details: { ...readFailures?.team.details, settingId: 'coordinationBigWork' } });
+    expect(readLeveledSettingStartRefusalV1((refusal as { details: unknown }).details))
+      .toEqual({ settingId: 'coordinationBigWork', source: 'team', organization: 'Engineering' });
   });
 
   it('runs with the one-start Collect choice and records the same value over the Account default', () => {

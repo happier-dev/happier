@@ -12,7 +12,7 @@ import {
 } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
-import { OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS, OFFERED_WITHOUT_SESSION_IDS } from '@/components/settings/levels/offeredLeveledSettings';
+import { WORKFLOW_SETTING_IDS, WORKFLOW_SETTINGS, WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS } from '@/components/settings/levels/offeredLeveledSettings';
 import { describeOwnWorkSettings, WorkSettingField, type WorkSettingsReading } from '@/components/settings/levels/WorkLeveledSettings';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
@@ -408,8 +408,8 @@ export function WorkflowHowAndWhereCard(
               testIDPrefix={`${props.testIDPrefix}-defaults-continuity`}
             />
           )}
-          {(background ? OFFERED_WITHOUT_SESSION_IDS : OFFERED_LEVELED_SETTING_IDS).map((settingId) => {
-            const { work } = OFFERED_LEVELED_SETTINGS[settingId];
+          {(background ? WORKFLOW_SETTINGS_WITHOUT_SESSION_IDS : WORKFLOW_SETTING_IDS).map((settingId) => {
+            const { work } = WORKFLOW_SETTINGS[settingId];
             return renderWorkflowCardFieldRow(work.testID, t(work.title),
               <WorkSettingField id={settingId} settings={defaults.settings} {...readWorkSetting(settingId)} disabled={readOnly}
                 onChange={(settings) => { if (!readOnly) onChange(setWorkflowDefaultField(readDraft(), 'settings', settings)); }}

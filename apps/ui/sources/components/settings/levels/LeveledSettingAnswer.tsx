@@ -70,7 +70,8 @@ export function readLeveledSettingAnswer<Id extends LeveledSettingIdV1>(input: R
     const project = beaten.find(candidate => candidate.source === 'project');
     return {
         shown, unreadable: counts.status !== 'available',
-        source: counts.status !== 'available' ? t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names),
+        source: counts.status !== 'available' ? counts.lock
+            ? t('leveledSettings.source.fixedUnreadable', { name: counts.lock.organization }) : t('leveledSettings.source.unreadable') : describeLeveledSettingSource(counts, names),
         backTitle: next.status === 'available' ? describeLeveledSettingReturn(next.source, words.short(next.value), names) : t('leveledSettings.notSet'),
         front: sheet(counts.source, shown, counts.source),
         behind: beaten.map(candidate => lying(candidate)),
@@ -103,6 +104,8 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
     botMark?: React.ReactNode;
     /** Asking whoever can change a fixed value. */
     ask?: LeveledSettingAsk;
+    /** A start waits for this value: looking for it again is all there is to do. */
+    tryAgain?: Readonly<{ looking: boolean; press: () => void }>;
 }>) {
     const { answer, names, state, testID, words } = props;
     const { counts, own } = state;
@@ -121,7 +124,10 @@ export function LeveledSettingAnswer<Id extends LeveledSettingIdV1>(props: Reado
         <View style={styles.answer}>
             <Text variant={props.compact ? 'body' : 'label'} style={styles.sentence}>{answer.sentence}</Text>
             {/* Buttons keep their white fill on a page with a cover too, as the field and the sheet in front do. */}
-            {back || useMine || chooseMine || openShared || openTeam || openPreset ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
+            {props.tryAgain ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
+                <RoundButton testID={`${testID}.tryAgain`} size="small" display="secondary" disabled={props.tryAgain.looking} onPress={props.tryAgain.press}
+                    title={t(props.tryAgain.looking ? 'leveledSettings.start.looking' : 'leveledSettings.ask.again')} />
+            </View></HappierMaterialPlaneTransfer> : back || useMine || chooseMine || openShared || openTeam || openPreset ? <HappierMaterialPlaneTransfer plane={null}><View style={styles.actions}>
                 {back ? <RoundButton testID={`${testID}.back`} size="small" display="secondary" title={answer.backTitle} titleNumberOfLines={2} style={styles.action}
                     disabled={state.saving} onPress={state.reset} />
                     : useMine ? <RoundButton testID={`${testID}.useMine`} size="small" display="secondary" titleNumberOfLines={2} style={styles.action} disabled={state.saving}

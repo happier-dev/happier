@@ -53,12 +53,14 @@ it('offers to collect messages from other sessions, starts at two minutes and ca
 });
 
 it.each([
-    ['coordinationBigWork', 'show_plan_first'],
-    ['coordinationSaveAsTasks', 'always'],
-])('offers %s, reopens the saved choice, and resets it', async (id, value) => {
+    ['coordinationBigWork', 'show_plan_first', 'show_plan_first'],
+    ['coordinationSaveAsTasks', 'always', 'always'],
+    ['automaticFixRounds', { maxRounds: 0 }, '0'],
+    ['coordinationAutonomousCheckIn', { afterTurns: null }, 'never'],
+])('offers %s, reopens the saved choice, and resets it', async (id, value, option) => {
     const { screen, saved } = await renderSettings(undefined);
     await chooseDropdownMenuItem(screen, 'more-add', id);
-    await chooseDropdownMenuItem(screen, `more-${id}`, value);
+    await chooseDropdownMenuItem(screen, `more-${id}`, option);
     expect(saved.current).toEqual({ [id]: value });
     const reopened = await renderSettings(JSON.parse(JSON.stringify(saved.current)));
     expect(reopened.screen.findByTestId(`more-${id}`)).toBeTruthy();

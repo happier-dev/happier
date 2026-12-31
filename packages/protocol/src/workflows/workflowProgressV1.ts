@@ -1768,6 +1768,7 @@ export const WorkflowTargetUnavailableDetailsV1Schema = lazyZodSchema(() => z.st
   errorCode: z.optional(z.string().check(z.minLength(1))),
   platformReason: z.optional(z.enum(['os', 'arch'])),
   settingSource: z.optional(LeveledSettingDecisionSourceV1Schema),
+  settingId: z.optional(z.string().check(z.minLength(1))),
   issues: z.optional(z.array(WorkflowValidationIssueV1Schema)),
 }));
 export type WorkflowTargetUnavailableDetailsV1 = z.infer<typeof WorkflowTargetUnavailableDetailsV1Schema>;
