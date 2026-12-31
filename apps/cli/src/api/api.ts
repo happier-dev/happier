@@ -1272,6 +1272,7 @@ export class ApiClient {
             throw error;
           }
           if (error instanceof SessionTeamCredentialBindingUpdateRequiredError
+            || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED
             || terminalCreationDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
             throw unresolvedCreationError ?? error;
           }

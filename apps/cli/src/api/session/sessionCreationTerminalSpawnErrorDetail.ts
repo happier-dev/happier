@@ -1,6 +1,7 @@
 import { SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_DETAIL_KINDS, SessionCreationTerminalSpawnErrorDetailSchema } from '@happier-dev/protocol/spawnSession';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { SessionCreationTerminalSpawnErrorDetail } from '@happier-dev/protocol';
+import type { SessionManagerRefusalV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { isSessionCreationCorrespondenceConflictError } from './sessionCreationCorrespondenceConflictError';
@@ -15,6 +16,12 @@ import { SessionCreationInitialTriggerError } from './sessionCreationInitialTrig
 import { AccountEncryptionCurrentnessUnavailableError } from '../client/accountEncryptionCurrentness';
 import { classifyServerEndpointError } from '../client/classifyServerEndpointError';
 import { HttpStatusError } from '../client/httpStatusError';
+
+export class SessionCreationManagerRefusedError extends Error {
+  constructor(readonly refusal: SessionManagerRefusalV1) {
+    super(refusal.error);
+  }
+}
 
 const accountRecipientRefusalMessages: Record<AccountRecipientKeyUnavailableError['reason'], string> = {
   encryption_setup_required: 'Finish setting up Account encryption before starting a Session.',
@@ -62,6 +69,9 @@ export function readSessionCreationTerminalSpawnErrorDetail(
       || error.code === 'discussion_participant_launch_unavailable')) {
       return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR, code: error.code, message: error.message };
     }
+  }
+  if (error instanceof SessionCreationManagerRefusedError) {
+    return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED, refusal: error.refusal };
   }
   if (error instanceof SessionTeamCredentialBindingRejectedError) {
     return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED,

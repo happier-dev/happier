@@ -1963,6 +1963,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (spawnErrorDetails.some(detail => SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).success)) {
           await cleanupInitialTriggerCustody?.();
         }
+        const managerRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED);
+        if (managerRefusal) {
+          return projectSessionSpawnFailure({ errorCode: code, errorMessage: readRecord(error).message, errorDetail: managerRefusal });
+        }
         const initialTriggerRefusal = spawnErrorDetails.find(
           (detail) => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_INITIAL_TRIGGER_REFUSED,
         );

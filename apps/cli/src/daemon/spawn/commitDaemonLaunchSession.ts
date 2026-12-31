@@ -306,7 +306,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     const birth = existingSessionId !== undefined
       ? { sessionId: existingSessionId, created: false, organizationPlacement: { folderId: null, tagIds: [] } }
       : await commitRestrictedDaemonSessionBirth({ authorization, authority, token, signal,
-      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation,
+      metadata: launchMetadata(birthIdentity), keptOutsideHome: direct, managedCreation, manager: options.manager,
       discussion: { discussionParticipant: options.discussionParticipant, discussionParticipantLaunch: options.discussionParticipantLaunch },
       onHttpRefusal: status => noteRefusal('birth', status),
     }).catch((error): Readonly<{ errorDetail: NonNullable<ReturnType<typeof readSessionCreationTerminalSpawnErrorDetail>> }>

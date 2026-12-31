@@ -19,6 +19,10 @@ export const SessionManagerV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type SessionManagerV1 = z.infer<typeof SessionManagerV1Schema>;
 
+/** Creation-only manager facts. The daemon sets `setByAnotherPerson`, so it is not an authored field. */
+export const SessionSpawnManagerV1Schema = lazyZodSchema(() => zMini.omit(SessionManagerV1Schema, { setByAnotherPerson: true }));
+export type SessionSpawnManagerV1 = z.infer<typeof SessionSpawnManagerV1Schema>;
+
 export const SessionManagedSessionsV1Schema = lazyZodSchema(() => z.strictObject({
   total: z.number().check(z.int(), z.nonnegative()),
   working: z.number().check(z.int(), z.nonnegative()),
@@ -55,6 +59,21 @@ export const SessionManagerSetActionInputV1Schema = lazyZodSchema(() => (<T exte
 })));
 export type SessionManagerSetActionInputV1 = z.infer<typeof SessionManagerSetActionInputV1Schema>;
 
+export const SessionManagerRefusalV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(false), error: z.literal('manager_cycle') }),
+  z.strictObject({ ok: z.literal(false), error: z.literal('manager_cas_conflict') }),
+  z.strictObject({
+    ok: z.literal(false), error: z.literal('manager_forbidden'),
+    reason: z.enum(['read', 'input', 'pairwise']),
+  }),
+]));
+export type SessionManagerRefusalV1 = z.infer<typeof SessionManagerRefusalV1Schema>;
+export const SessionManagerRefusalCodeV1Schema = lazyZodSchema(() => z.union([
+  SessionManagerRefusalV1Schema._zod.def.options[0].shape.error,
+  SessionManagerRefusalV1Schema._zod.def.options[1].shape.error,
+  SessionManagerRefusalV1Schema._zod.def.options[2].shape.error,
+]));
+
 export const SessionManagerSetResultV1Schema = lazyZodSchema(() => z.union([
   (<T extends zMini.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(z.strictObject({
     ok: z.literal(true), sessionId: SessionIdV1Schema,
@@ -67,12 +86,7 @@ export const SessionManagerSetResultV1Schema = lazyZodSchema(() => z.union([
     managerSessionId: z.null(), attachedAt: z.null(),
     sourceKeyPreparation: zMini.optional(SessionFollowSourceKeyPreparationResultV1Schema),
   }),
-  z.strictObject({ ok: z.literal(false), error: z.literal('manager_cycle') }),
-  z.strictObject({ ok: z.literal(false), error: z.literal('manager_cas_conflict') }),
-  z.strictObject({
-    ok: z.literal(false), error: z.literal('manager_forbidden'),
-    reason: z.enum(['read', 'input', 'pairwise']),
-  }),
+  SessionManagerRefusalV1Schema,
 ]));
 export type SessionManagerSetResultV1 = z.infer<typeof SessionManagerSetResultV1Schema>;
 

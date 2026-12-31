@@ -69,14 +69,16 @@ it('shows a real wait through its reset and first refused probe, and a stopped h
             lastRuntimeIssue: issue, metadata: { path: '/work', host: 'local',
                 ...(wait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: wait } : {}) },
         });
-        return projectWork(input({ reportSessions: [
-            report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),
+        return projectWork(input({ serverId: 'home', accountId: 'writer', reportSessions: [
+            report({ sessionId: 'child', managerSessionId: 'lead', canStop: true, statusFacts: readSessionWorkStatusFacts(session, now) }),
         ] }));
     };
     expect(projectAt(fixtureNow).sessions[0]).toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
+    expect(projectAt(resetAtMs, recovery)).toMatchObject({ summary: { sessions: 1 } });
     expect(groupWorkByState(projectAt(resetAtMs, recovery)).working).toMatchObject([
         { key: 'session:child', status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs, nextCheckAtMs, lastProbeError: 'no_eligible_member' } },
     ]);
+    expect(projectAt(resetAtMs, recovery).sessions[0]?.stopAddress).toMatchObject({ leadSessionId: 'lead' });
     expect(projectAt(resetAtMs, { ...recovery, resetAtMs: null, nextCheckAtMs: null }).sessions[0]).toMatchObject({
         status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs: null, nextCheckAtMs: null },
     });

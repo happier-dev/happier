@@ -1,3 +1,4 @@
+import type { SessionManagerRefusalV1 } from '../follow/sessionManagerV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SCM_OPERATION_ERROR_CODES } from '../../scm/operationError.js';
 import { ScmWorktreeIncludeSummarySchema } from '../../scm/worktrees.js';
@@ -187,7 +188,7 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
 /** Creation adapters preserve the target's closed refusal vocabulary identically. */
 export function projectSessionCreationTargetPreparationFailureV1(
   failure: Extract<SessionCreationTargetPreparationResultV1, { ok: false }>,
-): Exclude<Extract<SessionSpawnNewResultV1, { type: 'error' }>, { code: 'waiting_for_capacity' }> {
+): Exclude<Extract<SessionSpawnNewResultV1, { type: 'error' }>, { code: 'waiting_for_capacity' | SessionManagerRefusalV1['error'] }> {
   switch (failure.code) {
     case 'invalid_directory':
       return { type: 'error', code: 'spawn_failed', retryable: false,

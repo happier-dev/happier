@@ -29,7 +29,7 @@ import { actionInputRefinementMessage } from '../../actions/executor/actionInput
 import { SessionSpawnSourceContextV1Schema } from './sessionSpawnSourceContextV1.js';
 import { SessionInitialAccessDraftV1Schema } from '../access/sessionInitialAccessDraftV1.js';
 import { SessionRecordAssociationKeyV1Schema } from '../listing/recordHistory.js';
-import { SessionManagerV1Schema } from '../follow/sessionManagerV1.js';
+import { SessionSpawnManagerV1Schema } from '../follow/sessionManagerV1.js';
 import { refineSessionDirectoryIntentCheckoutV1, ManagedSessionDirectoryIntentV1Schema, SessionDirectoryIntentV1Schema } from './sessionDirectoryIntentV1.js';
 import { SessionInitialTriggerV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionIdentityAdditionsV1Schema } from '../identity/sessionBotV1.js';
@@ -146,7 +146,7 @@ export const SessionSpawnNewInputV2BaseSchema = lazyZodSchema(() => z.strictObje
   initialInput: z.optional(SessionSpawnNewInitialInputV1Schema),
   initialTriggers: z.optional(z.array(z.lazy(() => SessionInitialTriggerV1Schema))),
   initialAccess: zMini.optional(SessionInitialAccessDraftV1Schema),
-  manager: zMini.optional(zMini.omit(SessionManagerV1Schema, { setByAnotherPerson: true })),
+  manager: zMini.optional(SessionSpawnManagerV1Schema),
   agentSessionStartupInstructionsV1: zMini.optional(AgentSessionStartupInstructionsV1Schema),
   /** Owner-private Voice fields committed with the new carrier. */
   initialVoiceConversation: z.optional(VoiceConversationBirthV1Schema),

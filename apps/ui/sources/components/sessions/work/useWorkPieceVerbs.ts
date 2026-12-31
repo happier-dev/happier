@@ -181,7 +181,8 @@ export function useWorkPieceVerbs(input: Readonly<{
             const asked = before?.starts?.get(key);
             const basis = asked?.basis ?? bases.get(key);
             if (!basis) return [];
-            const start = asked ? { ...asked, basis } : to && planOwnTaskStart({ basis, title, to,
+            const start = asked ? { ...asked, basis } : to && planOwnTaskStart({ basis, title,
+                to: stops.lead ? { ...to, manager: { sessionId: stops.lead.sessionId } } : to,
                 holders: piece.group === 'working' ? readHolderStops(piece, stops, workers, pieces, selection) ?? [] : [] });
             return start ? [[key, start] as const] : [];
         }));

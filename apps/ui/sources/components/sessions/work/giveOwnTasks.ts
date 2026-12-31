@@ -1,6 +1,7 @@
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { admitSelectedTaskStartsV1 } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { SessionManagerRefusalCodeV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -8,11 +9,12 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 
 import { describePieceRefusal } from './editOwnTask';
+import { describeManagerRefusal } from './putUnderPresentation';
 import type { SelectedWorkStopTarget } from './selectedWorkStop';
 import type { TaskPieceBasis } from './sessionWorkTaskItems';
 
 /** Which Agent goes on, on whose computer and in which folder. */
-export type GiveTo = Readonly<{ agentTarget: AgentExecutionTargetV1; machineId: string; directory: string }>;
+export type GiveTo = Readonly<{ agentTarget: AgentExecutionTargetV1; machineId: string; directory: string; manager?: Readonly<{ sessionId: string }> }>;
 
 /** One start of a new agent on one Task. Asked for again, it is the same start: its Session and its first message exist once. */
 export type OwnTaskStart = Readonly<{
@@ -49,7 +51,9 @@ function readStartAnswer(value: unknown): OwnTaskStartAnswer {
         case 'creationPending': return { status: 'unknown' };
         default: {
             const code = result.failureCode ?? result.failure?.codes?.[0] ?? 'action_failed';
-            return { status: 'failed', why: describePieceRefusal(code, undefined, { details: result.spawnFailure, failureCause: result.failureCause }) };
+            return { status: 'failed', why: SessionManagerRefusalCodeV1Schema.safeParse(code).success
+                ? describeManagerRefusal(code)
+                : describePieceRefusal(code, undefined, { details: result.spawnFailure, failureCause: result.failureCause }) };
         }
     }
 }
@@ -66,6 +70,7 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
                 destination: { kind: 'new', creationKey: startKey,
                     spawn: { executionTarget: { serverId: scope.serverId, machineId: to.machineId }, agentTarget: to.agentTarget },
                     materialization: { kind: 'selectedProject', directory: to.directory } },
+                ...(to.manager === undefined ? {} : { manager: to.manager }),
                 take: { expectedVersion: version, ...(attempt ? { replaceAttempt: attempt } : {}) },
                 // The words are the ones the person's own start of a Task sends.
                 delivery: { kind: 'send', configuredText: true, idempotencyKey: startKey,

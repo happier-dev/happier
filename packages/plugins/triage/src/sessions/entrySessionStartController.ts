@@ -140,6 +140,7 @@ export type TriageEntrySessionStartRequestV1 = Readonly<{
     settlement?: unknown;
     take?: TriageStartEntrySessionInputV1['take'];
     finalOpen?: TriageStartEntrySessionInputV1['finalOpen'];
+    manager?: TriageStartEntrySessionInputV1['manager'];
     /** A Crew's saved setup belongs to the native creator. */
     crew?: Omit<Extract<TriageStartEntrySessionInputV1['destination'], { kind: 'crew' }>, 'kind' | 'creationKey'>;
     workflowSubject?: TriageSourceWorkflowSubjectV1 | null;
@@ -1384,6 +1385,7 @@ export function createTriageEntrySessionStartController(
                     sourceInstanceId: request.sourceInstance.sourceInstanceId,
                     display: request.display,
                     destination: destination.destination,
+                    ...(request.manager === undefined ? {} : { manager: request.manager }),
                     ...(request.orchestrationPrompt === undefined ? {} : { orchestrate: true as const }),
                     ...(prepareReviewWorkspaceSelection === undefined
                         ? {}

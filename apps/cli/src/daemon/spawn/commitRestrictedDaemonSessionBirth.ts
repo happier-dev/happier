@@ -7,7 +7,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
-import type { SessionMetadata } from '@happier-dev/protocol';
+import type { SessionManagerV1, SessionMetadata } from '@happier-dev/protocol';
 import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep, retainRestrictedSessionBirthRequest, type SessionStartApprovalProfile } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -46,6 +46,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   managedCreation?: SessionManagedCreationV1;
   /** The place this start has in a Discussion. An encrypted start brings its own with what the person's device sealed. */
   discussion?: Pick<SessionCreateOriginFieldsV1, 'discussionParticipant' | 'discussionParticipantLaunch'>;
+  manager?: SessionManagerV1;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;
   onHttpRefusal?: (status: number) => void;
@@ -60,6 +61,7 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   const discussion = mode === 'plain' ? input.discussion : admitted?.discussion && {
     discussionParticipant: admitted.discussion.participant, discussionParticipantLaunch: admitted.discussion.launch };
   const placement = { encryptionMode: mode,
+    ...(input.manager ? { manager: input.manager } : {}),
     ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
     ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}),
     ...(workflowStep

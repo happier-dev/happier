@@ -600,6 +600,7 @@ export async function startTriageEntrySession(
             ...(delivery === undefined ? {} : { delivery }),
             ...(input.orchestrate === undefined ? {} : { orchestrate: input.orchestrate }),
             ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+            ...(input.manager === undefined ? {} : { manager: input.manager }),
         }), input);
     }
 
@@ -615,6 +616,7 @@ export async function startTriageEntrySession(
         ...(input.orchestrate === undefined ? {} : { orchestrate: input.orchestrate }),
         ...(delivery === undefined ? {} : { delivery }),
         ...(input.finalOpen === undefined ? {} : { finalOpen: input.finalOpen }),
+        ...(input.manager === undefined ? {} : { manager: input.manager }),
     });
     return projectStartResult(result, input);
 }

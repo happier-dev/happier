@@ -19,6 +19,8 @@ import type { StoredCredentials } from '@/persistence';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { readSessionCreationInitialTriggerError } from '@/api/session/sessionCreationInitialTriggerError';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SessionManagerRefusalV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { SessionCreationManagerRefusedError } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, readHttpStatus, readServerRefusalCode } from '@/api/client/httpStatusError';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -117,6 +119,10 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   const bindings = params.body.teamCredentialBindings;
   const hasTeamCredentialBindings = Array.isArray(bindings) && bindings.length > 0;
   const refuseConfirmedCreationFailure = (status: number, data: unknown): void => {
+    if (params.body.manager !== undefined && (status === 400 || status === 403 || status === 409)) {
+      const refusal = SessionManagerRefusalV1Schema.safeParse(data);
+      if (refusal.success) throw new SessionCreationManagerRefusedError(refusal.data);
+    }
     if (status === 409 && readServerRefusalCode(data) === 'discussion_participant_launch_unavailable') {
       throw createHttpStatusError(status, 'Invite this Agent again', 'discussion_participant_launch_unavailable');
     }

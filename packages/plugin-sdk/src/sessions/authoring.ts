@@ -12,5 +12,6 @@ export type ProjectKeyV1 =
  * exception remains an unknown outcome and must retain this creationKey.
  */
 export type SessionSpawnNewInputV2 = ProtocolSessionSpawnNewInputV2;
+export type SessionSpawnManagerV1 = NonNullable<SessionSpawnNewInputV2['manager']>;
 /** Retained no-invoke recipes use the canonical creation draft, not Action operands. */
 export type SessionServerStartSpawnDraftV1 = ProtocolSessionServerStartSpawnDraftV1;

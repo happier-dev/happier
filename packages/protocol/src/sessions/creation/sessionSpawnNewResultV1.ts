@@ -20,6 +20,7 @@ import {
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
+import { SessionManagerRefusalCodeV1Schema, SessionManagerRefusalV1Schema } from '../follow/sessionManagerV1.js';
 import { SessionFollowSourceKeyPreparationResultV1Schema } from '../follow/sessionFollowSourceKeyPreparationV1.js';
 import { SessionAttestedContextV1Schema } from './sessionAttestedContextV1.js';
 import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
@@ -275,6 +276,10 @@ export const SessionSpawnNewResultV1Schema = lazyZodSchema(() => z.union([
     type: z.literal('error'),
     retryable: z.literal(false),
   }),
+  z.strictObject({
+    type: z.literal('error'), code: SessionManagerRefusalCodeV1Schema, retryable: z.literal(false),
+    details: SessionManagerRefusalV1Schema, effectAttempted: z.literal(false),
+  }).check(z.refine(value => value.code === value.details.error, { path: ['code'] })),
 ]));
 export type SessionSpawnNewResultV1 = z.infer<typeof SessionSpawnNewResultV1Schema>;
 
@@ -285,6 +290,7 @@ export const SessionSpawnNewMachineActionResultV1Schema = lazyZodSchema(() => z.
   SessionSpawnNewResultV1Schema._zod.def.options[3],
   SessionSpawnNewResultV1Schema._zod.def.options[4],
   SessionSpawnNewResultV1Schema._zod.def.options[5],
+  SessionSpawnNewResultV1Schema._zod.def.options[6],
 ]));
 type SessionSpawnNewMachineActionResultV1 = z.infer<typeof SessionSpawnNewMachineActionResultV1Schema>;
 

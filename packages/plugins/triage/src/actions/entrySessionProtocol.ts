@@ -7,7 +7,7 @@ import { ActionFailureCauseV1ProtocolSchema } from '@happier-dev/plugin-sdk/erro
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/plugin-sdk/contributions';
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { ReviewFindingSeverityProtocolSchema } from '@happier-dev/plugin-sdk/reviews';
-import { SessionIdSchema, SessionTargetV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { SessionIdSchema, SessionTargetV1Schema, SessionSpawnManagerV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { SessionInputForgeEvidenceV1Schema, SessionMessageSendResultV1ProtocolSchema, ActionSessionAddressV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { AgentExecutionTargetV1Schema } from '@happier-dev/plugin-sdk/agents';
 import {
@@ -481,6 +481,8 @@ const startEntrySessionInputMembers = {
     entryRef: TriageEntryRefV1Schema,
     sourceInstanceId: TriageSourceInstanceIdV1Schema.optional(),
     display: TriageEntrySessionLinkDisplayV1Schema,
+    /** Lead Session that owns the new Session's Work subtree. */
+    manager: SessionSpawnManagerV1Schema.optional(),
     destination: startEntrySessionInputDestination,
     /** Take work for this Session before anything is sent. */
     take: TriageEntrySessionTakeV1Schema.optional(),

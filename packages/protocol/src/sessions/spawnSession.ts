@@ -18,6 +18,7 @@ import {
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '../providers/errors.js';
 import { SpawnFailureV1Schema } from '../machines/processes/spawnFailureV1.js';
 export { SessionSpawnLaunchErrorV1Schema, SESSION_SPAWN_CHILD_STDERR_MAX_BYTES, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
+import { SessionManagerRefusalV1Schema } from './follow/sessionManagerV1.js';
 import { SessionSpawnLaunchErrorV1Schema, type SessionSpawnLaunchErrorV1 } from './creation/sessionSpawnLaunchErrorV1.js';
 import type { SessionRetainedCopyFactV1 } from './creation/sessionRetainedCopyV1.js';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from './creation/sessionCreationCorrespondenceV1.js';
@@ -95,6 +96,7 @@ export const SPAWN_SESSION_ERROR_DETAIL_KINDS = {
    * Session sharing off). It carries the protocol-owned Session-access code only.
    */
   SESSION_CREATION_ACCESS_REFUSED: 'session_creation_access_refused',
+  SESSION_CREATION_MANAGER_REFUSED: 'session_creation_manager_refused',
   SESSION_CREATION_TEAM_CREDENTIAL_REFUSED: 'session_creation_team_credential_refused',
   SESSION_CREATION_INITIAL_TRIGGER_REFUSED: 'session_creation_initial_trigger_refused',
   SESSION_CREATION_CURRENTNESS_UNAVAILABLE: 'session_creation_currentness_unavailable',
@@ -180,6 +182,10 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
 
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED),
+    refusal: SessionManagerRefusalV1Schema,
+  }),
   z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable', 'discussion_participant_launch_unavailable']) }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),

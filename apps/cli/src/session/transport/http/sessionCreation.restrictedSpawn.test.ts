@@ -29,7 +29,11 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 
 import { createExternalActionAuthorizedRequestHeaders } from '@/api/externalActionExecutionAuthorization';
 
-import { postSessionCreationRequest } from './sessionCreation';
+import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readInstalledRestrictedSessionGrants } from './restrictedSessionGrantRead';
 
 const binding = {
@@ -131,7 +135,7 @@ describe('installed Restricted Session birth', () => {
     }
   });
 
-  it('signs and sends the admitted spawn tag in place of the ordinary creation tag', async () => {
+  it('signs and sends the lead with the admitted spawn tag and preserves Home’s refusal', async () => {
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const authorization = {
       v: 1,
@@ -144,22 +148,29 @@ describe('installed Restricted Session birth', () => {
       },
     } satisfies ExternalActionExecutionAuthorizationV1;
     const received: Array<Readonly<{ body: unknown; method: string | undefined; path: string | undefined }>> = [];
+    let status = 200;
+    const refusal = { ok: false, error: 'manager_forbidden', reason: 'input' } as const;
     const server = createServer(async (req, res) => {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
       received.push({ body: JSON.parse(Buffer.concat(chunks).toString()), method: req.method, path: req.url });
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200
+        ? { created: true, session: { id: 'born-session', encryptionMode: 'plain' } }
+        : refusal));
     }).listen(0, '127.0.0.1');
     try {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const request = {
-        serverUrl: `http://127.0.0.1:${address.port}`, token: 'fixture-installed',
-        body: { tag: 'ordinary-tag', metadataLayoutVersion: 1 }, restrictedSpawn: binding,
-        authorizeRequest: request => ({
-          Authorization: 'Bearer fixture-installed',
-          ...createExternalActionAuthorizedRequestHeaders({
+      const admitted = { ...authorization, requesterHttpProjection: {
+        accountId: binding.accountId,
+        serverId: 'server',
+        isCurrent: async () => true,
+        serverIdentityId: binding.serverIdentityId,
+        accountEncryptionMode: 'plain' as const,
+        serverHttpBaseUrl: `http://127.0.0.1:${address.port}`,
+        createRequestHeaders: async (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
+          createExternalActionAuthorizedRequestHeaders({
             ...request,
             authorization,
             effectActionId: binding.actionId,
@@ -167,16 +178,21 @@ describe('installed Restricted Session birth', () => {
             installationId: binding.installationId,
             privateKey: installation.secretKey,
           }),
-        }),
-      } satisfies Parameters<typeof postSessionCreationRequest>[0];
-      await postSessionCreationRequest(request);
+      } };
+      const token = 'fixture-installed';
+      const authority = readRestrictedSessionHttpAuthority(admitted, token);
+      if (!authority) throw new Error('Missing fixture authority');
+      const manager = { sessionId: 'lead-session', setByAnotherPerson: true } as const;
+      const request = { authorization: admitted, authority, token, metadata: { path: '/work/repo', host: 'runner' }, manager };
+      await expect(commitRestrictedDaemonSessionBirth(request)).resolves.toMatchObject({ sessionId: 'born-session' });
       expect(received).toHaveLength(1);
       const observed = received[0];
       if (!observed?.method || !observed.path) throw new Error('Missing fixture request');
       const frame = decodeExternalActionHttpBodyV1(observed.body);
       if (!frame) throw new Error('Expected the signed Action HTTP frame');
-      const expected = { tag: deriveRestrictedSpawnSessionCreationTagV1(binding), metadataLayoutVersion: 1 };
-      expect(frame.body).toEqual(expected);
+      expect(frame.body).toMatchObject({
+        tag: deriveRestrictedSpawnSessionCreationTagV1(binding), metadataLayoutVersion: 1, manager,
+      });
       expect(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(authorization.token);
       const signature = frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
       expect(typeof signature === 'string' && verifyExternalActionMachineRequestV1({
@@ -191,6 +207,13 @@ describe('installed Restricted Session birth', () => {
         publicKey: installation.publicKey,
         signature,
       })).toBe(true);
+      status = 403;
+      const result = await commitRestrictedDaemonSessionBirth(request).catch(readSessionCreationTerminalSpawnErrorDetail);
+      expect(result).toMatchObject({ refusal });
+      if (!result || !('kind' in result)) throw new Error('Expected the terminal birth failure');
+      expect(SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(buildSessionCreationTerminalSpawnErrorResult(result))))
+        .toEqual({ type: 'error', code: refusal.error, details: refusal, retryable: false, effectAttempted: false });
+      expect(decodeExternalActionHttpBodyV1(received[1]?.body)?.body).toEqual(frame.body);
     } finally {
       server.close();
       server.closeAllConnections();

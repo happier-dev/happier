@@ -29,8 +29,7 @@ type SpawnFailureInput = Readonly<{
 export function projectSessionSpawnFailure(input: SpawnFailureInput): Extract<SessionSpawnNewResultV1, { type: 'error' }> {
   const result = classifySessionSpawnFailure(input);
   // These strict refusals name no Session.
-  if (result.code === 'update_required' || result.code === 'session_team_credential_binding_rejected'
-    || result.code === 'waiting_for_capacity') return result;
+  if ('details' in result || result.code === 'session_team_credential_binding_rejected') return result;
   const sessionId = SessionIdSchema.safeParse(input.sessionId);
   return sessionId.success ? { ...result, sessionId: sessionId.data } : result;
 }
@@ -47,6 +46,10 @@ function classifySessionSpawnFailure(input: SpawnFailureInput): Extract<SessionS
   }
   if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED) {
     return { type: 'error', code: creationFailure.data.code, retryable: false };
+  }
+  if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_MANAGER_REFUSED) {
+    const { refusal } = creationFailure.data;
+    return { type: 'error', code: refusal.error, details: refusal, retryable: false, effectAttempted: false };
   }
   if (creationFailure.success && creationFailure.data.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED) {
     const { code, reason } = creationFailure.data;

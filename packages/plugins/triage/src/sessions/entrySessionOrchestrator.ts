@@ -5,7 +5,7 @@ import type {
 } from '@happier-dev/plugin-sdk/actions';
 import { ActionFailureCauseV1Schema, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { completeSessionInputLifecycleV1, runSessionInputDestinationV1, spawnSessionInputDestinationV1, projectSessionInputLifecycleFailureV1, projectSessionInputSpawnFailureV1, isSessionInputClearlyRefusedV1,
-    SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId } from '@happier-dev/plugin-sdk/sessions';
+    SessionServerStartSpawnDraftV1Schema, projectSessionSpawnNewActionInputV2, type SessionId, type SessionSpawnManagerV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { canRetryTriageOutsideTakeV1, type TriageEntrySessionDeliveryFailureV1, type TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageSessionDeliveryFailureDetailV1 } from '../actions/configuredActionRunProtocol.js';
@@ -123,6 +123,7 @@ export type TriageEntrySessionDestinationV1 =
 export type TriageEntrySessionFinalOpenV1 = 'deferred' | 'suppressed';
 
 export type TriageSessionStartRequestV1 = Readonly<{
+    manager?: SessionSpawnManagerV1;
     entryRef?: TriageEntryRefV1;
     /**
      * The entry as the caller's device-local projection rendered it. The link
@@ -604,6 +605,7 @@ export async function resumeEntrySessionStart(
         delivery?: TriageEntrySessionDeliveryRequestV1;
         orchestrate?: true;
         finalOpen?: TriageEntrySessionFinalOpenV1;
+        manager?: SessionSpawnManagerV1;
     }>,
 ): Promise<TriageEntrySessionStartResultV1> {
     const pending = input.pending;
@@ -617,7 +619,7 @@ export async function resumeEntrySessionStart(
             entryRef: input.entryRef,
             display: input.display,
             destination: { kind: 'new', creationKey: pending.creationKey, spawn: {
-                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery, input.display),
+                ...entrySpawnSelection(pending.spawn, pending.directory, input.orchestrate, delivery, input.display, input.manager),
                 creationKey: pending.creationKey,
             } },
             workspace: pending.workspace,
@@ -732,9 +734,11 @@ function entrySpawnSelection(
     orchestrate: true | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
     display: TriageEntrySessionLinkDisplayV1 | undefined,
+    manager: SessionSpawnManagerV1 | undefined,
 ): SessionSpawnInput {
     const titleChoice = entrySpawnTitle(delivery, display);
-    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice };
+    const managerField = manager === undefined ? {} : { manager };
+    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice, ...managerField };
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
@@ -742,7 +746,7 @@ function entrySpawnSelection(
     const selection = { ...projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
         ...draft, directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
         ...titleChoice,
-    })), ...(fixCheckout ? { fixCheckout } : {}) };
+    })), ...(fixCheckout ? { fixCheckout } : {}), ...managerField };
     if (orchestrate !== true || !('executionTarget' in selection)) return selection;
     return {
         ...selection,
@@ -842,7 +846,7 @@ export async function startEntrySession(
 
     const workspace = materializationWorkspaceFacts(resolved.materialization);
     const spawnInput: SessionSpawnInput = {
-        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery, request.display),
+        ...entrySpawnSelection(destination.spawn, materializationDirectory(resolved.materialization), request.orchestrate, request.delivery, request.display, request.manager),
         creationKey: destination.creationKey,
     };
     return completeEntrySessionDestination(deps, {

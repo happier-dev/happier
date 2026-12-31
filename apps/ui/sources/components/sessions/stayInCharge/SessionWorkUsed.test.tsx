@@ -28,7 +28,11 @@ import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
 import { DetailsTabHeaderActionsCompactContext } from '@/components/appShell/panes/details/header/DetailsTabHeader';
+import { SessionCrewStopAll } from '../work/SessionCrewStopAll';
 import type { WorkSpendingJob } from '../work/sessionWorkTaskItems';
+import { describeWorkAgents } from '../work/workAgentsLine';
+import { groupWorkByState } from '../work/workProjection';
+import { WorkStopsProvider } from '../work/workStops';
 import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
 import { SessionWorkUsedInHead } from './SessionWorkUsedInHead';
 
@@ -37,6 +41,13 @@ vi.mock('socket.io-client', async (importOriginal) =>
 
 // The call that changes the job's Task in the Home.
 const editTask = vi.hoisted(() => vi.fn());
+const stop = vi.hoisted(() => vi.fn());
+vi.mock('@/components/sessions/actions/sessionActionExecution', async importOriginal => ({
+    ...await importOriginal<typeof import('@/components/sessions/actions/sessionActionExecution')>(), executeSessionLifecycleAction: stop,
+}));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    spies: { confirm: vi.fn(async () => true) },
+}).module);
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(), createFrontDoorActionExecute: () => editTask,
 }));
@@ -53,7 +64,9 @@ const sum = { amount: 3_000_000, bound: 'at_least' as const };
 const nothing = { amount: null, bound: 'unknown' as const };
 const billed = (amount: number) => t('stayInCharge.usedBilled', { amount: formatUsageCost(amount, 'USD') });
 
-function WorkMenu({ scope, inHead = false, job }: Readonly<{ scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null }>) {
+function WorkMenu({ scope, inHead = false, job, showCrew }: Readonly<{
+    scope: ServerAccountScope; inHead?: boolean; job?: WorkSpendingJob | null; showCrew?: (sources: ReturnType<typeof useSessionWorkSourcesOwner>) => React.ReactNode;
+}>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
     const lifetime = React.useMemo(() => ({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }), [scope]);
     const agentActivity = useSessionAgentActivity(address);
@@ -66,6 +79,7 @@ function WorkMenu({ scope, inHead = false, job }: Readonly<{ scope: ServerAccoun
     return <>
         {action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null}
         {inHead ? amount : null}
+        {showCrew?.(sources)}
         {page}
         {page ? <Pressable testID="work-used-close" onPress={close} /> : null}
     </>;
@@ -289,6 +303,46 @@ describe('What it used', () => {
             const requests = home.requests();
             expect(requests).toHaveLength(1);
             expect(UsageAnalyticsQueryBatchRequestSchema.parse(requests[0]?.input).queries[0]?.filters?.sessionIds).toEqual(['archived', 'child', 'lead']);
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
+    it('counts the helper, includes its usage and stops it', async () => {
+        const home = await setupHome();
+        stop.mockReset().mockResolvedValue({ success: true });
+        try {
+            const now = Date.now();
+            const lead = createSessionFixture({ id: 'lead', serverId: home.scope.serverId, active: true, activeAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now });
+            const helper = createSessionFixture({ id: 'helper', serverId: home.scope.serverId, active: true, activeAt: now,
+                latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now, manager: { sessionId: 'lead' } });
+            installJob(home.scope, {
+                lead: { ...report('lead', 'Lead', null, null), active: true, activeAt: now, latestTurnStatus: 'in_progress' },
+                helper: { ...report('helper', 'Given helper', 'lead', null), active: true, activeAt: now, latestTurnStatus: 'in_progress' },
+            });
+            getStorage().setState({ sessions: { lead, helper } });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead showCrew={sources => {
+                const { projection, leadStatus, operationBinding } = sources;
+                const line = describeWorkAgents({ projection, leadStatus, silentKeys: new Set(), stopped: false });
+                return <>
+                    {line ? <Pressable testID="work-agent-count" accessibilityLabel={t('stepIn.line.agents', { count: line.agents })} /> : null}
+                    <WorkStopsProvider sessionId="lead" binding={operationBinding} leadStatus={leadStatus}
+                        rows={new Map(projection.sessions.map(row => [row.key, row]))}>
+                        <SessionCrewStopAll sessionId="lead" serverId={home.scope.serverId} title="Lead"
+                            leadsCrew inner={[]} groups={groupWorkByState(projection)} leadStatus={leadStatus} />
+                    </WorkStopsProvider>
+                </>;
+            }} />);
+            expect(screen.findByTestId('work-agent-count')?.props.accessibilityLabel).toBe(t('stepIn.line.agents', { count: 2 }));
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.getTextContent()).toContain('Given helper');
+            expect(home.requests().flatMap(request => UsageAnalyticsQueryBatchRequestSchema.parse(request.input)
+                .queries.map(query => query.filters?.sessionIds))).toContainEqual(['helper', 'lead']);
+            await screen.pressByTestIdAsync('session-crew-stop-all');
+            await expect.poll(() => stop.mock.calls.map(([action, id]) => [action, id]))
+                .toEqual([['session.stop', 'lead'], ['session.stop', 'helper']]);
             await screen.unmount();
         } finally {
             await home.dispose();
