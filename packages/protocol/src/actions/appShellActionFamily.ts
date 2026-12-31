@@ -20,6 +20,8 @@ import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '../disc
 import { DocEditProposalDispositionV1Schema } from '../discussions/docEditProposalDispositionV1.js';
 import { SessionPermissionDecisionActorV1Schema } from '../sessions/permissions/v1.js';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '../sessions/permissions/questionV1.js';
+import { TurnIdSchema } from '../sessions/idsV1.js';
+import { SessionQuestionRequestCreatedAtSchema } from '../sessions/permissions/respondRpcParamsV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import { AccountNoticeDismissActionInputV1Schema, AccountNoticeDismissActionResultV1Schema,
   AccountNoticeReminderSetInputV1Schema, AccountNoticeReminderSetResultV1Schema } from '../activity/accountNoticeDismissalV1.js';
@@ -260,6 +262,7 @@ export type InboxDecisionsInputV1 = z.infer<typeof InboxDecisionsInputV1Schema>;
 
 const InboxDecisionRowV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: z.string(), requestId: z.string(), at: z.nullable(z.number()),
+  turnId: z.optional(TurnIdSchema), requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
   kind: z.enum(['question', 'approval']), status: z.enum(['pending', 'approved', 'denied', 'canceled']),
   subject: z.optional(z.string()), answer: z.optional(z.string()),
   answeredBy: z.optional(z.union([SessionQuestionHandlerV1Schema, SessionPermissionDecisionActorV1Schema])),

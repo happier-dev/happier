@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { MorningDigestV1 } from '@happier-dev/protocol/workflows/builtins/morningDigestProjection';
+import type { PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 
 import { setPendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -23,7 +24,7 @@ import { t } from '@/text';
 import { formatMoment, readMomentParts } from '@/utils/datetime/formatMoment';
 import { buildPermissionToolCallRoute } from '@/utils/sessions/permissions/buildPermissionToolCallRoute';
 import { joinList } from '@/utils/text/joinList';
-import type { MorningBriefGap, MorningBriefNews } from './morningBrief';
+import { readMorningBriefDecisionOccurrence, type MorningBriefGap, type MorningBriefNews } from './morningBrief';
 
 const MARK_PX = 20;
 type Source = MorningDigestV1['leads'][number]['source'];
@@ -45,9 +46,9 @@ export function LeadMark({ sessionId, serverId }: Readonly<{ sessionId: string; 
 /** Opens a lead, at the exact question when there is one. */
 function useOpenLead(serverId: string) {
     const router = useRouter();
-    return React.useCallback((sessionId: string, request?: Readonly<{ id: string; settled: boolean }>) => {
+    return React.useCallback((sessionId: string, request?: Readonly<{ occurrence: PendingRequestOccurrence; settled: boolean }>) => {
         router.push(buildPermissionToolCallRoute({ serverId, sessionId, location: null }) as never);
-        if (request) setPendingNavigationLanding({ serverId, sessionId }, request.id, request.settled ? 'settled' : 'pending', 'prompt');
+        if (request) setPendingNavigationLanding({ serverId, sessionId }, request.occurrence.requestId, request.settled ? 'settled' : 'pending', 'prompt', undefined, request.occurrence, 'exact');
     }, [router, serverId]);
 }
 
@@ -71,9 +72,10 @@ export function NeedsYouRow({ testID, row, serverId, now }: Readonly<{ testID: s
     const { decision } = row;
     const name = useLeadName(row.source, serverId);
     const session = useSession(sessionId, serverId);
-    const completion = session && readSessionPresentationRequestCompletion(session, { serverId, sessionId, requestId: decision.requestId });
+    const occurrence = readMorningBriefDecisionOccurrence(serverId, sessionId, decision);
+    const completion = session && readSessionPresentationRequestCompletion(session, occurrence);
     const open = useOpenLead(serverId);
-    const onPress = () => open(sessionId, { id: decision.requestId, settled: Boolean(completion) });
+    const onPress = () => open(sessionId, { occurrence, settled: Boolean(completion) });
     return <Item testID={testID} leftElement={<LeadMark sessionId={sessionId} serverId={serverId} />} title={decision.subject ?? name} titleLines={0} subtitleLines={0}
         subtitle={joinHappierFacts(decision.subject ? name : null, completion ? settledWords(decision, completion) : row.at === null ? null : formatMoment(row.at, now))}
         showChevron={Boolean(completion)} onPress={onPress}
@@ -93,9 +95,10 @@ export function NewsRow({ testID, news, serverId, now }: Readonly<{ testID: stri
         title={name} subtitle={news.row.recap.text} onPress={() => open(source.sessionId)} />;
     if (news.kind === 'decision') {
         const { decision } = news.row;
+        const occurrence = readMorningBriefDecisionOccurrence(serverId, source.sessionId, decision);
         return <Item {...shared} leftElement={glyph('check-circle')} title={decision.subject ?? name}
             subtitle={joinHappierFacts(decision.status === 'pending' ? null : settledWords(decision, decision.status), decision.subject ? name : null)}
-            onPress={() => open(source.sessionId, { id: decision.requestId, settled: true })} />;
+            onPress={() => open(source.sessionId, { occurrence, settled: true })} />;
     }
     const { artifactId, bodyVersion } = news.row.link;
     return <Item {...shared} leftElement={glyph('file-text')} title={news.row.title ?? name} subtitle={news.row.title ? name : undefined}

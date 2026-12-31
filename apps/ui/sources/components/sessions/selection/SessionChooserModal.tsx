@@ -17,7 +17,7 @@ import { t } from '@/text';
 import { PagedSessionSelectionList } from './PagedSessionSelectionList';
 import type { SessionSelectionPageReader } from './readSessionSelectionPage';
 import { SessionSelectionList, type SessionSelectionListMode } from './SessionSelectionList';
-import { projectSessionSelectionRows, type SessionSelectionCandidate } from './projectSessionSelectionRows';
+import { projectSessionSelectionRows, type SessionSelectionCandidate, type SessionSelectionRow } from './projectSessionSelectionRows';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -55,6 +55,8 @@ export type SessionChooserMultipleSelect = Readonly<{
 export type SessionChooserModalProps = CustomModalInjectedProps & Readonly<{
     readPage?: SessionSelectionPageReader;
     serverIds?: ReadonlyArray<string>;
+    rowPresentation?: 'meta' | 'inline';
+    liveRowDetails?: true;
     selectSessions?: (sessions: ReadonlyArray<SessionSelectionCandidate>) => ReadonlyArray<SessionSelectionCandidate>;
     title: string;
     subtitle?: string;
@@ -94,85 +96,11 @@ export const SessionChooserModal = React.memo(function SessionChooserModal(
         : <SnapshotChooserModal {...props} />;
 });
 
-function PagedChooserModal(props: SessionChooserModalProps & Readonly<{ readPage: SessionSelectionPageReader }>) {
-    const { width, height } = useWindowDimensions();
-    const keyboardHeight = useKeyboardHeight();
-    const layout = resolveSessionSelectionModalLayout({ windowWidth: width, windowHeight: height, keyboardHeight });
-    useModalCardChrome(props.setChrome, React.useMemo(() => ({
-        kind: 'card' as const, title: props.title, subtitle: props.subtitle, testID: `${props.testID}-modal`,
-        dimensions: { width: SESSION_SELECTION_MODAL_WIDTH, maxHeightRatio: layout.maxHeightRatio, size: SESSION_SELECTION_MODAL_SIZE },
-    }), [layout.maxHeightRatio, props.subtitle, props.testID, props.title]));
-    return (
-        <View testID={`${props.testID}-modal-body`} style={styles.body}>
-            <PagedSessionSelectionList
-                readPage={props.readPage}
-                testID={props.testID}
-                title={props.title}
-                searchPlaceholder={props.searchPlaceholder}
-                emptyStateLabel={props.emptyStateLabel}
-                maxHeight={layout.listMaxHeight}
-                leadingOptions={props.leadingOptions}
-                onSelectOption={id => { props.onSelectOption?.(id); props.onClose(); }}
-                onSelectSession={address => { void props.onSelectSession(address); props.onClose(); }}
-                onRequestClose={() => { props.onDismiss(); props.onClose(); }}
-            />
-        </View>
-    );
-}
-
-function SnapshotChooserModal(props: SessionChooserModalProps) {
+function useSessionChooserSelection(props: Pick<SessionChooserModalProps, 'multipleSelect' | 'onClose' | 'onDismiss' | 'testID'>, rows: readonly SessionSelectionRow[]) {
     const { theme } = useUnistyles();
-    const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string> | null>(() => props.multipleSelect?.initial ? new Set(props.multipleSelect.initial.map(sessionAddressKey)) : null);
-    const selecting = selectedKeys !== null && props.multipleSelect !== undefined;
-    const windowDimensions = useWindowDimensions();
-    const keyboardHeight = useKeyboardHeight();
-
-    const modalLayout = React.useMemo(() => resolveSessionSelectionModalLayout({
-        windowWidth: windowDimensions.width,
-        windowHeight: windowDimensions.height,
-        keyboardHeight,
-    }), [keyboardHeight, windowDimensions.height, windowDimensions.width]);
-    const multipleSelect = props.multipleSelect;
-    const selectAction = React.useMemo(() => multipleSelect && !selecting ? (
-        <RoundButton testID={`${props.testID}-select`} size="small" display="secondary" title={t('sessionsList.selectionSelect')}
-            leading={<Icon name="check-circle" size={16} color={theme.colors.text.primary} />}
-            onPress={() => setSelectedKeys(new Set())} />
-    ) : undefined, [multipleSelect, props.testID, selecting, theme.colors.text.primary]);
-    const chrome = React.useMemo(() => ({
-        kind: 'card' as const,
-        title: props.title,
-        testID: `${props.testID}-modal`,
-        subtitle: selecting ? multipleSelect?.subtitle : props.subtitle,
-        // Null, not absent: the card merges chrome, so an absent key would keep Select drawn while selecting.
-        actions: selectAction ?? null,
-        dimensions: {
-            width: SESSION_SELECTION_MODAL_WIDTH,
-            maxHeightRatio: modalLayout.maxHeightRatio,
-            size: SESSION_SELECTION_MODAL_SIZE,
-        },
-    }), [modalLayout.maxHeightRatio, multipleSelect?.subtitle, props.subtitle, props.testID, props.title, selectAction, selecting]);
-    useModalCardChrome(props.setChrome, chrome);
-
-    const sessionListIndexByServerId = useSessionListIndexByServerId(props.serverIds);
-    const sessionListItems = React.useMemo(
-        () => readSessionListIndexSessionItems(sessionListIndexByServerId),
-        [sessionListIndexByServerId],
-    );
-    const sessionListRowRenderablesByKey = useSessionListRowRenderablesForItems(sessionListItems);
-    const candidates = useSessionSelectionCandidates(sessionListItems, sessionListRowRenderablesByKey);
-    const organizationServerIds = React.useMemo(() => [...new Set(candidates.map(session => session.serverId))], [candidates]);
-    const projectionsByServerId = useSessionOrganizationProjections(organizationServerIds);
-    const organization = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
-        serverIds: organizationServerIds, projectionsByServerId,
-    }), [organizationServerIds, projectionsByServerId]);
-    const hiddenSessionKeys = useSessionListRecordingPrivacy(organization);
-    const targets = React.useMemo<ReadonlyArray<SessionSelectionCandidate>>(() => {
-        const visible = hiddenSessionKeys.size === 0 ? candidates : candidates.filter(session =>
-            !hiddenSessionKeys.has(sessionAddressKey({ serverId: session.serverId, sessionId: session.id })));
-        return props.selectSessions ? props.selectSessions(visible) : sortSessionSelectionCandidates(visible);
-    }, [props.selectSessions, candidates, hiddenSessionKeys]);
-
-    const rows = React.useMemo(() => projectSessionSelectionRows(targets), [targets]);
+    const { multipleSelect, onClose } = props;
+    const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string> | null>(() => multipleSelect?.initial ? new Set(multipleSelect.initial.map(sessionAddressKey)) : null);
+    const selecting = selectedKeys !== null && multipleSelect !== undefined;
     const toggle = React.useCallback((address: SessionAddress) => setSelectedKeys(previous => {
         const next = new Set(previous ?? []);
         const key = sessionAddressKey(address);
@@ -181,7 +109,6 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
     }), []);
     const selectionMode = React.useMemo<SessionSelectionListMode | undefined>(() => selecting && selectedKeys
         ? { kind: 'multiple', selectedIds: selectedKeys, onToggle: toggle } : undefined, [selectedKeys, selecting, toggle]);
-    const { onClose } = props;
     const submit = React.useCallback(() => {
         if (!multipleSelect || !selectedKeys) return;
         const listed = new Set(rows.map(row => row.id));
@@ -192,8 +119,13 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
         multipleSelect.onSubmit(chosen);
         onClose();
     }, [multipleSelect, onClose, rows, selectedKeys]);
+    const selectAction = React.useMemo(() => multipleSelect && !selecting ? (
+        <RoundButton testID={`${props.testID}-select`} size="small" display="secondary" title={t('sessionsList.selectionSelect')}
+            leading={<Icon name="check-circle" size={16} color={theme.colors.text.primary} />}
+            onPress={() => setSelectedKeys(new Set())} />
+    ) : undefined, [multipleSelect, props.testID, selecting, theme.colors.text.primary]);
     const count = selectedKeys?.size ?? 0;
-    const bar = selecting && multipleSelect ? (
+    const pinnedRow = selecting && multipleSelect ? (
         <View style={styles.bar}>
             <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessionChooser}
                 // The chooser's footer seats the bar inside the dialog.
@@ -222,6 +154,89 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
             />
         </View>
     ) : undefined;
+    return { selecting, selectionMode, pinnedRow, selectAction };
+}
+
+function PagedChooserModal(props: SessionChooserModalProps & Readonly<{ readPage: SessionSelectionPageReader }>) {
+    const [rows, setRows] = React.useState<readonly SessionSelectionRow[]>([]);
+    const selection = useSessionChooserSelection(props, rows);
+    const { width, height } = useWindowDimensions();
+    const keyboardHeight = useKeyboardHeight();
+    const layout = resolveSessionSelectionModalLayout({ windowWidth: width, windowHeight: height, keyboardHeight });
+    useModalCardChrome(props.setChrome, React.useMemo(() => ({
+        kind: 'card' as const, title: props.title, subtitle: selection.selecting ? props.multipleSelect?.subtitle : props.subtitle, testID: `${props.testID}-modal`,
+        // Null, not absent: the card merges chrome, so an absent key would keep Select drawn while selecting.
+        actions: selection.selectAction ?? null,
+        dimensions: { width: SESSION_SELECTION_MODAL_WIDTH, maxHeightRatio: layout.maxHeightRatio, size: SESSION_SELECTION_MODAL_SIZE },
+    }), [layout.maxHeightRatio, props.multipleSelect?.subtitle, props.subtitle, props.testID, props.title, selection.selectAction, selection.selecting]));
+    return (
+        <View testID={`${props.testID}-modal-body`} style={styles.body}>
+            <PagedSessionSelectionList
+                readPage={props.readPage}
+                testID={props.testID}
+                title={props.title}
+                searchPlaceholder={props.searchPlaceholder}
+                emptyStateLabel={props.emptyStateLabel}
+                maxHeight={layout.listMaxHeight}
+                leadingOptions={props.leadingOptions}
+                onSelectOption={id => { props.onSelectOption?.(id); props.onClose(); }}
+                onSelectSession={address => { void props.onSelectSession(address); props.onClose(); }}
+                rowPresentation={props.rowPresentation}
+                liveRowDetails={props.liveRowDetails}
+                selectionMode={selection.selectionMode}
+                pinnedRow={selection.pinnedRow}
+                onRowsChange={setRows}
+                onRequestClose={() => { props.onDismiss(); props.onClose(); }}
+            />
+        </View>
+    );
+}
+
+function SnapshotChooserModal(props: SessionChooserModalProps) {
+    const windowDimensions = useWindowDimensions();
+    const keyboardHeight = useKeyboardHeight();
+
+    const modalLayout = React.useMemo(() => resolveSessionSelectionModalLayout({
+        windowWidth: windowDimensions.width,
+        windowHeight: windowDimensions.height,
+        keyboardHeight,
+    }), [keyboardHeight, windowDimensions.height, windowDimensions.width]);
+
+    const sessionListIndexByServerId = useSessionListIndexByServerId(props.serverIds);
+    const sessionListItems = React.useMemo(
+        () => readSessionListIndexSessionItems(sessionListIndexByServerId),
+        [sessionListIndexByServerId],
+    );
+    const sessionListRowRenderablesByKey = useSessionListRowRenderablesForItems(sessionListItems);
+    const candidates = useSessionSelectionCandidates(sessionListItems, sessionListRowRenderablesByKey);
+    const organizationServerIds = React.useMemo(() => [...new Set(candidates.map(session => session.serverId))], [candidates]);
+    const projectionsByServerId = useSessionOrganizationProjections(organizationServerIds);
+    const organization = React.useMemo(() => buildSessionOrganizationListViewStateForServers({
+        serverIds: organizationServerIds, projectionsByServerId,
+    }), [organizationServerIds, projectionsByServerId]);
+    const hiddenSessionKeys = useSessionListRecordingPrivacy(organization);
+    const targets = React.useMemo<ReadonlyArray<SessionSelectionCandidate>>(() => {
+        const visible = hiddenSessionKeys.size === 0 ? candidates : candidates.filter(session =>
+            !hiddenSessionKeys.has(sessionAddressKey({ serverId: session.serverId, sessionId: session.id })));
+        return props.selectSessions ? props.selectSessions(visible) : sortSessionSelectionCandidates(visible);
+    }, [props.selectSessions, candidates, hiddenSessionKeys]);
+
+    const rows = React.useMemo(() => projectSessionSelectionRows(targets), [targets]);
+    const selection = useSessionChooserSelection(props, rows);
+    const chrome = React.useMemo(() => ({
+        kind: 'card' as const,
+        title: props.title,
+        testID: `${props.testID}-modal`,
+        subtitle: selection.selecting ? props.multipleSelect?.subtitle : props.subtitle,
+        // Null, not absent: the card merges chrome, so an absent key would keep Select drawn while selecting.
+        actions: selection.selectAction ?? null,
+        dimensions: {
+            width: SESSION_SELECTION_MODAL_WIDTH,
+            maxHeightRatio: modalLayout.maxHeightRatio,
+            size: SESSION_SELECTION_MODAL_SIZE,
+        },
+    }), [modalLayout.maxHeightRatio, props.multipleSelect?.subtitle, props.subtitle, props.testID, props.title, selection.selectAction, selection.selecting]);
+    useModalCardChrome(props.setChrome, chrome);
 
     return (
         <View testID={`${props.testID}-modal-body`} style={styles.body}>
@@ -229,8 +244,8 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
                 rows={rows} testID={props.testID} title={props.title}
                 searchPlaceholder={props.searchPlaceholder} emptyStateLabel={props.emptyStateLabel}
                 leadingOptions={props.leadingOptions}
-                selectionMode={selectionMode}
-                pinnedRow={bar}
+                selectionMode={selection.selectionMode}
+                pinnedRow={selection.pinnedRow}
                 onSelectSession={(address) => {
                     fireAndForget((async () => {
                         await props.onSelectSession(address);
@@ -246,6 +261,8 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
                     props.onClose();
                 }}
                 maxHeight={modalLayout.listMaxHeight}
+                rowPresentation={props.rowPresentation}
+                liveRowDetails={props.liveRowDetails}
             />
         </View>
     );

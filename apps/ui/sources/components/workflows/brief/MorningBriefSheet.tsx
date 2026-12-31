@@ -5,6 +5,7 @@ import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, type WorkflowRunsOnTargetV1 } 
 import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { SessionChooserModal } from '@/components/sessions/selection/SessionChooserModal';
+import { createOpenSessionPageReader } from '@/components/sessions/selection/readSessionSelectionPage';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -24,9 +25,8 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { useSession } from '@/sync/domains/state/storage';
 import { addWorkflowTrigger, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { useActiveServerAccountScopeLifetime, useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { buildMorningBriefWrite, createMorningBriefWhen, findMorningBrief, isMorningBriefOn, type MorningBriefWhen } from './morningBrief';
 import { LeadMark, useLeadName } from './MorningBriefRows';
@@ -47,7 +47,8 @@ export function showMorningBriefSheet(): void {
 
 function showLeadChooser(serverId: string, chosen: readonly string[], onChoose: (leads: readonly string[]) => void): void {
     Modal.show({ component: SessionChooserModal, props: {
-        testID: `${TEST_ID}.leads`, serverIds: [serverId], title: t('morningBrief.which'), searchPlaceholder: t('transcript.selection.sendTo.searchPlaceholder'),
+        testID: `${TEST_ID}.leads`, serverIds: [serverId], readPage: createOpenSessionPageReader(serverId, { allowV1Fallback: false }), rowPresentation: 'inline', liveRowDetails: true,
+        title: t('morningBrief.which'), searchPlaceholder: t('transcript.selection.sendTo.searchPlaceholder'),
         emptyStateLabel: t('morningBrief.noLeads'), onSelectSession: ({ sessionId }) => onChoose([sessionId]), onDismiss: () => {},
         multipleSelect: { subtitle: t('morningBrief.whichBody'), submitLabel: t('common.done'), submitIcon: 'check',
             initial: chosen.map(sessionId => ({ serverId, sessionId })), onSubmit: targets => onChoose(targets.map(target => target.sessionId)) },
@@ -66,7 +67,7 @@ function MorningBriefSheet({ setChrome, onClose }: CustomModalInjectedProps) {
     const leads = edited.leads ?? existing?.leads ?? [];
     const when = edited.when ?? saved;
     // The first lead's own computer is on when its work is; the person can say another.
-    const first = useSession(leads[0] ?? '', serverId);
+    const first = useSessionDisplayNameSource(leads[0] ?? '', serverId);
     const machineId = first && resolveSessionMachineId(readSessionOwnerMetadataView(first));
     const project = edited.project ?? existing?.set.project ?? (machineId ? { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } : null);
     const [pending, setPending] = React.useState<'save' | 'off' | null>(null);
@@ -105,7 +106,7 @@ function MorningBriefSheet({ setChrome, onClose }: CustomModalInjectedProps) {
             </ItemGroup>
             <FieldCardRowsContext.Provider value>
                 <ScheduleRows testID={`${TEST_ID}.when`} when={when} recurringOnly fieldsBeside onChange={next => { if (next.kind === 'schedule') change({ when: next }); }} />
-                {leads.length ? <TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} target={project} onChange={next => change({ project: next })} scheduledRuns description={t('morningBrief.runsOn')} /> : null}
+                {leads.length ? <TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project} onChange={next => change({ project: next })} scheduledRuns description={t('morningBrief.runsOn')} /> : null}
             </FieldCardRowsContext.Provider>
         </View>
     </ListPresentationProvider>;

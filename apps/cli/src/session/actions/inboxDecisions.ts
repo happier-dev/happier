@@ -96,6 +96,8 @@ export async function readInboxDecisions(params: Readonly<{
         continue;
       }
       rows.push({ sessionId, requestId: request.id, at: request.createdAt, status: 'pending',
+        ...(request.turnId ? { turnId: request.turnId } : {}),
+        ...(typeof request.createdAt === 'number' ? { requestCreatedAt: request.createdAt } : {}),
         ...requestPresentation(request.tool, request.kind, request.arguments, request.questionV1, request.source) });
     }
     for (const [requestId, value] of Object.entries(completed ?? {})) {
@@ -111,6 +113,8 @@ export async function readInboxDecisions(params: Readonly<{
           ? value.secretAnsweredQuestionIds.filter((id): id is string => typeof id === 'string') : undefined,
       }).described ?? {}).filter(Boolean).join('\n') : '';
       rows.push({ ...presentation, sessionId, requestId,
+        ...(typeof value.turnId === 'string' ? { turnId: value.turnId } : {}),
+        ...(typeof value.createdAt === 'number' ? { requestCreatedAt: value.createdAt } : {}),
         at: typeof value.completedAt === 'number' ? value.completedAt : null, status: value.status,
         ...(answer ? { answer } : {}), ...(actor ? { answeredBy: actor } : {}) });
     }

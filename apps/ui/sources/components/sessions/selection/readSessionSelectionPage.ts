@@ -34,8 +34,11 @@ export function createSessionSelectionPageReader(scope: ServerAccountScope, quer
 }
 
 /** Choosing a Session or Bot to read also admits view-only access: the ordinary pages carry both. */
-export function createOpenSessionPageReader(serverId: string): SessionSelectionPageReader {
-    return createPageReader(serverId, row => isReadableSessionSelectionCandidate(row));
+export function createOpenSessionPageReader(
+    serverId: string,
+    options?: Readonly<{ allowV1Fallback: boolean }>,
+): SessionSelectionPageReader {
+    return createPageReader(serverId, row => isReadableSessionSelectionCandidate(row), options?.allowV1Fallback);
 }
 
 /** Choosing a chat of one's own that isn't archived: only such a chat can lead one's helpers. A Workflow step answers to its Run. */
@@ -47,12 +50,13 @@ export function createOwnSessionPageReader(serverId: string, isOffered: (candida
 function createPageReader(
     serverId: string,
     select: (candidate: SessionListRenderableSession & { serverId: string }, state: ReturnType<typeof storage.getState>) => boolean,
+    allowV1Fallback = true,
 ): SessionSelectionPageReader {
     const read: SessionSelectionPageReader['read'] = async (cursor, signal) => {
         const page = await fetchSessionListQueryPageForHome(serverId, {
             membership: 'rowOnly',
             hydration: 'inline',
-            source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback: true },
+            source: { kind: 'ordinary', path: '/v2/sessions', allowV1Fallback },
             cursor,
             signal,
         });

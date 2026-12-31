@@ -15,7 +15,8 @@ import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { joinList } from '@/utils/text/joinList';
-import { listMorningBriefGaps, listMorningBriefNews, listQuietLeads } from './morningBrief';
+import { listMorningBriefGaps, listMorningBriefNews, listQuietLeads, readMorningBriefDecisionOccurrence } from './morningBrief';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { LeftOutCard, NeedsYouRow, NewsRow } from './MorningBriefRows';
 
 type BriefProps = Readonly<{ testID: string; brief: MorningDigestV1; serverId: string; now: number }>;
@@ -28,7 +29,7 @@ export function MorningBriefView(props: BriefProps & Readonly<{ onSend: () => vo
         <View testID={testID} style={styles.brief}>
             <Text testID={`${testID}.line`} variant="body" style={styles.quiet}>{describeMorningBrief(brief, now)}</Text>
             {brief.needsYou.length ? <ItemGroup title={t('settingsOverview.attentionTitle')}>
-                {brief.needsYou.map(row => <NeedsYouRow key={`${row.source.sessionId}:${row.decision.requestId}`} testID={`${testID}.needs.${row.decision.requestId}`} row={row} serverId={serverId} now={now} />)}
+                {brief.needsYou.map(row => <NeedsYouRow key={pendingRequestOccurrenceKey(readMorningBriefDecisionOccurrence(serverId, row.source.sessionId, row.decision))} testID={`${testID}.needs.${row.decision.requestId}`} row={row} serverId={serverId} now={now} />)}
             </ItemGroup> : null}
             <WhileYouWereAway {...props} />
             {gaps.length ? <LeftOutCard testID={`${testID}.left-out`} gaps={gaps} serverId={serverId} /> : null}

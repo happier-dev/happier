@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createSessionFixture, flushHookEffects, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { projectSessionSelectionRows } from './projectSessionSelectionRows';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { SessionChooserModal } from './SessionChooserModal';
 import { ReportSessionSelectionModal } from './ReportSessionSelectionModal';
@@ -199,6 +200,22 @@ describe('SessionChooserModal', () => {
         await pressTestInstanceAsync(row, 'second lead');
         await screen.pressByTestIdAsync('leads-selection-submit');
         expect(onSubmit.mock.lastCall![0].map((address: { sessionId: string }) => address.sessionId).sort()).toEqual(['archived', 'first', 'second']);
+    });
+
+    it('loads named cold rows through the paged reader while preserving multiple selection', async () => {
+        const session = namedSession('cold', 'Cold named Session', { serverId: 'server-a', metadata: { path: '/project', host: 'local', name: 'Cold named Session', machineId: 'known-computer' } });
+        seedPicker({ 'server-a': [session] });
+        const row = projectSessionSelectionRows([{ ...buildSessionListRenderableFromSession(session), serverId: 'server-a' }])[0];
+        const read = vi.fn(async () => ({ rows: [row], nextCursor: null }));
+        const onSubmit = vi.fn();
+        const screen = await renderScreen(<SessionChooserModal title="Leads" searchPlaceholder="Search" emptyStateLabel="None" testID="cold-leads"
+            readPage={{ serverId: 'server-a', read }} rowPresentation="inline" liveRowDetails
+            onSelectSession={vi.fn()} onClose={vi.fn()} onDismiss={vi.fn()}
+            multipleSelect={{ subtitle: 'Several', submitLabel: 'Done', initial: [], onSubmit }} />);
+        await flushHookEffects();
+        expect(read).toHaveBeenCalledWith(null, expect.any(AbortSignal));
+        expect(row.label).toBe('Cold named Session');
+        expect(screen.findByTestId('cold-leads-modal-body')).not.toBeNull();
     });
 
     it('captures the selected server account on selection and resolves before closing', async () => {

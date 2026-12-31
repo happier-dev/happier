@@ -261,7 +261,7 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
     const store = createAccountArtifactStore({ credentials });
     const read = createCliInboxReadAction({ store, credentials, accountId: 'owner', serverId: 'home' });
     const legacyQuestion = {
-      tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 11, completedAt: 12,
+      tool: 'AskUserQuestion', kind: 'user_action', status: 'approved', createdAt: 11, turnId: 'turn-answered', completedAt: 12,
       arguments: { questions: [
         { question: 'Choose a release', options: [{ label: 'Ship the stable release', description: '' }] },
         { question: 'Passphrase', options: [], isSecret: true },
@@ -280,7 +280,7 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
         requests: { waiting: { tool: 'Bash', arguments: {}, createdAt: 17 } },
         completedRequests: {
           answered: legacyQuestion,
-          confirmed: { tool: 'Bash', status: 'approved', completedAt: 13,
+          confirmed: { tool: 'Bash', status: 'approved', createdAt: 12, completedAt: 13,
             permissionDecisionActorV1: { kind: 'accountUser', accountId: 'native-reviewer', relationship: 'sharedApprover' } },
         },
       } : null;
@@ -329,10 +329,10 @@ describe('createCliInboxReadAction inbox.get read cost', () => {
     const outcome = await executor.execute('inbox.get', input, context);
     expect(outcome).toMatchObject({ ok: true, result: { status: 'decisions', sources: [
       { sessionId: 'project-a-lead', status: 'read', rows: [
-        { sessionId: 'project-a-lead', requestId: 'waiting', at: 17, status: 'pending', kind: 'approval' },
-        { sessionId: 'project-a-lead', requestId: 'confirmed', at: 13, status: 'approved', kind: 'approval',
+        { sessionId: 'project-a-lead', requestId: 'waiting', at: 17, requestCreatedAt: 17, status: 'pending', kind: 'approval' },
+        { sessionId: 'project-a-lead', requestId: 'confirmed', at: 13, requestCreatedAt: 12, status: 'approved', kind: 'approval',
           answeredBy: { kind: 'accountUser', accountId: 'native-reviewer', relationship: 'sharedApprover' } },
-        { sessionId: 'project-a-lead', requestId: 'answered', at: 12, status: 'approved', kind: 'question', answer: 'Ship the stable release', answeredBy: { kind: 'person', accountId: 'actual-responder' } },
+        { sessionId: 'project-a-lead', requestId: 'answered', at: 12, requestCreatedAt: 11, turnId: 'turn-answered', status: 'approved', kind: 'question', answer: 'Ship the stable release', answeredBy: { kind: 'person', accountId: 'actual-responder' } },
       ] },
       { sessionId: 'project-b-bot', status: 'partial', reason: 'shared_projection', rows: [
         { sessionId: 'project-b-bot', requestId: 'public-approval', at: 15, status: 'denied' },

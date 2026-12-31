@@ -5,8 +5,13 @@ import { morningDigest } from '@happier-dev/protocol/workflows/builtins/morningD
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { createMorningBriefFixture } from '@/components/dev/workflows/morningBriefFixture';
-import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture, createToolCallMessageFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createMachineFixture, createMachineMetadataFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import type { TranscriptJumpTarget } from '@/components/sessions/transcript/viewport/jump/transcriptJumpTargetTypes';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -46,6 +51,8 @@ const { HomeMorningBrief } = await import('@/components/hub/HomeMorningBrief');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
 const { WorkflowRunMorningBrief } = await import('./WorkflowRunMorningBrief');
 const { findMorningBrief, isMorningBriefToday, listMorningBriefNews, listQuietLeads } = await import('./morningBrief');
+const { usePendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
+const { useTranscriptPendingNavigationLanding } = await import('@/components/sessions/pendingNavigation/useTranscriptPendingNavigationLanding');
 
 const HOME_ID = 'srv_shop';
 const TRIGGER = '3b1c54b8-7f3c-4a5e-9d0e-6f0a1c2b3d4e';
@@ -105,6 +112,96 @@ async function openSheet() {
 }
 
 describe('Which leads?', () => {
+    it('hydrates named cold leads from Home and preserves them through Done and reopening Settings and the chooser', async () => {
+        const checkout = lead('checkout', 'Checkout rounding');
+        const traffic = lead('traffic', 'Monthly traffic');
+        const reviewStepOrigin = { kind: 'run_step', runId: 'traffic-review' } as const;
+        const leadsByPath = new Map([checkout, traffic].map(session => [`/v2/sessions/${session.id}`, session]));
+        const sessions = [checkout, traffic].map(session => ({
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata }),
+            viewer: createSessionOwnerViewerFixture(session),
+            ...(session.id === traffic.id ? { origin: reviewStepOrigin } : {}),
+        }));
+        const checkoutMachine = createMachineFixture({
+            id: 'checkout-computer', metadata: createMachineMetadataFixture({ displayName: 'Shop Laptop' }),
+        });
+        const { serverUrl } = getActiveServerSnapshot();
+        getStorage().setState({ sessions: {}, sessionListIndexByServerId: {}, sessionListRowsByServerId: {} });
+        let chooserOpened = false;
+        let chooserPages = 0;
+        const connection = await restoreServerAccountForTest({
+            serverUrl, accountId: 'nora', serverIdentityId: HOME_ID, credentialsFromStorage: true,
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json({ id: 'nora' });
+                if (path === '/v1/machines') {
+                    return Response.json([createPlainMachineRowFixture({ id: 'checkout-computer', accountId: 'nora', machine: checkoutMachine })]);
+                }
+                if (chooserOpened && path === '/v2/sessions') {
+                    chooserPages++;
+                    return Response.json({ sessions, observationCursor: 1, nextCursor: null, hasNext: false,
+                        attentionNextCursor: null, attentionHasNext: false });
+                }
+                const lead = leadsByPath.get(path);
+                if (chooserOpened && lead) {
+                    const snapshot = createPlainSessionByIdResponseFixture(lead);
+                    return Response.json(lead.id === traffic.id
+                        ? { ...snapshot, session: { ...snapshot.session, origin: reviewStepOrigin } }
+                        : snapshot);
+                }
+                const answer = await homes.request(url, init);
+                return answer.status === 404 ? createEmptyAccountBootstrapHttpResponse(path, init) : answer;
+            },
+        });
+        try {
+            serverId = connection.serverId;
+            const { sync } = await import('@/sync/syncEngine');
+            await sync.awaitBootstrapForegroundAcquisition();
+            await vi.waitFor(() => expect(sync.readOrdinarySessionListLifecycle().fetchInFlight).toBe(false));
+            const screen = await openSheet();
+            expect(getStorage().getState().sessions).toEqual({});
+            const checkoutOption = 'morning-brief.leads-option-checkout';
+            const trafficOption = 'morning-brief.leads-option-traffic';
+            chooserOpened = true;
+            await screen.pressByTestIdAsync('morning-brief.choose');
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent(screen.findByTestId(checkoutOption)!)).toContain('Checkout rounding');
+                expect(screen.getTextContent(screen.findByTestId(trafficOption)!)).toContain('Monthly traffic');
+            });
+            expect(chooserPages).toBeGreaterThan(0);
+            await screen.pressByTestIdAsync(checkoutOption);
+            await screen.pressByTestIdAsync('morning-brief.leads-selection-submit');
+            const expectChosenLead = () => {
+                expect(screen.getTextContent(screen.findByTestId('morning-brief.lead.checkout')!)).toContain('Checkout rounding');
+                expect(screen.getTextContent(screen.findByTestId('morning-brief.runs-on-machine-row')!)).toContain('Shop Laptop');
+                expect(screen.findByTestId('morning-brief.lead.traffic')).toBeNull();
+            };
+            await waitForHomeGovernance(expectChosenLead);
+            await screen.pressByTestIdAsync('morning-brief.choose');
+            await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId(checkoutOption)!)).toContain('Checkout rounding'));
+            await screen.pressByTestIdAsync('morning-brief.leads-selection-submit');
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId(checkoutOption)).toBeNull();
+                expectChosenLead();
+            });
+            home.answer = ({ actionId, input }) => {
+                if (actionId === 'workflow.trigger.list') return { sets };
+                expect(actionId).toBe('workflow.trigger.add');
+                expect(input).toMatchObject({ inputs: { leads: [address('checkout')] }, project: { machineId: 'checkout-computer' } });
+                const set = WorkflowTriggerSetV1Schema.parse({ ...savedBrief({ leads: ['checkout'] }), project: input.project });
+                sets = [set];
+                return { set };
+            };
+            await screen.pressByTestIdAsync('morning-brief.save');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('morning-brief.save')).toBeNull());
+            await act(async () => { showMorningBriefSheet(); });
+            await waitForHomeGovernance(expectChosenLead);
+        } finally {
+            await connection.dispose();
+        }
+    });
+
     it('can not be turned on before a lead is chosen, and saves nothing', async () => {
         const screen = await openSheet();
         expect(screen.findByTestId('morning-brief.save')!.props.disabled).toBe(true);
@@ -150,10 +247,88 @@ describe('Morning brief', () => {
 
     it('doesn’t ask again for what was answered since', async () => {
         getStorage().setState({ sessions: { traffic: lead('traffic', 'Monthly traffic', { agentState: { controlledByUser: false, requests: {},
-            completedRequests: { 'which-file': { tool: 'AskUserQuestion', arguments: {}, createdAt: AT - 9, completedAt: AT - 1, status: 'approved' } } } }) } });
+            completedRequests: { 'which-file': { tool: 'AskUserQuestion', arguments: {}, createdAt: AT - 2 * 3_600_000, completedAt: AT - 1, status: 'approved' } } } }) } });
         const screen = await show();
         expect(screen.findByTestId('brief.needs.which-file')).toBeTruthy();
         expect(screen.findByTestId('brief.needs.which-file.answer')).toBeNull();
+    });
+
+    const requestRow = (requestId: string, subject: string, turnId: string, at: number) => ({
+        at,
+        source: { sessionId: 'traffic', title: 'Monthly traffic' },
+        link: { kind: 'session' as const, sessionId: 'traffic', requestId },
+        decision: { sessionId: 'traffic', requestId, at, kind: 'question' as const, status: 'pending' as const, subject, turnId, requestCreatedAt: at },
+    });
+    const transcriptMessage = (row: ReturnType<typeof requestRow>, status: 'pending' | 'approved') => {
+        const { requestId, turnId, requestCreatedAt } = row.decision;
+        const id = `message-${turnId}`;
+        return createToolCallMessageFixture({
+            id, localId: id, createdAt: requestCreatedAt,
+            tool: { name: 'AskUserQuestion', state: status === 'approved' ? 'completed' : 'running',
+                startedAt: requestCreatedAt, completedAt: status === 'approved' ? requestCreatedAt + 1 : null,
+                permission: { id: requestId, status, turnId, requestCreatedAt } },
+        });
+    };
+    it.each([
+        { name: 'the already answered question in the brief’s news', olderId: 'older', newerId: 'newer', pressOlder: true, wasAlreadyAnswered: true },
+        { name: 'the answered occurrence of a repeated id', olderId: 'same', newerId: 'same', pressOlder: true, wasAlreadyAnswered: false },
+        { name: 'the open occurrence of a repeated id', olderId: 'same', newerId: 'same', pressOlder: false, wasAlreadyAnswered: false },
+    ])('lands on $name through the real transcript reader', async ({ olderId, newerId, pressOlder, wasAlreadyAnswered }) => {
+        const olderAt = AT - 4 * 3_600_000;
+        const newerAt = AT - 2 * 3_600_000;
+        const older = requestRow(olderId, 'Older question', 'turn-older', olderAt);
+        const newer = requestRow(newerId, 'Newer question', 'turn-newer', newerAt);
+        getStorage().setState({ sessions: { traffic: lead('traffic', 'Monthly traffic', {
+            agentState: { controlledByUser: false,
+                requests: { [newerId]: { tool: 'AskUserQuestion', arguments: {}, createdAt: newerAt, turnId: newer.decision.turnId } },
+                completedRequests: { [olderId]: { tool: 'AskUserQuestion', arguments: {}, createdAt: olderAt, completedAt: olderAt + 1,
+                    turnId: older.decision.turnId, status: 'approved' } },
+            },
+        }) } });
+        const completedAt = olderAt + 1;
+        const screen = await show({
+            needsYou: wasAlreadyAnswered ? [newer] : [older, newer],
+            changes: wasAlreadyAnswered ? [{
+                ...older, at: completedAt, decision: { ...older.decision, at: completedAt, status: 'approved' },
+            }] : [],
+        });
+        const chosen = pressOlder ? older : newer;
+        const row = screen.find(node => node.props.title === chosen.decision.subject && typeof node.props.onPress === 'function');
+        expect(row).toBeTruthy();
+        await act(async () => { row!.props.onPress(); });
+
+        const address = { serverId, sessionId: 'traffic' };
+        const landing = await renderHook(() => usePendingNavigationLanding(address));
+        const pending = landing.getCurrent();
+        const olderMessage = transcriptMessage(older, 'approved');
+        const newerMessage = transcriptMessage(newer, 'pending');
+        const jumpToTarget = vi.fn(async (target: TranscriptJumpTarget) => ({ status: 'scrolled' as const, target }));
+        const reader = await renderHook(() => useTranscriptPendingNavigationLanding({
+            address, isLoaded: true, focused: true, hasOlder: false, loadOlder: null,
+            messagesById: { [newerMessage.id]: newerMessage, [olderMessage.id]: olderMessage },
+            items: [], setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {}, jumpToTarget,
+        }));
+        await flushHookEffects();
+        await vi.waitFor(() => expect(jumpToTarget).toHaveBeenCalledOnce());
+        const target = pressOlder ? olderMessage : newerMessage;
+        expect(jumpToTarget.mock.calls[0]![0]).toMatchObject({ routeMessageId: `local:${target.id}` });
+        expect(pending).toMatchObject({ requestId: chosen.decision.requestId, matchTranscript: 'exact', state: pressOlder ? 'settled' : 'pending',
+            occurrence: { turnId: chosen.decision.turnId, requestCreatedAt: chosen.at } });
+        await reader.unmount();
+        await landing.unmount();
+    });
+
+    it('keeps repeated settled questions distinct by occurrence', () => {
+        const olderAt = AT - 9 * 3_600_000;
+        const newerAt = AT - 2 * 3_600_000;
+        const decision = (at: number, turnId: string) => ({ sessionId: 'traffic', requestId: 'which-file', at, kind: 'question' as const, status: 'approved' as const, subject: turnId, turnId, requestCreatedAt: at });
+        const brief = createMorningBriefFixture(AT, { changes: [
+            { at: olderAt, source: { sessionId: 'traffic', title: 'Monthly traffic' }, link: { kind: 'session', sessionId: 'traffic', requestId: 'which-file' }, decision: decision(olderAt, 'turn-old') },
+            { at: newerAt, source: { sessionId: 'traffic', title: 'Monthly traffic' }, link: { kind: 'session', sessionId: 'traffic', requestId: 'which-file' }, decision: decision(newerAt, 'turn-new') },
+        ] });
+        const keys = listMorningBriefNews(brief).filter(item => item.kind === 'decision').map(item => item.key);
+        expect(keys).toHaveLength(2);
+        expect(new Set(keys).size).toBe(2);
     });
 
     it('says something is left out, whose on demand, and never calls that lead quiet', async () => {

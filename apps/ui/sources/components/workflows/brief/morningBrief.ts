@@ -1,4 +1,5 @@
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
+import { pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import { isMorningDigestWorkflowV1, prepareMorningDigestScheduleV1, readMorningDigestLeadsV1 } from '@happier-dev/protocol/workflows/builtins/morningDigest';
 import type { MorningDigestV1 } from '@happier-dev/protocol/workflows/builtins/morningDigestProjection';
 import type {
@@ -60,6 +61,12 @@ export function buildMorningBriefWrite(input: Readonly<{
 
 type Change = MorningDigestV1['changes'][number];
 type Result = MorningDigestV1['usefulResults'][number];
+type Decision = MorningDigestV1['needsYou'][number]['decision'];
+
+export function readMorningBriefDecisionOccurrence(serverId: string | undefined, sessionId: string, decision: Pick<Decision, 'requestId' | 'turnId' | 'requestCreatedAt' | 'at' | 'status'>): PendingRequestOccurrence {
+    return { sessionId, requestId: decision.requestId, ...(serverId ? { serverId } : {}),
+        ...pendingRequestOccurrenceFacts({ turnId: decision.turnId, requestCreatedAt: decision.requestCreatedAt ?? (decision.status === 'pending' ? decision.at : undefined) }) };
+}
 /** One thing that happened: what a lead did, a question that was settled, or something it made. */
 export type MorningBriefNews = Readonly<{ key: string }> & (
     | Readonly<{ kind: 'lead'; row: Extract<Change, { recap: unknown }> }>
@@ -71,7 +78,7 @@ export function listMorningBriefNews(brief: MorningDigestV1): readonly MorningBr
     return [
         ...brief.changes.map((row): MorningBriefNews => 'recap' in row
             ? { key: `lead:${row.source.sessionId}`, kind: 'lead', row }
-            : { key: `decision:${row.source.sessionId}:${row.decision.requestId}`, kind: 'decision', row }),
+            : { key: `decision:${pendingRequestOccurrenceKey(readMorningBriefDecisionOccurrence(undefined, row.source.sessionId, row.decision))}`, kind: 'decision', row }),
         ...brief.usefulResults.map((row): MorningBriefNews => ({ key: `result:${row.link.artifactId}:${row.link.bodyVersion}`, kind: 'result', row })),
     ].sort((left, right) => (right.row.at ?? 0) - (left.row.at ?? 0));
 }
