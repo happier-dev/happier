@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 
 import { executableParticipantOptionId } from '@/components/discussions/useExecutableParticipantSections';
@@ -27,6 +28,8 @@ export type ExecutableParticipantPickerInput = Readonly<{
   needsNewAgent?: boolean;
   /** Only saved Roles and Presets: the host resolves each at its start. */
   savedAgentsOnly?: boolean;
+  /** What the chosen people do here, when they don't simply answer. */
+  whoLabel?: string;
 }>;
 
 const WORKFLOW_PARTICIPANTS = {
@@ -68,11 +71,15 @@ export function ExecutableParticipantPickerBody(props: ExecutableParticipantPick
     showWhere: false, onProject: noChange, newAgentChangesFiles: props.needsNewAgent });
   const model = useContextualStartComposer({ ...source, question: undefined },
     props.savedAgentsOnly ? SAVED_WORKFLOW_PARTICIPANTS : props.needsNewAgent ? NEW_WORKFLOW_PARTICIPANTS : WORKFLOW_PARTICIPANTS);
-  return <View testID="executable-participant-picker">
+  return <View testID="executable-participant-picker" style={styles.picker}>
     {props.inPlace ? null : <TextLinkButton testID="executable-participant-picker-back" label={t('common.back')} onPress={() => onResolve(null)} controlRef={props.backRef} />}
-    <ContextualStartComposerBody model={model} />
+    <ContextualStartComposerBody model={model} whoLabel={props.whoLabel} />
     {multiple ? <RoundButton testID="executable-participant-picker-done" size="small"
       title={t('workflows.start.participantDone')} disabled={chosen.length === 0}
       onPress={() => onResolve(chosen)} /> : null}
   </View>;
 }
+
+const styles = StyleSheet.create((theme) => ({
+  picker: { gap: theme.space.s12 },
+}));

@@ -188,8 +188,6 @@ const styles = StyleSheet.create((theme) => ({
     },
     pinned: {
         paddingVertical: theme.space.s4,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border.default,
     },
     context: {
         color: theme.colors.text.tertiary,

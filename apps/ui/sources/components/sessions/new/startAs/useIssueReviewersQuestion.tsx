@@ -52,7 +52,7 @@ export function useIssueReviewersQuestion(input: Readonly<{
         const accountLeft = new AbortController();
         const retirement = accountLifetime.onRetire(() => accountLeft.abort());
         const chosen = await pick({
-            accountLifetime, multiple: true, savedAgentsOnly: true, signal: accountLeft.signal,
+            accountLifetime, multiple: true, savedAgentsOnly: true, whoLabel: t('newSession.issueReviewers.title'), signal: accountLeft.signal,
             machineId: place ? place.machineId : input.machineId,
             ...(directory ? { directory } : {}),
             ...(participants.length > 0 ? { selected: participants } : {}),

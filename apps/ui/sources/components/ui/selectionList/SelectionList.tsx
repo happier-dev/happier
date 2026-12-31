@@ -120,6 +120,8 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
     },
     bareSurface: { backgroundColor: 'transparent' },
+    // The row stays while the list scrolls under it, so a line closes the list off above it.
+    pinnedRow: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     /** `field`: the bordered field and the control beside it on the rows' edge, its accessory row beneath, above the rows. */
     fieldZone: {
         gap: theme.space.s8,
@@ -1807,7 +1809,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
             collapsable={false}
             onLayout={measureNativeHeight ? measuredPopoverHeight.onFooterLayout : undefined}
         >
-            {props.pinnedRow}
+            {props.pinnedRow != null ? <View style={styles.pinnedRow}>{props.pinnedRow}</View> : null}
             <SelectionListFooter
                 testID={selectionListTestId(resolvedTestId, 'footer')}
                 hints={footerHints}
