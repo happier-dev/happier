@@ -1328,7 +1328,7 @@ it.each(['missing', 'materialized'] as const)('surfaces reclaimed admission with
   const inputMessage = () => ({ id: 'observed-workflow-input', seq: 1, localId: observedInputId,
     createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'first' } } } });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (String(url).endsWith('/reply')) return await readSessionReadiness(String(url));
+    if (new URL(String(url)).pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
     if (String(url).includes('/messages/by-local-id/')) {
       inputReads++;
       if (evidence === 'materialized') {
@@ -2337,7 +2337,7 @@ it.each(['unavailable', 'missing-inventory', 'valid'] as const)(
     return { status: 'accepted' as const, localId: request.localId };
   });
   vi.spyOn(axios, 'get').mockImplementation(async url => {
-    if (url.endsWith('/reply')) return await readSessionReadiness(url);
+    if (new URL(url).pathname.endsWith('/reply')) return await readSessionReadiness(url);
     if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: transcripts[0] } };
     if (url.endsWith('/turns')) {
       await nativeFinished;

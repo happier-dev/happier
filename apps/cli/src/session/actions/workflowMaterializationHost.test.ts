@@ -624,7 +624,7 @@ describe('exact-machine workflow materialization effects', () => {
       .rejects.toBeInstanceOf(SessionDetailInvalidResponseError);
   });
 
-  it('admits the full accepted model target on its Run Machine and refuses a foreign Home or Machine', async () => {
+  it('admits a model target for a fresh Session on its Run Machine or another one, and refuses a background Run elsewhere or a foreign Home', async () => {
     const admission = await sessionAdmissionHost('run-machine')({ machineId: 'run-machine', directory: '/repo' });
     const launch = { executionTarget: { serverId: 'srv_workflow_home', machineId: 'run-machine' },
       directory: { kind: 'path' as const, path: '/review' },
@@ -636,9 +636,12 @@ describe('exact-machine workflow materialization effects', () => {
     const leaf = { blockId: 'participant', selection: {}, executionTarget: { kind: 'session' as const },
       participant: { kind: 'model' as const, launch } };
     await expect(admission.effects.resolveTargetAvailability(leaf, { sessionIds: [] })).resolves.toBe(true);
-    await expect(admission.effects.resolveTargetAvailability({ ...leaf,
-      participant: { kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget,
-        machineId: 'replacement-machine' } } } }, { sessionIds: [] }))
+    const elsewhere = { ...leaf, participant: { kind: 'model' as const, launch: { ...launch,
+      executionTarget: { ...launch.executionTarget, machineId: 'replacement-machine' } } } };
+    // The other Machine's own Session start decides who may start there.
+    await expect(admission.effects.resolveTargetAvailability({ ...elsewhere, kind: 'step' }, { sessionIds: [] })).resolves.toBe(true);
+    await expect(admission.effects.resolveTargetAvailability({ ...elsewhere, kind: 'step',
+      executionTarget: { kind: 'detached_run' } }, { sessionIds: [] }))
       .resolves.toMatchObject({ reason: 'selection_unavailable' });
     await expect(admission.effects.resolveTargetAvailability({ ...leaf,
       participant: { kind: 'model', launch: { ...launch, executionTarget: { ...launch.executionTarget,
