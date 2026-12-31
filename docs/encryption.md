@@ -1527,6 +1527,14 @@ Account recovery history after Replace key. If the Home cannot serve that histor
 the Session remains listed without the owner facts that need it. Reloading the
 list can fill in those facts once the Home serves history again.
 
+An encrypted Discussion delivers its input only to an encrypted Session. The
+computer checks the modes of the opened Discussion and the resolved Session before
+sealing the input. If an ask targets a readable Session in an encrypted Discussion,
+the App asks the sender to invite the Agent again. An ordinary post is saved
+with the default responder marked unavailable when its Session is readable.
+Inviting an existing Session to an encrypted Discussion, including at creation,
+requires that Session to be encrypted.
+
 In unreleased 0.3, the unrestricted Account Sync socket receives an initial
 `update-account.encryptionCurrentness` snapshot after registering for committed
 Account updates. The observation borrows a snapshot already received before demand

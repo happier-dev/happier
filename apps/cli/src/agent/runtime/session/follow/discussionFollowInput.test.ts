@@ -16,6 +16,8 @@ import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessio
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { openSessionEncryptionContextFromCredentials, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createDiscussionFollowInputIntake } from './discussionFollowInput';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -360,6 +362,61 @@ it.each([{ keyedBy: 'the Account', wakes: 1 }, { keyedBy: 'someone with only its
     expect(http.post.mock.calls.filter(([url]) => String(url).endsWith('/discard'))).toEqual([]);
     expect(spawnSession).toHaveBeenCalledTimes(wakes);
   });
+
+it('keeps a converted Discussion question out of a stopped readable participant', async () => {
+  const machineKey = new Uint8Array(32).fill(41);
+  const credentials: Credentials = {
+    token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
+    encryption: {
+      type: 'dataKey', machineKey, contentRoot: new Uint8Array(32).fill(42),
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+    },
+  };
+  const key = await createResourceDataKey({ credentials, mode: 'e2ee', purpose: 'discussion', suite: 'legacy' });
+  if (key.mode !== 'e2ee') throw new Error('Expected the converted Discussion key');
+  const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: key.dataKey, encryptionVariant: 'dataKey' as const } };
+  const keyContext = { encryptionMode: 'e2ee' as const, keyReadiness: true, dataEncryptionKey: key.dataEncryptionKey };
+  const resourceTransport = http.request.getMockImplementation()!;
+  http.request.mockImplementation(async (request: { url: string }) => {
+    const path = new URL(request.url).pathname;
+    const response = await resourceTransport(request);
+    if (path.endsWith('/messages')) return { ...response, data: DiscussionMessagesResponseV1Schema.parse({
+      ...response.data,
+      keyContext,
+      messages: [{ ...message, content: sealSessionStoredContent({ ...crypto, payload: message.content.v }) }],
+    }) };
+    if (path === '/v1/discussions/discussion') return { ...response, data: { discussion: {
+      ...response.data.discussion,
+      ...keyContext,
+      titleContent: sealSessionStoredContent({ ...crypto, payload: { v: 1, title: 'Question' } }),
+    } } };
+    return response;
+  });
+  const sessionTransport = http.get.getMockImplementation()!;
+  const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  http.get.mockImplementation(async (url: string, ...options: unknown[]) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/account/encryption/currentness') return await readCurrentness();
+    if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    const response = await sessionTransport(url, ...options);
+    return path === `/v2/sessions/${sessionId}` ? { ...response, data: { session: {
+      ...response.data.session, active: false, latestTurnStatus: 'completed',
+    } } } : response;
+  });
+  const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
+  const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
+  const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
+  const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
+    runSessionFollowSourceRequest,
+  } });
+  const intake = createDiscussionFollowInputIntake({ session, credentials, spawnSession });
+  const accepted = await intake({ observation: { source: { kind: 'discussion', discussionId: addressing.discussionId },
+    destinationSessionId: sessionId, addressing, ...route }, signal: new AbortController().signal });
+  expect(admission).not.toHaveBeenCalled();
+  expect(accepted).toBe(false);
+  expect(spawnSession).not.toHaveBeenCalled();
+});
 
 it.each(['busy', 'person_stopped', 'muted'] as const)('keeps default-Quiet direct asks under the existing %s receiver admission', async state => {
   const sessionTransport = http.get.getMockImplementation()!;

@@ -175,6 +175,11 @@ export async function prepareDiscussionMutationAccounts(input: DiscussionMutatio
 }
 
 export type DiscussionStorageMode = "plain" | "e2ee";
+
+export function canDeliverDiscussionContent(storageMode: DiscussionStorageMode, sessionMode: string): boolean {
+    return storageMode !== 'e2ee' || sessionMode === 'e2ee';
+}
+
 export interface DiscussionContext {
     discussionId: string;
     ownerAccountId: string;

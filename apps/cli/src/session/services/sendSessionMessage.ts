@@ -338,6 +338,8 @@ type SendSessionMessageParams = Readonly<{
   targetRunsHere?: Readonly<{ stoppedByPerson: boolean }>;
   /** This approval result may only be sealed to the asking Session's owner-bound key. */
   requireOwnBoundResultKey?: true;
+  /** Host-only constraint for input derived from an encrypted source. */
+  requiresEncryptedTarget?: boolean;
   /** Content authority already bound to the exact hosting Session. */
   exactSessionMaterial?: Parameters<typeof resolveSessionTransportContext>[0]['exactSessionMaterial'];
   /**
@@ -1882,6 +1884,10 @@ export async function sendSessionMessage(
         ? { admissionResult: rejectedProtectedInputBeforeAdmission(sessionTarget.code, 'session.message.target_lookup') }
         : {}),
     };
+  }
+  if (params.requiresEncryptedTarget && sessionTarget.mode === 'plain') {
+    return { ok: false, code: 'content_unavailable', effectAttempted: false,
+      ...(params.inputAdmission ? { admissionResult: rejectedProtectedInputBeforeAdmission('content_unavailable') } : {}) };
   }
   if (params.requireOwnBoundResultKey && !await hasOwnBoundSessionResultKey(params.credentials, sessionTarget)) {
     return { ok: false, code: 'content_unavailable', effectAttempted: false };

@@ -1924,6 +1924,15 @@ after a mode change, starting or retrying the participant asks the inviter to
 invite the Agent again. A participant that has started keeps its Session and
 that Session's own launch.
 
+An ask in an encrypted Discussion that addresses a readable Session asks the
+sender to invite the Agent again. This applies to model participants and to
+Sessions chosen by a person. Earlier messages keep their authors and links
+to the original Session. The computer uses the Discussion's mode when deciding
+whether to admit an input into the Session's existing storage mode. An ordinary
+post still saves and reports the default responder unavailable if it uses a
+readable Session. Adding an existing Session to an encrypted Discussion, either
+at creation or later by invitation, requires an encrypted Session.
+
 The backing Session belongs to the person adding the model, who retains ordinary
 Session control; the thread owner does not acquire that control through Discussion
 administration. The ordinary launch uses the adding person's execution context and

@@ -37,7 +37,7 @@ import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projec
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { acquireDiscussionMutationAccountsInTx, discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx, resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx,
-    resolveDiscussionContextInTx, type DiscussionContext, type DiscussionStorageMode } from "./access";
+    canDeliverDiscussionContent, resolveDiscussionContextInTx, type DiscussionContext, type DiscussionStorageMode } from "./access";
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from "./serviceTypes";
 import { initializeDiscussionCursorsOnGrantEntryInTx } from "./trackingEntry";
 import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx } from "./changes";
@@ -421,7 +421,9 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
         return discussionSuccess({ ownerAccountId: context.ownerAccountId, changed, modelParticipant: projected.value });
     }
     const session = await tx.session.findUnique({ where: { id: participant.sessionId }, select: { accountId: true, archivedAt: true, encryptionMode: true } });
-    if (!session || session.archivedAt) return discussionFailure("discussion_subject_ineligible");
+    if (!session || session.archivedAt || !canDeliverDiscussionContent(context.storageMode, session.encryptionMode)) {
+        return discussionFailure("discussion_subject_ineligible");
+    }
     const { sessionKey } = input;
     if (sessionKey && (context.storageMode !== 'e2ee' || session.encryptionMode !== 'e2ee' || session.accountId !== input.actorAccountId
         || !input.authentication.verifiedPresentAccountCredential)) return discussionFailure('discussion_access_forbidden');

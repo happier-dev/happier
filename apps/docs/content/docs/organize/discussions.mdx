@@ -368,6 +368,16 @@ Session. A model started for the Discussion offers **Remove and archive its
 session**, retaining its history. **Start it again** is for an unstarted model
 slot and reuses its setup, not permission to substitute a different participant.
 
+In 0.3 development, if a Discussion becomes encrypted while an invited agent's
+Session is still readable by the Home, a new question addressed to that agent
+shows **Invite this Agent again**. Invite the agent from an encrypted Account
+to ask in a new encrypted Session. Earlier posts keep their authors and links
+to the original Session.
+If your default responder uses a readable Session, an ordinary post still saves and
+shows that the agent was not asked.
+An encrypted Discussion can include an existing Session by invitation or at creation
+only if the Session is encrypted.
+
 ## Related
 
 - [Discussions in the CLI](/apps/cli-sessions#discussions)

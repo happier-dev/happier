@@ -27,7 +27,7 @@ import { acquireArtifactPublicationLocksInTx, grantArtifactViewForPublicationInT
 import { readResourceGrantPrincipalsAudienceInTx } from '@/app/teams/resourceGrantAccess';
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { admitGuestReviewPassOnSourceInTx } from '@/app/share/publicArtifactReviewSource';
-import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, readDiscussionSessionScopeInTx, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
+import { acquireDiscussionMutationAccountsInTx, canDeliverDiscussionContent, prepareDiscussionMutationAccounts, readDiscussionSessionScopeInTx, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
@@ -636,7 +636,7 @@ export async function createDiscussionInTx(
         participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
     });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer,
+        discussionId: row.id, storageMode: mode, mentionedSessionIds: intent.mentionedSessionIds, producer,
         canvasComment: intent.canvasComment, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
     if (reviewedAudience !== undefined && task && !await allowsReviewedFirstTaskDiscussionAudienceInTx(tx, task,
@@ -752,6 +752,7 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 
 /** The original message owns concrete addressing; C1 owns current receiver disclosure/admission. */
 async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    storageMode: StorageMode;
     mentionedSessionIds: readonly string[]; producer?: DiscussionProducerV1; informationalReturn?: boolean;
     parentProducerV1?: unknown;
     workflowQuestion?: boolean;
@@ -789,7 +790,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             ...(defaultResponder?.kind === 'model' ? [{ participantSlotId: defaultResponder.participantSlotId }] : []),
             ...(!input.workflowQuestion ? [{ answerPolicy: 'watches_and_speaks_up', sessionId: { not: null } }] : []),
             ...(askEveryMessage ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
-        select: { participantSlotId: true, sessionId: true, modelLaunch: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
+        select: { participantSlotId: true, sessionId: true, modelLaunch: true, answerPolicy: true, session: { select: { archivedAt: true, encryptionMode: true } } } });
     const defaultSlot = defaultResponder?.kind === 'model' ? participants.find(participant =>
         participant.participantSlotId === defaultResponder.participantSlotId && participant.modelLaunch != null) : undefined;
     if (defaultSlot?.sessionId) {
@@ -816,6 +817,12 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
         }
         const informational = humanPost && input.canvasComment === true && !mentions.has(participant.sessionId)
             && (ids.has(participant.sessionId) || participant.answerPolicy === 'every_message');
+        if (!canDeliverDiscussionContent(input.storageMode, participant.session.encryptionMode)) {
+            const directlyAddressed = mentions.has(participant.sessionId)
+                || (participant.sessionId === repliedSessionId && ids.has(participant.sessionId));
+            if (directlyAddressed && !informational) return discussionFailure('discussion_participant_launch_unavailable');
+            continue;
+        }
         eligible.push({
             sessionId: participant.sessionId,
             watcher: informational || (participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId)),
@@ -864,14 +871,17 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
 
 /** The Session whose Agent asked hears the published answer as information. It never decides whether the answer may be published. */
 async function readReturnedAnswerRecipientInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    storageMode: StorageMode;
     parentProducerV1: unknown; answeringSessionId: string; sourceAdapter?: ResourceContextStorageAdapter;
 }>): Promise<string | null> {
     const asked = input.parentProducerV1 == null ? null : DiscussionProducerV1StoredSchema.safeParse(input.parentProducerV1);
     if (!asked?.success || asked.data.kind !== 'agent' || asked.data.sessionId === input.answeringSessionId) return null;
     const askingSessionId = asked.data.sessionId;
     const participant = await tx.discussionParticipant.findFirst({ where: { discussionId: input.discussionId, removedAt: null,
-        sessionId: askingSessionId, session: { archivedAt: null } }, select: { answerPolicy: true } });
-    if (!participant || !discussionParticipantCanAnswerV1(participant.answerPolicy)) return null;
+        sessionId: askingSessionId, session: { archivedAt: null } },
+        select: { answerPolicy: true, session: { select: { encryptionMode: true } } } });
+    if (!participant?.session || !discussionParticipantCanAnswerV1(participant.answerPolicy)
+        || !canDeliverDiscussionContent(input.storageMode, participant.session.encryptionMode)) return null;
     const disclosure = await evaluateCurrentResourceContextForSessionsInTx(tx, {
         source: { kind: 'resource', resourceId: input.discussionId, adapter: input.sourceAdapter ?? discussionContextStorageAdapter },
         destinationSessionIds: [askingSessionId],
@@ -1037,7 +1047,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         participantAccountIds: context.audienceAccountIds.filter(accountId => accountId !== context.ownerAccountId),
     }) : undefined;
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, parentProducerV1,
-        mentionedSessionIds: intent.mentionedSessionIds,
+        storageMode: context.storageMode, mentionedSessionIds: intent.mentionedSessionIds,
         workflowQuestion: isDiscussionWorkflowQuestionLocalId(intent.localId),
         informationalReturn: guestPassOnSource !== undefined || returnProgress !== null
             || input.workflowReturn !== undefined || input.draftReview?.taskReturn === true,
@@ -1045,7 +1055,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         sourceAdapter: postSourceAdapter, existingDiscussion: context, post: { intent, discussion } });
     if (!addressed.ok) return addressed;
     const returnedTo = returnProgress && !terminalOutcome && producer?.kind === 'agent'
-        ? await readReturnedAnswerRecipientInTx(tx, { ...input, parentProducerV1, answeringSessionId: producer.sessionId, sourceAdapter: postSourceAdapter }) : null;
+        ? await readReturnedAnswerRecipientInTx(tx, { ...input, storageMode: context.storageMode, parentProducerV1,
+            answeringSessionId: producer.sessionId, sourceAdapter: postSourceAdapter }) : null;
     // An explicit mention in the answer stays a new ask.
     if (returnedTo && !addressed.value.addressedSessionIds.includes(returnedTo)) {
         for (const ids of [addressed.value.addressedSessionIds, addressed.value.watcherSessionIds, addressed.value.informationalSessionIds]) {

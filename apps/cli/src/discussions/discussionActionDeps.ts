@@ -177,8 +177,12 @@ type OpenedDiscussionAttachment = Readonly<{
 }>;
 type DiscussionKeyRow = NonNullable<DiscussionMessagesResponseV1['keyContext']> & Pick<DiscussionSummaryV1, 'id'>
   & Partial<Pick<DiscussionSummaryV1, 'anchor'>>;
+type DiscussionAction = NonNullable<ActionExecutorDeps['discussionAction']>;
+type DiscussionInvocation = Parameters<DiscussionAction>[0] & Readonly<{
+  onReadEncryptionMode?: (mode: ResourceDataKey['mode']) => void;
+}>;
 type DiscussionActionDeps = Readonly<{
-  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
+  discussionAction: ((input: DiscussionInvocation) => Promise<unknown>) & Pick<DiscussionAction, 'prepareInput'>;
   readOpenedAttachment: (input: OpenedDiscussionAttachment & Readonly<{ throughSeq: number; signal: AbortSignal }>) => Promise<unknown>;
   readAttachmentContext: (input: Readonly<{ discussionId: string; signal: AbortSignal }>) => Promise<ResourceDataKey>;
 }>;
@@ -350,8 +354,7 @@ export function createDiscussionActionDeps(options: Readonly<{
     });
   }
 
-  type DiscussionInvocation = Parameters<NonNullable<ActionExecutorDeps['discussionAction']>>[0];
-  const executeDiscussionAction = async ({ actionId, input, context, signal, shares }: DiscussionInvocation,
+  const executeDiscussionAction = async ({ actionId, input, context, signal, shares, onReadEncryptionMode }: DiscussionInvocation,
     transport: ReturnType<typeof createTransport>, openedAttachment?: OpenedDiscussionAttachment,
     history?: ResourceDataKeyHistory, ownKey?: ResourceDataKey): Promise<unknown> => {
     const openKey = (row: DiscussionKeyRow) => openDiscussionKey(row, history);
@@ -923,6 +926,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         }
         const result = DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
           hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
+        if (key) onReadEncryptionMode?.(key.mode);
         if (!args.askedRequestFields) return result;
         const accountId = own?.accountId ?? signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
         if (!accountId) return failure('discussion_content_unavailable');

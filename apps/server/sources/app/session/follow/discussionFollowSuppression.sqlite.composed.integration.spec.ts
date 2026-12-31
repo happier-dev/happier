@@ -1,8 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { decodeBase64 } from 'privacy-kit';
-import { encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
-import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { decodeBase64, encodeBase64 } from 'privacy-kit';
+import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    encodePlainMachineStoredContent, FeaturesResponseSchema, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
+import { DISCUSSION_HTTP_PATHS_V1, buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { deriveDiscussionFollowInputLocalIdV1, type SessionFollowDiscussionPendingObservationV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -26,6 +29,9 @@ import { registerSessionMessageRoutes } from '@/app/api/routes/session/registerS
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { createDiscussion, postDiscussionMessage } from '@/app/discussions/mutations';
 import { inviteDiscussionParticipant } from '@/app/discussions/accessService';
+import { migrateDiscussionAccountEncryptionInTx } from '@/app/discussions/accountEncryptionMigration';
+import { readDiscussionMessages } from '@/app/discussions/queries';
+import { createAccountPqMigrationRecipient } from '@/testkit/accountEncryption';
 import { enqueuePendingMessageByAuthenticatedMachine, materializeNextPendingMessage, settlePendingInputAdmission } from '@/app/session/pending/pendingMessageService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { acknowledgeDiscussionFollowInputInTx, observePendingSessionFollowForDestinationInTx } from './sessionFollowEdgeService';
@@ -40,8 +46,8 @@ describe('Discussion Follow suppression custody (SQLite composition)', () => {
             HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' } }); }, 180_000);
     afterAll(async () => { await harness?.close(); });
 
-    async function fixture() {
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    async function fixture(owner?: { id: string }) {
+        const account = owner ?? await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const receiver = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const other = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Discussion' }] };
@@ -71,7 +77,7 @@ describe('Discussion Follow suppression custody (SQLite composition)', () => {
         };
         const mute = (operation: 'set' | 'remove') => changeDeliveryMute({ accountId: account.id, authentication, operation,
             receiver: { kind: 'session', sessionId: receiver.id }, scope: { kind: 'source', source: { kind: 'discussion', discussionId } } });
-        return { account, receiver, other, discussionId, observe, post, mute };
+        return { account, receiver, other, discussionId, observe, post, mute, discussion: created.value.discussion };
     }
 
     it('keeps unavailable mute state and inactive or explicitly stopped receiver work retryable', async () => {
@@ -89,6 +95,98 @@ describe('Discussion Follow suppression custody (SQLite composition)', () => {
         expect(await db.sessionFollowEdge.findFirstOrThrow({ where: { destinationSessionId: f.receiver.id, sourceDiscussionId: f.discussionId } }))
             .toMatchObject({ deliveredTranscriptSeq: original.seq - 1 });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: f.receiver.id } })).toBe(0);
+    });
+
+    it('refuses a new ask and an outstanding Follow input for a readable Session after conversion', async () => {
+        const owner = await createAccountPqMigrationRecipient('plain', 126);
+        const f = await fixture(owner);
+        const machineId = randomUUID();
+        await db.session.update({ where: { id: f.receiver.id }, data: {
+            active: false, metadata: JSON.stringify({ machineId, path: '/repo', claudeSessionId: 'converted-discussion' }),
+        } });
+        const original = await f.post();
+        const [observation] = await f.observe();
+        if (!observation || observation.addressing.messageId !== original.id) throw new Error('Missing pre-conversion observation');
+        const targetRecipient = projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding);
+        const dataKey = randomBytes(32);
+        const envelope = prepareVerifiedOtherResourceRecipientEnvelopeV1({
+            recipient: targetRecipient, purpose: 'discussion', dataKey, kem: await loadXWingDraft11(), randomBytes,
+        });
+        const { encryptWithDataKey } = await vi.importActual<{
+            encryptWithDataKey(value: unknown, key: Uint8Array): Uint8Array;
+        }>('../../../../../cli/src/api/encryption');
+        const seal = (value: unknown) => ({ t: 'encrypted' as const, c: encodeBase64(encryptWithDataKey(value, dataKey)) });
+        const before = await readDiscussionMessages({ actorAccountId: owner.id, authentication, discussionId: f.discussionId });
+        if (!before.ok) throw new Error(before.error);
+        const messages = before.value.messages.map(({ id, content }) => {
+            if (content.t !== 'plain') throw new Error('Expected readable original');
+            return { id, expectedContent: content, content: seal(content.v) };
+        });
+        const stored = await db.discussion.findUniqueOrThrow({ where: { id: f.discussionId }, select: { dataEncryptionKey: true } });
+        if (f.discussion.titleContent.t !== 'plain') throw new Error('Expected readable title');
+        expect(await inTx(async tx => {
+            const result = await migrateDiscussionAccountEncryptionInTx(tx, { accountId: owner.id, authentication,
+                fromMode: 'plain', toMode: 'e2ee', targetRecipient, directive: { items: [{
+                    discussionId: f.discussionId, expectedDataEncryptionKey: encodeBase64(stored.dataEncryptionKey),
+                    expectedTitleContent: f.discussion.titleContent, titleContent: seal({ v: 1, title: 'Suppression' }),
+                    dataEncryptionKey: envelope.encryptedDataKey, recipientKeyEnvelopes: [], messages,
+                }] } });
+            if (result.status === 'applied') await tx.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+            return result;
+        })).toEqual({ status: 'applied' });
+        const retained = await readDiscussionMessages({ actorAccountId: owner.id, authentication, discussionId: f.discussionId });
+        if (!retained.ok) throw new Error(retained.error);
+        expect(retained.value.messages.find(({ id }) => id === original.id)).toMatchObject({
+            authorAccountId: owner.id, addressingV1: { participantSessionIds: expect.arrayContaining([f.receiver.id]) },
+        });
+        const serverId = await getOrCreateServerIdentityId();
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerDiscussionRoutes(app); registerAccountEncryptionRoutes(app); registerSessionListingRoutes(app);
+        registerSessionLookupByTagsRoute(app); registerSessionMessageRoutes(app); sessionPendingRoutes(app);
+        const origin = 'http://converted-discussion.test';
+        const { installAxiosFastifyAdapter } = await vi.importActual<{
+            installAxiosFastifyAdapter(input: { app: typeof app; origin: string }): () => void;
+        }>('../../../../../cli/src/testkit/http/axiosAdapter');
+        const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+        const { runWithServerHttpBaseUrl } = await vi.importActual<{
+            runWithServerHttpBaseUrl<T>(origin: string, run: () => Promise<T>): Promise<T>;
+        }>('../../../../../cli/src/api/client/serverHttpBaseUrl');
+        const transport = vi.fn(async (_payload: unknown) => ({ status: 'accepted' as const,
+            localId: deriveDiscussionFollowInputLocalIdV1(observation.addressing) }));
+        const session = { sessionId: f.receiver.id, getServerBinding: () => ({ serverId, serverUrl: origin }),
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+                sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: serverId } } }) }),
+            runSessionFollowSourceRequest: <T>({ request }: { request: () => Promise<T> }) => runWithServerHttpBaseUrl(origin, request),
+            getMachineAdmissionTransport: () => transport };
+        const { createDiscussionFollowInputIntake } = await vi.importActual<{
+            createDiscussionFollowInputIntake(input: { session: typeof session; credentials: { token: string;
+                encryption: { type: 'legacy'; secret: Uint8Array } } }):
+                (input: { observation: SessionFollowDiscussionPendingObservationV1; signal: AbortSignal }) => Promise<boolean>;
+        }>('../../../../../cli/src/agent/runtime/session/follow/discussionFollowInput');
+        const token = await auth.createToken(owner.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        try {
+            const intake = createDiscussionFollowInputIntake({ session, credentials: { token,
+                encryption: { type: 'legacy', secret: owner.recoverySecret } } });
+            expect(await intake({ observation, signal: new AbortController().signal })).toBe(false);
+            expect(transport).not.toHaveBeenCalled();
+            const authoredContent = { v: 1 as const, parts: [{ t: 'mention' as const,
+                participant: { kind: 'session' as const, sessionId: f.receiver.id } }] };
+            const response = await app.inject({ method: 'POST', url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', f.discussionId),
+                headers: { authorization: `Bearer ${token}`,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                payload: buildDiscussionMutationRequestBodyV1({
+                    kind: 'post', localId: randomUUID(), authoredContent, content: seal(authoredContent),
+                    mentionedAccountIds: [], mentionedSessionIds: [f.receiver.id],
+                    requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'C'.repeat(43) },
+                }) });
+            expect(response.statusCode).toBe(409);
+            expect(response.json()).toMatchObject({ error: 'discussion_participant_launch_unavailable' });
+        } finally {
+            restoreHttp();
+            await app.close();
+        }
     });
 
     it('settles muted originals without replay after remove and accepts only a fresh original once', async () => {

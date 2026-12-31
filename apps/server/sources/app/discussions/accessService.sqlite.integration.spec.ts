@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from "@happier-dev/protocol/changes";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
@@ -29,7 +30,10 @@ import { matchDiscussionAccountEncryptionMigrationPostStateInTx, migrateDiscussi
 import { createDiscussion, postDiscussionMessage } from "./mutations";
 import { getDiscussion, listDiscussions, readDiscussionMessages } from "./queries";
 import { filterDiscussionsWithCurrentReadAccessInTx, readDiscussionAttentionAccessInTx, resolveDiscussionContextInTx } from "./access";
-import { commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, leaveDiscussion, listDiscussionParticipants, readDiscussionRecipientCensus, removeDiscussionParticipant, setDiscussionGrant, transferDiscussionOwner } from "./accessService";
+import { bindDiscussionParticipantSessionInTx, commitDiscussionRecipientKeyEnvelopes, inviteDiscussionParticipant, leaveDiscussion, listDiscussionParticipants, readDiscussionRecipientCensus, removeDiscussionParticipant, setDiscussionGrant, transferDiscussionOwner } from "./accessService";
+
+import { sealFixtureDiscussionParticipantLaunch } from "./participantLaunch.testkit";
+import { setDiscussionSettings } from "./settings";
 
 // Public blob storage is an external boundary; keep profile sanitization and all grants/DB logic real.
 vi.mock('@/storage/blob/files', () => ({ getPublicUrl: (path: string) => `https://files.test/${path}` }));
@@ -233,7 +237,7 @@ describe("Discussion grant service (SQLite)", () => {
         });
     });
 
-    it('converts an independent Discussion with current owner and participant envelopes', async () => {
+    it('converts an independent Discussion and asks the person to reinvite a readable Session', async () => {
         const owner = await createRotatedE2eeAccount({ seed: 183 });
         const peer = await createRotatedE2eeAccount({ seed: 184 });
         const proof = await inTx(tx => readCurrentAccountPqBindingInTx(tx, owner.accountId));
@@ -251,6 +255,58 @@ describe("Discussion grant service (SQLite)", () => {
         } });
         if (!created.ok || !created.value.firstMessage) throw new Error('Missing source Discussion');
         const row = created.value.discussion;
+        const session = await db.session.create({ data: {
+            accountId: owner.accountId, tag: crypto.randomUUID(), encryptionMode: 'plain', metadata: '{}',
+        } });
+        expect(await inviteDiscussionParticipant({ actorAccountId: owner.accountId, authentication, discussionId: row.id,
+            request: { participant: { kind: 'session', sessionId: session.id }, answerPolicy: 'when_addressed' },
+        })).toMatchObject({ ok: true });
+        const birthLaunch = {
+            executionTarget: { serverId: 'home', machineId: crypto.randomUUID() },
+            directory: { kind: 'path' as const, path: '/workspace' },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        };
+        const actor = { actorAccountId: owner.accountId, authentication, discussionId: row.id };
+        const startModel = async (participantSlotId: string, mode: 'plain' | 'e2ee') => {
+            const discussionParticipant = { discussionId: row.id, participantSlotId };
+            const launch = mode === 'plain' ? birthLaunch : sealFixtureDiscussionParticipantLaunch({
+                ...discussionParticipant, launch: birthLaunch,
+                material: { type: 'contentRoot', contentRoot: owner.rotatedRoot },
+                writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: Date.now() }),
+            });
+            const reserved = await inviteDiscussionParticipant({ ...actor,
+                request: { participant: { kind: 'model', participantSlotId, launch } },
+            });
+            if (!reserved.ok || !reserved.value.modelParticipant) throw new Error('Model invitation did not reserve a place');
+            const admittedLaunch = reserved.value.modelParticipant.launch;
+            const started = await inTx(async tx => {
+                const session = await tx.session.create({ data: {
+                    accountId: owner.accountId, tag: crypto.randomUUID(), encryptionMode: mode, metadata: '{}',
+                    originKind: 'discussion', originDiscussionId: row.id, originDiscussionParticipantSlotId: participantSlotId,
+                } });
+                const bound = await bindDiscussionParticipantSessionInTx(tx, { accountId: owner.accountId, authentication,
+                    discussionParticipant, sessionId: session.id, launch: admittedLaunch });
+                if (!bound.ok) throw new Error(bound.error);
+                return session;
+            });
+            return started.id;
+        };
+        const oldSlot = crypto.randomUUID();
+        const oldModelSessionId = await startModel(oldSlot, 'plain');
+        expect(await setDiscussionSettings({ ...actor, settings: {
+            defaultResponder: { kind: 'model', participantSlotId: oldSlot },
+        } })).toMatchObject({ ok: true });
+
+        const ask = (sealed: boolean, sessionIdToAsk = session.id) => postDiscussionMessage({ ...actor, request: {
+            localId: crypto.randomUUID(), mentionedAccountIds: [], mentionedSessionIds: [sessionIdToAsk],
+            ...(sealed ? { content: { t: 'encrypted' as const, c: 'opaque-question' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'C'.repeat(43) } }
+                : { content: { t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'mention' as const,
+                    participant: { kind: 'session' as const, sessionId: sessionIdToAsk } }] } } }),
+        } });
+        const firstAsk = await ask(false);
+        if (!firstAsk.ok) throw new Error(firstAsk.error);
+        expect(firstAsk.value.message.addressingV1?.participantSessionIds).toEqual([session.id]);
         const itemKeyed = { where: { id: row.id }, select: { artifactWrappedKey: true } };
         await db.discussion.update({ ...itemKeyed, data: { artifactWrappedKey: Uint8Array.of(1, 2) } });
         await db.discussionGrant.create({ data: { discussionId: row.id, principalKind: 'account', accountId: peer.accountId,
@@ -265,22 +321,25 @@ describe("Discussion grant service (SQLite)", () => {
         const item = { discussionId: row.id, expectedDataEncryptionKey: (await db.discussion.findUniqueOrThrow({ where: { id: row.id } })).dataEncryptionKey,
             expectedTitleContent: title, titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
             dataEncryptionKey: ownerEnvelope.encryptedDataKey, recipientKeyEnvelopes: [peerEnvelope],
-            messages: [{ id: created.value.firstMessage.id, expectedContent: content, content: { t: 'encrypted' as const, c: 'opaque-message' } }] };
-        const directive = { items: [{ ...item, expectedDataEncryptionKey: privacyKit.encodeBase64(item.expectedDataEncryptionKey) }] };
-        const convert = (request: typeof directive) => inTx(async tx => {
+            messages: [{ id: created.value.firstMessage.id, expectedContent: content, content: { t: 'encrypted' as const, c: 'opaque-message' } },
+                { id: firstAsk.value.message.id, expectedContent: firstAsk.value.message.content,
+                    content: { t: 'encrypted' as const, c: 'opaque-first-question' } }] };
+        const sealed = { ...item, expectedDataEncryptionKey: privacyKit.encodeBase64(item.expectedDataEncryptionKey) };
+        const directive = { items: [sealed] };
+        const convert = (toMode: 'plain' | 'e2ee', request: NonNullable<Parameters<typeof migrateDiscussionAccountEncryptionInTx>[1]['directive']>) => inTx(async tx => {
             const result = await migrateDiscussionAccountEncryptionInTx(tx, { accountId: owner.accountId, authentication,
-                fromMode: 'plain', toMode: 'e2ee', targetRecipient, directive: request });
+                fromMode: toMode === 'e2ee' ? 'plain' : 'e2ee', toMode, targetRecipient, directive: request });
             if (result.status === 'applied') {
-                await tx.account.update({ where: { id: owner.accountId }, data: { encryptionMode: 'e2ee' } });
+                await tx.account.update({ where: { id: owner.accountId }, data: { encryptionMode: toMode } });
             }
             return result;
         });
-        expect(await convert({ items: [{ ...directive.items[0]!, recipientKeyEnvelopes: [{ ...peerEnvelope,
+        expect(await convert('e2ee', { items: [{ ...sealed, recipientKeyEnvelopes: [{ ...peerEnvelope,
             recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint }] }] }))
             .toEqual({ status: 'migration_incomplete' });
         expect(await db.discussionKeyEnvelope.count({ where: { discussionId: row.id } })).toBe(0);
         expect(await db.discussion.findUnique(itemKeyed)).toEqual({ artifactWrappedKey: Uint8Array.of(1, 2) });
-        expect(await convert(directive)).toEqual({ status: 'applied' });
+        expect(await convert('e2ee', directive)).toEqual({ status: 'applied' });
         // The thread has a new key, so the one that was sealed with an item's key opens nothing any more.
         expect(await db.discussion.findUnique(itemKeyed)).toEqual({ artifactWrappedKey: null });
         expect(await getDiscussion({ actorAccountId: peer.accountId, discussionId: row.id, authentication })).toMatchObject({
@@ -289,6 +348,77 @@ describe("Discussion grant service (SQLite)", () => {
         expect(await inTx(tx => matchDiscussionAccountEncryptionMigrationPostStateInTx(tx, {
             accountId: owner.accountId, toMode: 'e2ee', directive,
         }))).toEqual({ status: 'matched' });
+        const retained = await readDiscussionMessages({ actorAccountId: owner.accountId, authentication, discussionId: row.id });
+        if (!retained.ok) throw new Error(retained.error);
+        expect(retained.value.messages.find(message => message.id === firstAsk.value.message.id)).toMatchObject({
+            authorAccountId: owner.accountId, addressingV1: { participantSessionIds: [session.id] },
+        });
+        expect(await ask(true)).toEqual({ ok: false, error: 'discussion_participant_launch_unavailable' });
+
+        expect(await convert('plain', { items: [{
+            discussionId: row.id, expectedDataEncryptionKey: sealed.dataEncryptionKey,
+            dataEncryptionKey: sealed.expectedDataEncryptionKey, expectedTitleContent: sealed.titleContent,
+            titleContent: title, recipientKeyEnvelopes: [], messages: item.messages.map(message => ({
+                id: message.id, expectedContent: message.content, content: message.expectedContent,
+            })),
+        }] })).toEqual({ status: 'applied' });
+        const plainAsk = await ask(false);
+        if (!plainAsk.ok) throw new Error(plainAsk.error);
+        expect(plainAsk.value.message.addressingV1?.participantSessionIds).toEqual([session.id]);
+        expect(await convert('e2ee', { items: [{ ...sealed, messages: [...item.messages, {
+            id: plainAsk.value.message.id, expectedContent: plainAsk.value.message.content,
+            content: { t: 'encrypted' as const, c: 'opaque-question-after-off' },
+        }] }] })).toEqual({ status: 'applied' });
+        expect(await ask(true)).toEqual({ ok: false, error: 'discussion_participant_launch_unavailable' });
+        await db.session.update({ where: { id: session.id }, data: { archivedAt: new Date() } });
+        expect(await ask(true)).toEqual({ ok: false, error: 'discussion_subject_ineligible' });
+
+        const newSlot = crypto.randomUUID();
+        const newSessionId = await startModel(newSlot, 'e2ee');
+        expect(await ask(true, newSessionId)).toMatchObject({ ok: true, value: {
+            message: { addressingV1: { participantSessionIds: [newSessionId] } },
+        } });
+        expect(await db.discussionParticipant.findUniqueOrThrow({ where: {
+            discussionId_participantSlotId: { discussionId: row.id, participantSlotId: oldSlot },
+        }, select: { sessionId: true, removedAt: true } })).toEqual({ sessionId: oldModelSessionId, removedAt: null });
+
+        const localId = crypto.randomUUID();
+        expect(await postDiscussionMessage({ ...actor, request: {
+            localId, content: { t: 'encrypted', c: 'opaque-chat' },
+            requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: 'D'.repeat(43) }, mentionedAccountIds: [],
+        } })).toMatchObject({ ok: true, value: { defaultResponderUnavailable: true, message: { localId } } });
+        expect(await db.discussionMessage.findFirst({ where: { discussionId: row.id, localId },
+            select: { addressingV1: true } })).toMatchObject({ addressingV1: { participantSessionIds: [] } });
+    });
+
+    it.each(['invite', 'create'] as const)('checks the Session mode at %s for an encrypted Discussion', async operation => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const ownerKey = await sealEnrolledRecipientKey(owner.id, tweetnacl.randomBytes(32), 'discussion');
+        const request = {
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'encrypted' as const, c: 'opaque-title' },
+            creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
+            dataEncryptionKey: ownerKey.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
+            firstMessage: { localId: crypto.randomUUID(), content: { t: 'encrypted' as const, c: 'opaque-message' },
+                requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'B'.repeat(43) }, mentionedAccountIds: [] },
+        };
+        const actor = { actorAccountId: owner.id, authentication };
+        const [readable, encrypted] = await Promise.all((['plain', 'e2ee'] as const).map(encryptionMode =>
+            db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode } })));
+        const participant = (sessionId: string) => ({ kind: 'session' as const, sessionId });
+        const created = operation === 'invite' ? await createDiscussion({ ...actor, request }) : null;
+        if (created && !created.ok) throw new Error(created.error);
+        const bind = (sessionId: string) => created
+            ? inviteDiscussionParticipant({ ...actor, discussionId: created.value.discussion.id, request: { participant: participant(sessionId) } })
+            : createDiscussion({ ...actor, request: { ...request, participants: [participant(sessionId)] } });
+
+        expect(await bind(readable.id)).toEqual({ ok: false, error: 'discussion_subject_ineligible' });
+        expect(await db.discussionParticipant.count({ where: { sessionId: readable.id } })).toBe(0);
+        if (operation === 'create') {
+            expect(await db.discussion.count({ where: { ownerAccountId: owner.id } })).toBe(0);
+        }
+        expect(await bind(encrypted.id)).toMatchObject({ ok: true });
+        expect(await db.discussionParticipant.count({ where: { sessionId: encrypted.id } })).toBe(1);
     });
 
     async function fixture() {
@@ -383,7 +513,7 @@ describe("Discussion grant service (SQLite)", () => {
         const colleague = await createEnrolledE2eeFixtureAccount();
         await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: colleague.id, status: 'friend' } });
         const own = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } });
-        const foreign = await db.session.create({ data: { accountId: colleague.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const foreign = await db.session.create({ data: { accountId: colleague.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'e2ee' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: foreign.id, createdByAccountId: colleague.id, accountId: owner.id, accessLevel: 'edit' } });
         const dataKey = tweetnacl.randomBytes(32);
         const ownerKey = await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion');

@@ -18,7 +18,6 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { readAgentStartCallerWorkDepthV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { deriveSessionInputActionRequestAttributionV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
@@ -79,7 +78,7 @@ function readDiscussionPromptText(content: DiscussionMessageContentV1,
 
 export type ScopedDiscussionReceiver = Readonly<{
   accountId: string;
-  discussionAction: NonNullable<ActionExecutorDeps['discussionAction']>;
+  discussionAction: ReturnType<typeof createDiscussionActionDeps>['discussionAction'];
   send: (params: Parameters<typeof sendSessionMessage>[0]) => Promise<Awaited<ReturnType<typeof sendSessionMessage>> | null>;
 }>;
 
@@ -104,7 +103,11 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
     if (!serverIdentityId) return false;
     return input.session.runSessionFollowSourceRequest({ credentials: input.credentials, request: async () => {
       const { addressing } = observation;
-      const read = { serverId: binding.serverId, addressing, discussionAction, signal };
+      let requiresEncryptedTarget = false;
+      const read = { serverId: binding.serverId, addressing, signal,
+        discussionAction: (request: Parameters<typeof discussionAction>[0]) => discussionAction({ ...request,
+          onReadEncryptionMode: mode => { if (mode === 'e2ee') requiresEncryptedTarget = true; },
+        }) };
       const question = await readDiscussionInputQuestion(read);
       if (!question?.content || !question.addressingV1?.participantSessionIds.includes(addressing.participantSessionId)) return false;
       // Workflow attribution names an execution, not a causal Session original.
@@ -164,7 +167,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         const result = await send({ credentials: input.credentials, idOrPrefix: input.session.sessionId,
           localId, wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
           message: readDiscussionPromptText(question.content, promptParticipant),
-          informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
+          requiresEncryptedTarget, informationDelivery: 'returned_answer', resumeInactiveSession: false, requestedAction: { v: 1, kind: 'enqueue' },
           inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
             discussionAddressing: addressing, replyIntent: { mode: reply.mode }, returnedAnswer: {
               requestSessionId: producer.sessionId, requestLocalId: replyReturn.requestLocalId, outcome: replyReturn.outcome,
@@ -376,7 +379,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
           if (!transport) return false;
           const target = await resolveSessionTransportContext({ reason: 'follow-source-hydration', credentials: input.credentials, idOrPrefix: input.session.sessionId,
             signal, ...(serverFeaturesSnapshot ? { serverFeaturesSnapshot } : {}) });
-          if (!target.ok) return false;
+          if (!target.ok || (requiresEncryptedTarget && target.mode === 'plain')) return false;
           const targetMachineId = resolveSessionInputTargetMachineId({ rawSession: target.rawSession,
             decryptedMetadata: tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: target.rawSession,
               accountEncryptionMode: target.accountEncryptionCurrentness.mode }) });
@@ -419,7 +422,7 @@ export function createDiscussionFollowInputIntake(input: Readonly<{
         messageMeta: messageMeta(),
         inputAdmission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request,
           discussionAddressing: addressing, ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}), replyIntent: { mode: reply.mode } }) },
-        executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
+        requiresEncryptedTarget, executionAuthority: 'account_automation', resumeInactiveSession: delivery.session.wake, unattendedStart: true,
         ...(input.spawnSession ? { spawnSession: input.spawnSession } : {}),
         ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}), signal });
       return result?.ok === true && !result.suppressed;
