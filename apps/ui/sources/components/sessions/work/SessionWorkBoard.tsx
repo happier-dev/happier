@@ -33,7 +33,7 @@ const readEntryQuietSince = (entry: WorkBoardEntry) => entry.item === undefined 
 export function WorkAskingCauses({ onOpenItem, projection }: Readonly<{ projection: WorkProjection; onOpenItem: (item: WorkItem) => void }>) {
     const groups = React.useMemo(() => groupPiecesByCause(projection).filter(({ column }) => column === 'needs_you'), [projection]);
     const repair = useRepairWorkCause(projection, onOpenItem);
-    return groups.length === 0 ? null : <WorkFailureCards overPicture groups={groups} onRepair={repair} />;
+    return groups.length === 0 ? null : <WorkFailureCards overPicture projection={projection} groups={groups} onRepair={repair} />;
 }
 
 /** The Session's work as a Board: each piece with the marks of who is on it, and each agent without one, in its group. */
@@ -111,7 +111,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         return GATHERED_COLUMNS.flatMap(column => {
             const own = groups.filter(group => group.column === column);
             return own.length === 0 ? [] : [{ column, keys: new Set(own.flatMap(({ pieces }) => pieces.map(({ key }) => key))),
-                content: saidAbove && column === 'needs_you' ? null : <WorkFailureCards groups={own} onRepair={repair} />,
+                content: saidAbove && column === 'needs_you' ? null : <WorkFailureCards projection={projection} groups={own} onRepair={repair} />,
                 // What needs the person is counted by its causes: one press for all that wait for it.
                 ...(column === 'needs_you' ? { count: own.length } : {}) }];
         });

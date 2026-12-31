@@ -61,7 +61,7 @@ const PRICES_ASKED = 'Should sale prices be rounded to whole euros?';
 export function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead', managedRuns: readonly WorkManagedRunSource[] = []): WorkProjection {
     const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
-        sessionId: 'lead', serverId: 'specimen-work-home', pieceSources, workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
+        sessionId: 'lead', serverId: 'specimen-work-home', accountId: 'nora', pieceSources, workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
         reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
             const signedOut = detail === SIGNED_OUT;
             const refused = detail === KEY_REFUSED || signedOut;
@@ -138,13 +138,14 @@ const screensAnywhere = project([
 /** The same screens where eight wait for one sign-in, four for one answer, seven for one full computer and five were refused by one key (lab s=7, `repair`). */
 const ASKED = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(0, 12));
 const NO_ROOM = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(12, 19));
+const WITHOUT_FORM = SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(19);
 const waits = project([...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
     REFUSED.has(index) ? 'failed' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, REFUSED.has(index) ? KEY_REFUSED : state === 'started' ? DOING[index % DOING.length] : undefined]),
-['Prices', 'claude', 'waiting', 4, PRICES_ASKED], ['Pictures', 'claude', 'failed', 6, SIGNED_OUT]], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
+['Prices', 'claude', 'waiting', 4, PRICES_ASKED], ['Pictures', 'claude', 'failed', 6, SIGNED_OUT], ...WITHOUT_FORM.map((index): Fixture => [SCREEN_WORK[index]!.title, 'claude', 'succeeded', 5])], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
     ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
-    classification: { state: ASKED.has(index) || NO_ROOM.has(index) ? 'started' : screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
+    classification: { state: screen.state === 'unstarted' ? 'started' : screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
     ...(NO_ROOM.has(index) ? { workerRunId: `screen-run-${index}` } : ASKED.has(index) ? { workerKeys: [`session:work-${BEGUN.length + ([...ASKED].indexOf(index) < 8 ? 1 : 0)}`] }
-        : screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
+        : screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }], workerKeys: [`session:work-${BEGUN.length + 2 + WITHOUT_FORM.indexOf(index)}`] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
 })), undefined, [...NO_ROOM].map(index => ({ title: SCREEN_WORK[index]!.title, word: 'Waits for Workshop Mini', machineName: 'Workshop Mini',
     run: createWorkflowRunSummaryFixture({ id: `screen-run-${index}`, state: 'running', startWaitReason: 'machine_start_capacity', machineId: 'specimen-mini', origin: { kind: 'direct', originSessionId: 'lead' } }) })));
 

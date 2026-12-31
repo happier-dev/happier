@@ -20145,6 +20145,8 @@ const pl: typeof en = {
         allColumns: 'Wszystkie kolumny',
     },
     waitingTogether: {
+        without: 'Kontynuuj bez tego',
+        withoutMessage: ({ source }: { source: string }) => `Kontynuuj bez: ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `Czeka: ${count}${behind === 0 ? '' : `, po nich jeszcze: ${behind}`}.`,
     },
     failedTogether: {

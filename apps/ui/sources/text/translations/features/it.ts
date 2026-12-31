@@ -20122,6 +20122,8 @@ const it: typeof en = {
         allColumns: 'Tutte le colonne',
     },
     waitingTogether: {
+        without: 'Continua senza',
+        withoutMessage: ({ source }: { source: string }) => `Continua senza ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parti aspettano${behind === 0 ? '' : `, e altri ${behind} vengono dopo`}.`,
     },
     failedTogether: {

@@ -19998,6 +19998,8 @@ const zhHans: typeof en = {
         allColumns: '所有列',
     },
     waitingTogether: {
+        without: '不等它，继续',
+        withoutMessage: ({ source }: { source: string }) => `不等 ${source}，请继续。`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 项在等待${behind === 0 ? '' : `，之后还有 ${behind} 项`}。`,
     },
     failedTogether: {

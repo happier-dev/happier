@@ -185,7 +185,7 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
     const causes = React.useMemo(() => groupPiecesByCause(projection), [projection]);
     const repair = useRepairWorkCause(projection, props.onOpenItem);
     const causesOf = (column: PieceGroup) => causes.filter(group => group.column === column);
-    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={causesOf(column).length > 0 ? <WorkFailureCards groups={causesOf(column)} onRepair={repair} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
+    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={causesOf(column).length > 0 ? <WorkFailureCards projection={projection} groups={causesOf(column)} onRepair={repair} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
         agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined}>
         {agents?.has(column) ? renderAgents?.(column, agents.get(column)!) : null}
     </WorkPieceGroup>)}</>;

@@ -20107,6 +20107,8 @@ const pt: typeof en = {
         allColumns: 'Todas as colunas',
     },
     waitingTogether: {
+        without: 'Continuar sem isso',
+        withoutMessage: ({ source }: { source: string }) => `Continue sem ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperam${behind === 0 ? '' : `, e mais ${behind} vêm depois`}.`,
     },
     failedTogether: {

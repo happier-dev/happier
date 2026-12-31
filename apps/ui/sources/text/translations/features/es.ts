@@ -20012,6 +20012,8 @@ const es: typeof en = {
         allColumns: 'Todas las columnas',
     },
     waitingTogether: {
+        without: 'Seguir sin esto',
+        withoutMessage: ({ source }: { source: string }) => `Sigue sin ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} partes esperan${behind === 0 ? '' : `, y ${behind} más van después`}.`,
     },
     failedTogether: {

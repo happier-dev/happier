@@ -20058,6 +20058,8 @@ const ja: typeof en = {
         allColumns: 'すべての列',
     },
     waitingTogether: {
+        without: 'なしで続ける',
+        withoutMessage: ({ source }: { source: string }) => `${source} なしで続けてください。`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} 件が待っています${behind === 0 ? '' : `。そのあとに ${behind} 件続きます`}。`,
     },
     failedTogether: {

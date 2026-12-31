@@ -20113,6 +20113,8 @@ const ca: typeof en = {
         allColumns: 'Totes les columnes',
     },
     waitingTogether: {
+        without: 'Continua sense això',
+        withoutMessage: ({ source }: { source: string }) => `Continua sense ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} parts esperen${behind === 0 ? '' : `, i ${behind} més van després`}.`,
     },
     failedTogether: {

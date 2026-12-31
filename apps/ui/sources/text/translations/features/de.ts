@@ -20116,6 +20116,8 @@ const de: typeof en = {
         allColumns: 'Alle Spalten',
     },
     waitingTogether: {
+        without: 'Ohne weitermachen',
+        withoutMessage: ({ source }: { source: string }) => `Mach ohne ${source} weiter.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} Stücke warten${behind === 0 ? '' : `, danach kommen noch ${behind}`}.`,
     },
     failedTogether: {

@@ -30,6 +30,8 @@ export type WorkFailureCause = Readonly<{
     reset?: string;
     /** It holds the work up; nothing failed. */
     waits?: true;
+    /** The name of what those who wait could go on without. */
+    source?: string;
     repair?: WorkCauseRepair;
 }>;
 
@@ -120,7 +122,8 @@ export function readWorkWorkflowRunWait({ machineName, machineReachable, run, ti
         : undefined;
 }
 
-export const readWorkPieceWait = (key: string, name: string): WorkFailureCause => wait(['piece', key], t('sessionWork.pieces.waitsFor', { name }), { kind: 'piece', key });
+export const readWorkPieceWait = (key: string, name: string): WorkFailureCause =>
+    ({ ...wait(['piece', key], t('sessionWork.pieces.waitsFor', { name }), { kind: 'piece', key }), source: name });
 
 export function readWorkExecutionRunFailure(error: ExecutionRunError): WorkFailureCause | undefined {
     const key = causeKey('execution_run', error.code, error.runtimeIssueV1, error.failureCause?.errorCode);

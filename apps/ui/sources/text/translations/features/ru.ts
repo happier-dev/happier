@@ -20155,6 +20155,8 @@ const ru: typeof en = {
         allColumns: 'Все столбцы',
     },
     waitingTogether: {
+        without: 'Продолжить без этого',
+        withoutMessage: ({ source }: { source: string }) => `Продолжай без: ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `Ждут: ${count}${behind === 0 ? '' : `, после них ещё: ${behind}`}.`,
     },
     failedTogether: {

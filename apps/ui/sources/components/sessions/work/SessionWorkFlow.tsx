@@ -107,7 +107,7 @@ export const SessionWorkFlow = React.memo(function SessionWorkFlow(props: Readon
                     {wide ? <WideFlow {...picture} /> : <NarrowFlow {...picture} projection={projection} onOpen={open} />}
                     {causes.length === 0 ? null : <View style={styles.rest}>
                         <Text variant="label" emphasis="semiBold" accessibilityRole="header">{t('stepIn.flow.rest')}</Text>
-                        <WorkFailureCards groups={causes} onRepair={repair} />
+                        <WorkFailureCards projection={projection} groups={causes} onRepair={repair} />
                     </View>}
                 </>}
             </View>

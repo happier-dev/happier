@@ -20150,6 +20150,8 @@ const fr: typeof en = {
         allColumns: 'Toutes les colonnes',
     },
     waitingTogether: {
+        without: 'Continuer sans',
+        withoutMessage: ({ source }: { source: string }) => `Continue sans ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} éléments attendent${behind === 0 ? '' : `, et ${behind} autres viennent après`}.`,
     },
     failedTogether: {

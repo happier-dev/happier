@@ -182,6 +182,8 @@ export const en = {
         allColumns: 'All columns',
     },
     waitingTogether: {
+        without: 'Go on without',
+        withoutMessage: ({ source }: { source: string }) => `Go on without ${source}.`,
         pieces: ({ count, behind }: { count: number; behind: number }) => `${count} pieces wait${behind === 0 ? '' : `, and ${behind} more come after them`}.`,
     },
     failedTogether: {
