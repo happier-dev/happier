@@ -18,7 +18,7 @@ async function writeFakePnpm(params: Readonly<{ dir: string; logPath: string }>)
 set -e
 case "$3" in
     migrate:deploy)
-        exec "${process.execPath}" --import tsx ./scripts/migrate.deploy.ts
+        exec "${process.execPath}" ./scripts/runTsx.mjs --tsconfig ./tsconfig.exec.json ./scripts/migrate.deploy.ts
         ;;
     start:light)
         echo "START $HAPPIER_DB_PROVIDER $3" >> "${params.logPath}"
@@ -48,7 +48,7 @@ function runDevLightScript(params: Readonly<{
     migrateMode?: 'always' | 'auto' | 'skip';
     providerEnv?: Readonly<{ HAPPIER_DB_PROVIDER: string; HAPPY_DB_PROVIDER?: string }>;
 }>) {
-    return spawnSync(process.execPath, ['--import', 'tsx', getScriptPath()], {
+    return spawnSync(process.execPath, ['./scripts/runTsx.mjs', '--tsconfig', './tsconfig.exec.json', getScriptPath()], {
         cwd: getServerDir(),
         env: {
             PATH: `${params.binDir}:${process.env.PATH ?? ''}`,
