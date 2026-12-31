@@ -1,7 +1,7 @@
 import { AGENT_IDS, type AgentId } from '@happier-dev/agents';
 import { readBackendTargetKeyV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isLaunchProfileV2, readLegacyProviderBuiltInProfilesV1, readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
+import { isLaunchProfileV2, readAiLaunchProfileCollection, readLegacyProviderBuiltInProfilesV1, readMissingProfileUpgradeRefusalV1 } from '@happier-dev/protocol/profiles/read';
 import { isProfileCompatibleWithAgent, isProfileCompatibleWithBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { PROVIDER_MIGRATION_SOURCE_PROFILE_IDS } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
 import { resolveBackendProfile } from '@happier-dev/protocol/profiles/resolveBackendProfile';
@@ -159,8 +159,8 @@ export async function resolveAccountProfileForSessionStart(params: Readonly<{
   const resolve = (snapshot: Awaited<ReturnType<typeof readAccountLaunchProfiles>>) => {
     const active = readCapturedSettings();
     const query = params.query.trim();
-    const rejectIfPendingUpgrade = () => {
-      const upgrade = readMissingProfileUpgradeRefusalV1(query, snapshot.profileCatalog, active.rawSettings);
+    const rejectIfPendingUpgrade = (id: string) => {
+      const upgrade = readMissingProfileUpgradeRefusalV1(id, snapshot.profileCatalog, active.rawSettings);
       if (upgrade) throw createActionExecuteFailureError(upgrade);
     };
     let profile: CliAiLaunchProfile;
@@ -171,11 +171,17 @@ export async function resolveAccountProfileForSessionStart(params: Readonly<{
       });
     } catch (error) {
       if (!(error instanceof UnknownProfileArgumentError)) throw error;
-      rejectIfPendingUpgrade();
+      rejectIfPendingUpgrade(query);
+      const retained = resolveBackendProfile({
+        query: params.query,
+        customProfiles: readAiLaunchProfileCollection(active.rawSettings?.profiles).entries
+          .flatMap((entry) => entry.kind === 'legacy' ? [entry.profile] : []),
+      });
+      if (retained.ok && retained.resolvedBy === 'name') rejectIfPendingUpgrade(retained.profile.id);
       throw error;
     }
     // A retained exact id takes precedence over a name match such as the built-in Work Preset.
-    if (profile.id !== query) rejectIfPendingUpgrade();
+    if (profile.id !== query) rejectIfPendingUpgrade(query);
     return { profile, accountSettingsContext: { ...params.accountSettingsContext, ...active, whenRefreshed: null } };
   };
   try {

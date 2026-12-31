@@ -142,9 +142,11 @@ it.each([
   { id: 'qa-r37g-no-such-profile', message: 'This Preset is no longer available. Choose another Preset.' },
   { id: 'work', message: 'Open the Happier App once to finish the upgrade. Then this Preset works again.' },
 ])('refuses missing launch Preset $id through real admission and MCP', async ({ id, message }) => {
-  const { profiles } = JSON.parse(readFileSync(new URL(
-    '../../../../ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url,
-  ), 'utf8'));
+  const { profiles: releasedProfiles }: { profiles: readonly { id: string; name: string }[] } =
+    JSON.parse(readFileSync(new URL(
+      '../../../../ui/sources/sync/engine/settings/releasedAccountSettings.v0.2.28.fixture.json', import.meta.url,
+    ), 'utf8'));
+  const profiles = releasedProfiles.map((profile) => profile.id === 'work' ? { ...profile, name: 'Studio Preset' } : profile);
   const database = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-admission-', initAuth: true, initEncrypt: true });
   const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
   try {
@@ -222,6 +224,11 @@ it.each([
       });
       if (id === 'work') {
         await expect(selection).rejects.toMatchObject({
+          message, code: 'target_unavailable', details: { reason: 'profile_unavailable' },
+        });
+        await expect(resolveAccountProfileForSessionStart({
+          credentials, query: '  sTuDiO PrEsEt  ', accountSettingsContext: { ...settings, whenRefreshed: null },
+        })).rejects.toMatchObject({
           message, code: 'target_unavailable', details: { reason: 'profile_unavailable' },
         });
       } else {
