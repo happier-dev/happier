@@ -4,7 +4,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { QualifiedConnectedAccountCredentialPayloadV1Schema } from '@happier-dev/protocol';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { request as httpRequest } from 'node:http';
 import Fastify from 'fastify';
 import { AGENT_MODELS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -633,6 +633,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const releaseVendorStop = Promise.withResolvers<void>();
         const stopAndSendOrder: string[] = [];
         let beforeObservation: ((vendorPath: string) => Promise<void>) | undefined;
+        const retryPullRequestUrl = 'https://example.test/repo/pull/43';
         // Devin's own state of its Session. Its answer to a message still carries the state from before that message.
         let devinState: Readonly<Record<string, string>> = startAnswer?.answer ?? { status: 'running' };
         let devinPostState: Readonly<Record<string, string>> | undefined;
@@ -793,7 +794,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return Response.json({ messages, pagination: { hasMore: false, nextCursor: null } });
             }
             if (readsDroidTurn && url.pathname === vendorPath + '/elicitations') return Response.json({ elicitations: [] });
-            if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({ ...devin, ...devinState });
+            if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath) return Response.json({
+                ...devin, ...devinState,
+                ...(answerSaveFails && devinState.status_detail === 'finished'
+                    ? { pull_requests: [{ pr_url: retryPullRequestUrl, pr_state: 'open' }] } : {}),
+            });
             if ((readsDevinTurn || startAnswer || sendThrows) && url.pathname === vendorPath + '/messages') return Response.json({
                 items: devinTranscript(), has_next_page: false,
             });
@@ -1473,6 +1478,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const readAnswers = () => db.sessionMessage.findMany({
                     where: { sessionId, localId: 'reply-0' }, select: { content: true },
                 });
+                const readPullRequest = () => db.sessionMessage.findUnique({
+                    where: { sessionId_localId: {
+                        sessionId, localId: 'devin-result:' + createHash('sha256').update(`<${retryPullRequestUrl}>`).digest('hex'),
+                    } },
+                    select: { content: true },
+                });
                 await db.$executeRawUnsafe(`CREATE TRIGGER reject_devin_answer BEFORE INSERT ON "SessionMessage"
                     WHEN NEW."sessionId" = '${sessionId}' AND NEW."localId" = 'reply-0'
                     BEGIN SELECT RAISE(ABORT, 'fixture Devin answer write failed'); END`);
@@ -1482,6 +1493,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     await refresh({ status: 'unavailable', code: 'target_unavailable' });
                     expect(await readTurns()).toEqual(['in_progress']);
                     expect(await readAnswers()).toEqual([]);
+                    expect(await readPullRequest()).toBeNull();
                     expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
                 } finally {
                     await db.$executeRawUnsafe('DROP TRIGGER reject_devin_answer');
@@ -1493,6 +1505,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const answers = await readAnswers();
                 expect(answers).toHaveLength(1);
                 expect(JSON.stringify(answers[0].content)).toContain('Answer to the first prompt');
+                expect(JSON.stringify(await readPullRequest())).toContain(retryPullRequestUrl);
                 expect(submissions).toEqual([{ prompt: 'first prompt', repos: ['owner/repo'] }]);
                 return;
             }
@@ -2325,12 +2338,14 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'delivers the accepted first input when the start connection closes', branch: 'start_disconnect' },
         { name: 'replays an interrupted Home start and delivers its first input once', branch: 'start_replay' },
         { name: 'delivers a queued Cloud input across Home replicas', branch: 'replica_send' },
+        { name: 'saves both the Cursor answer and pull request', branch: 'answer_and_pull_request' },
+        { name: 'uses the Cursor pull request as the result when it is the only output', branch: 'pull_request_only' },
     ] as const;
     const cursorPublicationFailureCases = [
-        { name: 'recovers the only Cursor answer on reopen after its save fails', branch: 'answer_reopen' },
+        { name: 'recovers the Cursor answer on reopen after only its pull request was saved', branch: 'answer_reopen' },
         { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
         { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
-        { name: 'keeps a completed Cursor answer when a separate transcript row fails', branch: 'other_row_write' },
+        { name: 'keeps a completed Cursor answer when its pull request save fails', branch: 'other_row_write' },
         { name: 'fails a streamed Cursor answer whose final row is refused and saves the next answer', branch: 'streamed_answer_write' },
         { name: 'completes a streamed Cursor answer when a tool row is refused', branch: 'streamed_tool_write' },
         { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
@@ -2352,7 +2367,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
 
     it.each([
         { name: 'saves and completes the Home answer when a foreground tool row cannot be saved', rejected: 'tool' },
-        { name: 'retains stored Home turn anchors when saving the answer fails', rejected: 'answer' },
+        { name: 'retains stored Home turn anchors when an answer save fails and a later same-turn message saves', rejected: 'answer' },
     ] as const)('$name', async ({ rejected }) => {
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const { id: sessionId } = await db.session.create({
@@ -2414,7 +2429,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             publish({ ...common, sequence: 2, kind: 'tool-call', toolCallId, toolName: 'readFile', input: { path: 'README.md' } });
             publish({ ...common, sequence: 3, kind: 'transcript-message-committed', role: 'assistant',
                 messageId: 'native-answer', text: 'Final answer after the tool call.' });
-            publish({ ...common, sequence: 4, kind: 'turn-complete' });
+            if (rejected === 'answer') {
+                publish({ ...common, sequence: 4, kind: 'transcript-message-committed', role: 'assistant',
+                    messageId: 'later-result', text: 'Additional result.' });
+            }
+            publish({ ...common, sequence: 5, kind: 'turn-complete' });
 
             await expect(binding.drain()).rejects.toMatchObject({
                 name: 'RuntimeTranscriptRequiredAdmissionError', reason: 'durable_enqueue_failed',
@@ -2432,6 +2451,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(turn).toMatchObject({ status: 'completed', lastRuntimeIssueJson: null });
             } else {
                 expect(rows).toEqual([{ localId: callLocalId }]);
+                expect(await db.sessionMessage.findUnique({
+                    where: { sessionId_localId: { sessionId, localId: 'later-result' } },
+                })).not.toBeNull();
                 expect(turn.status).toBe('failed');
                 expect(JSON.parse(turn.lastRuntimeIssueJson ?? '{}')).toMatchObject({ code: 'session_cloud_answer_save_failed' });
                 expect(JSON.parse(turn.transcriptAnchorsJson ?? '{}')).toEqual({
@@ -2470,6 +2492,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted' || answersQueued || reopenLostAnswer;
         const lostRun = answersQueued ? 'run-2' : 'run-1';
         const pullRequestUrl = 'https://example.test/repo/pull/42';
+        const pullRequestOnly = branch === 'pull_request_only';
+        const savesPullRequest = branch === 'answer_reopen' || branch === 'answer_and_pull_request' || pullRequestOnly;
+        const pullRequestGit = { branches: [{ prUrl: pullRequestUrl }] };
+        const pullRequestLocalId = 'cursor-pull-request:' + createHash('sha256').update(pullRequestUrl).digest('hex');
         const publicationWriteFailure = streamsFirstAnswer ? {
             target: 'INSERT ON "SessionMessage"',
             match: streamedAnswerFails
@@ -2674,7 +2700,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if ((reopenLostAnswer || otherRowFails) && url.pathname === agentPath + '/runs/run-1') {
                 return Response.json({ id: 'run-1', agentId: vendorAgentId, status: 'FINISHED', result: 'reply from run-1',
-                    ...(otherRowFails ? { git: { branches: [{ prUrl: pullRequestUrl }] } } : {}) });
+                    ...(otherRowFails || savesPullRequest ? { git: pullRequestGit } : {}) });
             }
             if (url.pathname === agentPath + '/runs/run-2') {
                 if (stopsSecondRun) return Response.json({ id: 'run-2', agentId: vendorAgentId,
@@ -2807,7 +2833,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
                     return new Response('', { headers: { 'content-type': 'text/event-stream' } });
                 }
                 const canary = branch === 'renewed' && stream[1] === 'run-2' ? rotatedVendorCanary : syntheticVendorCanary;
-                const frame = JSON.stringify({ runId: stream[1], status: 'FINISHED', text: `reply from ${stream[1]} and ${canary}` });
+                const frame = JSON.stringify({
+                    runId: stream[1], status: 'FINISHED',
+                    ...(!pullRequestOnly ? { text: `reply from ${stream[1]} and ${canary}` } : {}),
+                    ...(savesPullRequest && stream[1] === 'run-1' ? { git: pullRequestGit } : {}),
+                });
                 return new Response(`event: result\ndata: ${frame}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (url.pathname === agentPath + '/usage') {
@@ -3977,6 +4007,23 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(vendorSubmissions).toHaveLength(2);
                 return;
             }
+            if (branch === 'answer_and_pull_request' || pullRequestOnly) {
+                if (!pullRequestOnly) await waitForReply('reply from run-1');
+                await waitForReply(pullRequestUrl);
+                const result = await db.sessionMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId, localId: pullRequestOnly ? pullRequestLocalId : 'run-1' } },
+                    select: { seq: true },
+                });
+                await vi.waitFor(async () => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/turns`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json().turns).toMatchObject([{
+                        agentTurnId: 'run-1', status: 'completed', lastRuntimeIssue: null,
+                        transcriptAnchors: { finalAssistantMessageSeq: result.seq },
+                    }]);
+                });
+                return;
+            }
             if (publicationWriteFailure) {
                 const failures = () => reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error);
                 const expectedFailure = branch === 'conversation_id_write'
@@ -4046,11 +4093,12 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 if (answerWriteFails) {
                     const turns = await readTurns();
-                    expect.soft(turns).toContainEqual(failedAnswer);
+                    expect(turns).toContainEqual(failedAnswer);
                     expect(turns.find(turn => turn.agentTurnId === lostRun)?.lastRuntimeIssue).not.toHaveProperty('failureCause');
                 }
                 if (reopenLostAnswer) {
-                    expect(await readReplyIds()).toEqual([]);
+                    const savedResultIds = savesPullRequest ? [pullRequestLocalId] : [];
+                    expect(await readReplyIds()).toEqual(savedResultIds);
                     expect(vendorSubmissions).toHaveLength(1);
                     const stop = async () => {
                         const stopped = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId }, startHeaders, targetApp);
@@ -4071,7 +4119,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         await observe();
                         await observe();
                         expect.soft(vendorRequests.slice(beforeReopen)).toContain(agentPath + '/runs/' + lostRun);
-                        expect.soft(await readReplyIds()).toEqual([lostRun]);
+                        expect.soft(await readReplyIds()).toEqual([...savedResultIds, lostRun]);
                         expect.soft(await readTurns()).toContainEqual(failedAnswer);
                         expect(vendorSubmissions).toHaveLength(1);
                     }

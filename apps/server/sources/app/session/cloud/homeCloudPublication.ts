@@ -59,7 +59,10 @@ export function createHomeCloudPublication(params: Readonly<{
     });
     const project = createRuntimeTranscriptProjector();
     let reply: Readonly<{ turnId: string; sequence: number | null }> | undefined;
-    const recordReply = (turnId: string, sequence: number) => { reply = { turnId, sequence }; };
+    const recordReply = (turnId: string, sequence: number) => {
+        if (reply?.turnId === turnId && reply.sequence === null) return;
+        reply = { turnId, sequence };
+    };
     const publishSessionEvent: AgentSessionHostServices['transcripts']['publishSessionEvent'] = event =>
         publishRuntimeSessionEvent({ session, agentId, event });
     return {

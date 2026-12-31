@@ -249,10 +249,12 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       : final.startsWith(reply) ? final : [reply, final].join('\n\n');
     if (result) emit({ kind: 'transcript-message-committed', role: 'assistant', text: result,
       messageId: run.id, streamMessageId: run.id, turnId });
+    // A pull request is the turn's result only when Cursor returned no answer.
+    const pullRequestIsResult = end.status === 'FINISHED' && !result.trim();
     for (const url of readPullRequests(end.git)) {
       emit({ kind: 'transcript-message-committed', role: 'assistant',
         messageId: `cursor-pull-request:${createHash('sha256').update(url).digest('hex')}`,
-        text: `Agent pull requests\n${url}`, ...(end.status === 'FINISHED' ? { turnId } : {}) });
+        text: `Agent pull requests\n${url}`, ...(pullRequestIsResult ? { turnId } : {}) });
     }
     if (end.status === 'FINISHED') emit({ kind: 'turn-complete', ...scope });
     else if (end.status === 'CANCELLED') emit({ kind: 'turn-cancelled', cause: 'providerCancelled', ...scope });
