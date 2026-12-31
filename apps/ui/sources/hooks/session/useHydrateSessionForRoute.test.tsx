@@ -303,6 +303,63 @@ describe('useHydrateSessionForRoute', () => {
         expect(hook.getCurrent()).toBe(available);
     });
 
+    it.each(['waits for a push', 'fails', 'is still behind'])('keeps a shown Session while its agent wakes, also when the re-read %s', async (answer) => {
+        // A sleeping Session that wakes starts a turn first and moves its metadata right after. The turn asks for
+        // its facts again; the metadata puts the owner view behind for a moment. Neither takes the page away.
+        const owned = {
+            id: 'session-1',
+            metadataLayoutVersion: 1,
+            metadata: { v: 1, summary: { text: 'Shared title', updatedAt: 1 } } as never,
+            ownerMetadataView: { path: '/private/repo', host: 'private-host', machineId: 'private-machine' },
+            encryptionMode: 'plain' as const,
+        };
+        await storeSession(owned);
+        const states: string[] = [];
+        const hook = await renderHook(() => {
+            const state = useHydrateSessionForRoute('session-1', 'route.hydrate');
+            states.push(state.kind);
+            return state;
+        });
+        const turns = createDeferred<unknown>();
+        const behind = createDeferred<unknown>();
+        ensureSessionVisibleForMessageRouteSpy.mockReturnValueOnce(turns.promise).mockReturnValueOnce(behind.promise);
+
+        const woken = { ...owned, latestTurnId: 'turn-1', latestTurnStatus: 'in_progress' as const };
+        await storeSession(woken);
+        await flushHookEffects({ cycles: 1, turns: 1 });
+        expect(ensureSessionVisibleForMessageRouteSpy).toHaveBeenCalledTimes(1);
+        await storeSession({ ...woken, ownerMetadataView: null });
+        await flushHookEffects({ cycles: 1, turns: 1 });
+        expect(ensureSessionVisibleForMessageRouteSpy).toHaveBeenCalledTimes(2);
+
+        behind.resolve(answer === 'waits for a push' ? { kind: 'awaiting_push', sessionId: 'session-1', errorCode: 'stale_response' }
+            : answer === 'fails' ? { kind: 'retryable_failure', sessionId: 'session-1', cause: 'network' }
+            : { kind: 'available', sessionId: 'session-1' });
+        await flushHookEffects({ cycles: 1, turns: 1 });
+
+        expect(new Set(states)).toEqual(new Set(['available']));
+        expect(hook.getCurrent()).toMatchObject({ kind: 'available', sessionId: 'session-1' });
+    });
+
+    it.each(['not_found', 'forbidden'] as const)('takes a shown Session away once its re-read settles on %s', async (cause) => {
+        const shown = { id: 'session-1', serverId: 'server-a', metadataLayoutVersion: 1, encryptionMode: 'plain' as const,
+            metadata: { v: 1, summary: { text: 'Shared title', updatedAt: 1 } } as never,
+            ownerMetadataView: { path: '/private/repo', host: 'private-host', machineId: 'private-machine' } };
+        await storeSession(shown);
+        const hook = await renderHook(() => useHydrateSessionForRoute('session-1', 'route.hydrate', { serverId: 'server-a' }));
+        expect(hook.getCurrent()).toMatchObject({ kind: 'available', sessionId: 'session-1' });
+
+        ensureSessionVisibleForMessageRouteSpy.mockResolvedValueOnce({ kind: 'missing', sessionId: 'session-1', serverId: 'server-a', cause });
+        if (cause === 'not_found') {
+            await act(async () => storage.setState((state) => ({ ...state, sessions: {} })));
+        } else {
+            await storeSession({ ...shown, ownerMetadataView: null });
+        }
+        await flushHookEffects({ cycles: 1, turns: 1 });
+
+        expect(hook.getCurrent()).toMatchObject({ kind: 'missing', sessionId: 'session-1', cause });
+    });
+
     it('does not rehydrate a settled owner-metadata-unavailable shell', async () => {
         await storeSession({
             id: 'session-1',
