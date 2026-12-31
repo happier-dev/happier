@@ -5527,6 +5527,7 @@ export async function cancelWorkflowRunTx(
         machineEndCode?: WorkflowRunMachineEndCodeV1;
         machineId?: string;
         lifecyclePoolSelections?: WorkflowLifecyclePoolSelections;
+        allowStopAgain?: boolean;
         /** Ignore a delayed offline publication after this Machine reconnected. */
         whenOffline?: true;
     }>,
@@ -5555,6 +5556,8 @@ export async function cancelWorkflowRunTx(
         select: {
             ...workflowRunProjectionSelect,
             ...automationRunCancellationSelect,
+            scheduledAt: true,
+            startedAt: true,
             cloudJobKind: true,
             leaseExpiresAt: true,
             workflowInvocations: { where: { parentRecordId: null, memberOrdinal: 0n }, take: 1, select: { id: true, lifecycle: true } },
@@ -5633,6 +5636,15 @@ export async function cancelWorkflowRunTx(
         return { row: current, intent: "cancel_requested" as const };
     }
     if (cleanupOnline && root.lifecycle === "cancel_requested") {
+        // A retry can carry the revision from before Stop. It still gets the
+        // current receipt, while a press using that receipt can stop live cleanup.
+        if (params.allowStopAgain && params.expectedRevision === current.revision) {
+            const { seq } = await tx.account.findUniqueOrThrow({ where: { id: params.accountId }, select: { seq: true } });
+            await publishWorkflowRunMachineWakeInTx(tx, {
+                accountId: params.accountId, run: current, cursor: { resolveCursor: () => seq },
+                workflowControl: "cancel_requested", stopAgain: true,
+            });
+        }
         return { row: current, intent: "cancel_requested" as const };
     }
     const requeueCleanup = cleanupOnline && needsAnotherClaim;
@@ -5804,13 +5816,13 @@ async function clearWorkflowRunOnStopInTx(tx: Tx, { runId, accountId, onStop }: 
 
 /** Stop using the caller's existing Run edit authority. */
 export async function cancelWorkflowRun({
-    accountId, runId, expectedRevision, authentication, stopAuthentication, lifecyclePoolSelections,
-}: CancelWorkflowRunInput & Readonly<{ stopAuthentication?: DeploymentAuthentication }>) {
+    accountId, runId, expectedRevision, authentication, stopAuthentication, lifecyclePoolSelections, allowStopAgain,
+}: CancelWorkflowRunInput & Readonly<{ stopAuthentication?: DeploymentAuthentication; allowStopAgain?: boolean }>) {
     const stopped = await inTx(async (tx) => {
         const access = await resolveEditableWorkflowRunAccessTx(tx, { actorAccountId: accountId, runId, authentication });
         const accountEncryptionMode = await loadAccountModeTx(tx, access.ownerAccountId, runId);
         const stopped = await cancelWorkflowRunTx(tx, { accountId: access.ownerAccountId, runId, expectedRevision, accountEncryptionMode,
-            lifecyclePoolSelections });
+            lifecyclePoolSelections, allowStopAgain });
         const onStop = readWorkflowRunOnStop(stopped.row.workflowOnStop);
         return { run: await projectRunInTx(tx, stopped.row, access.ownerAccountId,
             'invocationAttention' in stopped ? stopped.invocationAttention : undefined), intent: stopped.intent,

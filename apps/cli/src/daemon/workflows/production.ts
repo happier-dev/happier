@@ -5334,6 +5334,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return publication;
       } } : {}),
       storageSignal: settlementSignal,
+      cleanupStop: claim.cleanupStop,
       cannotBeContinued,
       ...(takeStartCapacity ? { takeStartCapacity } : {}),
       ...(settleActionObservation ? {

@@ -31,6 +31,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { invalidateActiveAutomationRun } from './automationRunInvalidation';
+import { createWorkflowCleanupStop, type WorkflowCleanupStop } from '../workflows/workflowCleanupStop';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { RetainedArmedWorkflowCustody } from '../workflows/retainedArmedWorkflow';
 import { bindHeldRunKey } from '../workflows/restrictedWorkflowRunClaimPlaintext';
@@ -199,6 +200,7 @@ export function startAutomationWorker(params: {
     attempt: number;
     controller: AbortController;
     refreshReviewHolds?: () => void;
+    cleanupStop?: WorkflowCleanupStop;
     submitRunRevision?: WorkflowRunRevisionReceiver;
     materialWorkReleased?: boolean;
     /** Present while the Run waits for a person: it counts nowhere until it goes on. */
@@ -988,7 +990,9 @@ export function startAutomationWorker(params: {
               ? { coordinateWorkflowRun: async (claim: Parameters<NonNullable<typeof params.coordinateWorkflowRun>>[0]) => {
                 const execution = activeExecutions.get(claimed.run.id);
                 const active = execution?.controller === executionController ? execution : undefined;
-                const result = await params.coordinateWorkflowRun!({ ...claim,
+                const cleanupStop = createWorkflowCleanupStop();
+                if (active) active.cleanupStop = cleanupStop;
+                const result = await params.coordinateWorkflowRun!({ ...claim, cleanupStop,
                   registerRunRevisionSubmission: submit => { if (active) active.submitRunRevision = submit; },
                   machineAdmission: claimed.run.machineAdmission,
                   storageSignal: workerCancellation.signal,
@@ -1328,6 +1332,8 @@ export function startAutomationWorker(params: {
       }
 
       invalidateActiveExecution(update);
+      // A follow-up Stop is only for a live claim, even if the wake arrives after it ends.
+      if (body.t === 'automation-run-updated' && body.stopAgain === true) return;
       let requesterScope: RequesterScope | undefined;
       if (body.t === 'automation-run-updated' && body.targetMachineId === params.machineId) {
         if (body.requesterScope?.kind === 'workflow_trigger' && typeof body.requesterScope.id === 'string') {

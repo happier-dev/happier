@@ -128,6 +128,7 @@ import { decodeWorkflowStepResultObservation, isWorkflowAgentFailureTerminal, pr
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ExecutionRunResultDecodeResult } from '@happier-dev/protocol/execution/runs/resultContract';
 import { isAuthoritativeAutomationRunCancellation } from '@/daemon/automation/automationRunCancellation';
+import type { WorkflowCleanupStop } from './workflowCleanupStop';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
@@ -1530,6 +1531,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   /** Owner of the admitted Run, including starts without an originating Session. */
   browserAccountId?: string;
   storageSignal?: AbortSignal;
+  cleanupStop?: WorkflowCleanupStop;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   store: WorkflowCoordinatorStore;
   homeViewCheck?: WorkflowHomeViewCheckContext;
@@ -2047,6 +2049,7 @@ type ExecutionContext = Readonly<{
   signal?: AbortSignal;
   alwaysAdmissionSignal?: AbortSignal;
   inCancelCleanup?: boolean;
+  inAlwaysHandler?: true;
   inWorkflowHandler?: boolean;
   settlesCaughtFailures: boolean;
   browserRun: ReturnType<typeof createWorkflowBrowserRun>;
@@ -2845,7 +2848,8 @@ async function executeWorkflowHandlers(params: Readonly<{
     }
   }
   if (params.always) {
-    const alwaysContext = cancelCleanup ? createCancelCleanupContext(params.context) : params.context;
+    const cleanupContext = cancelCleanup ? createCancelCleanupContext(params.context) : params.context;
+    const alwaysContext: ExecutionContext = { ...cleanupContext, inAlwaysHandler: true };
     const signal = alwaysContext.signal;
     if (alwaysContext.inCancelCleanup || alwaysContext.alwaysAdmissionSignal || !signal || signal.aborted) {
       await settleHandler(() => params.always!(alwaysContext), alwaysContext, params.onAlwaysFailure);
@@ -3343,7 +3347,25 @@ async function executeBlock(
       throw error;
     }
   };
-  await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
+  const cleanupStop = context.inAlwaysHandler || context.inCancelCleanup ? context.deps.cleanupStop : undefined;
+  const isCleanupLeaf = block.kind === 'step' || block.kind === 'action' || block.kind === 'code' || block.kind === 'wait';
+  if (!cleanupStop || !isCleanupLeaf || (current && isTerminalWorkflowInvocationLifecycleV1(current.lifecycle))) {
+    await executeBlockWithFailureHandler(block, scope, frame, context, parentKey, memberOrdinal, execute);
+    return;
+  }
+  const step = new AbortController();
+  const unregister = cleanupStop.registerStep(step);
+  const signal = context.signal ? AbortSignal.any([context.signal, step.signal]) : step.signal;
+  try {
+    await executeBlockWithFailureHandler(block, scope, frame, { ...context, signal }, parentKey, memberOrdinal, execute);
+  } catch (error) {
+    if (!step.signal.aborted || !isWorkflowCancellationBoundary(error)) throw error;
+    // The leaf has handled its Stop. Keep any claim-wide abort and let the next
+    // block use its own signal and the existing always admission boundary.
+    assertWorkflowAbortSignal(context);
+  } finally {
+    unregister();
+  }
 }
 
 type WorkflowAlertNotice = Readonly<{

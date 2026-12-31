@@ -37,6 +37,7 @@ import {
     type WorkerUpdateV1,
 } from "@happier-dev/protocol";
 import {
+    WorkflowRunControlResultV1Schema,
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
     sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowFinalResultStoredEnvelopeV1,
@@ -7326,6 +7327,61 @@ describe("workflowRunService (integration)", () => {
             machine.close();
             await app.close();
             await rm(directory, { recursive: true, force: true });
+        }
+    });
+
+    it("sends a live cleanup Stop again only for the explicit follow-up request", async () => {
+        const seeded = await seed();
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, hasCleanup: true,
+            acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, definition: { ...definition, alwaysAtEnd: [{
+                kind: "wait", id: "cleanup", document: { text: "Release temporary work", references: [], attachments: [] },
+            }] } }) });
+        await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+        await db.automationRun.update({ where: { id: runId }, data: {
+            state: "running", claimedByMachineId: seeded.machineId, attempt: 1, leaseExpiresAt: new Date(Date.now() + 60_000),
+        } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId);
+        const machine = observeWorkflowMachineWake(seeded.accountId, seeded.machineId);
+        const wakes = () => machine.updates.filter(({ body }) =>
+            body.t === "automation-run-updated" && body.runId === runId && body.workflowControl === "cancel_requested");
+        const readStoredState = () => Promise.all([
+            db.automationRun.findUniqueOrThrow({ where: { id: runId } }),
+            db.workflowRunInvocation.findMany({ where: { runId }, orderBy: { id: "asc" } }),
+            db.account.findUniqueOrThrow({ where: { id: seeded.accountId }, select: { seq: true } }),
+        ]);
+        const stop = async (expectedRevision: number) => {
+            const response = await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers, payload: { operation: "cancel", runId, expectedRevision } });
+            expect(response.statusCode, response.body).toBe(200);
+            return WorkflowRunControlResultV1Schema.parse(response.json());
+        };
+        try {
+            const first = await stop(1);
+            expect(first).toMatchObject({ intent: "cancel_requested", run: { revision: 2 } });
+            expect(wakes()).toHaveLength(1);
+            expect(wakes()[0]?.body).not.toHaveProperty("stopAgain");
+            const stored = await readStoredState();
+            await stop(1);
+            expect(wakes()).toHaveLength(1);
+            await cancelWorkflowRun({ accountId: seeded.accountId, runId, expectedRevision: first.run.revision });
+            expect(wakes()).toHaveLength(1);
+            const followUps = await Promise.all([stop(first.run.revision), stop(first.run.revision)]);
+            expect(followUps).toEqual([first, first]);
+            expect(wakes()).toHaveLength(3);
+            for (const wake of wakes().slice(1)) {
+                expect(wake).toMatchObject({ seq: stored[2].seq, body: { targetMachineId: seeded.machineId, attempt: 1, stopAgain: true } });
+            }
+            expect(new Set(wakes().map(wake => wake.id)).size).toBe(3);
+            expect(await readStoredState()).toEqual(stored);
+        } finally {
+            machine.close();
+            await app.close();
         }
     });
 

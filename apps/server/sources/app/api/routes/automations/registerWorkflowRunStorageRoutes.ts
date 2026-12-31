@@ -306,7 +306,8 @@ export function registerWorkflowRunStorageRoutes(
                 case "cancel": {
                     const input = { accountId: request.userId, runId: body.runId, expectedRevision: body.expectedRevision, authentication: readArtifactAuthentication(), lifecyclePoolSelections };
                     if (body.machineId) return await cancelWorkflowRunAsMachineOwner({ ...input, machineId: body.machineId });
-                    const stopped = await cancelWorkflowRun({ ...input, stopAuthentication: authentication });
+                    const stopped = await cancelWorkflowRun({ ...input, stopAuthentication: authentication,
+                        allowStopAgain: !externalAction && !internalCancel && input.authentication?.verifiedPresentAccountCredential === true });
                     if (request.headers.accept === WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1) return stopped;
                     return { run: stopped.run, intent: stopped.intent };
                 }

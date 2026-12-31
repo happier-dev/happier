@@ -1,3 +1,4 @@
+import type { WorkflowCleanupStop } from './workflowCleanupStop';
 import type { WorkflowRunUpdateResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowRunRevisionAdmittedSubmissionV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type {
@@ -138,6 +139,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   admittedScheduleTimezone?: string | null;
   /** Manual cause only: the Run's owner pressed Run now. The accepted snapshot keeps it. */
   invokedByOwner?: true;
+  cleanupStop?: WorkflowCleanupStop;
   /** Exact live coordinator callback; the incumbent worker remains its owner. */
   registerReviewHoldRefresh?: (refresh: () => Promise<void>) => void;
   registerRunRevisionSubmission?: (submit: (request: WorkflowRunRevisionAdmittedSubmissionV1) => Promise<WorkflowRunUpdateResultV1>) => void;

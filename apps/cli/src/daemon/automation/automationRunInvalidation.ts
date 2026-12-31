@@ -1,6 +1,7 @@
 import { isAuthoritativeAutomationRunCancellationCauseV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 
 import type { Update } from '@/api/types';
+import type { WorkflowCleanupStop } from '../workflows/workflowCleanupStop';
 import { abortAutomationRunForAuthoritativeCancellation } from './automationRunCancellation';
 
 export type ActiveAutomationRun = Readonly<{
@@ -8,9 +9,10 @@ export type ActiveAutomationRun = Readonly<{
   attempt: number;
   controller?: AbortController;
   refreshReviewHolds?: () => void;
+  cleanupStop?: WorkflowCleanupStop;
 }>;
 
-export type AutomationRunInvalidationAction = 'none' | 'abort' | 'authoritative-cancellation' | 'review-resolved';
+export type AutomationRunInvalidationAction = 'none' | 'abort' | 'authoritative-cancellation' | 'review-resolved' | 'stop-again';
 
 type AutomationRunInvalidation = Readonly<{
   runId: string;
@@ -65,7 +67,8 @@ export function getAutomationRunInvalidationAction(params: Readonly<{
     return body.targetMachineId === params.machineId
       && body.machineId === params.machineId
       && body.attempt === params.active.attempt
-      ? body.workflowControl === 'review_resolved' ? 'review-resolved' : 'authoritative-cancellation'
+      ? body.workflowControl === 'review_resolved' ? 'review-resolved'
+        : body.stopAgain === true ? 'stop-again' : 'authoritative-cancellation'
       : 'none';
   }
 
@@ -106,6 +109,10 @@ export function invalidateActiveAutomationRun(params: Readonly<{
   const action = getAutomationRunInvalidationAction(params);
   if (action === 'review-resolved') {
     params.active?.refreshReviewHolds?.();
+    return action;
+  }
+  if (action === 'stop-again') {
+    params.active?.cleanupStop?.stop(params.update.id);
     return action;
   }
   const controller = params.active?.controller;

@@ -179,6 +179,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     attempt: z.optional(z.number().check(z.int(), z.minimum(0))),
     /** Exact machine wake for persisted Workflow cancellation custody. */
     workflowControl: z.optional(z.enum(['cancel_requested', 'review_resolved'])),
+    /** A live follow-up Stop for the cleanup step the targeted claim is running. */
+    stopAgain: z.optional(z.literal(true)),
     requesterScope: z.optional(WorkflowRequesterScopeV1Schema),
     /** Manual Run now uses saved custody for this Account and the update's Automation id. */
     workflowAutomationRequesterAccountId: z.optional(z.string().check(z.minLength(1))),

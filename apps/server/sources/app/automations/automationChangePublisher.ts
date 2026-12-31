@@ -310,6 +310,7 @@ export function emitAutomationRunUpdatedToMachineOnly(params: {
     }>;
     cursor: number;
     workflowControl?: "cancel_requested" | "review_resolved";
+    stopAgain?: true;
     managedWakeTargetV1?: ManagedWakeTargetV1;
     requesterScope?: WorkflowRequesterScopeV1;
     workflowAutomationRequesterAccountId?: string;
@@ -343,6 +344,7 @@ export function buildAutomationRunMachineWakeUpdate(
             attempt: params.run.attempt,
             targetMachineId: params.machineId,
             ...(params.workflowControl ? { workflowControl: params.workflowControl } : {}),
+            ...(params.stopAgain ? { stopAgain: params.stopAgain } : {}),
             ...(params.managedWakeTargetV1 ? { managedWakeTargetV1: params.managedWakeTargetV1 } : {}),
             ...(params.requesterScope ? { requesterScope: params.requesterScope } : {}),
             ...(params.workflowAutomationRequesterAccountId

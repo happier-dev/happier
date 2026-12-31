@@ -1,3 +1,4 @@
+import { createWorkflowCleanupStop } from './workflowCleanupStop';
 import { randomBytes } from 'node:crypto';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
@@ -406,7 +407,7 @@ async function runInstalledPressedFirstStart(input: PrivateFirstStartTransport &
 async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
   run: Readonly<{ id: string; attempt: number; leaseExpiresAt: number }>,
   coordinate: (controls: Readonly<{
-    claim: Pick<WorkflowClaimForCoordination, 'signal' | 'storageSignal' | 'endsRun' | 'registerReviewHoldRefresh'>;
+    claim: Pick<WorkflowClaimForCoordination, 'signal' | 'storageSignal' | 'endsRun' | 'registerReviewHoldRefresh' | 'cleanupStop'>;
     setupSignal: AbortSignal;
     storageSignal: AbortSignal;
   }>) => Promise<T>,
@@ -416,7 +417,8 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
   const { signal, heartbeatRun, leaseDurationMs, machineId } = input;
   const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   const interruptedBefore = input.interruptedRunIds?.has(run.id) === true;
-  const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId: run.id, attempt: run.attempt, controller: stop };
+  const cleanupStop = createWorkflowCleanupStop();
+  const active: ActiveAutomationRun & { refreshReviewHolds?: () => void } = { runId: run.id, attempt: run.attempt, controller: stop, cleanupStop };
   const heartbeat = startAutomationLeaseHeartbeat({
     heartbeatMs: leaseDurationMs / 2, leaseExpiresAtMs: run.leaseExpiresAt,
     onHeartbeat: (onProgress, renewalDeadlineAtMs, renewalSignal) => heartbeatRun({ protocol: 'v3', runId: run.id, machineId,
@@ -431,6 +433,7 @@ async function withRunClaim<T>(input: PrivateFirstStartTransport, hold: RunHold,
       claim: {
         signal: AbortSignal.any([storageSignal, stop.signal]),
         storageSignal,
+        cleanupStop,
         endsRun: error => isHomeRefusal(error) || (interruptedBefore && !isConnectionLost(error)),
         registerReviewHoldRefresh: refresh => { active.refreshReviewHolds = () => { void refresh().catch(error =>
           logger.warnLocalFile('[workflow] Refreshing the review holds failed', error)); }; },
@@ -575,7 +578,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
         const active = [...attempts].find(attempt => attempt.active?.run.runId === body.runId)?.active?.run;
         if (active) invalidateActiveAutomationRun({ update, active, machineId: input.machineId });
       }
-      if (body.t !== 'automation-run-updated' || body.state !== 'queued' || body.targetMachineId !== input.machineId
+      if (body.t !== 'automation-run-updated' || body.stopAgain === true || body.state !== 'queued' || body.targetMachineId !== input.machineId
         || (runId === undefined ? body.automationId !== null : body.runId !== runId)) return;
       received = true;
       if (attempts.size === 0 || runId === undefined || (body.attempt ?? 0) > 0) dispatchPending = true;
