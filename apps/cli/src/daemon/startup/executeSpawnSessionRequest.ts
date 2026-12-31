@@ -4,7 +4,7 @@ import { describeProtectedSessionHostAccountCurrentness } from '@/session/transp
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
 import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
-import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { resolveSpawnTerminalPresentationHost } from '@/daemon/platform/windows/windowsSessionConsoleMode';
 import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -232,7 +232,7 @@ import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
-import { readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
+import { projectRequesterHomeReadFailure, readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { reportTemplateAcceptedVersionAfterLaunch } from '../sessions/reportTemplateAcceptedVersionAfterLaunch';
 import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
@@ -457,8 +457,21 @@ export async function executeSpawnSessionRequest(
     const suppliedProviderSecrets = new Map<string, string>();
     const startToolKeys = new Map<string, string>();
     if (options.requesterSessionBootstrap) {
-        if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
-            || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
+        let requesterCurrent: boolean;
+        try {
+            requesterCurrent = !!requesterRuntime
+                && requesterRuntime.bootstrap === options.requesterSessionBootstrap
+                && await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal);
+        } catch (error) {
+            const failure = projectRequesterHomeReadFailure(error);
+            if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') {
+                const refusal = projectSpawnValidationFailure('project_requester_home_unavailable', failure.message);
+                const failureCause = readSessionRuntimeFailureCause(failure, 'client_start');
+                return failureCause ? { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } } : refusal;
+            }
+            throw error;
+        }
+        if (!requesterCurrent) {
             return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Account runtime unavailable');
         }
         params = { ...params, credentials: requesterRuntime.bootstrap.credentials, api: requesterRuntime.api,
