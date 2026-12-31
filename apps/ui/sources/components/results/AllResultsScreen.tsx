@@ -42,6 +42,7 @@ import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
 import { RESULT_PICTURE_SIZE, ResultPicture } from './ResultPicture';
 import { ResultRow, ResultSheet } from './ReturnedResults';
+import { describeResultAcceptance } from './resultAcceptance';
 import { presentReturnedResult, readReturnedArtifactReference } from './returnedResult';
 import { useReturnedRunsRead } from './returnedRunName';
 import { useReturnedResults, type ReturnedResultRow, type ReturnedResultsScope } from './useReturnedResults';
@@ -258,6 +259,9 @@ const versionWords = (row: ListedRow) => isPage(row) ? t('sessionWork.allResults
 const latestWords = (row: ListedRow) => !isPage(row) && row.latestVersion !== undefined && row.latestVersion > row.returnedVersion
     ? t('sessionWork.allResults.latest', { n: row.latestVersion }) : null;
 
+/** A live page has no version anybody could accept. */
+const standingWords = (row: ListedRow) => isPage(row) ? null : describeResultAcceptance(row);
+
 const changedWords = (row: ListedRow) => changedAt(row) > 0 ? formatShortRelativeTime(changedAt(row)) : null;
 
 function MadeBy({ row }: Readonly<{ row: ListedRow }>) {
@@ -277,16 +281,19 @@ const hasOrigin = (row: ReturnedResultRow) => isSnapshot(row.returned) || readAr
 /** A phone has no table: each result is the same card an Overview shows, with its version, its age and who made it. */
 function ResultCard({ row, onOpen }: Readonly<{ row: ListedRow; onOpen: (key: string) => void }>) {
     const said = present(row);
+    const standing = standingWords(row);
     return <View style={styles.card}><ResultSheet>
         <ResultRow testID={rowTestID(row)} icon={said.icon} {...pictureOf(row)} title={said.title}
             fact={[isPostedSnapshot(row) ? said.fact : versionWords(row), latestWords(row), changedWords(row)].filter(Boolean).join(' · ')}
-            below={<MadeBy row={row} />} open={{ label: said.open ?? said.title, onPress: () => onOpen(row.key) }} />
+            below={<>{standing ? <Text testID={`${rowTestID(row)}:standing`} variant="body" style={styles.standing}>{standing}</Text> : null}<MadeBy row={row} /></>}
+            open={{ label: [standing, said.open ?? said.title].filter(Boolean).join('. '), onPress: () => onOpen(row.key) }} />
     </ResultSheet></View>;
 }
 
 function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonly LivePageRow[]): CollectionAnatomy<ListedRow> {
     // A column nobody has a fact for isn't drawn.
     const origins = pages.length > 0 || rows.some(hasOrigin);
+    const standings = rows.some(row => standingWords(row) !== null);
     return React.useMemo((): CollectionAnatomy<ListedRow> => ({
         glyph: row => <ResultPicture icon={present(row).icon} {...pictureOf(row)} size="regular" />,
         glyphPicture: PICTURE,
@@ -296,13 +303,15 @@ function useAllResultsAnatomy(rows: readonly ReturnedResultRow[], pages: readonl
         ...(origins ? { where: (row: ListedRow) => <MadeBy row={row} /> } : {}),
         fields: [{ key: 'version', title: t('sessionWork.allResults.version'), minWidth: 160, priority: 8, leading: true,
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{[versionWords(row), latestWords(row)].filter(Boolean).join(' · ')}</Text> },
+        ...(standings ? [{ key: 'standing', title: t('sessionWork.allResults.whereItStands'), minWidth: 190, maxWidth: 260, priority: 7, leading: true,
+            render: (row: ListedRow) => <Text testID={`${rowTestID(row)}:standing`} variant="body" style={styles.standing}>{standingWords(row)}</Text> }] : []),
         // A field, not the narrow age slot: its heading needs the room.
         { key: 'changed', title: t('sessionWork.allResults.changed'), minWidth: 96, maxWidth: 120, priority: 9, align: 'end',
             render: (row: ListedRow) => <Text variant="body" style={styles.fact}>{changedWords(row)}</Text> }],
-        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row)].filter(Boolean).join(', '),
+        accessibilityLabel: row => [present(row).title, present(row).fact, versionWords(row), latestWords(row), standingWords(row)].filter(Boolean).join(', '),
         testID: rowTestID,
         columnTitles: { title: t('sessionWork.allResults.result'), where: t('sessionWork.allResults.madeBy') },
-    }), [origins]);
+    }), [origins, standings]);
 }
 
 const PICTURE = { widthPx: RESULT_PICTURE_SIZE.regular.width, heightPx: RESULT_PICTURE_SIZE.regular.height } as const;
@@ -318,4 +327,5 @@ const styles = StyleSheet.create(theme => ({
     cards: { paddingBottom: HAPPIER_PAGE_METRICS.pagePaddingBottomPx },
     card: { paddingBottom: theme.space.s8 },
     fact: { color: theme.colors.text.secondary, flexShrink: 0 },
+    standing: { color: theme.colors.text.secondary },
 }));

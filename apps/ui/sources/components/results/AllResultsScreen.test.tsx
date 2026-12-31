@@ -167,6 +167,51 @@ describe('/projects/results', () => {
         }
     });
 
+    const person = (bodyVersion: number, displayName: string | null) => ({ bodyVersion, acceptedAt: 30, acceptedBy: { bodyVersion, displayName }, actor: { kind: 'person' } });
+    it.each([1440, 390])('says beside each result whether somebody accepted it, and who, at width %i', async width => {
+        const standing = (index: number) => page.findHostByTestId(`${row(index)}:standing`);
+        const accepted: ReadonlyArray<readonly [readonly unknown[] | undefined, string | null, number?, number?]> = [
+            [[person(1, null)], 'You accepted it'],
+            [[person(1, 'Sam')], 'Sam accepted it'],
+            [[{ ...person(1, null), actor: { kind: 'session', sessionId } }], 'Accepted by an agent'],
+            [[{ ...person(1, 'Sam'), actor: { kind: 'workflowRun' } }], 'Accepted in a workflow'],
+            [[{ bodyVersion: 1, acceptedAt: 30 }], 'It was accepted'],
+            [[], 'Not accepted yet'],
+            [undefined, null],
+            // Version 2 came back after version 1 was accepted, and somebody saved version 3 after an accepted one.
+            [[person(1, null)], 'You accepted version 1', 2, 2],
+            [[person(2, 'Sam'), person(1, null)], 'Sam accepted version 2', 2, 3],
+        ];
+        const documents = accepted.map(([, , back = 1, saved = 1], index) =>
+            document(index + 1, `Result ${index + 1}`, { returned: { ...returned, bodyVersion: back } }, saved));
+        fixture.inventory = documents.map((item, index) => ({ ...item, ...(accepted[index]![0] ? { acceptedVersions: accepted[index]![0] } : {}) }));
+        const page = await openPage({ serverId: serverId(), sessionId }, width);
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        const expectStandings = () => accepted.forEach(([, words], index) => {
+            const said = standing(index + 1);
+            expect(said === null ? '' : textOf(said), `result ${index + 1}`).toBe(words ?? '');
+        });
+        expectStandings();
+        expect(listRequests().map(url => url.searchParams.get('includeAcceptedVersions'))).toEqual(['true']);
+        expect(page.getTextContent().includes('Where it stands')).toBe(width === 1440);
+
+        // Opening a result, its picture and a change on the Home read rows without their acceptance.
+        fixture.inventory = documents;
+        await act(async () => { await (await import('@/sync/sync')).sync.refreshArtifactsByIds(documents.map(item => item.id)); });
+        await page.pressByTestIdAsync(row(1));
+        if (width === 1440) await vi.waitFor(() => expect(page.getTextContent()).toContain('Saved text for Result 1'));
+        expectStandings();
+        expect(listRequests()).toHaveLength(1);
+    });
+
+    it('says nothing about acceptance on a Home that does not tell it', async () => {
+        fixture.inventory = [document(1, 'From an older Home')];
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(page.findHostByTestId(row(1))).not.toBeNull());
+        expect(page.getTextContent()).not.toContain('Where it stands');
+        expect(page.getTextContent()).not.toContain('Not accepted yet');
+    });
+
     it.each(['session', 'execution_run', 'workflow_run'] as const)('names the Session a %s worked in, and leaves the place empty while its name is not known', async kind => {
         const header = { returned: { ...returned, by: { kind, id: kind === 'session' ? sessionId : 'worker-1', ...(kind === 'session' ? {} : { sessionId }) } } };
         fixture.inventory = [{ ...document(1, 'Spring sale page', header),

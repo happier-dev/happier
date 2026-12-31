@@ -128,6 +128,8 @@ function retainOpenedContent(
 function reconcileArtifacts(
   previous: Record<string, DecryptedArtifact>,
   incoming: readonly DecryptedArtifact[],
+  /** This read asked the Home for accepted versions, so a row without them has none to tell. */
+  asksForAcceptance = false,
 ): Readonly<{ artifacts: Record<string, DecryptedArtifact>; changedIds: readonly string[] }> {
   let next = previous;
   const changedIds = new Set<string>();
@@ -157,7 +159,14 @@ function reconcileArtifacts(
       && readArtifactOwnerKey(withKnownAccess) === readArtifactOwnerKey(before) && withKnownAccess.storageMode === before.storageMode;
     const opened = retainOpenedContent(before, retainSize
       ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess);
-    const artifact = retainArtifactSlices(before, opened.artifact, opened.sameRawHeader);
+    const retained = retainArtifactSlices(before, opened.artifact, opened.sameRawHeader);
+    // Opening a result, its picture and a newer save read the row without its accepted versions. Those stay
+    // accepted, for as long as the same reader may see the same person's result.
+    const artifact = !asksForAcceptance && before?.isDecrypted && retained.isDecrypted
+      && before.acceptedVersions !== undefined && retained.acceptedVersions === undefined
+      && retained.access === before.access && retained.storageMode === before.storageMode
+      && readArtifactOwnerKey(retained) === readArtifactOwnerKey(before)
+      ? { ...retained, acceptedVersions: before.acceptedVersions } : retained;
     if (sameStrictJsonValue(before, artifact)) continue;
     if (next === previous) next = { ...previous };
     next[artifact.id] = artifact;
@@ -471,7 +480,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         // inventory member from a socket/create/update that raced that read.
         const admitted = inventoryReadStartedWith ? artifacts.filter(artifact =>
           !(inventoryReadStartedWith[artifact.id] && !state.artifacts[artifact.id])) : artifacts;
-        const merged = reconcileArtifacts(state.artifacts, admitted);
+        const merged = reconcileArtifacts(state.artifacts, admitted, inventorySelection === 'browserListed');
         let reconciled = merged.artifacts;
         const retiredIds: string[] = [];
         const changedIds = new Set(merged.changedIds);

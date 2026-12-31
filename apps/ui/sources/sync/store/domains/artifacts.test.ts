@@ -566,6 +566,45 @@ describe('createArtifactsDomain', () => {
         expect(notify).not.toHaveBeenCalled();
     });
 
+    it('keeps accepted versions through reads that do not ask for them, never past another reader\'s access or a list without them', () => {
+        const store = createHarness();
+        const listed: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'view', ownerAccountId: 'owner', bodyVersion: 1,
+            acceptedVersions: [{ bodyVersion: 1, acceptedAt: 12, acceptedBy: { bodyVersion: 1, displayName: 'Sam' } }] };
+        const { acceptedVersions, ...plain } = listed;
+        const held = () => { const row = store.getState().artifacts[listed.id]; return row?.isDecrypted ? row.acceptedVersions : undefined; };
+        const list = (row: DecryptedArtifact) => store.getState().applyArtifacts([row], store.getState().artifacts, 'browserListed');
+
+        list(listed);
+        store.getState().applyArtifacts([{ ...plain, body: 'Opened' }]);
+        expect(held()).toBe(acceptedVersions);
+        store.getState().updateArtifact({ ...plain, bodyVersion: 2 });
+        expect(held()).toBe(acceptedVersions);
+        store.getState().updateArtifact({ ...plain, bodyVersion: 2, access: 'edit' });
+        expect(held()).toBeUndefined();
+        list({ ...listed, bodyVersion: 2 });
+        list({ ...plain, bodyVersion: 2 });
+        expect(held()).toBeUndefined();
+
+        // Any read that does tell it replaces what was held, also with nothing accepted.
+        const receipt = { bodyVersion: 2, acceptedAt: 20 };
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2, acceptedVersions: [receipt, ...acceptedVersions!] }]);
+        expect(held()).toEqual([receipt, ...acceptedVersions!]);
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2, acceptedVersions: [] }]);
+        expect(held()).toEqual([]);
+
+        // A reader who lost the document finds nothing held when it comes back.
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().deleteArtifact(listed.id, 'unavailable');
+        store.getState().addArtifact({ ...plain, bodyVersion: 2 });
+        expect(held()).toBeUndefined();
+        list({ ...listed, bodyVersion: 2 });
+        store.getState().applyArtifacts([{ id: listed.id, access: 'view', ownerAccountId: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 2,
+            seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: false, header: null, title: null, availability: { kind: 'locked', reason: 'key_not_held' } }]);
+        store.getState().applyArtifacts([{ ...plain, bodyVersion: 2 }]);
+        expect(held()).toBeUndefined();
+    });
+
     it('keeps who saved a Team body with the body it retains', () => {
         const store = createHarness();
         const opened: DecryptedArtifact = { ...artifact(1), storageMode: 'plain', access: 'edit',

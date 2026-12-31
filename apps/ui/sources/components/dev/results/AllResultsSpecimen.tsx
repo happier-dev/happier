@@ -11,6 +11,10 @@ export type AllResultsSpecimenState = typeof ALL_RESULTS_SPECIMEN_STATES[number]
 const HOUR = 3_600_000;
 const NOW = Date.now();
 
+const accepted = (displayName: string | null, actor: 'person' | 'session' = 'person') => [{ bodyVersion: 1, acceptedAt: NOW - HOUR, acceptedBy: { bodyVersion: 1, displayName }, actor: { kind: actor } }];
+/** Whether somebody accepted each of them; the last row's Home doesn't say. */
+const ACCEPTANCE: Readonly<Record<string, ReturnType<typeof accepted>>> = { r1: [], r2: accepted(null), r3: accepted(null), r4: accepted('Sam') };
+
 function row(id: string, title: string | null, mime: string, path: string, bodyVersion: number, ageMs: number, excerpt?: string): ReturnedResultRow {
     const at = NOW - ageMs;
     return {
@@ -18,7 +22,7 @@ function row(id: string, title: string | null, mime: string, path: string, bodyV
         returned: { v: 1, at, by: { kind: 'session', id: 'specimen-s1' } },
         artifact: {
             id, title, header: { title, mime, excerpt }, rawHeader: { title, mime, excerpt }, body: null, headerVersion: 1, bodyVersion, seq: 1,
-            createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner',
+            createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner', ...(ACCEPTANCE[id] ? { acceptedVersions: ACCEPTANCE[id] } : {}),
             provenance: { savedBy: { kind: 'agent', accountId: 'specimen', sessionId: 'specimen-s1' }, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path, sha: 'specimen' } },
         },
     };

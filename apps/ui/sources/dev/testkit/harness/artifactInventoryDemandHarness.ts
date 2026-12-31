@@ -149,6 +149,13 @@ export async function createArtifactInventoryDemandHarness(options?: Readonly<{
                 if (init?.method === 'POST') fixture.artifactWrites.push({ path, body: JSON.parse(String(init.body)) });
                 return artifactResponse;
             }
+            const exactVersion = /^\/v1\/artifacts\/([^/]+)\/revisions\/(\d+)$/.exec(path);
+            if (exactVersion && (init?.method === undefined || init.method === 'GET')) {
+                // A listed row keeps only its current version here; a test answers its earlier ones itself.
+                const artifact = fixture.inventory.find(row => row.id === decodeURIComponent(exactVersion[1]!) && row.bodyVersion === Number(exactVersion[2]));
+                return artifact ? Response.json({ bodyVersion: artifact.bodyVersion, body: artifact.body, createdAt: artifact.updatedAt, sizeBytes: artifact.body?.length ?? 0 })
+                    : Response.json({ error: 'Artifact not found' }, { status: 404 });
+            }
             const exactArtifact = /^\/v1\/artifacts\/([^/]+)$/.exec(path);
             if (exactArtifact && (init?.method === undefined || init.method === 'GET')) {
                 const artifactId = decodeURIComponent(exactArtifact[1]!);
