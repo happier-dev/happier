@@ -31,6 +31,33 @@ function wordSize(text: string, widthPx: number, heightPx: number): number {
     return Math.round(Math.max(9, Math.min(byWord, byArea, widthPx * 0.3, LARGEST_WORDS_PX)));
 }
 
+/** The first line's distance from the top, where something lies on the lower edge. */
+const FOOTED_TOP_PX = 12;
+const LINE_HEIGHT = 1.18;
+
+/** How wide a word is, in its own size: letters of Chinese or Japanese stand in full squares. */
+const wordEms = (word: string) => [...word].reduce((sum, letter) => sum + (letter >= '\u2e80' ? 1 : 0.56), 0);
+
+/** The lines a text takes at this size, broken between words, and inside one that is wider than its line. */
+function lineCount(text: string, size: number, widthPx: number): number {
+    const line = widthPx / size;
+    let lines = 1, used = 0;
+    for (const word of text.split(/\s+/)) {
+        const ems = wordEms(word);
+        if (used > 0 && used + 0.3 + ems > line) { lines += 1; used = 0; }
+        used += (used > 0 ? 0.3 : 0) + ems;
+        while (used > line) { lines += 1; used -= line; }
+    }
+    return lines;
+}
+
+/** The largest size up to `most` at which all lines end above what lies on the lower edge. */
+function sizeAbove(text: string, most: number, widthPx: number, roomPx: number): number {
+    let size = most;
+    while (size > 9 && lineCount(text, size, widthPx) * Math.round(size * LINE_HEIGHT) > roomPx) size -= 1;
+    return size;
+}
+
 /**
  * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
  * A page nobody has photographed yet says its name.
@@ -73,14 +100,18 @@ export const VersionPicture = React.memo(function VersionPicture({ version, heig
     const today = version.original && value.kind === 'text' && value.text === '';
     const unseen = value.kind === 'page' || today, code = value.kind === 'branch', small = code || unseen;
     const words = today ? t('visitorVersions.original') : value.kind === 'page' && version.name || versionValueWords(value);
-    const fits = wordSize(words, width || 320, heightPx ?? (width || 320) / (page || place ? PICTURE_RATIO : WORDS_RATIO));
+    const free = wordSize(words, width || 320, heightPx ?? (width || 320) / (page || place ? PICTURE_RATIO : WORDS_RATIO));
+    // Before its width is known nothing is drawn.
+    const room = width > 0 && heightPx !== undefined && footPx > 0 ? heightPx - footPx - FOOTED_TOP_PX : null;
+    const fits = room === null ? free : sizeAbove(words, free, width * 0.86, room);
     const size = small ? Math.min(16, Math.max(10, width / 18)) : tone && value.kind === 'text' ? Math.min(fits, Math.round(width * TILE_WORDS)) : fits;
+    const lineHeight = Math.round(size * LINE_HEIGHT), most = small ? 2 : 5;
     return (
         <View ref={target} testID={testID} style={[styles.frame, styles.plain, small ? styles.small : null, page || place ? styles.page : null, tone ? { backgroundColor: tone.paper } : null, height]} onLayout={onLayout}>
-            <View style={[styles.center, footPx > 0 ? { paddingBottom: footPx } : null]}>
+            <View style={[styles.center, footPx > 0 ? { paddingTop: FOOTED_TOP_PX, paddingBottom: footPx } : null]}>
                 {width === 0 ? null : (
-                    <Text style={[code ? styles.codeWords : unseen ? styles.unseenWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: small ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}
-                        numberOfLines={small ? 2 : 5} disableUiFontScaling>{words}</Text>
+                    <Text style={[code ? styles.codeWords : unseen ? styles.unseenWords : styles.words, { fontSize: size, lineHeight, letterSpacing: small ? 0 : -size * 0.025 }, tone ? { color: tone.ink } : null]}
+                        numberOfLines={room === null ? most : Math.max(1, Math.min(most, Math.floor(room / lineHeight)))} disableUiFontScaling>{words}</Text>
                 )}
             </View>
             <View style={styles.edge} pointerEvents="none" />

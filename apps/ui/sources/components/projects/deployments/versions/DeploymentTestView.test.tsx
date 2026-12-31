@@ -671,6 +671,8 @@ describe('a test with visitors', () => {
             await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.filter.byHand')).not.toBeNull());
             await sheet.pressByTestIdAsync('visitor-start.filter.byHand');
             await vi.waitFor(() => expect(sheet.findByTestId('visitor-start.start')?.props.disabled).toBe(false));
+            // The line about who takes part is gone here, so a sentence says it.
+            expect(sheet.getTextContent()).toContain(t('visitorVersions.takePartGroupOfHundred', { group: 'Trade customers', count: 10 }));
             await sheet.pressByTestIdAsync('visitor-start.start');
             expect(home.execute.mock.lastCall?.slice(0, 2)).toEqual(['deployment.version.start', scopedVisitorStartInput]);
         } finally {

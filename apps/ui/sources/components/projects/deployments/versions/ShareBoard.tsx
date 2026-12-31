@@ -23,6 +23,9 @@ const DRAG_STEP = 5;
 const SHADE = ['rgba(20, 14, 8, 0)', 'rgba(20, 14, 8, 0.72)'] as const;
 /** Badge and share beside each other; below it they stand under each other, in every part alike. */
 const CAPTION_ROW_PX = 104;
+/** What badge and share take at the lower edge, with a gap above them: beside each other, and under each other. */
+const CAPTION_FOOT_PX = 34;
+const CAPTION_FOOT_NARROW_PX = 58;
 
 /** Moves one border: what one side gains the other loses, so the total stays 100. */
 export function moveShareBorder(shares: readonly number[], border: number, left: number): readonly number[] {
@@ -94,7 +97,7 @@ function BoardVersion({ choice, index, share, narrow, disabled, onChange }: Read
     const pictured = choice.picture !== null || picture !== null;
     return (
         <View testID={`visitor-start.share.${choice.id}`} style={[styles.part, { flexGrow: share }]}>
-            <View style={styles.clip}><View style={[styles.fit, hasPicturePlace(choice) ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={narrow ? 52 : 28} /></View><View pointerEvents="none" style={styles.edge} /></View>
+            <View style={styles.clip}><View style={[styles.fit, hasPicturePlace(choice) ? styles.wide : null]}><VersionPicture version={choice} heightPx={BOARD_HEIGHT_PX} footPx={narrow ? CAPTION_FOOT_NARROW_PX : CAPTION_FOOT_PX} /></View><View pointerEvents="none" style={styles.edge} /></View>
             {pictured ? <LinearGradient pointerEvents="none" colors={SHADE} style={styles.shade} /> : null}
             <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
                 <VersionBadge original={choice.original} index={index} onPicture={pictured} />
