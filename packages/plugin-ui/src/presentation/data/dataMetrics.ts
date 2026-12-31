@@ -52,6 +52,9 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   tableProportionBarWidthPx: 56,
   /** A table's marks column: four identity marks, or three and the count of the rest. */
   tableMarksWidthPx: 80,
+  /** The short bar under an amount at a row's end (lab d2work "Cost per PR"). */
+  amountBarWidthPx: 120,
+  amountBarHeightPx: 4,
   intervalRowValueWidthPx: 64,
   /** Opacity of the text colour for resting bars, a proportion's track and its fill. */
   barRestOpacity: 0.16,

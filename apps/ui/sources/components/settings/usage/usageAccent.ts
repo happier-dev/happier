@@ -186,6 +186,11 @@ export function usageSeriesColor(theme: UsageAccentThemeSlice, index: number): s
     return resolveHappierSeriesRampColor(usageSignatureAccent(theme), theme.colors.surface?.base, index);
 }
 
+/** The bar beside or under a Work row's amount: one light step of the accent on every row, so none reads as chosen (lab d2work `--uk-r3`). */
+export function usageAmountBarFill(theme: UsageAccentThemeSlice): string {
+    return usageSeriesColor(theme, 3);
+}
+
 /**
  * Meter/bar fill: monochrome neutral for ordinary rows; the signature accent
  * only for the row that carries meaning (leader / selected / over-threshold).

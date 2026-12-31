@@ -313,13 +313,37 @@ describe('public data nodes through React Native Web', () => {
     try {
       const row = query(mount.container, 'prs-row-0')!;
       expect(row.textContent?.replace(/\s+/gu, ' ')).toBe('#2471 Refactor glassCX14 sessions$40');
-      expect(query(mount.container, 'prs-bar-0')!.style.width).toBe('112px');
+      expect(query(mount.container, 'prs-bar-0')!.style.width).toBe('120px');
       expect(query(mount.container, 'prs-fill-0')!.style.width).toBe('100%');
       expect(query(mount.container, 'prs-fill-1')!.style.width).toBe('25%');
       expect(row.getAttribute('aria-label')).toContain('$40');
     } finally { mount.unmount(); }
     const wide = mountThroughReactNativeWeb(render(false));
-    try { expect(query(wide.container, 'prs-bar-0')!.style.width).not.toBe('112px'); } finally { wide.unmount(); }
+    try { expect(query(wide.container, 'prs-bar-0')!.style.width).not.toBe('120px'); } finally { wide.unmount(); }
+  });
+  // Lab d2work-P Branches: the amount alone at the row's end; its bar would compare what the list doesn't rank.
+  it('leaves the bar out of a barless list and still reads the amount', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataRows testID="phone" theme={createSurfaceContext().theme} barless showProportionShares={false}
+      columns={[{ label: 'Branch' }, { label: 'Cost', proportion: true }]} rows={[['glass', 38], ['relay', 12]]} />);
+    try {
+      expect(query(mount.container, 'phone-bar-0')).toBeNull();
+      expect(query(mount.container, 'phone-row-0')!.getAttribute('aria-label')).toBe('glass, Cost: 38');
+      expect(query(mount.container, 'phone-row-0')!.style.borderBottomWidth).toBe('1px');
+    } finally { mount.unmount(); }
+  });
+  // Lab d2work ledger: the bar stands against its figure and grows away from it; counts are quieter than the money.
+  it('draws a table bar from its own figure and a column as loud as it says', () => {
+    const theme = createSurfaceContext().theme;
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="ledger" theme={theme} label="Projects" proportionAppearance={{ fromFigure: true }}
+      columns={[{ label: 'Project' }, { label: 'Sessions', quiet: true }, { label: 'Each', quiet: false }, { label: 'Cost', proportion: true }]}
+      rows={[['happier', 14, '$60', 40], ['website', 3, '$52', 10]]} />);
+    try {
+      expect(query(mount.container, 'ledger-bar-0')!.parentElement!.style.transform).toBe('scaleX(-1)');
+      const [, sessions, each, cost] = [...query(mount.container, 'ledger-row-0')!.querySelectorAll<HTMLElement>(':scope > [role="cell"]')]
+        .map(cell => getComputedStyle([...cell.querySelectorAll<HTMLElement>('*')].filter(node => node.childElementCount === 0 && node.textContent).at(-1)!).color);
+      expect(each).toBe(cost);
+      expect(sessions).not.toBe(cost);
+    } finally { mount.unmount(); }
   });
   it('ends a row on its compared value and keeps the other facts in the quiet line, still read in full', () => {
     const context = createSurfaceContext();

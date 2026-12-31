@@ -7,7 +7,7 @@ import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/compone
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatTokenCountLong } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
-import { usageSeriesColor } from '../usageAccent';
+import { usageAmountBarFill, usageSeriesColor } from '../usageAccent';
 import {
   UsageBodyInsufficient,
   UsageBodyPageLine,
@@ -259,7 +259,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
               return {
                 id: row.key,
                 value: row.amount,
-                color: accent,
+                color: usageAmountBarFill(appTheme),
                 label: usageWorkPullRequestTitle(pullRequest),
                 annotation: merged
                   ? `${t('usage.board.page.sessionsCount', { count: row.sessions.length })} · ${merged}`

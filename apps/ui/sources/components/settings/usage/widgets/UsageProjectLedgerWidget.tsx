@@ -10,7 +10,7 @@ import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity'
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { t } from '@/text';
-import { usageMeterFill } from '../usageAccent';
+import { usageAmountBarFill } from '../usageAccent';
 import { useUsageDrill, type UsageDrill } from '../usageDrill';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { usageCostKindPhrase } from '../usageCostPresentation';
@@ -62,6 +62,9 @@ import {
 } from './UsageWorkParts';
 
 /** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
+/** The ledger tables' bars stand against their amounts (lab d2work). */
+const AMOUNT_BAR = { fromFigure: true } as const;
+
 const isCompactFootprint = (presentation: ReturnType<typeof useWidgetPresentation>) => presentation?.footprint.width === 'half'
   || presentation?.footprint.width === 'compact' || (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) < 420;
 
@@ -259,6 +262,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
       : t('usage.board.work.boughtEach', { count: row.sessions.length, amount: format(row.perSession, row.moneyBasis) }),
     inProject ? branchNumbers(row) : '',
   ];
+  const projectTitle = (row: UsageWorkProjectRow) => repeatedProjects.has(projectLabel(row.projectKey)) ? projectWhere(row.projectKey) : projectLabel(row.projectKey);
   const perSessionLabel = t(dollars ? 'usage.board.work.perSessionMoneyColumn' : 'usage.board.work.perSessionColumn');
   const branchColumns = [
     { label: t('usage.board.work.branchColumn') },
@@ -272,11 +276,11 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     { label: t('usage.board.work.branchColumn') },
     { label: t('usage.board.work.projectColumn'), priority: 'secondary' as const },
     { label: t('usage.board.work.agentsColumn'), marks: true },
-    { label: t('usage.board.work.sessionsColumn') },
+    { label: t('usage.board.work.sessionsColumn'), quiet: true },
     { label: perSessionLabel, trailing: true },
     { label: t('usage.board.work.prColumn'), tag: true, trailing: true },
-    { label: t('usage.board.work.linesKept'), trailing: true },
-    { label: metricLabel, proportion: true },
+    { label: t('usage.board.work.linesKept'), trailing: true, quiet: true },
+    { label: metricLabel, proportion: true, quiet: false },
   ];
   // The lines a branch added and still has, as one number; its removals and the commits compared open with the row. Several
   // comparisons have no one number, so they are all said.
@@ -394,7 +398,8 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             showProportionShares={false}
             valueFormatter={format}
             rowIds={branches.rows.map((branch) => branch.branch.key)}
-            rowTitles={branches.rows.map(branchTitle)}
+            rowTitles={branches.rows.map(row => table ? branchTitle(row) : { strong: usageWorkBranchName(row.branch.branch.ref) })}
+            barless
             rowTags={branches.rows.map(branchTag)}
             rowLeads={branches.rows.map(() => (
               <UsageWorkRowLead icon="git-branch" />
@@ -430,9 +435,9 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
         valueFormatter={compact ? compactFormat : format}
         showProportionShares={false}
         rowIds={projects.map((row) => row.projectKey ?? '\u0000none')}
-        proportionColors={projects.map((_row, index) =>
-          usageMeterFill(appTheme, index === 0),
-        )}
+        proportionColors={projects.map(() => usageAmountBarFill(appTheme))}
+        proportionAppearance={AMOUNT_BAR}
+        rowTitles={projects.map((row) => ({ strong: table ? projectTitle(row) : projectLabel(row.projectKey) }))}
         // A narrow card's row is one line, name and who worked on it, then the facts beneath; the row itself opens its
         // detail, so it carries no caret (lab d2work-P). The table keeps the caret beside its name.
         rowLeads={projects.map((row) => (
@@ -450,10 +455,10 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
         ] : [
           { label: t('usage.board.work.projectColumn') },
           { label: t('usage.board.work.agentsUsedColumn'), marks: true },
-          { label: t('usage.board.work.sessionsColumn') },
-          ...(anyLinked ? [{ label: t('usage.board.page.mergedPrs') }] : []),
-          ...(linkedColumns ? [{ label: t(dollars ? 'usage.board.work.perMergedPrMoneyColumn' : 'usage.board.page.perMergedPr'), trailing: true }] : []),
-          { label: metricLabel, proportion: true },
+          { label: t('usage.board.work.sessionsColumn'), quiet: true },
+          ...(anyLinked ? [{ label: t('usage.board.page.mergedPrs'), quiet: true }] : []),
+          ...(linkedColumns ? [{ label: t(dollars ? 'usage.board.work.perMergedPrMoneyColumn' : 'usage.board.page.perMergedPr'), trailing: true, quiet: false }] : []),
+          { label: metricLabel, proportion: true, quiet: false },
         ]}
         rows={projects.map((row) => !table ? [
           projectLabel(row.projectKey),
@@ -466,7 +471,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           // Unread links leave each row's unlinked part unknown: the total says so once (acceptance 1122 #57).
           ...(linkedColumns ? [notLinkedCell(row)] : []),
         ] : [
-          repeatedProjects.has(projectLabel(row.projectKey)) ? projectWhere(row.projectKey) : projectLabel(row.projectKey),
+          projectTitle(row),
           identityNames(row),
           row.sessionIds.length,
           ...(anyLinked ? [allocationRead || row.outcomes.length > 0 ? mergedIn([row]) : '—'] : []),
@@ -599,7 +604,11 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             showProportionShares={false}
             valueFormatter={format}
             rowIds={summary.branches.map((row) => row.branch.key)}
-            rowTitles={summary.branches.map(branchTitle)}
+            proportionColors={summary.branches.map(() => usageAmountBarFill(appTheme))}
+            proportionAppearance={AMOUNT_BAR}
+            // A phone's one line holds the name and who worked on it (lab d2work-P); what the work is called opens with the row.
+            rowTitles={summary.branches.map(row => table ? branchTitle(row) : { strong: usageWorkBranchName(row.branch.branch.ref) })}
+            barless={!table}
             rowTags={summary.branches.map(branchTag)}
             // The row itself opens its detail, so a branch carries no caret (lab d2work).
             rowLeads={summary.branches.map(() => <UsageWorkRowLead icon="git-branch" />)}

@@ -113,6 +113,7 @@ const { machineStorageStore } = await import('@/sync/domains/machines/storage/ma
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
+const { StorageItemRow } = await import('./StorageItemRow');
 const { MachineAlertsPage } = await import('../vitals/MachineAlertsPage');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
@@ -965,6 +966,14 @@ describe('MachineStorageTab', () => {
             expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(past) }));
             expect.soft(screen.getTextContent()).toContain('Leaves at the Agent’s next cleanup');
             expect(screen.getTextContent()).toContain(formatStorageDay(future));
+        });
+
+        it('says on a phone what clearing an item frees, under its size', async () => {
+            const row = (freesBytes: number) => <StorageItemRow testID="item" title="tidy-fixtures" evidence="tidy-fixtures" bytes={2 * GB} atLeast={false}
+                largest={2 * GB} freesBytes={freesBytes} chip={null} compact showDivider={false} />;
+            const frees = t('machineStorage.page.frees', { amount: formatMachineBytes(GB, 'storage') });
+            expect((await renderScreen(row(GB))).getTextContent()).toContain(frees);
+            expect((await renderScreen(row(2 * GB))).getTextContent()).not.toContain(t('machineStorage.page.frees', { amount: formatMachineBytes(2 * GB, 'storage') }));
         });
 
         it('gives compact Session activity its own line and makes the linked reason the link', async () => {

@@ -3646,6 +3646,15 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     expect(table.props.columns.map((column: { label: string }) => column.label)).toEqual([t('usage.board.work.branchColumn'), t('usage.board.work.projectColumn'),
       t('usage.board.work.agentsColumn'), t('usage.board.work.sessionsColumn'), t('usage.board.work.perSessionColumn'), t('usage.board.work.prColumn'),
       t('usage.board.work.linesKept'), t('usage.tokens')]);
+    // A phone's branch line holds the name and who worked on it, with the amount alone; the work's title opens with it (lab d2work-P).
+    const phone = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 340, height: 800 } }}>
+      <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={shipped} id="usage_project_ledger" testID="phone" />
+    </WidgetPresentationProvider>);
+    const lines = phone.findAllByType(HappierDataRows).find(node => node.props.testID === 'phone.branches')!;
+    expect(lines.props.rowTitles[0]).toEqual({ strong: 'relay-retry' });
+    expect(phone.findAllByType(HappierProgress).some(node => String(node.props.testID).startsWith('phone.branches-bar'))).toBe(false);
+    expect(phone.getTextContent()).not.toContain(evidence('s1', 't1', 2493).pullRequest.title);
     // Costs keeps the usage linked to each PR and leaves the Session funnel to Work (lab d2views COST).
     const perPr = await renderScreen(<UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="costs" presentation={{ style: 'perPr' }} />);
     expect(perPr.findByType(UsageOutcomesBody).props.model).toMatchObject({ kind: 'work', funnel: undefined, groups: [{ rows: [{ value: 14 }] }] });
