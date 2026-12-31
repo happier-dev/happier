@@ -406,7 +406,7 @@ describe('own-server target at the Action host boundary', () => {
         ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_impossible', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_mongo', 'standalone_public_restore_postgres_after_edit', 'standalone_public_restore_postgres_username_after_edit', 'standalone_public_restore_postgres_disappeared_after_edit', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_create_rollback', 'public_preview_create_unknown', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_run_after_edit', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
-        ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
+        ...(['stop_first_route_direct', 'stop_first_route_direct_rotated_network_refused', 'stop_first_route_tunnel', 'stop_first_route_network_refused', 'stop_first_route_unknown', 'stop_first_replaces_start_first', 'stop_first_replaces_start_first_network_refused', 'stop_first_volume_present', 'stop_first_volume_missing', 'stop_first_volume_removed', 'stop_first_volume_missing_failed_start', 'declared_external_volume_missing', 'candidate_start_first_network_refused', 'candidate_start_first_rotated', 'candidate_start_first_rotated_network_refused'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['candidate_start_first_restore_before_value', 'candidate_start_first_restore_other_environment', 'candidate_backup_configured_before_value', 'candidate_backup_configured_mongo_first', 'candidate_backup_configured_stopped_copy'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
@@ -461,10 +461,15 @@ describe('own-server target at the Action host boundary', () => {
         const promotionScenario = exactProductionPromotion || rebuildProductionPromotion || scenario === 'promote_source_demoted' || scenario === 'promote_destination_demoted'
             || scenario === 'promote_build_refused' || scenario === 'promote_archive_custody' || scenario === 'promote_cleanup_refused';
         const startFirst = scenario.startsWith('candidate_start_first');
+        const composeVolumeRecovery = scenario === 'stop_first_volume_present' || scenario === 'stop_first_volume_missing' || scenario === 'stop_first_volume_removed'
+            || scenario === 'stop_first_volume_missing_failed_start';
+        const missingComposeVolume = scenario === 'stop_first_volume_missing' || scenario === 'stop_first_volume_missing_failed_start';
+        const removedComposeVolume = scenario === 'stop_first_volume_removed';
         const firstStateful = scenario === 'candidate_start_first_fresh_stateful';
         const reviewStateful = scenario === 'candidate_start_first_review_stateful';
         const replacesStartFirst = scenario.startsWith('stop_first_replaces_start_first');
         const replaceRoute = replacesStartFirst || scenario.startsWith('stop_first_route');
+        const hasIncumbent = startFirst || replaceRoute || composeVolumeRecovery;
         const networkRefused = scenario.endsWith('_network_refused');
         const rotatesSecret = scenario.startsWith('candidate_start_first_rotated') || scenario === 'stop_first_route_direct_rotated_network_refused';
         const changedAppSecret = scenario.endsWith('_removed_secret') ? 'remove'
@@ -542,7 +547,8 @@ describe('own-server target at the Action host boundary', () => {
                 ...(scenario.startsWith('native_preview_cleanup') ? { 'later-app': { image: image.registryReference,
                     ports: [{ target: 3000, published: '3000', protocol: 'tcp', host_ip: '127.0.0.1' }] } } : {}) },
             ...(previewCopy && !previewCompanion ? { volumes: { 'postgres-data': {} } } : previewCompanion || replacesStartFirst || scenario === 'routing_review' ? {} : { volumes: { shared: scenario.startsWith('native_preview_cleanup')
-                ? {} : { name: 'target-review-shared' } } }) }));
+                ? {} : { name: 'target-review-shared', ...(scenario === 'declared_external_volume_missing' ? { external: true } : {}), ...(composeVolumeRecovery ? { driver: 'local' } : {}) },
+                ...(removedComposeVolume ? { kept: { name: 'target-review-kept' } } : {}) } }) }));
         const git = (...args: string[]) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
         if (scenario === 'required_project_secret') {
             await mkdir(join(repository, '.happier'));
@@ -5401,7 +5407,7 @@ describe('own-server target at the Action host boundary', () => {
                     expect(seen.filter(health => health?.status === 'down' && health.expectedDown !== 'stop')).toEqual([]);
                 };
             };
-            if (startFirst || replaceRoute) {
+            if (hasIncumbent) {
                 phase('seed-incumbent');
                 if (scenario === 'stop_first_route_tunnel') environment.content.ingress = { kind: 'cloudflareTunnel' };
                 if (firstStateful || replacesStartFirst || scenario === 'candidate_start_first_restore_candidate') environment.content.ownServer!.rollout = 'startFirst';
@@ -5412,6 +5418,9 @@ describe('own-server target at the Action host boundary', () => {
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                 expect(seeded, JSON.stringify(seeded)).toMatchObject({ ok: true, state: 'running' });
                 if (firstStateful) return;
+                if (composeVolumeRecovery) {
+                    await docker.removeCurrentComposeGeneration(missingComposeVolume || removedComposeVolume);
+                }
                 if (replaceRoute) {
                     incumbentNativeIds = await docker.readContainerIds();
                     caddyState = installFixtureRoute(incumbentNativeIds.map(id => id.slice(0, 12)));
@@ -5419,6 +5428,20 @@ describe('own-server target at the Action host boundary', () => {
                 Object.assign(serving, structuredClone(receipt));
                 serving.deployment.state = 'succeeded';
                 environment.targetLinks[0].targetLink.activeDeploymentId = serving.deployment.id;
+                if (removedComposeVolume) {
+                    const compose = JSON.parse(await readFile(join(repository, 'compose.yaml'), 'utf8')) as {
+                        services: { app: { volumes?: unknown } };
+                        volumes?: unknown;
+                    };
+                    // The next version keeps another volume, so its own list of volumes isn't empty.
+                    compose.services.app.volumes = [{ type: 'volume', source: 'kept', target: '/kept' }];
+                    compose.volumes = { kept: { name: 'target-review-kept' } };
+                    await writeFile(join(repository, 'compose.yaml'), JSON.stringify(compose));
+                    git('add', 'compose.yaml');
+                    git('commit', '--quiet', '-m', 'Remove data volume through Happier');
+                    if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
+                    receipt.content.sourceIntent.sha = git('rev-parse', 'HEAD');
+                }
                 receipt.deployment = { ...receipt.deployment, id: 'start-first-candidate', actionOperationId: 'start-first-operation',
                     contentArtifactId: 'start-first-content', revision: 1, state: 'queued' };
                 receipt.content = { ...receipt.content, ownServer: undefined, machineResults: [], steps: [] };
@@ -6248,6 +6271,13 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     expect(native.some(call => call.args.some(arg => ['up', 'stop', 'down'].includes(arg)))).toBe(false);
                     return;
                 }
+                if (scenario === 'declared_external_volume_missing') {
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'native_failed' });
+                    expect(JSON.stringify(result)).toContain('external volume');
+                    expect(JSON.stringify(result)).toContain('target-review-shared');
+                    expect(native.some(call => call.args.includes('up'))).toBe(true);
+                    return;
+                }
                 // The child RPC result is untyped across job kinds; the diagnostic carries it whole.
                 expect(result, JSON.stringify({ result,
                     config: native.filter(call => call.args.includes('config')).length,
@@ -6378,12 +6408,44 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     opens.mockRestore();
                 }
             } else {
+                if (scenario === 'stop_first_volume_missing_failed_start') {
+                    receipt.deployment.state = 'running';
+                    receipt.content.onFailure = 'rollbackAll';
+                    const statePath = join(root, 'docker', 'docker-state.json');
+                    const state = JSON.parse(await readFile(statePath, 'utf8'));
+                    await writeFile(statePath, JSON.stringify({ ...state, activationCommandFailure: true }));
+                    const failed = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'activate', selectedDeploymentId: receipt.deployment.id });
+                    expect(failed, JSON.stringify(failed)).toMatchObject({ ok: false });
+                    expect(receipt.content.machineResults[0]).toMatchObject({
+                        activation: 'failed',
+                        missingNamedVolumes: [{ volume: 'shared', physicalName: 'target-review-shared' }],
+                    });
+                    const afterFailure = JSON.parse(await readFile(statePath, 'utf8'));
+                    await writeFile(statePath, JSON.stringify({ ...afterFailure, activationCommandFailure: undefined }));
+                    const restored = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
+                        phase: 'restore', selectedDeploymentId: serving.deployment.id });
+                    expect(restored, JSON.stringify(restored)).toMatchObject({ ok: true, state: 'running' });
+                    expect(receipt.content.machineResults[0]).toMatchObject({
+                        currentDeploymentId: serving.deployment.id, restoration: 'succeeded',
+                    });
+                    expect(await docker.readVolumeNames()).toContain('target-review-shared');
+                    return;
+                }
                 const beforeRollout = runtimeAcquisitions;
                 const executed = await (scenario === 'telemetry_no_header' ? withPendingAlertSettings(() => target.execute(request), () => {
                     expect(runtimeAcquisitions, 'native deploy starts while alert settings are pending').toBeGreaterThan(beforeRollout);
                 }) : target.execute(request));
                 expect(executed, JSON.stringify({ memberFailures, machineResults: receipt.content.machineResults }))
                     .toMatchObject({ ok: true, state: 'succeeded' });
+                if (composeVolumeRecovery) {
+                    expect(receipt.content.machineResults[0]?.missingNamedVolumes).toEqual(missingComposeVolume
+                        ? [{ volume: 'shared', physicalName: 'target-review-shared' }] : undefined);
+                    const volumeNames = await docker.readVolumeNames();
+                    if (removedComposeVolume) expect(volumeNames).not.toContain('target-review-shared');
+                    else expect(volumeNames).toContain('target-review-shared');
+                    return;
+                }
             }
             if (telemetry) {
                 const delivered = scenario === 'telemetry_delivery';

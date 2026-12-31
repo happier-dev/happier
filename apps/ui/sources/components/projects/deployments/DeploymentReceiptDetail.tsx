@@ -107,6 +107,7 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { describeReceipt, DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { hasDeploymentPressAttention, useDeploymentPress, type DeploymentRecoveryTarget } from './deploymentActionOutcome';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
+import { DeploymentMissingVolumesNotice } from './DeploymentMissingVolumesNotice';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import type { createDeploymentActions } from './deploymentActions';
 import { useDeploymentEnvironmentDomains, useDeploymentEnvironmentRecord, useDeploymentHistory, useDeploymentReceipt } from './useDeploymentReads';
@@ -935,6 +936,10 @@ export const DeploymentReceiptDetail = React.memo(
                 onOpenDomains={props.onOpenRecoveryDestination ? () => props.onOpenRecoveryDestination?.('domains') : undefined}
               />
             ) : null}
+            <DeploymentMissingVolumesNotice testID="project-deployments.receipt.missingVolumes"
+              value={{ deployment, machineResults: content.machineResults }} machineName={machineName}
+              onOpenBackups={environmentValue?.content?.backup && props.onOpenEnvironmentTab
+                ? () => props.onOpenEnvironmentTab?.({ tab: 'settings', section: 'backups' }) : undefined} />
             {nativeCleanupWarnings.length ? (
               <AttentionBanner
                 testID="project-deployments.receipt.cleanupWarning"

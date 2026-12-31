@@ -92,6 +92,8 @@ function refuse(reason: string | ActionExecuteFailure): never {
     throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { ...(typeof reason === 'string' ? undefined : { cause: reason }) });
 }
 const failure = projectDeploymentFailure;
+type MissingNamedVolumes = NonNullable<DeploymentMachineResultV1['missingNamedVolumes']>;
+
 /** Only `unknown` leaves the address in doubt; every other answer means it still points where it did. */
 function refuseRouteSwitch({ kind, reason, details, failureCause }: Exclude<NativeComposeRouteSwitchResult, { kind: 'switched' }>): never {
     const code = kind === 'unknown' ? 'outcome_unknown' : reason;
@@ -1775,6 +1777,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             let retained: Awaited<ReturnType<typeof prepare>> | undefined;
             let retainedProject: NativeComposeEnvironmentProject | undefined;
             let incumbent: NativeComposeActivatedProject | undefined;
+            let missingNamedVolumes: MissingNamedVolumes | undefined;
             let keptServing: Pick<DeploymentMachineResultV1, 'currentDeploymentId' | 'health'> | undefined;
             let incumbentStopped = previous?.incumbentStopped;
             const onIncumbentServicesChanged = (services: readonly string[]) => enqueueWrite(async () => {
@@ -1798,7 +1801,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     prepared.referenceAddresses, phaseWritesClean ? receipt : undefined);
             };
             const row = (health: DeploymentMachineResultV1['health'], durableData?: DeploymentMachineResultV1['durableData'],
-                adoptedComposeActivation?: DeploymentMachineResultV1['adoptedComposeActivation']): DeploymentMachineResultV1 => {
+                adoptedComposeActivation?: DeploymentMachineResultV1['adoptedComposeActivation'],
+                detectedMissingNamedVolumes?: MissingNamedVolumes): DeploymentMachineResultV1 => {
                 const result: DeploymentMachineResultV1 = {
                 ...previous, machineId: host.machineId, installationId: input.installationId, steps: previous?.steps ?? [],
                 actionOperationId: receipt.deployment.actionOperationId, activation: restored ? previous?.activation ?? 'pending' : 'succeeded',
@@ -1813,6 +1817,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     delete result.durableData;
                     Object.assign(result, prepared.deliveredTelemetry);
                     if (durableData !== undefined) result.durableData = durableData;
+                    if (detectedMissingNamedVolumes?.length) result.missingNamedVolumes = detectedMissingNamedVolumes;
                 }
                 const telemetrySampling = prepared.telemetrySampling;
                 if (telemetrySampling?.length) result.telemetrySampling = telemetrySampling;
@@ -1972,7 +1977,14 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 }
                 await prepared.assertCurrent();
                 return await machineNativeEffectAdmission.run(nativeEffectAdmission, async context => {
-                    if (!restored) await prepared.project.assertReviewedGeneration(rendered, snapshot.signal);
+                    if (!restored) {
+                        await prepared.project.assertReviewedGeneration(rendered, snapshot.signal);
+                        // Only what the serving version used was data; a first start may meet its own unmade volume again.
+                        const servingVolumes = new Set(incumbentReceipt?.content.ownServer?.sources?.filter(source => source.role === 'runtime'
+                            && source.machineId === host.machineId && source.installationId === input.installationId)
+                            .flatMap(source => source.namedVolumes?.map(binding => binding.physicalName) ?? []));
+                        missingNamedVolumes = activationRender.missingNamedVolumes?.filter(binding => servingVolumes.has(binding.physicalName));
+                    }
                     const restoreBackupId = !restored && request.actionId === 'deployments.rollback'
                         && 'restoreBackupId' in request.input ? request.input.restoreBackupId : undefined;
                     if (restoreBackupId !== undefined) {
@@ -2296,7 +2308,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                         await prepared.source.commit(); abortSourceOnExit = false;
                         const adopted = snapshot.environment.targetLinks.some(target => target.targetLink.id === snapshot.link.id
                             && target.content?.nativeOrigin);
-                        const staged = await stage(row(project.health, project.durableData, adopted ? project.removalInventory() : undefined));
+                        const staged = await stage(row(project.health, project.durableData, adopted ? project.removalInventory() : undefined, missingNamedVolumes));
                         if (!staged.ok) return staged;
                         observeServices({ environment: snapshot.environment, receipt, deploymentId: selected.deployment.id, runtime: prepared.runtime,
                             homeServerIdentityId: prepared.homeServerIdentityId, handles, installationId: input.installationId });
@@ -2345,6 +2357,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     health: activated && !uncertain && !(restored && nativeRemoved)
                         ? 'unhealthy' : previous?.health ?? 'unknown',
                     incumbentStopped,
+                    ...(missingNamedVolumes?.length ? { missingNamedVolumes } : {}),
                     ...(restored ? { restoration: uncertain ? 'outcome_unknown' : 'failed' } : {}),
                     ...(serving ? { ...serving, incumbentStopped: false, restoration: 'succeeded' } : {}) };
                 if (!restored && (nativeRemoved || cleanupFailure)) {

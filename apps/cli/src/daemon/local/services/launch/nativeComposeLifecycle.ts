@@ -114,6 +114,8 @@ export type NativeComposeProjectRender = Readonly<{
     /** Invocation-only source plan; never serialized as review/receipt content. */
     sharedData?: NativeComposeSharedDataPlan;
     namedVolumes: NonNullable<OwnServerDeploymentSourceV1['namedVolumes']>;
+    /** Bound volumes that are gone from this Docker engine; starting this project creates them empty. */
+    missingNamedVolumes?: NonNullable<OwnServerDeploymentSourceV1['namedVolumes']>;
     /** Host-only declarations for the existing managed Machine enrollment path. */
     appEnrollments?: readonly NativeComposeAppEnrollment[];
     basis: Readonly<{
@@ -1747,10 +1749,21 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
         const { model: normalized, configInputDigests, toolVersion } = await normalize(signal);
         const composeVariables = nativeComposeSourceVariables(normalized);
         const declaredVolumes = normalized.volumes;
-        for (const binding of input.storage?.namedVolumes ?? []) {
-            // Compose reports a volume declared without settings (`data:`) as null.
-            if (record(declaredVolumes) && Object.hasOwn(declaredVolumes, binding.volume)) {
-                declaredVolumes[binding.volume] = { name: binding.physicalName, external: true };
+        const missingNamedVolumes: { volume: string; physicalName: string }[] = [];
+        // The last binding of a volume is the one in use: a restored backup gives it another physical name.
+        const volumeBindings = new Map((input.storage?.namedVolumes ?? []).flatMap(binding =>
+            record(declaredVolumes) && Object.hasOwn(declaredVolumes, binding.volume) ? [[binding.volume, binding.physicalName] as const] : []));
+        if (record(declaredVolumes) && volumeBindings.size) {
+            const listed = await run(['volume', 'ls', '--format', '{{.Name}}'], signal);
+            const present = new Set(listed.stdout.split(/\r?\n/u).map(value => value.trim()));
+            for (const [volume, physicalName] of volumeBindings) {
+                // Compose reports a volume declared without settings (`data:`) as null.
+                const declared = record(declaredVolumes[volume]) ? declaredVolumes[volume] : {};
+                // External keeps Compose from ever recreating data that is there. A volume that is gone is Compose's to
+                // create, unless the file itself says that somebody else provides it.
+                const external = declared.external === true || present.has(physicalName);
+                declaredVolumes[volume] = external ? { name: physicalName, external: true } : { ...declared, name: physicalName };
+                if (!external) missingNamedVolumes.push({ volume, physicalName });
             }
         }
         if (!record(normalized.services)) return nativeRefusal('native_compose_configuration_invalid');
@@ -1896,6 +1909,7 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 ...(storage ? { storage: { durableData: storage.durableData, warnings: storage.warnings.map(warning => ({ ...warning,
                     service: actualLaunch.secretRedactionLease!.redact(warning.service),
                     target: actualLaunch.secretRedactionLease!.redact(warning.target) })) } } : {}),
+                ...(missingNamedVolumes.length ? { missingNamedVolumes } : {}),
                 basis: { manifestFingerprint: input.source.manifestFingerprint, configInputDigests, toolVersion, physicalProjectName: projectName,
                     ...(input.expectedEngineId === undefined ? {} : { nativeGeneration: await nativeGeneration(signal, adoptedGeneration) }) } };
             if (options?.purpose === 'serviceCommand') assertCandidateServiceSupported(model, result, options.service);

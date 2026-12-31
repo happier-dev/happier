@@ -183,6 +183,8 @@ export const DeploymentMachineResultV1Schema = z.strictObject({
     adoptedComposeActivation: z.optional(AdoptedComposeActivationV1Schema),
     /** P41 post-image-resolution storage durability proof (Compose mounts + image VOLUMEs). */
     durableData: z.optional(z.enum(['present', 'absent'])),
+    /** Named serving volumes absent before this deployment started and recreated empty. */
+    missingNamedVolumes: z.optional(z.array(z.strictObject({ volume: text, physicalName: text }))),
 });
 export type DeploymentMachineResultV1 = z.infer<typeof DeploymentMachineResultV1Schema>;
 /** The existing native serialized arm retains its exact builder/member/image proofs. */

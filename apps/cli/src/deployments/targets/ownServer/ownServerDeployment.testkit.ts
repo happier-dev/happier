@@ -243,6 +243,12 @@ const loadNativeModel = (file, noInterpolate = false) => {
     } else model = resolveEnvironment(noInterpolate ? model : interpolate(model), nativeEnvironment);
     for (const [key, definition] of Object.entries(model.volumes || {})) {
         const volume = definition || {};
+        // Compose takes no driver, options or labels beside external.
+        const other = volume.external && Object.keys(volume).find(name => name !== 'name' && name !== 'external');
+        if (other) {
+            process.stderr.write('volumes.' + key + ': conflicting parameters \"external\" and \"' + other + '\" specified\n');
+            process.exit(1);
+        }
         if (volume.name === undefined) {
             if (volume.external) volume.name = typeof volume.external === 'object' && volume.external.name || key;
             else {
@@ -686,6 +692,12 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
     }
     const model = loadNativeModel(files[0]);
     const project = args[args.indexOf('--project-name') + 1];
+    for (const definition of Object.values(model.volumes || {})) {
+        if (definition.external && !state.volumes.some(row => row.name === definition.name)) {
+            process.stderr.write('external volume \"' + definition.name + '\" not found\n');
+            process.exit(1);
+        }
+    }
     ensureNetworks(model, project);
     const incarnation = state.recreateContainerIds ? '/up-' + (state.incarnation = (state.incarnation || 0) + 1) : '';
     const retainedVolumeMounts = state.retainContainersForVolumeNameOnlyChanges === true;
@@ -1427,6 +1439,19 @@ else throw new Error('fixture_unexpected_docker_command:' + JSON.stringify(args)
         async seedVolume(name: string, project: string) {
             const state = JSON.parse(await readFile(statePath, 'utf8')) as { volumes: Array<{ name: string; project: string }> };
             state.volumes.push({ name, project });
+            await writeState(state);
+        },
+        async removeCurrentComposeGeneration(removeVolume: boolean) {
+            const state = JSON.parse(await readFile(statePath, 'utf8')) as {
+                containers: Array<{ Config?: { Labels?: Record<string, string> } }>;
+                networks: Array<{ Labels?: Record<string, string> }>;
+                volumes: Array<{ name: string }>;
+            };
+            const projects = new Set(state.containers.map(container => container.Config?.Labels?.['com.docker.compose.project'])
+                .filter((project): project is string => project !== undefined));
+            state.containers = state.containers.filter(container => !projects.has(container.Config?.Labels?.['com.docker.compose.project'] ?? ''));
+            state.networks = state.networks.filter(network => !projects.has(network.Labels?.['com.docker.compose.project'] ?? ''));
+            if (removeVolume) state.volumes = state.volumes.filter(volume => volume.name !== 'target-review-shared');
             await writeState(state);
         },
         async readVolumeNames() {

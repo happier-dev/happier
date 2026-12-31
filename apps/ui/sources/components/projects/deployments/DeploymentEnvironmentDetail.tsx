@@ -151,6 +151,7 @@ import {
   deploymentStrategyLabel,
 } from './deploymentPresentation';
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
+import { DeploymentMissingVolumesNotice, selectDeploymentWithMissingVolumes } from './DeploymentMissingVolumesNotice';
 import {
   useDeploymentPress,
   useDeploymentChangePress,
@@ -1985,6 +1986,11 @@ export const DeploymentEnvironmentDetail = React.memo(
           {copyRestoreChange.outcome ? <DeployOutcomeBanner controller={copyRestoreChange.banner} machine={machineLabel} copy="setting" /> : null}
           {/* One attention slot under the tabs (R3): only the highest-precedence notice; lower ones stay in their rows. */}
           {attentionNotice}
+          {/* Beside the slot, as an unfinished data restore is: it lasts until the next good deploy, and in the slot it
+              would hide a withdrawn secret or a failing service for as long. */}
+          {overview ? <DeploymentMissingVolumesNotice testID="project-deployments.environment.missingVolumes"
+            value={selectDeploymentWithMissingVolumes(receipts, activeReceipt)} machineName={machineName}
+            onOpenBackups={detail.content.backup ? () => openTab('settings', 'backups') : undefined} /> : null}
           {(disposition.outcome?.kind === 'linked' || disposition.outcome?.kind === 'reinstalled') && disposition.outcome.secretRecipients
             ? <DeploymentSecretRecipientsNotice recipients={disposition.outcome.secretRecipients}
                 serverId={props.serverId} testID="project-deployments.environment.link.secrets-sent" /> : null}

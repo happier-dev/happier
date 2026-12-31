@@ -50,7 +50,7 @@ import type { OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProj
 /**
  * Dev-only specimen of Project → Deployments (lab d1/d3) drawn through the real page over a fixture network
  * boundary: two Environments, a short receipt history and the serving receipt in `?receipt=<state>`.
- * `?state=empty|error|loading` shows the page states, `?state=map|map-one|map-many` an app with declared links. `?cancellable=true|false` is the receipt read's cancel fact
+ * `?state=empty|error|loading` shows the page states, `?state=missing-volume` a deploy that found its data volume gone, `?state=map|map-one|map-many` an app with declared links. `?cancellable=true|false` is the receipt read's cancel fact
  * (absent: an older server that does not say). It proves composition only; the loaded page is judged
  * on the QA Account's real Environments.
  */
@@ -699,6 +699,12 @@ function transportFor(
         : step.id === 'sync' ? step : { ...step, state: 'skipped' as const }),
     } : {}),
   } } : receipt;
+  // `?state=missing-volume`: the newest deploy found the app's data volume gone (`&receipt=failed`: and did not start).
+  if (state === 'missing-volume') {
+    const [first] = receiptFixtures;
+    receiptFixtures[0] = { ...first!, content: { ...first!.content, machineResults: first!.content.machineResults.map(result => ({
+      ...result, missingNamedVolumes: [{ volume: 'orders-data', physicalName: 'store-api-staging_orders-data' }] })) } };
+  }
   const receipts = onMachine(railway ? receiptFixtures.map(railwayReceipt) : receiptFixtures.map(delivered), machineId);
   const latestAttempt = receipts[receiptState === 'skipped' ? 1 : 0]!;
   const never = new Promise<never>(() => {});
