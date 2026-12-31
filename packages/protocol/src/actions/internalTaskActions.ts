@@ -278,7 +278,10 @@ function createInternalTaskActionSpecs() {
       { path: 'ready', title: 'Ready', widget: 'boolean' },
     ] },
     bindings: { mcpToolName: 'tasks_internal_list' }, cli: { acceptsServerId: true, commands: [{ path: ['tasks', 'internal', 'list'], visibility: 'canonical' }] } },
-  { ...shared, id: 'tasks.internal.create', title: 'Create personal Happier task', description: 'Create a task or adopt a structured plan’s task graph in the authenticated Account. Use howTested on a Task only where it helps, for one concrete action or observation that shows the Task works.',
+  { ...shared, id: 'tasks.internal.create', title: 'Create personal Happier task', description: 'Create a task or adopt a structured plan’s task graph in the authenticated Account. Use howTested on a Task only where it helps, for one concrete action or observation that shows the Task works.' +
+    ' After plan acceptance and before starting a phase, ask the person for every program or key it needs.' +
+    ' For each key, first declare its name in their private Project setup (projects.setup.set with intent.kind set to addVariableNames) so the key reaches the work, including new checkouts, without a commit.' +
+    ' Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.',
     sideEffectClass: 'write', changesAccount: true, approval: { result: 'required' }, inputSchema: InternalTaskCreateInputSchema, outputSchema: InternalTaskCreateOutputSchema,
     inputHints: { description: 'Create a personal task or add tasks from a structured plan. Each Task may include one concrete way to see that it works in howTested.', fields: [
       { path: 'fields', title: 'Task fields', widget: 'json', required: true },

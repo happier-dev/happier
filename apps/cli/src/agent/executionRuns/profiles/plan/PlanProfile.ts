@@ -18,6 +18,9 @@ import { stripTrailingJsonObjectFromText } from '../shared/stripTrailingJsonObje
 function buildPlanGuidanceBlock(): string {
   return [
     'Return a concise implementation plan.',
+    'After plan acceptance and before starting a phase, ask the person for every program or key it needs.',
+    'For each key, first declare its name in their private Project setup (projects.setup.set with intent.kind set to addVariableNames) so the key reaches the work, including new checkouts, without a commit.',
+    'Ask with session_needs_you_raise from a Session in the Project where the work will run. Name the Task or phase in task and the key in projectSecret. Never ask for a key’s value in chat.',
     '',
     'Output requirements (MANDATORY):',
     '- End your response with a single JSON object (no markdown fences).',
