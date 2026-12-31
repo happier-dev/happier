@@ -358,6 +358,7 @@ async function createRecoveryFixture(publishCatalog = false, options: Readonly<{
                     readHomeConnection: () => 1,
                     waitForHomeConnection: async () => {},
                     runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+                    returnInputForPreparation: async () => { throw new Error('Unexpected return for input preparation'); },
                     releaseUndeliveredInput(localId) {
                         const input = claimed.get(localId);
                         if (!input) return;
