@@ -15,6 +15,7 @@ import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/acti
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { registerAccountHomeHttp, registerMachineActionHomeHttp } from '@/session/actions/widgetApproval.testkit';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { createAuthoredAdmittedPluginRuntimeFixture, requireDaemonEntrypoint } from '@/plugins/testkit/admittedRuntime';
@@ -396,6 +397,7 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
     const brokerCalls: Array<{ actionId: string; resourceId: string; headers: Record<string, string> | null }> = [];
     const executeTeamCredentialBrokerAction = vi.fn(async (input: {
         subject: { actionId: string };
+        input: unknown;
         teamResourceSelections: ReadonlyArray<{ selection: { resourceId: string } }>;
         resolveRequestHeaders?: (req: { method: string; path: string; body?: unknown; signal?: AbortSignal }) => Promise<Record<string, string> | null>;
     }) => {
@@ -408,6 +410,9 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
         });
         if (resourceId !== teamCredential.resourceId || !headers) {
             return { ok: false as const, errorCode: 'resource_forbidden', error: 'resource_forbidden' };
+        }
+        if (input.input && typeof input.input === 'object' && 'fieldPath' in input.input && input.input.fieldPath === 'workspaceId') {
+            return { ok: true as const, result: { options: [{ value: 'workspace-cut81', label: 'Cut 81 Railway Workspace' }] } };
         }
         return {
             ok: true as const,
@@ -507,14 +512,21 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
             };
             const result = await relay(input, `restricted-team-picker-${mode}`, true);
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { options: [{ value: 'proj-cut81' }] } });
+            const creator = { pluginId: railway.manifest.id, localId: 'project-create' };
+            const workspace = await relay({ actionId: formatQualifiedPluginActionId(creator), fieldPath: 'workspaceId', draftInput: {
+                serverId, machineId, credentialRef: brokeredRef,
+                credentialPrincipal: { ...input.draftInput.credentialPrincipal,
+                    purpose: { ...input.draftInput.credentialPrincipal.purpose, consumer: creator } },
+            } }, `restricted-team-workspace-${mode}`, true);
+            expect(workspace, JSON.stringify(workspace)).toMatchObject({ ok: true, result: { options: [{ value: 'workspace-cut81' }] } });
             const personalSelection = { service: {
                 pluginId: railwayAccountManifest.id, localId: railwayAccountManifest.contributes.connectedAccountDescriptors![0]!.id,
             }, accountId: 'personal-railway' };
             const personal = await relay({ ...input, draftInput: { ...input.draftInput,
                 credentialRef: personalSelection, credentialPrincipal: undefined } }, `restricted-personal-picker-${mode}`, false);
             expect(personal).toMatchObject({ code: 'requester_account_context_unavailable' });
-            expect(brokerCalls).toEqual([expect.objectContaining({ resourceId: teamCredential.resourceId,
-                headers: expect.objectContaining({ 'x-happier-action-effect': ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 }) })]);
+            expect(brokerCalls).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({ resourceId: teamCredential.resourceId,
+                headers: expect.objectContaining({ 'x-happier-action-effect': ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 }) })));
             return;
         }
         const makeSignedAuth = (bindingAccountId: string, projectionCurrent = true) => {
@@ -651,7 +663,7 @@ it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options
             }, { surface: 'cli', actionRequestId: `cut84-railway-${localId}` });
             expect(result.ok, result.ok ? undefined : `${result.errorCode}: ${result.error}`).toBe(true);
             if (result.ok) expect(PUBLIC_ACTION_OUTPUT_SCHEMAS['action.options.resolve'].parse(result.result).options)
-                .toMatchObject([{ value: 'proj-cut81' }]);
+                .toMatchObject([{ value: fieldPath === 'workspaceId' ? 'workspace-cut81' : 'proj-cut81' }]);
         }
         expect(brokerCalls.slice(1)).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({
             resourceId: teamCredential.resourceId,

@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -18,6 +21,8 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealExternalActionTransportCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { retainApiTokenDeploymentContentAccess } from '@/auth/apiTokenDeploymentCustody';
+import { configuration } from '@/configuration';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProductionPluginInvocationServiceOwners } from '@/plugins/runtime/invocation/services/production';
@@ -1352,6 +1357,69 @@ it('batches managed data target link reads and shares their Account mode check (
         restore();
         await app.close();
     }
+});
+
+it('does not give a same-Account Session source installed purposes or standalone options admission', async ({ onTestFinished }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'deployment-role-session-source-'));
+    const identityPath = join(directory, 'installation.json');
+    const originalIdentityPath = configuration.installationIdentityFile;
+    onTestFinished(async () => {
+        Reflect.set(configuration, 'installationIdentityFile', originalIdentityPath);
+        await rm(directory, { recursive: true, force: true });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity(identityPath);
+    expect(Reflect.set(configuration, 'installationIdentityFile', identityPath)).toBe(true);
+
+    const accountId = 'custody-account';
+    const machineId = 'controller';
+    const serverIdentityId = 'home';
+    const serverUrl = 'https://session-source.test';
+    const target = { kind: 'machine', machineId } as const;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1,
+        token: 'signed-session-action',
+        binding: {
+            accountId, custodianAccountId: accountId, machineId, installationId, serverIdentityId,
+            actionId: ACTION_INVOKE_ACTION_ID_V1, requestId: 'session-source-request',
+            requestEnvelopeDigest: 'f'.repeat(43), target, accountEncryptionMode: 'plain',
+            authentication: { kind: 'account', tokenEpoch: 0 },
+            sessionActionSource: { machineId, installationId },
+            sessionActionOrigin: {
+                v: 1, caller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'owner-turn', callerPermissionMode: null, requestId: 'session-source-request',
+            },
+        },
+    });
+    Object.defineProperty(authorization, 'requesterHttpProjection', {
+        value: {
+            accountId, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl: serverUrl,
+            accountEncryptionMode: 'plain',
+            isCurrent: async () => true,
+            createRequestHeaders: async () => ({ 'x-happier-action-proof': 'signed-session-action' }),
+        },
+    });
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    type Host = NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>;
+    type Purposes = NonNullable<Awaited<ReturnType<NonNullable<Host['readConnectedAccountPurposes']>>>>;
+    const installedPurposes = { owner: { listAccounts: vi.fn() }, admitActionPurposeBindings: vi.fn() } as unknown as Purposes;
+    const host = await createDeploymentTargetRoleAdmissionHost({
+        authority: 'present_user',
+        externalActionExecutionAuthorization: authorization,
+    }, {
+        resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+        readCurrentMachineId: () => machineId,
+        connectedAccountRuntimeRegistry: {} as never,
+        accountExecution: {
+            credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null },
+            serverUrl, serverIdentityId, machineId, connectedAccountPurposes: installedPurposes,
+            isCurrent: async () => true,
+        },
+    });
+    if (!host) throw new Error('Expected the deployment role admission host');
+    expect({
+        purposes: await host.readConnectedAccountPurposes?.(),
+        admitActionOptions: host.admitActionOptions,
+    }).toEqual({ purposes: null, admitActionOptions: undefined });
 });
 
 it.each<readonly [string, 'plain' | 'e2ee', NonNullable<ActionExecutorContext['externalActionCredential']>['grant']]>([

@@ -14,7 +14,7 @@ import { isRestrictedDeploymentCarrierCodecV1 } from '@happier-dev/protocol/sess
 import { createAccountArtifactStore, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
@@ -38,6 +38,9 @@ import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/clien
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createRequesterConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionIssuerFailure } from '@/api/externalActionIssuerRefusal';
 
 const refuse = (code: string, phase = 'deployment.target.admission.host_read', failureCause?: unknown): never => {
     const failure = normalizeActionExecutorThrownError(Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { failureCause }), phase);
@@ -202,7 +205,45 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         if (!result.ok) return refuse(result.error);
         return result;
     };
-    const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+    const installation = readInstallationIdentityIfExistsSync();
+    const installationId = installation?.installationId;
+    const binding = authorization?.binding;
+    const accountEncryptionMode = binding?.accountEncryptionMode;
+    const ownStandaloneAction = sameAccountCaptured && binding?.actionId === ACTION_INVOKE_ACTION_ID_V1
+        && binding.machineId === machineId && binding.custodianAccountId === credentialOwnerAccountId
+        && binding.installationId === installationId && !binding.sessionActionOrigin && !binding.sessionActionSource && !binding.workflowActionOrigin
+        && !binding.homeMcp && context.authority === 'present_user';
+    const admitActionOptions: DeploymentTargetRoleAdmissionHost['admitActionOptions'] =
+        ownStandaloneAction && installation && projection && accountEncryptionMode
+        ? async input => {
+            const unavailable = { ok: false as const, errorCode: 'input_type_options_unavailable', error: 'Input type options are unavailable' };
+            const tokenEpochHint = readCredentialEpochFromToken(credentials.token);
+            if (tokenEpochHint === null) return unavailable;
+            await assertCurrent(context);
+            const { prepareExternalActionRequesterAccountAuthorizationResult } = await import('@/api/externalActionExecutionAuthorization');
+            const requestId = randomUUID();
+            const target = { kind: 'machine' as const, machineId };
+            const issued = await prepareExternalActionRequesterAccountAuthorizationResult({
+                actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
+                input: { ...input, draftInput: { ...input.draftInput, serverId } },
+                requestId, target, machineId,
+                accountId: credentialOwnerAccountId, accountEncryptionMode,
+                token: credentials.token, tokenEpochHint, serverId: projection.serverId, serverIdentityId: serverId,
+                serverHttpBaseUrl, installationId: installation.installationId, privateKey: installation.privateKey,
+                ...(accountEncryptionMode === 'e2ee' ? {
+                    actionCrypto: { writePolicy: 'invocation' as const, material: { type: 'dataKey' as const, machineKey: randomBytes(32) } },
+                } : {}),
+                isCurrent: async () => { await assertCurrent(context); return true; },
+                ...(context.signal ? { signal: context.signal } : {}),
+            });
+            if (!('authorization' in issued)) return projectExternalActionIssuerFailure(issued, unavailable.errorCode);
+            return { ok: true, context: {
+                surface: context.surface, authority: 'present_user', runtimeAccountId: credentialOwnerAccountId,
+                serverId: projection.serverId, serverIdentityId: serverId, actionRequestId: requestId,
+                externalActionTarget: target, externalActionExecutionAuthorization: issued.authorization, signal: context.signal,
+            } };
+        }
+        : undefined;
     const isSameCapturedAccount = Boolean(
         captured
         && capturedAccountId !== null
@@ -229,7 +270,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         if (!config.connectedAccountRuntimeRegistry) return null;
         // The installed purpose owner already carries Account custody for this
         // daemon. Use it when ingress proved the requester is that custodian.
-        if (!saved && sameAccountApiToken && isSameCapturedAccount && captured?.connectedAccountPurposes
+        if (!saved && (ownStandaloneAction || sameAccountApiToken) && isSameCapturedAccount && captured?.connectedAccountPurposes
             && authorization?.binding.machineId === machineId
             && hasInstalledRuntimeAccountCustody(context.machineAdmission, authorization)) {
             await assertCurrent(context);
@@ -310,6 +351,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     return {
         serverId, machineId, credentialOwnerAccountId, credentials, serverHttpBaseUrl, readConnectedAccountPurposes,
         ...(saved ? { savedSecretOperationContext: saved } : {}),
+        ...(admitActionOptions ? { admitActionOptions } : {}),
         resolveRequesterIdentity: config.resolveRequesterIdentity,
         ...(config.acquireServiceExportForward ? { acquireServiceExportForward: config.acquireServiceExportForward } : {}),
         resolveEnvironmentApprovalScope: deployment.resolveEnvironmentApprovalScope,

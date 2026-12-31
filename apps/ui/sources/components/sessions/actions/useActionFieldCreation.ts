@@ -32,6 +32,7 @@ type CreatedChoices = Readonly<Record<string, Readonly<{
 export function useActionFieldCreation(params: Readonly<{
   declarations?: readonly Readonly<{ manifest: PluginPortableReleaseManifestV1 }>[];
   pickerContext?: InputTypePickerHostContext;
+  brokeredWriteMachineId?: string | null;
   lifetime: ServerAccountScopeLifetime;
   enabled: boolean;
   account: QualifiedConnectedAccountRef | null;
@@ -64,8 +65,7 @@ export function useActionFieldCreation(params: Readonly<{
       ?.manifest.contributes.actions?.find(entry => entry.id === identity.localId) ?? admitted?.accountActionDeclaration;
     const creator = action ?? admitted;
     if (!creator?.surfaces.includes('ui')) return undefined;
-    const machineId = creator.execution.target === 'daemon' ? params.pickerContext?.machineId : null;
-    if (creator.execution.target === 'daemon' && !machineId) return undefined;
+    const daemonCreator = creator.execution.target === 'daemon';
     const hints = normalizePluginActionInputHintsV2(creator.inputHints, action?.inputSchema, text => localize(identity.pluginId, text));
     if (!hints) return undefined;
     const account = params.account;
@@ -82,6 +82,9 @@ export function useActionFieldCreation(params: Readonly<{
     const boundPaths = new Set(Object.keys(declaration.initialInput ?? {})
       .filter(path => readInputPath(initialInput, path) !== undefined));
     const credential = action?.connectedAccountPurposeBindings?.find(binding => binding.path === 'credentialRef');
+    const machineId = daemonCreator ? params.pickerContext?.machineId
+      : credential && teamResource?.selection.deliveryMode === 'brokered' ? params.brokeredWriteMachineId : undefined;
+    if (daemonCreator && !machineId) return undefined;
     if (credential && (account || teamResource)) {
       const credentialRef = account
         ?? (teamResource!.selection.deliveryMode === 'direct'
@@ -126,7 +129,7 @@ export function useActionFieldCreation(params: Readonly<{
             const result = await execution.executeForPresentation(ACTION_INVOKE_ACTION_ID_V1, {
               action: identity,
               input: candidate,
-              ...(machineId && admitted ? { expectedContributorOccurrenceId: admitted.occurrenceId } : {}),
+              ...(daemonCreator && machineId && admitted ? { expectedContributorOccurrenceId: admitted.occurrenceId } : {}),
             }, {
               signal,
               ...(machineId ? { externalActionTarget: { kind: 'machine', machineId } } : {}),

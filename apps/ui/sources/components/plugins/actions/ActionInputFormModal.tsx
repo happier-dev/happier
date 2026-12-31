@@ -188,9 +188,11 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
             props.form.presentation.inputHints.fields.find(field => field.path === issue.path)?.widget) : undefined);
     // Only an issue that says its reason holds the primary back; the rest explain themselves when it is pressed.
     const holdsPrimary = issue !== undefined && (issue.message !== undefined || issue.path === undefined);
+    const optionsServerId = props.pickerContext?.draftInput?.serverId;
+    const optionsDraft = typeof optionsServerId === 'string' ? { ...input, serverId: optionsServerId } : input;
     const fieldOptions = useInputFieldOptions({
         ...props.pickerContext,
-        requests: requestedFields.map((field) => ({ field, actionId: props.actionId, draftInput: input })),
+        requests: requestedFields.map((field) => ({ field, actionId: props.actionId, draftInput: optionsDraft })),
         enabled: requestedFields.some((field) => field.inputType !== undefined || field.optionsSourceId !== undefined),
     });
     // A required Machine choice with no Machine to choose cannot succeed either: add one before filling the form.

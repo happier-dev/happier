@@ -53,6 +53,10 @@ export type DeploymentTargetRoleAdmissionHost<Detail extends DeploymentTargetRol
     installationId?: string;
     credentialOwnerAccountId: string;
     readConnectedAccountPurposes?(retainCleanup?: RetainInvocationCleanup, databaseRead?: DatabaseManagedDeploymentTargetV1): Promise<ConnectedAccountPurposes | null>;
+    /** The installed requester can initiate an ordinary picker read with its own Home authorization. */
+    admitActionOptions?(input: import('@happier-dev/protocol/actions/actionSpecs').PublicActionInputById['action.options.resolve']): Promise<
+        | Readonly<{ ok: true; context: ActionExecutorContext }>
+        | import('@happier-dev/protocol/actions/actionExecutionResult').ActionExecuteFailure>;
     credentials: StoredCredentials;
     savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
     serverHttpBaseUrl: string;

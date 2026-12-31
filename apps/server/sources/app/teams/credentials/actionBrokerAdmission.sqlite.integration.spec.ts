@@ -5,7 +5,7 @@ import { readTeamCredentialDiscoveryInTx } from './resourceRead';
 import { setTeamCredentialAudienceInTx } from './resourceAudience';
 import nacl from 'tweetnacl';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -105,11 +105,68 @@ describe('finite Team Action single-use Home admission', () => {
         expect(await openTeamCredentialActionBroker({ ...openInput, grantId: crypto.randomUUID() })).toMatchObject({ ok: false });
     });
 
-    it('opens the declared Vercel picker for a member on a shared Restricted computer', async () => {
+    it.each(['member', 'owner'] as const)('uses the existing reviewed Railway write declaration and keeps the Workspace read on its own root (%s)', async role => {
+        const shared = await createTeamDirectActionMaterialFixture({
+            manifest: PluginManifestV2Schema.parse(railwayManifest), deliveryMode: 'brokered', actionId: 'project-create',
+            servicePluginId: 'happier.machine.railway', serviceId: 'railway-account', purposeId: 'cloud-api',
+        });
+        if (!shared.broker) throw new Error('Missing fixture broker');
+        const broker = shared.broker;
+        const actor = role === 'owner' ? shared.custodian : shared.recipient;
+        if (role === 'owner') {
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: actor.id, authentication: shared.input.authentication,
+                input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision,
+                    allMembersAllowedRoutes: ['brokered'], groupGrants: [], memberGrants: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: actor.id } });
+            await db.accountPluginIntent.create({ data: {
+                accountId: actor.id, pluginId: railwayManifest.id, enabled: true, writableCollections: [], desiredVersion: null,
+                releaseLessDeclaration: createReleaseLessDeclarationV1(PluginManifestV2Schema.parse(railwayManifest)),
+            } });
+        }
+        const keys = nacl.sign.keyPair();
+        const optionsAction = 'target-options-read';
+        const createId = shared.consumer.actionId;
+        const open = (rootActionId: string, localId: string, reviewedActionId?: string) => {
+            const actionId = formatQualifiedPluginActionId({ pluginId: railwayManifest.id, localId });
+            return openTeamCredentialActionBroker({ actorAccountId: actor.id, rootActionId,
+                ...(reviewedActionId === undefined ? {} : { admittedReviewedChildActionId: reviewedActionId }),
+                initiatorInstallation: { accountId: actor.id, installationId: shared.input.actionAdmission.installationId },
+                authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
+                request: { v: 3, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
+                    consumer: { ...shared.consumer, operationId: crypto.randomUUID(), actionId,
+                        purpose: { ...shared.purpose, consumer: { ...shared.purpose.consumer, localId } } },
+                    inputDigest: computeActionInputApprovalDigestV1(actionId, localId === optionsAction
+                        ? { fieldPath: 'workspaceId' } : { workspaceId: 'workshop', name: 'Orders' }) },
+                readCurrentPresence: async () => ({ initiatorPresence: { state: 'known', machineIds: new Set([shared.machine.id]) },
+                    brokerPresence: { state: 'known', machineIds: new Set([broker.id]) } }),
+                nowMs: Date.now(), grantId: crypto.randomUUID(), signingKey: { keyId: 'test-home', secretKey: keys.secretKey },
+            });
+        };
+        await expect(open(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, optionsAction)).resolves.toMatchObject({ ok: true });
+        await expect(open(ACTION_INVOKE_ACTION_ID_V1, optionsAction, createId)).resolves.toEqual({ ok: false, reasonCode: 'action_not_declared' });
+        await expect(open(ACTION_INVOKE_ACTION_ID_V1, 'project-create', createId)).resolves.toMatchObject({ ok: true });
+    });
+
+    it.each([
+        { provider: 'Vercel', encryptionMode: 'plain' },
+        { provider: 'Railway', encryptionMode: 'plain' },
+        { provider: 'Railway', encryptionMode: 'e2ee' },
+    ] as const)('opens the declared $provider picker for a $encryptionMode member on a shared Restricted computer', async ({ provider, encryptionMode }) => {
         const serverId = await getOrCreateServerIdentityId();
-        const fixture = { manifest: vercelManifest, deliveryMode: 'brokered', actionId: 'target-options-read',
-            servicePluginId: 'happier.machine.vercel', serviceId: 'vercel-account', purposeId: 'deploy.manage' } as const;
-        const shared = await createTeamDirectActionMaterialFixture(fixture);
+        const railway = provider === 'Railway';
+        const detachedCreator = 'detached-project-create';
+        const creator = railwayManifest.contributes.actions!.find(action => action.id === 'project-create');
+        if (!creator) throw new Error('Missing declared Railway project creator');
+        const manifest = railway ? PluginManifestV2Schema.parse({ ...railwayManifest, contributes: {
+            ...railwayManifest.contributes, actions: [...railwayManifest.contributes.actions!, { ...creator, id: detachedCreator }],
+        } }) : vercelManifest;
+        const fixture = { manifest, deliveryMode: 'brokered', actionId: 'target-options-read',
+            servicePluginId: railway ? 'happier.machine.railway' : 'happier.machine.vercel',
+            serviceId: railway ? 'railway-account' : 'vercel-account', purposeId: railway ? 'cloud-api' : 'deploy.manage' } as const;
+        const recipient = await db.account.create({ data: { encryptionMode } });
+        const shared = await createTeamDirectActionMaterialFixture({ ...fixture, recipientAccountId: recipient.id });
         const other = await createTeamDirectActionMaterialFixture({ ...fixture,
             recipientAccountId: shared.recipient.id, seedRecipientDeclaration: false });
         if (!shared.broker || !other.broker) throw new Error('Missing fixture broker');
@@ -130,8 +187,8 @@ describe('finite Team Action single-use Home admission', () => {
         } });
         const actionId = ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
         const target = { kind: 'machine' as const, machineId: shared.machine.id };
-        const purpose = { ...shared.purpose, consumer: { ...shared.purpose.consumer, localId: 'targets-inspect-v1' } };
-        const envelope = (fieldPath: string, teamId = shared.team.id, resourceId = shared.resource.id) => {
+        const envelope = (fieldPath: string, teamId = shared.team.id, resourceId = shared.resource.id, localId = 'targets-inspect-v1') => {
+            const purpose = { ...shared.purpose, consumer: { ...shared.purpose.consumer, localId } };
             const selection = { source: 'team_resource', deliveryMode: 'brokered', resourceId } as const;
             const draftInput = { serverId, credentialRef: { teamId, selection },
                 credentialPrincipal: { kind: 'team', teamId, purpose, selection } };
@@ -202,7 +259,14 @@ describe('finite Team Action single-use Home admission', () => {
             envelope('providerAccountId', other.team.id, other.resource.id))).resolves.toMatchObject({ ok: true });
         await expect(open('providerAccountId', other.resource.id,
             envelope('providerAccountId', shared.team.id, other.resource.id))).resolves.toMatchObject({ ok: false });
-
+        if (railway) {
+            await expect(open('workspaceId', shared.resource.id,
+                envelope('workspaceId', shared.team.id, shared.resource.id, 'project-create'))).resolves.toMatchObject({ ok: true });
+            await expect(open('workspaceId', shared.resource.id,
+                envelope('workspaceId', shared.team.id, shared.resource.id, detachedCreator))).resolves.toEqual({
+                ok: false, reasonCode: 'action_not_declared',
+            });
+        }
     });
 
     it.each([

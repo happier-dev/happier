@@ -34,6 +34,7 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { t } from '@/text';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(),
@@ -62,6 +63,30 @@ vi.mock(
     ) as never,
 );
 const receiverRpc = vi.hoisted(() => ({ call: vi.fn() }));
+const desktopHttp = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@/utils/platform/tauri/transferFetch', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/utils/platform/tauri/transferFetch')>(),
+  resolveTauriRuntimeFetch: async () => desktopHttp.enabled ? globalThis.fetch : null,
+}));
+const teamCatalogState = vi.hoisted(() => ({
+  catalog: {
+    resources: [] as Array<Record<string, unknown>>,
+    declarationContext: { kind: 'unavailable' as const },
+    displayNames: {},
+    teamNameById: {},
+    homeNameByTeamId: {},
+    resourceStatusByKey: new Map<string, { kind: 'current' }>(),
+    current: true,
+    condition: null,
+    reload: async () => {},
+  },
+}));
+vi.mock('@/hooks/server/useFeatureEnabled', () => ({
+  useFeatureEnabled: (featureId: string) => featureId === 'teams.credentialResources',
+}));
+vi.mock('@/hooks/teams/useHomeTeamCredentialModelCatalog', () => ({
+  useHomeTeamCredentialModelCatalog: () => teamCatalogState.catalog,
+}));
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
   async () =>
@@ -107,10 +132,19 @@ const page = { hasNextPage: false, endCursor: null };
  * so Existing says what follows instead of a silent empty Service field, and New then carries the created project
  * and its environment. New's own "New Project…" is proven in DeploymentPlatformTargetSheet.test.
  */
-it(
-  'finishes the existing path after creating a Railway project from the picker',
-  async () => {
-    const accountId = 'railway-create-owner';
+it.each(['personal', 'team-member', 'team-owner', 'restricted-member'] as const)(
+  'submits Railway creation from the real picker through the App transport (%s)',
+  async (requester) => {
+    desktopHttp.enabled = requester !== 'personal';
+    const restricted = requester === 'restricted-member';
+    const accountId = requester === 'team-member' || restricted ? 'railway-create-member' : 'railway-create-owner';
+    const sharedMachine = restricted ? {
+      custodian: { accountId: 'railway-create-machine-owner', displayName: 'Team computer owner' },
+      sharedMachineRole: 'manage' as const,
+      accessClass: 'restricted' as const,
+    } : {};
+    const teamId = 'railway-create-team';
+    const resourceId = 'railway-create-share';
     const projectSourceId = 'orders-source';
     const account = {
       service: {
@@ -119,6 +153,21 @@ it(
       },
       accountId: 'railway-token',
     };
+    const teamResource = requester === 'personal' ? null : {
+      teamId,
+      selection: { source: 'team_resource' as const, resourceId, deliveryMode: 'brokered' as const },
+    };
+    teamCatalogState.catalog.resources = teamResource ? [{
+      id: resourceId,
+      teamId,
+      label: 'Team Railway',
+      readiness: { kind: 'available' },
+      sourcePresentation: { kind: 'connected_service', service: account.service },
+      connectedServiceSelections: [teamResource.selection],
+    }] : [];
+    teamCatalogState.catalog.resourceStatusByKey = new Map(
+      teamResource ? [[`${teamId}:${resourceId}`, { kind: 'current' }]] : [],
+    );
     const credentials = {
       token: createAccountTokenForTests(accountId, { currentAccount: true }),
       secret: encodeBase64(new Uint8Array(32).fill(23), 'base64url'),
@@ -309,6 +358,7 @@ it(
       const machineId = 'railway-create-controller';
       const installationId = 'railway-create-installation';
       const optionsActionId = getActionSpec('action.options.resolve').id;
+      const workspaceDrafts: unknown[] = [];
       const boundary = await answerExternalActionAccountForHome(
         homes,
         serverId,
@@ -317,10 +367,14 @@ it(
           machineId,
           installationId,
           tokenEpoch: 0,
-          requesterInvocation: 'required',
+          ...sharedMachine,
+          requesterInvocation: restricted ? 'optional' : 'required',
           failure: (result) => readActionFailureEnvelope(result),
           execute: async (raw) => {
             const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
+            if (input.fieldPath === 'workspaceId') {
+              workspaceDrafts.push(input.draftInput);
+            }
             const identity = declaredFields(input.actionId ?? '').find(
               (field) => field.path === input.fieldPath,
             )?.inputType;
@@ -408,13 +462,17 @@ it(
           },
         },
       );
+      let writeDispatches = 0;
       await answerExternalActionAccountForHome(homes, serverId, {
         actionId: ACTION_INVOKE_ACTION_ID_V1,
         machineId,
         installationId,
         tokenEpoch: 0,
+        ...sharedMachine,
         requesterInvocation: 'required',
-        execute: (raw) => {
+        execute: (raw, { target }) => {
+          writeDispatches++;
+          expect(target.machineId).toBe(machineId);
           const input = getActionSpec(
             ACTION_INVOKE_ACTION_ID_V1,
           ).inputSchema.parse(raw);
@@ -441,6 +499,7 @@ it(
           storageMode: 'e2ee',
           dataEncryptionKey: boundary.machine.dataEncryptionKey,
           access: boundary.machine.access,
+          ...(restricted ? { accessClass: 'restricted' as const } : {}),
         }),
       ]);
       homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, {
@@ -451,7 +510,7 @@ it(
             id: projectSourceId,
             revision: 1,
             name: 'Orders API',
-            owner: { kind: 'account', accountId },
+            owner: teamResource ? { kind: 'team', teamId } : { kind: 'account', accountId },
             audience: [],
             createdByAccountId: accountId,
             defaultRef: 'main',
@@ -485,6 +544,7 @@ it(
               revision: 4,
               definition: { kind: 'repository' },
               projectSourceId,
+              controllerMachineId: machineId,
             },
             ownerAccountId: accountId,
             lifetime: context.accountLifetime,
@@ -501,7 +561,7 @@ it(
         await act(async () =>
           screen.root
             .findByType(ConnectedAccountPurposeTargetChooser)
-            .props.onChange({ kind: 'account', account }, null),
+            .props.onChange(teamResource ? null : { kind: 'account', account }, teamResource),
         );
         const mode = () =>
           screen.root
@@ -568,9 +628,18 @@ it(
               ),
             )!;
         await waitForHomeGovernance(() => expect(form()).toBeDefined());
-        await act(async () =>
-          form().props.onPatch({ workspaceId: 'workshop' }),
-        );
+        const workspace = form().props.fields.find((field: { path: string }) => field.path === 'workspaceId');
+        expect(workspace).toBeDefined();
+        await waitForHomeGovernance(() => expect(workspaceDrafts).toContainEqual(expect.objectContaining({
+          machineId, serverId: context.accountLifetime.scope.serverId,
+        })));
+        await waitForHomeGovernance(() => {
+          const state = form().props.resolveFieldOptions.state(workspace);
+          expect(state, JSON.stringify(state)).toMatchObject({
+            status: 'ready', options: [expect.objectContaining({ value: 'workshop', label: 'Workshop' })],
+          });
+        });
+        await act(async () => form().props.onPatch({ workspaceId: form().props.resolveFieldOptions(workspace)[0].value }));
         await act(async () => form().props.onPatch({ name: 'Orders API' }));
         await screen.pressByTestIdAsync(
           'plugin-contributed-action-form-submit',
@@ -584,6 +653,15 @@ it(
         await pressTestInstanceAsync(
           screen.findByTestId('app-shell-confirmation-confirm'),
         );
+        if (restricted) {
+          await waitForHomeGovernance(() =>
+            expect(screen.getTextContent()).toContain(t('errors.sessionOnOthersMachineUnavailable')),
+          );
+          expect(writeDispatches).toBe(0);
+          expect(creates).toEqual([]);
+          expect(projectRow().props.input.providerAccountId).toBe('warehouse-project');
+          return;
+        }
         await waitForHomeGovernance(async () => {
           await act(async () => {});
           expect(creates, screen.getTextContent()).toEqual([
@@ -594,6 +672,7 @@ it(
             screen.getTextContent(),
           ).toBe('orders-project');
         });
+        if (teamResource) expect(writeDispatches).toBe(1);
 
         // Existing on a project with no services settles empty, with no error card and no Retry, and its next step
         // beside the empty line leads to New.

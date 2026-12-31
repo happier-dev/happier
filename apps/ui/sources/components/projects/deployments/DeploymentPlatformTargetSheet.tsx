@@ -672,6 +672,8 @@ export function DeploymentPlatformTargetEditor(
   const fieldCreation = useActionFieldCreation({
     declarations: platformsState.status === 'ready' ? platformsState.declarations : undefined,
     lifetime: props.lifetime, enabled: draft !== null && !hosted, account, teamResource, fields: effectiveFields, values,
+    pickerContext: optionsMachineId ? { machineId: optionsMachineId, draftInput: { serverId: props.lifetime.scope.serverId } } : undefined,
+    brokeredWriteMachineId: optionsMachineId,
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);

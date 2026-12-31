@@ -478,6 +478,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const definition = contribution?.definition;
             const roles = contribution?.admittedTarget?.deploymentTargetRoles;
             const draftCredentialBinding = definition?.connectedAccountPurposeBindings?.find(binding => binding.path === 'credentialRef');
+            let admitBrokeredDraftOptions: DeploymentTargetRoleAdmissionHost['admitActionOptions'];
             let admittedPurposeTarget: import('@happier-dev/protocol').QualifiedConnectedAccountPurposeBindingTargetV1 | undefined;
             let admittedTeamPrincipal: Extract<import('@happier-dev/protocol/plugins/contributions/v2').DeploymentTargetRoleCommonInputV1['credentialPrincipal'], { kind: 'team' }> | undefined;
             let admittedPlatformOperation: Extract<import('@happier-dev/protocol/teams/credentials/directMaterialV1').TeamCredentialDirectMaterialConsumerV1, { kind: 'platform_operation' }> | undefined;
@@ -675,7 +676,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         });
                     }
                     if (admitted.kind === 'account') admittedPurposeTarget = admitted.target;
-                    else admittedTeamPrincipal = admitted;
+                    else {
+                        admittedTeamPrincipal = admitted;
+                        if (admitted.selection.deliveryMode === 'brokered') admitBrokeredDraftOptions = host.admitActionOptions;
+                    }
                     const root = input.approvalContext?.externalActionExecutionAuthorization?.binding;
                     const scopedBroker = root && readRestrictedDeploymentTeamPickerV1(root) && admitBrokeredPurpose;
                     if (!scopedBroker) admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
@@ -708,14 +712,21 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     const pages: InputOption[] = [];
                     let cursor: string | undefined;
                     do {
-                        const resolved = await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: context, identity: field.inputType,
-                            query: { draftInput: isRecord(input.input) ? input.input : undefined, fieldPath: field.path, ...(cursor === undefined ? {} : { cursor }) },
-                            ...(input.sessionId ? { sessionId: input.sessionId } : {}),
-                            readFailure: result => {
-                                const parsed = ActionExecuteFailureSchema.safeParse(result);
-                                return parsed.success ? parsed.data : null;
-                            },
-                        });
+                        const query = { draftInput: isRecord(input.input) ? input.input : undefined,
+                            fieldPath: field.path, ...(cursor === undefined ? {} : { cursor }) };
+                        // A reviewed write cannot authorize its independent picker Resource read.
+                        const read = admitBrokeredDraftOptions ? await admitBrokeredDraftOptions({
+                            actionId: formatQualifiedPluginActionId(identity), ...query,
+                        }) : { ok: true as const, context };
+                        const resolved = read.ok
+                            ? await resolveInputTypeOptions({ deps: inputTypeDeps, ctx: read.context, identity: field.inputType,
+                                query, ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+                                readFailure: result => {
+                                    const parsed = ActionExecuteFailureSchema.safeParse(result);
+                                    return parsed.success ? parsed.data : null;
+                                },
+                            })
+                            : read;
                         if (!resolved.ok) {
                             const details = StrictJsonValueSchema.safeParse(resolved.details);
                             return {

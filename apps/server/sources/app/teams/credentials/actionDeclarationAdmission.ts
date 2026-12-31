@@ -112,8 +112,13 @@ function isDeclaredOptionsReadAction(
     let inputTypes = manifest.contributes.inputTypes ?? [];
     if (picker) {
         const parent = picker.purpose.consumer;
-        if (parent.pluginId !== identity.pluginId || !(manifest.contributes.deploymentTargets ?? []).some(target =>
-            readDeploymentTargetActionRolesV1(target).some(role => role.action === parent.localId))) return false;
+        if (parent.pluginId !== identity.pluginId) return false;
+        const deploymentActions = new Set((manifest.contributes.deploymentTargets ?? [])
+            .flatMap(target => readDeploymentTargetActionRolesV1(target).map(role => role.action)));
+        if (!deploymentActions.has(parent.localId) && !manifest.contributes.actions.some(candidate =>
+            deploymentActions.has(candidate.id) && candidate.inputHints?.fields.some(field =>
+                field.createNew?.action.pluginId === parent.pluginId
+                && field.createNew.action.localId === parent.localId))) return false;
         const field = manifest.contributes.actions.find(candidate => candidate.id === parent.localId)
             ?.inputHints?.fields.find(candidate => candidate.path === picker.fieldPath);
         const type = field?.inputType;
