@@ -23,7 +23,7 @@ import { ReviewedDocumentShareSheet, type DocumentShareSelection } from './Revie
 
 /** The version on screen, which can be shared on its own instead of the whole document. */
 export type ShareableVersion = Readonly<{
-    artifact: Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'header' | 'rawHeader'>;
+    artifact: Pick<DecryptedArtifact, 'id' | 'title' | 'headerVersion' | 'header' | 'rawHeader' | 'provenance'>;
     bodyVersion: number;
     body: NonNullable<DecryptedArtifact['body']>;
     /** Whether it is the newest one: then the whole document is what people usually mean. */

@@ -365,7 +365,7 @@ describe('Discussion key-opening demand', () => {
             const seq = index + 2;
             return { ...firstMessage, seq, id: `recent-${seq}`, localId: `recent-${seq}` };
         });
-        const guest = createDiscussionActionAdapter({ scope: readerScope, encryption: null, availability: 'available',
+        const guest = createDiscussionActionAdapter({ accountE2eeCustody: 'absent', scope: readerScope, encryption: null, availability: 'available',
             request: async (path, init) => {
                 const url = new URL(path, 'https://home.invalid');
                 if (url.pathname !== `/v1/discussions/${discussion.id}/messages`) return transport.request(path, init);

@@ -75,6 +75,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexWrap: 'wrap',
         gap: theme.space.s8,
     },
+    squares: { maxWidth: 420 },
+    // A third of the row; a fourth starts the next one.
+    square: { width: '31%' },
     tile: {
         borderRadius: 12,
         overflow: 'hidden',
@@ -217,6 +220,7 @@ function SessionMediaInlineImageTile(props: Readonly<{
     fileOpenEnabled: boolean;
     originRef: React.RefObject<View | null>;
     onOpenPreview: (index: number) => void;
+    square?: boolean;
     number?: number;
     ringed?: boolean;
     onPreviewLoaded?: (path: string, uri: string) => void;
@@ -245,8 +249,9 @@ function SessionMediaInlineImageTile(props: Readonly<{
     }, [props.originRef, props.ringed, revealNativeItem]);
 
     return (
-        <View ref={props.originRef} collapsable={false}>
+        <View ref={props.originRef} collapsable={false} style={props.square ? stylesheet.square : undefined}>
         <HappierStoredImage
+            square={props.square}
             identity={JSON.stringify([props.media.path, props.media.sha256])}
             status={preview.status}
             uri={preview.uri}
@@ -370,6 +375,8 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     testIdPrefix?: string;
     /** "Image #N" by picture path, drawn on each numbered picture's corner (D5). */
     numbers?: ReadonlyMap<string, number>;
+    /** Equal squares, three to a row: photos that belong together. */
+    squares?: boolean;
     /** The picture its chip was just pressed for. */
     ringedPath?: string | null;
     onPreviewLoaded?: (path: string, uri: string) => void;
@@ -435,7 +442,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
     if (images.length === 0) return null;
 
     return (
-        <View testID={`${testIdPrefix}-inline-images`} style={styles.container}>
+        <View testID={`${testIdPrefix}-inline-images`} style={props.squares ? [styles.container, styles.squares] : styles.container}>
             {images.map((entry, index) => (
                 isUnavailableInlineImage(entry.media) ? (
                     <SessionMediaUnavailableInlineImageTile
@@ -469,6 +476,7 @@ export const SessionMediaInlineImages = React.memo(function SessionMediaInlineIm
                         onOpenPath={props.onOpenPath}
                         fileOpenEnabled={entry.stageItem?.openFile !== undefined}
                         onOpenPreview={openStage}
+                        square={props.squares}
                         number={props.numbers?.get(entry.media.path)}
                         ringed={props.ringedPath === entry.media.path}
                         onPreviewLoaded={props.onPreviewLoaded}

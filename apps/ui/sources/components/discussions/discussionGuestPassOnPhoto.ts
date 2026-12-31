@@ -1,5 +1,5 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, readDesignPreviewFrozenV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import type { AttachmentsUploadFileSource } from '@/sync/domains/attachments/attachmentsUploadFileSource';
 import { prepareAttachmentPayloads, type PreparedAttachmentPayloads } from '@/sync/domains/attachments/prepareAttachmentPayloads';
@@ -15,22 +15,34 @@ export type DiscussionGuestPassOnPicture = Readonly<{
 }>;
 
 export type DiscussionGuestPassOnPictures =
-    | Readonly<{ kind: 'ready'; pictures: readonly DiscussionGuestPassOnPicture[] }>
+    /** `question`: what the link's own copy asked, when the guest's words answer it. */
+    | Readonly<{ kind: 'ready'; pictures: readonly DiscussionGuestPassOnPicture[]; question?: string }>
     | Readonly<{ kind: 'unavailable'; errorCode: string }>;
 
 /** A photo the guest marked, with the id its copy keeps through every retry. */
 export type DiscussionGuestPassOnMark = Readonly<{ frameId: string; nodeId: string; draftId: string }>;
 
-/** Prepare the marked review images, in the guest's order, for the local card, using only the signed-in Home's Artifact read. */
+/** The question a link's copy asks. A copy frozen after the words may ask another one than the guest read. */
+function readAskedByLink(header: Readonly<Record<string, unknown>>, writtenAt: number | undefined): Readonly<{ question?: string }> {
+    const frozen = readDesignPreviewFrozenV1(header);
+    const { reviewQuestion } = header;
+    return frozen && writtenAt !== undefined && frozen.at <= writtenAt && typeof reviewQuestion === 'string' && reviewQuestion.trim()
+        ? { question: reviewQuestion } : {};
+}
+
+/**
+ * Prepare what the guest answered for the local card: the link's question and the marked images, in the guest's order,
+ * using only the signed-in Home's Artifact read.
+ */
 export async function loadDiscussionGuestPassOnPictures(input: Readonly<{
     scope: ServerAccountScope;
     artifactId: string;
     marks: readonly DiscussionGuestPassOnMark[];
+    askedByLinkAt?: number;
     maxFileBytes: number;
     signal?: AbortSignal;
 }>): Promise<DiscussionGuestPassOnPictures> {
     const { scope, artifactId, marks, signal } = input;
-    if (marks.length === 0) return { kind: 'ready', pictures: [] };
     try {
         const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
         try {
@@ -45,6 +57,8 @@ export async function loadDiscussionGuestPassOnPictures(input: Readonly<{
             if (kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1 && kind !== DESIGN_WORK_ARTIFACT_KIND_V1) {
                 return { kind: 'ready', pictures: [] };
             }
+            const asked = readAskedByLink(header, input.askedByLinkAt);
+            if (marks.length === 0) return { kind: 'ready', pictures: [], ...asked };
             if (body == null) throw artifactContentUnavailable(artifact);
 
             const { openPublishedDesignContentV1, decodeDesignWorkContent } = await import('@happier-dev/plugins-design/published-content');
@@ -67,7 +81,7 @@ export async function loadDiscussionGuestPassOnPictures(input: Readonly<{
                 pictures.push({ source, name, sizeBytes: asset.bytes.byteLength, mediaType: asset.mime, prepared });
             }
             account.assertCurrent();
-            return { kind: 'ready', pictures };
+            return { kind: 'ready', pictures, ...asked };
         } finally {
             account.dispose();
         }

@@ -527,7 +527,7 @@ describe('SessionMediaInlineImages', () => {
         expect(tile?.props.accessibilityLabel).toBe(t('files.sessionMedia.generatedImageA11y', { name: 'diagram.png' }));
     });
 
-    it('fills the tile and preserves aspect ratio when expo-image reports intrinsic dimensions', async () => {
+    it.each([false, true])('fills the tile when expo-image reports intrinsic dimensions, in the picture’s shape or a square (%s)', async (squares) => {
         const path = '.happier/uploads/generated/session-1/message-1/wide.png';
         const screen = await renderScreen(
             <SessionMediaInlineImages
@@ -543,6 +543,7 @@ describe('SessionMediaInlineImages', () => {
                 }]}
                 onOpenPath={() => {}}
                 fileOpenEnabled
+                squares={squares}
                 mediaPreviewEnabled
             />,
         );
@@ -550,7 +551,7 @@ describe('SessionMediaInlineImages', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`message-session-media-inline-image-preview:${path}`)?.type).toBe('ExpoImage'));
         const preview = screen.findByTestId(`message-session-media-inline-image-preview:${path}`);
         expect(preview?.type).toBe('ExpoImage');
-        expect(preview?.props.contentFit).toBe('contain');
+        expect(preview?.props.contentFit).toBe(squares ? 'cover' : 'contain');
         expect(fileSystem.files.get(preview?.props.source.uri)).toEqual([97, 98, 99]);
 
         await act(async () => {
@@ -566,7 +567,7 @@ describe('SessionMediaInlineImages', () => {
         });
 
         const tile = screen.findByTestId(`message-session-media-inline-image:${path}`);
-        expect(StyleSheet.flatten(tile?.props.style)).toMatchObject({ width: 220, height: 124 });
+        expect(StyleSheet.flatten(tile?.props.style)).toMatchObject(squares ? { aspectRatio: 1 } : { width: 220, height: 124 });
     });
 
     it('opens available previews using indexes that skip unavailable failure rows', async () => {

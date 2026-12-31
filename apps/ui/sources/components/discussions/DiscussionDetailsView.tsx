@@ -2799,7 +2799,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 </View>
                 : renderContent(message)}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
-                attachments={attachments} removedAttachments={message.removedAttachments} /> : null}
+                attachments={attachments} removedAttachments={message.removedAttachments} photos={forwardedGuest !== null} /> : null}
             {reactionPills.length > 0 ? <View ref={reactorsAnchorRef} collapsable={false}>
                 <MessageReactionPills testID={`session-discussion-reactions-${message.id}`} pills={reactionPills}
                     resolveAssetUri={resolveReactionAssetUri}

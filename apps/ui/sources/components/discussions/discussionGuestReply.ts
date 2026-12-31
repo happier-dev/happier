@@ -44,10 +44,13 @@ export type DiscussionGuestPassOnDraft = Readonly<{
     words: string;
     localId: string;
     marks: readonly DiscussionGuestPassOnMark[];
+    /** When words that answer no message were written: they answer the question the link's own copy asked then. */
+    askedByLinkAt?: number;
     pictures: DiscussionGuestPassOnPictures | Readonly<{ kind: 'loading' }>;
 }> & (Readonly<{ question: null; answered?: never }> | Readonly<{
     question: string;
-    answered: Readonly<{ messageId: string; contentVersion: string }>;
+    /** The person's own message it was; a link's question is no message. */
+    answered?: Readonly<{ messageId: string; contentVersion: string }>;
 }>);
 
 type PassOnDestination = Omit<Pick<DiscussionOpenedSummaryV1, 'id' | 'capabilities' | 'publicReviewLinkV1'>, 'capabilities'>
@@ -58,7 +61,7 @@ function readPassOnWords(content: DiscussionMessageContentV1): string {
 }
 
 export function captureDiscussionGuestPassOn(
-    message: Pick<DiscussionOpenedMessageV1, 'messageRef' | 'content' | 'producerV1' | 'replyTarget' | 'guestPassOnContentVersion'>,
+    message: Pick<DiscussionOpenedMessageV1, 'messageRef' | 'content' | 'producerV1' | 'replyTarget' | 'guestPassOnContentVersion' | 'createdAt'>,
     answered?: (Pick<DiscussionOpenedMessageV1, 'content' | 'producerV1' | 'localId' | 'authorAccountId' | 'guestPassOnContentVersion'>
         & Partial<Pick<DiscussionOpenedMessageV1, 'messageRef'>>) | null,
 ): DiscussionGuestPassOnDraft | null {
@@ -71,7 +74,8 @@ export function captureDiscussionGuestPassOn(
     const marks = readDiscussionPublicReviewPinsV1('publicReview' in content ? content.publicReview : undefined)
         .map(({ frameId, nodeId }) => ({ frameId, nodeId, draftId: randomUUID() }));
     const draft = { source, contentVersion, guestName: guest.name, words, localId: buildDiscussionNobodyLocalId(randomUUID()),
-        marks, pictures: marks.length > 0 ? { kind: 'loading' } as const : { kind: 'ready', pictures: [] } as const,
+        marks, pictures: marks.length > 0 || !message.replyTarget ? { kind: 'loading' } as const : { kind: 'ready', pictures: [] } as const,
+        ...(message.replyTarget ? {} : { askedByLinkAt: message.createdAt }),
     };
     // The Home projects localId only to the actual Account author.
     if (answered?.messageRef && answered.content && answered.guestPassOnContentVersion && answered.localId !== null && answered.authorAccountId !== null

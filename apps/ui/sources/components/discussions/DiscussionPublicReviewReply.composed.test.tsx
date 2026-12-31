@@ -11,6 +11,7 @@ import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } f
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
+import type { DiscussionGuestPassOnDraft } from './discussionGuestReply';
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -57,6 +58,14 @@ const discussionId = 'committed-thread';
 const link: DiscussionPublicReviewLinkV1 = { artifactId: 'shared-page', shareId: 'share-1', everyoneSeesComments: false };
 const linkPath = '/v1/public-shares/share-1/review-comments';
 
+function answerReviewedPage(serverId: string, header: Readonly<Record<string, unknown>> & Readonly<{ title: string }>) {
+    const page = createPlainArtifactHttpFixture({ id: link.artifactId, header: { ...header }, title: header.title,
+        body: '# Shared page', isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice');
+    homes.artifacts(serverId).replaceStoredRow(page);
+    homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({ body: await createArtifactReadBatchHttpResponse(body,
+        artifactId => ({ artifactId, ok: true, recipientCensus: null, artifact: page })).json() }) });
+}
+
 /** The owner's link review with one comment by a guest; `answers` holds what reached the guest's side. */
 async function openReview(name: string, publicReviewLinkV1: DiscussionPublicReviewLinkV1 | null | undefined, publicReviewArtifactId?: string) {
     const serverUrl = `https://public-review-${name}.test`;
@@ -89,10 +98,7 @@ async function openReview(name: string, publicReviewLinkV1: DiscussionPublicRevi
             pin: { frameId: 'text_quote', nodeId: JSON.stringify({ kind: 'text_quote', exact: 'On 14 May' }), x: 0, y: 0 } } } } });
     const answers: Array<{ artifactId: string; comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
     let refused: Readonly<{ status: number; body: unknown }> | undefined;
-    const page = createPlainArtifactHttpFixture({ id: link.artifactId, header: { kind: 'doc.v1', v: 1, title: 'Shared page' }, title: 'Shared page',
-        body: '# Shared page', isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice');
-    homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({ body: await createArtifactReadBatchHttpResponse(body,
-        artifactId => ({ artifactId, ok: true, recipientCensus: null, artifact: page })).json() }) });
+    answerReviewedPage(serverId, { kind: 'doc.v1', v: 1, title: 'Shared page' });
     homes.answer(serverId, `GET ${linkPath}`, { body: { discussionId, nextBeforeSeq: null, comments: [] } });
     homes.answer(serverId, `POST ${linkPath}`, { select: input => {
         if (refused) return refused;
@@ -232,18 +238,20 @@ it('shows the words the guest marked and leads to them in the Document it names'
     expect(routerPush).toHaveBeenLastCalledWith('/artifacts/shared-page?serverId=srv_public_review_document');
 });
 
-const passOnDraft = (serverId: string) => ({ source: { v: 1 as const, discussion: { v: 1 as const, serverId, discussionId: 'link-review' }, messageId: 'guest-words' },
+const passOnDraft = (serverId: string): DiscussionGuestPassOnDraft => ({ source: { v: 1 as const, discussion: { v: 1 as const, serverId, discussionId: 'link-review' }, messageId: 'guest-words' },
     contentVersion: 'b'.repeat(43), guestName: 'Lea', words: 'These three I’d take again.', localId: 'pass-on-1',
     question: null, marks: [], pictures: { kind: 'ready' as const, pictures: [] } });
 
-async function openWithPassOn(name: string, namedReaders: readonly Readonly<{ accountId: string; name: string }>[]) {
+async function openWithPassOn(name: string, namedReaders: readonly Readonly<{ accountId: string; name: string }>[], asked?: string) {
     const review = await openReview(name, undefined);
+    if (asked) answerReviewedPage(review.serverId, { kind: 'design_preview.v1', title: 'Shared page', reviewQuestion: asked, frozenAt: 40 });
     homes.answer(review.serverId, `/v1/discussions/${discussionId}/participants`, { body: DiscussionParticipantsListResponseV1Schema.parse({
         discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [], audiencePreview: { reviewedAudience: 'a'.repeat(43),
             homeReadable: false, namedReaders, hasUnnamedReaders: false, includesFutureTeamMembers: false } }) });
     // The Discussion page names its Home by the identity the Home signed in with, not by the saved profile's id.
     const homeId = `srv_public_review_${name}`;
-    offerGuestPassOn({ ...review.scope, serverId: homeId }, discussionId, { draft: passOnDraft(homeId), review: { artifactId: link.artifactId } });
+    offerGuestPassOn({ ...review.scope, serverId: homeId }, discussionId, { draft: { ...passOnDraft(homeId),
+        ...(asked ? { askedByLinkAt: 50, pictures: { kind: 'loading' as const } } : {}) }, review: { artifactId: link.artifactId } });
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.reviewedAudience.visibleTo', { who: 'Sam' })));
@@ -264,6 +272,16 @@ it('shows a guest’s words and who would read them, and posts them only on Pass
     expect(posted).toMatchObject({ localId: 'pass-on-1', content: { t: 'plain', v: {
         parts: [{ t: 'text', text: 'These three I’d take again.' }], forwardedGuest: { name: 'Lea' } } } });
     await vi.waitFor(() => expect(screen.findHostByTestId(`session-discussion-message-passed-on-${posted.id}`)).not.toBeNull());
+});
+
+it('quotes the question the link asked on the card and in the passed message', async () => {
+    const question = 'Which of these would you take again?';
+    const { review, screen } = await openWithPassOn('asked', [{ accountId: 'alice', name: 'Alice' }, { accountId: 'sam', name: 'Sam' }], question);
+    await vi.waitFor(() => expect(screen.getTextContent(screen.findHostByTestId('discussion-guest-pass-on')!)).toContain(question));
+    await screen.pressByTestIdAsync('discussion-guest-pass-on-send');
+    await vi.waitFor(() => expect(screen.findHostByTestId('discussion-guest-pass-on')).toBeNull());
+    expect(review.thread.messages.at(-1)).toMatchObject({ content: { v: { forwardedGuest: { name: 'Lea', question } } } });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(question));
 });
 
 it('sends nothing when the person keeps a guest’s words', async () => {

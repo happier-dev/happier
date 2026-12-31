@@ -51,6 +51,8 @@ const given: TaskRow = { taskId: 'task-7', ownerAccountId: 'sarah', title: 'Chec
 /** Tasks, their readers and Discussions over the Home's HTTP; the document store is the shared fixture's. */
 async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
     closedTo?: readonly string[];
+    /** The Session whose Agent made this version; absent, the person wrote it by hand. */
+    madeBy?: string;
     tasksDown?: boolean;
     discussionReaders?: readonly Readonly<{ accountId: string; name: string }>[];
     audienceFailure?: 'Discussion' | 'Task grants' | 'missing preview' | 'discussion_archived' | 'discussion_publication_read_only';
@@ -178,7 +180,8 @@ async function openSheet(tasks: readonly TaskRow[], people: Readonly<{
         header: encodePlainArtifactStoredContent(header), headerVersion: 1, body: encodePlainArtifactStoredContent({ body: 'Nine customers replied.' }),
         bodyVersion: 3, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 3, createdAt: 1, updatedAt: 3 });
     const screen = await renderScreen(<ArtifactVersionShareChoice kind="markdown" scope={{ serverId: store.home.id, accountId: me }} onRequestClose={() => {}}
-        onSubjectChange={() => {}} version={{ artifact: { id: 'report', title: header.title, headerVersion: 1, header }, bodyVersion: 2,
+        onSubjectChange={() => {}} version={{ artifact: { id: 'report', title: header.title, headerVersion: 1, header,
+            ...(people.madeBy ? { provenance: { savedBy: { kind: 'agent', accountId: me, sessionId: people.madeBy } } } : {}) }, bodyVersion: 2,
             body: 'Two customers replied.', latest: true }}>{null}</ArtifactVersionShareChoice>);
     const copies = () => store.boundary.list().filter(stored => stored.id !== 'report').map(stored => stored.id);
     return { home, store, screen, copies };
@@ -321,13 +324,14 @@ it('says before Return who can’t open an encrypted copy, and names only the ot
     await screen.unmount();
 });
 
-it('names nobody as a reader when nobody can open the copy', async () => {
-    const { screen } = await openSheet([given], { closedTo: ['mira', 'sarah'] });
+it.each(['by hand', 'by a Session'] as const)('names nobody as a reader when nobody can open the copy, for a version made %s', async made => {
+    const { screen } = await openSheet([given], { closedTo: ['mira', 'sarah'], ...(made === 'by a Session' ? { madeBy: 'own-session' } : {}) });
     await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
     await screen.pressByTestIdAsync('document-share:subject:task');
     await waitForHomeGovernance(() => expect(howOften(screen.getTextContent(), closed())).toBe(2));
     expect(screen.getTextContent(screen.findByTestId('document-return:readers')!)).toBe(
-        `${t('sessionWork.cameBack.toTask.cantOpen', { names: 'Sarah and Mira', count: 2 })} ${t('sessionWork.cameBack.toTask.ownBody')}`);
+        [t('sessionWork.cameBack.toTask.cantOpen', { names: 'Sarah and Mira', count: 2 }),
+            ...(made === 'by a Session' ? [t('sessionWork.cameBack.toTask.ownBody')] : [])].join(' '));
     await screen.unmount();
 });
 
@@ -446,3 +450,13 @@ it('returns to the Task’s owner when the others it is shared with can’t be s
     expect(copies()).toHaveLength(1);
     await screen.unmount();
 });
+
+it.each([['made by a Session', 'own-session'], ['written by hand', undefined]] as const)(
+    'says that the Session stays private only for a version %s', async (_how, madeBy) => {
+        const { screen } = await openSheet([given], { madeBy });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+        await screen.pressByTestIdAsync('document-share:subject:task');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah and Mira', count: 2 })));
+        expect(screen.getTextContent().includes(t('sessionWork.cameBack.toTask.sessionPrivate'))).toBe(madeBy !== undefined);
+        await screen.unmount();
+    });

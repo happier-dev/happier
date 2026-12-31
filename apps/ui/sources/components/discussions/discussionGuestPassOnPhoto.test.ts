@@ -42,7 +42,7 @@ const packaged = freezePublishedDesignTemplateV1(work, {
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await home?.dispose(); home = undefined; });
 
-async function openHome(kind: typeof DESIGN_PREVIEW_ARTIFACT_KIND_V1 | typeof DESIGN_WORK_ARTIFACT_KIND_V1, options?: { refuseBlob?: boolean; inlineWork?: boolean }) {
+async function openHome(kind: typeof DESIGN_PREVIEW_ARTIFACT_KIND_V1 | typeof DESIGN_WORK_ARTIFACT_KIND_V1, options?: { refuseBlob?: boolean; inlineWork?: boolean; asked?: Readonly<{ reviewQuestion: string; frozenAt?: number }> }) {
     const fixture = home = await createPlainArtifactHomeFixture('https://pass-on-picture.test', {
         accountId, currentAccount: true,
         handleRequest: async path => path !== blobPath ? null : options?.refuseBlob
@@ -50,8 +50,8 @@ async function openHome(kind: typeof DESIGN_PREVIEW_ARTIFACT_KIND_V1 | typeof DE
             : Response.json({ blobId, content: { t: 'plain', v: Buffer.from(packaged).toString('base64') } }),
     });
     fixture.boundary.replaceStoredRow(createPlainArtifactHttpFixture({
-        id: artifactId, title: 'Review', header: { title: 'Review', kind }, isDecrypted: true,
-        rawHeader: { title: 'Review', kind },
+        id: artifactId, title: 'Review', header: { title: 'Review', kind, ...options?.asked }, isDecrypted: true,
+        rawHeader: { title: 'Review', kind, ...options?.asked },
         body: options?.inlineWork ? JSON.stringify(work)
             : { blobId, mime: 'application/vnd.happier.design-package.v1', sha256: sha256(packaged), sizeBytes: packaged.length },
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -59,7 +59,7 @@ async function openHome(kind: typeof DESIGN_PREVIEW_ARTIFACT_KIND_V1 | typeof DE
     return { fixture, input: { scope: { serverId: fixture.home.id, accountId }, artifactId, maxFileBytes: selected.bytes.length } };
 }
 
-it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1])('locally prepares just the pinned image of %s', async kind => {
+it.each([DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1] as const)('locally prepares just the pinned image of %s', async kind => {
     const { fixture, input } = await openHome(kind);
     const result = await loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId }] });
     const name = 'photo-1.png';
@@ -113,4 +113,24 @@ it('continues without a picture when a readable Work refers to an image without 
     await expect(loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId }] }))
         .resolves.toEqual({ kind: 'ready', pictures: [] });
     expect(fixture.requests.some(({ path }) => path.includes('/blobs/'))).toBe(false);
+});
+
+const asked = { reviewQuestion: 'Which of these would you take again?', frozenAt: 100 };
+it('reads the question the link asked when the words were written, without loading a photo nobody marked', async () => {
+    const { fixture, input } = await openHome(DESIGN_PREVIEW_ARTIFACT_KIND_V1, { asked });
+    await expect(loadDiscussionGuestPassOnPictures({ ...input, marks: [], askedByLinkAt: 100 }))
+        .resolves.toEqual({ kind: 'ready', pictures: [], question: asked.reviewQuestion });
+    expect(fixture.requests.some(({ path }) => path.includes('/blobs/'))).toBe(false);
+    await expect(loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId }], askedByLinkAt: 101 }))
+        .resolves.toMatchObject({ kind: 'ready', pictures: [{ name: 'photo-1.png' }], question: asked.reviewQuestion });
+});
+
+it.each([
+    ['the link was updated after the words were written', asked, 99],
+    ['the words answer a message', asked, undefined],
+    ['the question is empty', { ...asked, reviewQuestion: ' ' }, 100],
+    ['the copy doesn’t say when it was frozen', { reviewQuestion: asked.reviewQuestion }, 100],
+] as const)('quotes no question when %s', async (_when, header, askedByLinkAt) => {
+    const { input } = await openHome(DESIGN_PREVIEW_ARTIFACT_KIND_V1, { asked: header });
+    await expect(loadDiscussionGuestPassOnPictures({ ...input, marks: [], askedByLinkAt })).resolves.toEqual({ kind: 'ready', pictures: [] });
 });

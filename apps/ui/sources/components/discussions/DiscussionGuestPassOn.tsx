@@ -113,21 +113,23 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
     const { draft } = passOn;
     const readAudience = React.useCallback((signal: AbortSignal) => repository.participants(discussionId, signal, true), [discussionId, repository]);
     const { audience, retry } = useDiscussionReviewedAudience({ subject: draft.localId, readAudience, requirePreview: true });
-    // The photos the guest marked, and no others, read on this device; they go up only with Pass on.
+    // The link's question and the photos the guest marked, and no others, read on this device; they go up only with Pass on.
     const { maxFileBytes } = useAttachmentsUploadConfig(scope);
     const settled = React.useRef({ passOn, onSettled }); settled.current = { passOn, onSettled };
-    const { marks, pictures } = draft;
+    const { marks, pictures, askedByLinkAt } = draft;
     const reading = pictures.kind === 'loading';
     const { artifactId } = passOn.review;
     React.useEffect(() => {
         if (!reading) return;
         const controller = new AbortController();
-        void loadDiscussionGuestPassOnPictures({ scope, artifactId, marks, maxFileBytes, signal: controller.signal }).then(read => {
+        void loadDiscussionGuestPassOnPictures({ scope, artifactId, marks, askedByLinkAt, maxFileBytes, signal: controller.signal }).then(read => {
             const { passOn: current, onSettled: settle } = settled.current;
-            if (!controller.signal.aborted) settle({ ...current, draft: { ...current.draft, pictures: read } });
+            if (controller.signal.aborted) return;
+            settle({ ...current, draft: { ...current.draft, pictures: read,
+                ...(read.kind === 'ready' && read.question !== undefined ? { question: read.question } : {}) } });
         });
         return () => controller.abort();
-    }, [artifactId, marks, maxFileBytes, reading, scope]);
+    }, [artifactId, askedByLinkAt, marks, maxFileBytes, reading, scope]);
     const readAgain = () => onSettled({ ...passOn, draft: { ...draft, pictures: { kind: 'loading' } } });
     const canPass = audience.status === 'ready' && pictures.kind === 'ready';
     const [sending, setSending] = React.useState(false);
@@ -153,7 +155,7 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
             {draft.question ? <ReplyQuote kind="message" source={{ state: 'available', label: t('session.collaboration.pane.you'), text: draft.question }} /> : null}
             <Text testID="discussion-guest-pass-on-words" variant="body" style={styles.said}>{draft.words}</Text>
         </View>
-        {pictures.kind === 'loading' ? <View style={styles.pictures}><View style={[styles.picture, styles.reading]}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></View>
+        {pictures.kind === 'loading' ? marks.length > 0 ? <View style={styles.pictures}><View style={[styles.picture, styles.reading]}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></View> : null
             : pictures.kind === 'unavailable' ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-picture-problem" size="line" kind="error"
                 title={discussionFailureLabel(pictures.errorCode)} action={{ label: t('common.retry'), onPress: readAgain }} /></View>
                 : pictures.pictures.length > 0 ? <View style={styles.pictures}>{pictures.pictures.map((picture, index) =>
@@ -163,7 +165,7 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
             <View style={[styles.readers, styles.flush]}>
                 <DiscussionAudienceLine testID="discussion-guest-pass-on-readers" audience={audience} viewerAccountId={scope.accountId} onRetry={retry} />
             </View>
-            <ApprovalDecisionBar size={phone ? 'normal' : 'small'} quiet="reject" primaryFills layout="inline" disabled={sending}
+            <ApprovalDecisionBar size={phone ? 'normal' : 'small'} quiet="rejectSecondary" primaryFills layout="inline" disabled={sending}
                 approve={{ label: t(sending ? 'session.collaboration.discussion.passOn.sending' : 'session.collaboration.discussion.passOn.send'),
                     testID: 'discussion-guest-pass-on-send', disabled: !canPass, onPress: () => { void send(); } }}
                 reject={{ label: t('session.collaboration.discussion.passOn.keep'), testID: 'discussion-guest-pass-on-keep',
@@ -208,7 +210,7 @@ const styles = StyleSheet.create((theme) => ({
     flush: { marginHorizontal: -HAPPIER_STATE_LINE_METRICS.paddingHorizontalPx },
     pictures: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8, maxWidth: 420 },
     // A third of the row, so one marked photo stands as large as each of three; a fourth starts the next row.
-    picture: { width: '31.7%', aspectRatio: 1, borderRadius: 10, backgroundColor: theme.colors.surface.inset },
+    picture: { width: '31%', aspectRatio: 1, borderRadius: 10, backgroundColor: theme.colors.surface.inset },
     reading: { alignItems: 'center', justifyContent: 'center' },
     line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     stacked: { gap: theme.space.s8 },

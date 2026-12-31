@@ -24,6 +24,7 @@ export const AttachmentsInlineImages = React.memo(function AttachmentsInlineImag
     fileOpenEnabled: boolean;
     mediaPreviewEnabled: boolean;
     numbers?: ReadonlyMap<string, number>;
+    squares?: boolean;
     ringedPath?: string | null;
     onPreviewLoaded?: (path: string, uri: string) => void;
 }>) {
@@ -59,6 +60,7 @@ export const AttachmentsInlineImages = React.memo(function AttachmentsInlineImag
             mediaPreviewEnabled={props.mediaPreviewEnabled}
             testIdPrefix="message-attachments"
             numbers={props.numbers}
+            squares={props.squares}
             ringedPath={props.ringedPath}
             onPreviewLoaded={props.onPreviewLoaded}
         />

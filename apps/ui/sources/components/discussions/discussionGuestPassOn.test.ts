@@ -12,8 +12,11 @@ const message = {
     guestPassOnContentVersion: contentVersion,
     messageRef: { kind: 'discussion' as const, discussion: { serverId: 'home-a', discussionId: 'public-review' }, messageId: 'comment' },
     producerV1: { v: 1, kind: 'public_share_guest', shareId: 'public-link' } satisfies DiscussionProducerV1,
+    createdAt: 50,
     content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Keep  the original spacing.' }], publicReview: { name: 'Lea' } },
 };
+/** The card's own read is done: the link asked nothing, and nothing was marked. */
+const read = (draft: DiscussionGuestPassOnDraft): DiscussionGuestPassOnDraft => ({ ...draft, pictures: { kind: 'ready', pictures: [] } });
 const marked = ['first', 'second', 'third'].map(frameId => ({ frameId, nodeId: 'photo-node', x: 0.5, y: 0.5 }));
 const markedMessage = { ...message, content: { ...message.content,
     publicReview: buildDiscussionPublicReviewDisplayV1(message.content.publicReview.name, marked) } };
@@ -33,13 +36,14 @@ describe('passing on a public review comment', () => {
         if (!draft) throw new Error('Expected the selected guest comment');
         expect(draft).toMatchObject({ contentVersion, guestName: 'Lea', words: 'Keep  the original spacing.' });
         const selected = { serverId: 'home-a', discussion: eligible, audience };
-        const first = prepareDiscussionGuestPassOn(draft, selected);
+        expect(prepareDiscussionGuestPassOn(draft, selected)).toEqual({ ok: false, error: 'discussion_guest_picture_loading' });
+        const first = prepareDiscussionGuestPassOn(read(draft), selected);
         expect(first).toMatchObject({ ok: true, source: { discussionId: 'public-review', messageId: 'comment', contentVersion }, request: {
             discussionId: 'private-discussion', localId: draft.localId, reviewedAudience: 'reviewed',
             content: { v: 1, parts: [{ t: 'text', text: 'Keep  the original spacing.' }], forwardedGuest: { name: 'Lea' } },
         } });
-        expect(prepareDiscussionGuestPassOn(draft, selected)).toEqual(first);
-        expect(prepareDiscussionGuestPassOn(draft, { ...selected, audience: { ...audience, reviewedAudience: 'reviewed-again' } }))
+        expect(prepareDiscussionGuestPassOn(read(draft), selected)).toEqual(first);
+        expect(prepareDiscussionGuestPassOn(read(draft), { ...selected, audience: { ...audience, reviewedAudience: 'reviewed-again' } }))
             .toMatchObject({ ok: true, request: { localId: draft.localId, reviewedAudience: 'reviewed-again' } });
         expect(JSON.stringify(first)).not.toContain('public-link');
         expect(JSON.stringify(first)).not.toContain('photo-node');
@@ -65,6 +69,19 @@ describe('passing on a public review comment', () => {
         expect(captureDiscussionGuestPassOn(reply, { ...answered, messageRef: {
             ...answered.messageRef, discussion: { serverId: 'home-b', discussionId: 'public-review' },
         } })).toMatchObject({ question: null });
+    });
+
+    it('asks the link only about words that answer no message, and passes its question on without naming a message', () => {
+        const draft = captureDiscussionGuestPassOn(message);
+        if (!draft) throw new Error('Expected the selected guest comment');
+        expect(draft).toMatchObject({ askedByLinkAt: 50, question: null, pictures: { kind: 'loading' } });
+        const passed = prepareDiscussionGuestPassOn({ ...read(draft), question: 'Which of these would you take again?' },
+            { serverId: 'home-a', discussion: eligible, audience });
+        expect(passed).toMatchObject({ ok: true, request: { content: { forwardedGuest: { name: 'Lea', question: 'Which of these would you take again?' } } } });
+        expect(passed.ok && passed.source).toEqual({ discussionId: 'public-review', messageId: 'comment', contentVersion });
+        const reply = captureDiscussionGuestPassOn({ ...message, replyTarget: { kind: 'message', messageId: 'another-guest' } });
+        expect(reply).toMatchObject({ question: null, pictures: { kind: 'ready' } });
+        expect(reply?.askedByLinkAt).toBeUndefined();
     });
 
     it('requires an opened guest comment, a postable destination on this Home and a reviewed audience', () => {

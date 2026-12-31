@@ -11,6 +11,7 @@ import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readArtifactMakerSessionId } from '@/components/artifacts/artifactBrowserModel';
 import { DiscussionAudienceLine } from '@/components/discussions/DiscussionAudienceLine';
 import { useDiscussionReviewedAudience } from '@/components/discussions/discussionAudience';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
@@ -169,15 +170,19 @@ export function ReturnVersionToTask(props: Readonly<{
     };
     /** Who can read it, and who can't open it: for them the words are the result. */
     const reach = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => {
-        if (selected.length === 0) return t('sessionWork.cameBack.toTask.noReaders');
+        // A document written by hand has no Session behind it.
+        const ownSession = readArtifactMakerSessionId({ ...version.artifact, bodyVersion: version.bodyVersion }) !== null;
+        const sessionPrivate = ownSession ? t('sessionWork.cameBack.toTask.sessionPrivate') : null;
+        if (selected.length === 0) return [t('sessionWork.cameBack.toTask.noReaders'), sessionPrivate].filter(Boolean).join(' ');
         const closed = selected.filter(person => readiness.get(person.key)?.readyCount === 0);
         const able = selected.filter(person => !closed.includes(person));
         const facts = (people: readonly SharePrincipalPresentation[]) => ({ names: joinList(people.map(person => person.displayName)), count: people.length });
         return [
             closed.length > 0 ? t('sessionWork.cameBack.toTask.cantOpen', facts(closed)) : null,
-            able.length === 0 ? t('sessionWork.cameBack.toTask.ownBody')
+            able.length === 0 ? ownSession ? t('sessionWork.cameBack.toTask.ownBody') : null
                 : t(submission.copied === 'shared' && able.every(person => submission.given?.includes(person.key))
                     ? 'sessionWork.cameBack.toTask.readers' : 'sessionWork.cameBack.toTask.willRead', facts(able)),
+            able.length > 0 ? sessionPrivate : null,
         ].filter(Boolean).join(' ');
     };
     const shown = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => <View style={styles.form}>
