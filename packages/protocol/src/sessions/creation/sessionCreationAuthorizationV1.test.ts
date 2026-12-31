@@ -1,3 +1,4 @@
+import nacl from 'tweetnacl';
 import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
@@ -8,11 +9,12 @@ import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from 
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '../../crypto/keyDerivation.js';
 import { signMachineInstallationBindingV1 } from '../../machines/identity/machineInstallationBindingV1.js';
 import { openMachineInstallationDataKeyEnvelopeV1 } from '../../machines/identity/machineInstallationDataKeyV1.js';
+import type { ExternalActionExecutionAuthorizationBindingV1 } from '../../actions/externalActionApi.js';
 import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBase64Url.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { projectConnectedServiceSessionGrantContentV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { projectConnectedServiceSessionGrantContentV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -45,6 +47,37 @@ describe('Session start sealed to another person\'s installation', () => {
     await expect(seal({ ...registered, accessClass: 'restricted' })).resolves.toBeNull();
     await expect(seal(registered)).resolves.toBeNull();
     await expect(seal({ ...registered, accessClass: 'restricted', installationBinding })).resolves.toBeNull();
+  });
+
+  it('starts a plain guest\'s work on the computer of an owner who turned encryption off', async () => {
+    const recoverySecret = new Uint8Array(32).fill(1);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const accountMlDsa65Pk = encodeCanonicalBase64Url(await deriveAccountMlDsa65PublicKey(signingSeed));
+    const homeId = 'srv_sharedHome';
+    const installationPublicKey = encodeCanonicalBase64Url(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey);
+    const xWing = async (value: number) => encodeCanonicalBase64Url((await createXWingDraft11Recipient(new Uint8Array(32).fill(value))).publicKey);
+    const installationXWingPublicKey = await xWing(4);
+    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes, accountMlDsa65Pk,
+      payload: { v: 1, homeId, accountId: 'custodian', machineId: 'machine', installationId: 'installation',
+        installationEd25519Pk: installationPublicKey, installationXWingPk: installationXWingPublicKey } });
+    if (!installationBinding) throw new Error('Expected a signed installation');
+    const bytes = (value: number) => encodeCanonicalBase64Url(new Uint8Array(32).fill(value));
+    const owner = { v: 2 as const, homeId, accountId: 'custodian', ed25519Pk: bytes(2), mlDsa65Pk: accountMlDsa65Pk,
+      xWingDraft11Pk: encodeCanonicalBase64Url(await deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret))),
+      previousBindingDigest: bytes(6), historyDigest: bytes(7), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const custodianRecipient = { recipientEd25519Pk: owner.ed25519Pk, signedXWingRecipient: { binding: owner,
+      possessionSignature: encodeCanonicalBase64Url(await signAccountMlDsa65(
+        createAccountRecoveryRotationPossessionSigningInputV1(owner), signingSeed, randomBytes)) } };
+    const binding = { actionId: 'review.start', accountEncryptionMode: 'plain', accountId: 'guest', custodianAccountId: 'custodian',
+      serverIdentityId: homeId, machineId: 'machine', installationId: 'installation' } as ExternalActionExecutionAuthorizationBindingV1;
+    const named = { installationId: 'installation', installationPublicKey, installationXWingPublicKey, accessClass: 'restricted' as const };
+    const read = async (installationRecipient: Parameters<typeof readBackgroundStartRecipientV1>[0]['installationRecipient']) =>
+      (await readBackgroundStartRecipientV1({ binding, installationRecipient })).kind;
+
+    // The binding was signed while the owner had encryption on. Their Account has no current key now.
+    await expect(read({ ...named, installationBinding })).resolves.toBe('available');
+    await expect(read({ ...named, installationBinding, custodianRecipient })).resolves.toBe('available');
+    await expect(read({ ...named, installationXWingPublicKey: await xWing(5), installationBinding, custodianRecipient })).resolves.toBe('invalid');
   });
 
   it('seals for the same Account only a step of its enrolled Run or a start on its Restricted computer, and only to keys that Account signed', async () => {

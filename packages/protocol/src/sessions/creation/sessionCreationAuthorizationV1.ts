@@ -216,7 +216,8 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
 
 /**
  * The installation that receives a plain guest's background start: the one the Home named, `missing` when it named none.
- * A computer without a published binding is used as named. A binding that is there must match.
+ * A binding must match when the owner's current key can check it. An owner who turned encryption off or hasn't finished its
+ * setup has no such key: the computer is used as named, also when an earlier binding is still there.
  */
 export async function readBackgroundStartRecipientV1({ binding, installationRecipient }:
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
@@ -229,7 +230,6 @@ export async function readBackgroundStartRecipientV1({ binding, installationReci
     || (signature !== undefined && !verifyMachineInstallationXWingKeyV1({
       ...installationRecipient, installationPublicKey, signature,
     }))) return { kind: 'invalid' };
-  if (installationRecipient.installationBinding && !installationRecipient.custodianRecipient) return { kind: 'invalid' };
   const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
   return verified ? { kind: 'available', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }

@@ -241,8 +241,10 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
 - **A plain guest's background start on another person's Machine.** The guest's App or
   CLI seals the sign-ins and start content of a scoped Run, Review or Workflow to the
   installation keys the Home names (`readBackgroundStartRecipientV1`). The Machine's
-  owner needs no published installation binding for this. When the Home sends a
-  binding, it must match before the start can be sent. A Run, Review or Workflow
+  owner needs no published installation binding for this. When the owner has a current
+  Account key, a binding must match before the start can be sent. An owner who turned
+  encryption off has no such key, so an earlier binding doesn't stop the start. A Run,
+  Review or Workflow
   that names one of the guest's connected accounts needs the Home to name the
   receiving installation before the account can be lent. The provider's lending
   policy still applies. For example, a Claude setup token can only be used on the
