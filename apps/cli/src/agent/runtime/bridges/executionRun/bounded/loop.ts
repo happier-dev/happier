@@ -453,9 +453,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (backendCtrl.cancelled) return { turnEpoch, held: false };
         if (raced.t === 'error' && raced.e instanceof ExecutionRunTurnCancelledError && raced.e.outcome !== 'failed') {
-          cancelExecutionRunController(backendCtrl);
-          endExecutionRunHomeDeliveryWait(backendCtrl);
-          backendCtrl.boundedInput = undefined;
+          const canContinue = raced.e.outcome === 'stopped_by_person' && args.runs?.get(runId)?.terminalOccurrenceId !== undefined;
+          if (!canContinue) endExecutionRunHomeDeliveryWait(backendCtrl);
           backendCtrl.turnInFlight = false;
           const inputTurn = backendCtrl.currentInputTurn;
           if (inputTurn) {
@@ -465,23 +464,45 @@ export async function executeBoundedBackendRun(args: Readonly<{
           const finishedAtMs = args.getNowMs();
           const last = backendCtrl.lastInputTurn;
           if (last?.state === 'cancelled' && last.turnId !== repliedTurnId) {
-            try {
-              await args.publishInputReply?.({ turnId: last.turnId, finishedAtMs, result: { kind: 'cancelled' } });
-            } catch (error) {
+            repliedTurnId = last.turnId;
+            recoveredTurnOpen = false;
+            const reply = args.publishInputReply?.({ turnId: last.turnId, finishedAtMs, result: { kind: 'cancelled' } }).catch(error => {
               logger.debug('[ExecutionRuns] cancelled input reply is unavailable', error);
-            }
+            });
+            if (!canContinue) await reply;
           }
           try {
             await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'cancel' });
           } catch (error) {
             logger.debug('[ExecutionRuns] cancelled Run stream could not be flushed', error);
           }
+          if (canContinue && backendCtrl.pendingInputAcceptance) {
+            await awaitHomeUntilExecutionRunEnds(backendCtrl, backendCtrl.pendingInputAcceptance);
+            if (backendCtrl.cancelled) return { turnEpoch, held: false };
+          }
+          const drainSessionInput = canContinue ? backendCtrl.boundedInput?.attachment?.drain : undefined;
+          if (drainSessionInput) {
+            await drainAttachedInput(drainSessionInput);
+            if (backendCtrl.cancelled) return { turnEpoch, held: false };
+            if (backendCtrl.turnEpoch !== turnEpoch) {
+              turnEpoch = backendCtrl.turnEpoch;
+              completionPromise = waitForTurnComplete();
+              continue;
+            }
+          }
+          cancelExecutionRunController(backendCtrl);
+          endExecutionRunHomeDeliveryWait(backendCtrl);
+          backendCtrl.boundedInput = undefined;
           const summary = 'Cancelled';
           await args.finishRun(runId, { status: 'cancelled', summary, finishedAtMs }, {
             output: { status: 'cancelled', summary, runId, callId, sidechainId, backendTarget: params.backendTarget,
               intent: params.intent, startedAtMs, finishedAtMs },
           });
           return { turnEpoch, held: false };
+        }
+        if (raced.t === 'complete' && recoveredTurnOpen && backendCtrl.pendingInputAcceptance) {
+          await awaitHomeUntilExecutionRunEnds(backendCtrl, backendCtrl.pendingInputAcceptance);
+          if (backendCtrl.cancelled) return { turnEpoch, held: false };
         }
         const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
         const replacingFailedTurn = raced.t === 'error' && !drainSessionInput
@@ -491,6 +512,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
           && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
         const completed = raced.t !== 'external' && !replacingFailedTurn;
         if (raced.t === 'complete') {
+          if (backendCtrl.turnEpoch === turnEpoch) backendCtrl.turnInFlight = false;
           completionNotice = raced.notice;
           keepFinishedAnswer();
           // Finish the visible answer before looking for the next message or parking the Run.

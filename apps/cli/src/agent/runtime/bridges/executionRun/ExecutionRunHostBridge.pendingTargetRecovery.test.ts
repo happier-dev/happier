@@ -137,6 +137,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 const nativeOpen = vi.hoisted(() => vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>());
 const nativeModule = vi.hoisted(() => ({
+  cancel: false,
   ready: undefined as Promise<void> | undefined,
   stopOwnedProcess: undefined as (() => Promise<void>) | undefined,
 }));
@@ -205,7 +206,7 @@ vi.mock('./createExecutionRunBridgeRuntime', async (importOriginal) => {
                 runtime: { sessions: { open: nativeOpen } }, options: nativeOptions,
                 lease: { pluginId: 'test.agent', pluginVersion: '1.0.0', agentId: 'test.agent', localAgentId: 'agent',
                   occurrenceId: 'native-test-occurrence', isCurrent: () => true },
-                sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+                sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: nativeModule.cancel },
                 createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
               });
               const stopOwnedProcess = nativeModule.stopOwnedProcess;
@@ -237,6 +238,7 @@ beforeEach(() => {
   requestRunMaterialization.mockReset();
   requestRunMaterialization.mockResolvedValue({ ok: false, error: 'No daemon materialization in this fixture' });
   nativeModule.ready = undefined;
+  nativeModule.cancel = false;
   nativeModule.stopOwnedProcess = undefined;
   nativeComposedSession = undefined;
   retainedReadFailure.armed = false;
@@ -723,7 +725,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     { kind: 'helper returns', count: 3, gap: 0 },
     { kind: 'person follow-ups', count: 2, gap: 0 },
     { kind: 'person follow-ups', count: 2, gap: 1500 },
-  ] as const)('answers $count $kind sent $gap ms apart after a bounded Run rests', async ({ kind, count, gap }) => {
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'normally' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from cancel turn' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with Home silent' },
+    { kind: 'person follow-ups', count: 2, gap: 0, end: 'from Stop with a waiting helper' },
+  ] as const)('answers $count $kind sent $gap ms apart after a bounded Run rests ($end)', async ({ kind, count, gap, ...scenario }) => {
+    const end = 'end' in scenario ? scenario.end : undefined;
+    nativeModule.cancel = Boolean(end);
     const home = await createProtectedFirstInputHomeHarness();
     try {
       const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
@@ -786,20 +795,79 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           for (const [index, helper] of helpers.entries()) helper.native.complete(answer(messages[index]!));
           await Promise.all(helpers.map(helper => manager.waitForTerminal(helper.runId)));
         } else {
-          const send = async (localId: string) => {
+          const send = async (localId: string, recover = true) => {
             expect(await session.client.enqueueSessionUserMessageWithDisposition({
               localId, text: localId, recipient: { kind: 'execution_run', runId: starter.runId },
-              requestedAction: { v: 2, kind: 'recover_execution_run' },
+              requestedAction: recover ? { v: 2, kind: 'recover_execution_run' } : { v: 1, kind: 'enqueue' },
             })).toMatchObject({ status: 'accepted' });
           };
           const first = send(messages[0]!);
-          if (gap) {
+          if (end) {
+            await first;
+            await vi.waitFor(async () => {
+              expect(starter.native.inputs).toHaveLength(2);
+              expect(await session.client.readDurableProviderInputAcceptanceV1(messages[0]!, starter.runId)).toBe('accepted');
+              expect(manager.getPublic(starter.runId)?.inputTurns?.current?.state).toBe('active');
+            }, { timeout: 8000 });
+            expect(starter.native.opens.at(-1)).toMatchObject({ kind: 'resume' });
+            if (end === 'from Stop with Home silent') {
+              const pendingCount = Promise.withResolvers<Awaited<ReturnType<typeof session.client.listExecutionRunPendingDeliveryStatuses>>>();
+              // The Home call started by Stop has no answer until after Stop returns.
+              const count = vi.spyOn(session.client, 'listExecutionRunPendingDeliveryStatuses').mockImplementationOnce(() => pendingCount.promise);
+              const stopped = vi.fn();
+              const stopping = manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true }).then(stopped);
+              try {
+                await vi.waitFor(() => expect(stopped).toHaveBeenCalledWith({ ok: true }));
+                expect(count).toHaveBeenCalledWith(starter.runId);
+              } finally {
+                pendingCount.resolve([]);
+                await stopping;
+                count.mockRestore();
+              }
+              await manager.waitForTerminal(starter.runId);
+              await starter.native.whenDisposed();
+              await send(messages[1]!);
+            } else if (end === 'from Stop with a waiting helper') {
+              const helper = await start('waiting-helper', starter.runId);
+              helper.native.complete(answer('Helper answer'));
+              await manager.waitForTerminal(helper.runId);
+              await vi.waitFor(async () => {
+                expect(await session.client.listExecutionRunPendingDeliveryStatuses(starter.runId)).toEqual(expect.arrayContaining([
+                  expect.objectContaining({ startedWorkReturnAdmitted: true, deliveryStatus: { status: 'queued' } }),
+                ]));
+              }, { timeout: 8000 });
+              expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+              await vi.waitFor(() => {
+                expect(starter.native.inputs).toHaveLength(2);
+                expect(manager.getPublic(starter.runId)?.status).toBe('cancelled');
+              }, { timeout: 8000 });
+              await starter.native.whenDisposed();
+              await send(messages[1]!);
+            } else {
+              await send(messages[1]!, false);
+              expect(await session.readPending()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: messages[1], deliveryState: null }),
+              ]));
+              if (end === 'from Stop') {
+                expect(await manager.stop(starter.runId, manager.get(starter.runId), { stoppedByPerson: true })).toMatchObject({ ok: true });
+              } else if (end === 'from cancel turn') {
+                const { occurrenceId, current } = manager.getPublic(starter.runId)!.inputTurns!;
+                expect(await manager.cancelCurrentTurn(starter.runId, {
+                  occurrenceId: occurrenceId!, turnId: current!.turnId, stoppedByPerson: true,
+                })).toMatchObject({ ok: true });
+              } else {
+                starter.native.complete(answer('Second answer'));
+              }
+            }
+          } else if (gap) {
             await first;
             await new Promise(resolve => setTimeout(resolve, gap));
+            await send(messages[1]!);
+          } else {
+            await Promise.all([first, send(messages[1]!)]);
           }
-          await Promise.all([first, send(messages[1]!)]);
         }
-        for (let index = 0; index < count; index++) {
+        for (let index = end ? 1 : 0; index < count; index++) {
           await vi.waitFor(async () => {
             expect(noticeError).toBeUndefined();
             expect(manager.getPublic(starter.runId)?.status).not.toBe('failed');
@@ -816,7 +884,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         await manager.waitForTerminal(starter.runId);
         expect(manager.getPublic(starter.runId)?.status).toBe('succeeded');
         expect(starter.native.inputs.slice(1).map(input => input.input.text.match(/returning-message-\d+/u)?.[0]).sort()).toEqual(messages);
-        expect((await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId)).toEqual([]);
+        const remaining = (await session.readPending()).filter(row => row.targetExecutionRunId === starter.runId);
+        if (end === 'from Stop with a waiting helper') {
+          expect(remaining.filter(row => messages.includes(row.localId))).toEqual([]);
+        } else {
+          expect(remaining).toEqual([]);
+        }
       } finally {
         clearInterval(notices);
         await manager.dispose();

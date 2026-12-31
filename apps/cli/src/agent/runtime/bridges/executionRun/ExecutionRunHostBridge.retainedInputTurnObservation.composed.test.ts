@@ -3102,7 +3102,7 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('reports the waiting count when a reopened Run turn completes during Stop', async () => {
+    it.each(['ready', 'pending'] as const)('reports only a %s Home count when a reopened Run turn completes during Stop', async countState => {
         const pending = createDeferred<Array<{ localId: string; status: 'queued'; deliveryStatus: { status: 'queued' }; personMessageAt: number }>>();
         const reading = createDeferred<void>();
         const { manager, internals, attachment, acceptInput, emitRuntimeEvent } = composeRetainedRun(
@@ -3119,13 +3119,16 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active');
             const stopped = manager.stop('run-1', reopened, { stoppedByPerson: true });
             await reading.promise;
+            if (countState === 'ready') {
+                pending.resolve([
+                    { localId: 'waiting-1', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 3 },
+                    { localId: 'waiting-2', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 4 },
+                ]);
+                await pending.promise;
+            }
             emitRuntimeEvent({ kind: 'turn-complete', sessionId: 'session-1', sequence: 2, emittedAtMs: 2, turnId: 'current-turn' });
             await internals.controllers.get('run-1')?.pendingHostBarrier;
-            pending.resolve([
-                { localId: 'waiting-1', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 3 },
-                { localId: 'waiting-2', status: 'queued', deliveryStatus: { status: 'queued' }, personMessageAt: 4 },
-            ]);
-            await expect(stopped).resolves.toEqual({ ok: true, queuedPersonMessageCount: 2 });
+            await expect(stopped).resolves.toEqual(countState === 'ready' ? { ok: true, queuedPersonMessageCount: 2 } : { ok: true });
             expect(manager.getPublic('run-1')).toMatchObject({
                 status: 'running', inputTurns: { last: { turnId: 'current-turn', state: 'completed' } },
             });

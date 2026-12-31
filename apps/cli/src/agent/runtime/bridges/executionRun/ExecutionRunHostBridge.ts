@@ -1801,7 +1801,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           && controller.backend.interaction?.capabilities.delivery.includes('steer') === true,
       }),
       isCurrent,
-      refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
+      refuseInput: (input) => {
+        const receipt = input.inputAdmissionReceipt;
+        // A report may already be queued when the person stops the lead.
+        if (receipt?.issuer === 'authenticatedMachine' && receipt.startedWorkReturn
+          && this.readCurrentRunWorkerReportHold(runId)) return 'provider_unavailable_before_acceptance';
+        return this.refuseInputOutsideTokenLimits(runId, input);
+      },
       onInputRefused: (outcome) => {
         this.endWaitsForRefusedInput(runId, outcome.localId, outcome.diagnostic.code);
         void this.commitRunInputRefusal(runId, controller, outcome).catch(() => {
@@ -4529,13 +4535,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  private readCurrentRunWorkerReportHold(runId: string): boolean | undefined {
+    const controller = this.controllers.get(runId);
+    return controller?.kind === 'backend' && controller.personStopTurnId !== undefined
+      ? controller.personStopTurnId !== null : undefined;
+  }
+
   private async readRunWorkerReportHold(run: ExecutionRunState, acceptingLocalId?: string): Promise<boolean> {
-    const readCurrentHold = () => {
-      const controller = this.controllers.get(run.runId);
-      return controller?.kind === 'backend' && controller.personStopTurnId !== undefined
-        ? controller.personStopTurnId !== null : undefined;
-    };
-    return resolveWorkerReportHold(readCurrentHold, () => run.terminalOccurrenceId
+    return resolveWorkerReportHold(() => this.readCurrentRunWorkerReportHold(run.runId), () => run.terminalOccurrenceId
       ? this.sessionInteractionHost?.session.readWhetherPersonStoppedSinceInput?.(
         this.reportPublicationShutdown.signal, { sidechainId: run.sidechainId, acceptingLocalId },
       ) : undefined);
@@ -6785,12 +6792,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     // Asked before cancelling, because the waiting inputs can advance as soon as the turn ends.
     // The count only informs the person: a slow or absent Home must not hold up the Stop.
-    const counting = run?.status === 'running' && run.terminalOccurrenceId
-      ? Promise.resolve(this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId)).then(
-        rows => (rows ?? []).filter(row =>
-          row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length,
-        () => 0)
-      : 0;
+    let queuedPersonMessageCount = 0;
+    if (run?.status === 'running' && run.terminalOccurrenceId) {
+      void this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId).then(rows => {
+        queuedPersonMessageCount = rows.filter(row => row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length;
+      }, () => {});
+    }
     const controller = this.controllers.get(runId);
     const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
     let stopWaitedRuns: (() => void) | undefined;
@@ -6806,7 +6813,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       stopWaitedRuns?.();
       if (run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
     }
-    return { result, queuedPersonMessageCount: await counting };
+    return { result, queuedPersonMessageCount };
   }
 
   async stop(
