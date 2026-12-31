@@ -164,7 +164,10 @@ async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen
 }
 
 it('hands every helper over and tells the new lead after one press, without asking again for each helper', async () => {
-    await handOver();
+    const { sessions } = work.projection;
+    // A step of a Workflow answers to its run: it isn't counted and doesn't move.
+    work = workOf({ sessions: [...sessions, { ...sessions[0]!, key: 'session:photos', title: 'Take the photos', runStep: true, open: { kind: 'session', sessionId: 'photos' } }] });
+    await handOver(async screen => { expect(screen.getTextContent()).not.toContain('Take the photos'); expect(screen.findByTestId('hand-over:helper:tests')).not.toBeNull(); expect(screen.findByTestId('hand-over:helper:photos')).toBeNull(); });
     await vi.waitFor(() => expect([...moved.keys()].sort()).toEqual(['page', 'tests']), SLOW);
     expect([...moved.values()]).toEqual(Array(2).fill(expect.objectContaining({ managerSessionId: 'next-lead', expectedManagerSessionId: 'lead' })));
     await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);

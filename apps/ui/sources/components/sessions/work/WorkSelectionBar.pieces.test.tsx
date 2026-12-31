@@ -263,6 +263,31 @@ it('gives chosen pieces to a new agent, asks a lost start for the same start aga
     expect(execute.mock.calls.filter(([action]) => action === 'session.stop')).toHaveLength(1);
 });
 
+it('says which computer trouble kept a new agent from starting', async () => {
+    starts = (action, value) => {
+        if (action === 'tasks.internal.list') return { ok: true, result: { status: 'ok', scope: { serverId: connection.serverId, accountId: 'nora' }, undoneOrder: [], completedOrder: [], labelCatalog: [],
+            todos: Object.entries(tasks).map(([id, { state, version }]) => ({ id, title: id, state, version, done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } })) } };
+        if (action !== 'action.invoke') return undefined;
+        // The start itself found nobody answering on the computer, or the Home did before it.
+        return (value as { input: { display: { title: string } } }).input.display.title === 'Cart'
+            ? { ok: true, result: { v: 1, type: 'creationFailed', failureCode: 'incompatible_target', creationKey: 'key', spawnFailure: { type: 'error', code: 'incompatible_target', retryable: false, incompatibleTarget: { reason: 'daemon_rpc_unavailable' } } } }
+            : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+    };
+    const screen = await open();
+    await pick('Cart', 'Form');
+    await screen.pressByTestIdAsync('work-selection-give');
+    const codex = () => screen.root.findAll(node => typeof node.type === 'string' && /^work-give-to:[^:]+:[^:]*codex$/.test(String(node.props.testID ?? '')))[0];
+    await act(async () => { await vi.waitFor(() => expect(codex(), screen.getTextContent()).toBeDefined(), { timeout: 30_000 }); });
+    await screen.pressByTestIdAsync(codex()!.props.testID);
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(TRAY)).not.toBeNull(), { timeout: 30_000 }); });
+    // Two different reasons stand with their pieces, one press away.
+    await screen.pressByTestIdAsync(`${TRAY}-each`);
+    const said = screen.getTextContent();
+    expect(said).toContain('newSession.daemonRpcUnavailableBody');
+    expect(said).toContain('errors.machineNotAnswering');
+    expect(said).not.toContain('errors.operationFailed');
+});
+
 /** The job over the whole width with the chat away, alone or with Work open beside it. */
 function WholeWidth(props: Readonly<{ beside: boolean }>) {
     const { serverId } = connection;

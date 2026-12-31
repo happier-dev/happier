@@ -5,7 +5,6 @@ import { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1, INTERNAL_TASK_SOURCE_V1, internalT
 
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import { describePieceRefusal } from './editOwnTask';
@@ -39,7 +38,7 @@ export function planOwnTaskStart(start: Omit<ReadyTaskStart, 'startKey'>): Ready
 }
 
 function readStartAnswer(value: unknown): OwnTaskStartAnswer {
-    const result = (value ?? {}) as Readonly<{ type?: string; delivery?: string; takeRefusal?: string; failureCode?: string; failureCause?: unknown; failure?: { codes?: readonly string[] } }>;
+    const result = (value ?? {}) as Readonly<{ type?: string; delivery?: string; takeRefusal?: string; failureCode?: string; failureCause?: unknown; spawnFailure?: unknown; failure?: { codes?: readonly string[] } }>;
     switch (result.type) {
         case 'opened': case 'linked': case 'openPending':
             return result.delivery === 'accepted' ? { status: 'ok' } : result.delivery === 'outcomeUnknown' ? { status: 'unknown' }
@@ -49,7 +48,7 @@ function readStartAnswer(value: unknown): OwnTaskStartAnswer {
         case 'creationPending': return { status: 'unknown' };
         default: {
             const code = result.failureCode ?? result.failure?.codes?.[0] ?? 'action_failed';
-            return { status: 'failed', why: resolveActionExecutionErrorMessage({ code, failureCause: result.failureCause }, t('errors.operationFailed')) };
+            return { status: 'failed', why: describePieceRefusal(code, undefined, { details: result.spawnFailure, failureCause: result.failureCause }) };
         }
     }
 }
@@ -75,7 +74,7 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
         });
         if (response.ok) return readStartAnswer(response.result);
         return isActionOutcomeUnknownErrorCodeV1(response.errorCode) ? { status: 'unknown' }
-            : { status: 'failed', why: describePieceRefusal(response.errorCode, response.error) };
+            : { status: 'failed', why: describePieceRefusal(response.errorCode, response.error, response) };
     } catch {
         return { status: 'unknown' };
     }
@@ -85,7 +84,7 @@ async function startOne(execute: Execute, scope: ServerAccountScope, { basis, ti
 export async function startOwnTasks(
     execute: Execute, scope: ServerAccountScope, starts: ReadonlyMap<string, ReadyTaskStart>,
 ): Promise<ReadonlyMap<string, OwnTaskStartAnswer>> {
-    const refuseAll = (code: string, message?: string) => new Map([...starts.keys()].map(key => [key, { status: 'failed' as const, why: describePieceRefusal(code, message) }]));
+    const refuseAll = (code: string, refusal?: Extract<ActionExecuteResult, { ok: false }>) => new Map([...starts.keys()].map(key => [key, { status: 'failed' as const, why: describePieceRefusal(code, refusal?.error, refusal) }]));
     let admission: Awaited<ReturnType<typeof admitSelectedTaskStartsV1>>;
     try {
         const refused: { current?: Extract<ActionExecuteResult, { ok: false }> } = {};
@@ -95,7 +94,7 @@ export async function startOwnTasks(
             refused.current = response;
             return { status: 'unavailable', reason: response.errorCode };
         }, [...starts.values()].map(({ basis }) => ({ taskId: basis.address.taskId, ownerAccountId: basis.address.ownerAccountId })));
-        if (refused.current) return refuseAll(refused.current.errorCode, refused.current.error);
+        if (refused.current) return refuseAll(refused.current.errorCode, refused.current);
         admission = answer;
     } catch {
         return refuseAll('invalid_action_output');

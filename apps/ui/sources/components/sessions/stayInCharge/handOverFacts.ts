@@ -20,10 +20,10 @@ export type HandOverFacts = Readonly<{
     question: string | null;
 }>;
 
-/** The helpers that answer to this chat itself; who works under one of them goes along with it. */
+/** The helpers that answer to this chat itself; who works under one of them goes along with it. A step of a Workflow answers to its run and stays. */
 export function readHandOverHelpers(projection: WorkProjection | null | undefined): readonly HandOverHelper[] {
-    return projection?.sessions.flatMap(({ title, open, parentKey }) =>
-        parentKey === null && open.kind === 'session' ? [{ key: open.sessionId, title }] : []) ?? [];
+    return projection?.sessions.flatMap(({ title, open, parentKey, runStep }) =>
+        parentKey === null && !runStep && open.kind === 'session' ? [{ key: open.sessionId, title }] : []) ?? [];
 }
 
 export function readHandOverFacts({ projection, metadata, question }: Readonly<{

@@ -213,6 +213,8 @@ export type WorkItem = Readonly<{
     timelineEndedAtMs?: number | null;
     /** Session reporting edge before archived intermediates are elided for display. */
     managerSessionId?: string;
+    /** A step of a Workflow run: it answers to that run, whoever leads it. */
+    runStep?: true;
     /** When the work last moved, for the quiet time a settled Recent row ends with; absent when no source dates it. */
     atMs?: number | null;
     /** When the owner recorded the delivered outcome or settlement, when known. */
@@ -528,6 +530,7 @@ function projectReportSessions(
                 ...(source.activity ? { doing: source.activity } : {}),
                 ...(source.facts[0] ? { place: source.facts[0] } : {}),
                 managerSessionId,
+                ...(source.workflowRunId ? { runStep: true } : {}),
                 ...(source.machineId ? { machineId: source.machineId } : {}),
                 timelineStartedAtMs: source.createdAt,
                 atMs: source.atMs ?? null,

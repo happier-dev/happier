@@ -10,10 +10,12 @@ import { t } from '@/text';
 
 const executeAction = createFrontDoorActionExecute();
 
+type RefusalReason = Readonly<{ details?: unknown; failureCause?: unknown }>;
+
 /** Why a Task was not changed, in the words every change from Work uses. */
-export function describeTaskRefusal(code: string, message?: string): string {
+export function describeTaskRefusal(code: string, message?: string, reason?: RefusalReason): string {
     return code === 'task_lead_changed' || code === 'task_version_conflict' ? t('session.planOutput.saveConflict')
-        : resolveActionExecutionErrorMessage({ code, message }, t('errors.operationFailed'));
+        : resolveActionExecutionErrorMessage({ code, message, details: reason?.details, failureCause: reason?.failureCause }, t('errors.operationFailed'));
 }
 
 /** Changes fields of one Task as the person who presses, and says in words why it was refused; null when it is done. */
@@ -30,8 +32,8 @@ export async function editOwnTask(scope: ServerAccountScope, address: TaskResour
 }
 
 /** The same for one of several pieces, where each says its own. */
-export function describePieceRefusal(code: string, message?: string): string {
-    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message);
+export function describePieceRefusal(code: string, message?: string, reason?: RefusalReason): string {
+    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message, reason);
 }
 
 /** Puts one of the person's own Tasks before every other in their order, which is the order ready Tasks are handed out in. */
