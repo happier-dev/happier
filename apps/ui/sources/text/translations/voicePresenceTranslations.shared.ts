@@ -11,6 +11,8 @@ export type VoicePresenceTranslation = Readonly<{
     holdToTalkHint: string;
     /** The Voice card's one text field. */
     typeToVoice: string;
+    /** The call didn't take the typed words; they stay in the field. */
+    typedNotSent: string;
     /** Letting Voice see a window or display, and ending that, where other sharing stands beside it. */
     share: string;
     stopSharing: string;
@@ -90,6 +92,7 @@ export const voicePresenceTranslationsEnglish = { en: {
         holdToTalkDescription: "Hold the Voice mark to say one thing; let go to send. Tapping still starts and ends Voice.",
         holdToTalkHint: "Hold for one turn; release to send. Drag away to cancel.",
         typeToVoice: "Type to Voice",
+        typedNotSent: "Not sent to Voice. Your text is still here.",
         share: "Share with Voice", stopSharing: "Stop sharing with Voice",
         spokenReplies: { title: "Spoken replies", description: "Automatic speaks when you talk and answers in text when you type. The answer is always shown as text too.", automatic: "Automatic", always: "Always", off: "Off", alwaysSpeaks: ({ service }) => `${service} always speaks its replies.` },
         holdToTalkUnavailable: ({ service }) => `${service} doesn't support holding to talk. Tap to talk instead.`,

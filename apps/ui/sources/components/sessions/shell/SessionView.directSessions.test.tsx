@@ -11668,13 +11668,17 @@ describe('SessionView (direct sessions)', () => {
 
   });
 
-  it('shows a typed definite-rejection error and preserves the hidden voice composer draft', async () => {
+  it.each([
+    { cause: undefined, message: 'voicePresence.typedNotSent' },
+    { cause: 'machine_offline', message: 'settingsProviders.errors.machineOfflineTitle' },
+  ])('says what happened to words the call did not take ($cause) and keeps them in the hidden voice composer', async ({ cause, message }) => {
     installRunnerActiveDirectSubmitStatus();
     sendVoiceSessionComposerTextSpy.mockResolvedValueOnce({
       ok: false,
       reason: 'terminal_rejected',
       localId: 'voice-local-2',
       message: 'RPC method not available',
+      ...(cause ? { errorCode: cause } : {}),
     });
     resolveVoiceSessionComposerRoutingSpy.mockReturnValue({
       kind: 'adapter_text',
@@ -11699,7 +11703,8 @@ describe('SessionView (direct sessions)', () => {
     });
 
     expect(screen.findByTestId('session-voice-send-refusal')).not.toBeNull();
-    expect(screen.getTextContent()).toContain('errors.voiceServiceUnavailable');
+    expect(screen.getTextContent()).toContain(message);
+    expect(screen.getTextContent()).not.toContain('RPC method not available');
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     expect(readComposerText(findAgentInput(screen))).toBe('continue the voice conversation');

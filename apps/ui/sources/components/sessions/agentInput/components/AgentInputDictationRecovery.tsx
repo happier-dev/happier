@@ -7,7 +7,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import type { TextInputDictation, TextInputDictationNotice } from '@/voice/dictation/useTextInputDictation';
-import { resolveVoiceDictationFailureTranslationKey, voiceDictationFailureNeedsSetup } from '@/voice/dictation/voiceDictationErrorCopy';
+import { presentVoiceDictationFailure, voiceDictationFailureNeedsSetup } from '@/voice/dictation/voiceDictationErrorCopy';
 import { DictationModelPackRecovery } from '@/voice/dictation/DictationModelPackRecovery';
 import { AGENT_INPUT_QUIET_ICON_SIZE_PX } from './agentInputChromeStyles';
 
@@ -22,7 +22,7 @@ type DictationRecoveryActions = Pick<TextInputDictation, 'status' | 'onRetry' | 
 function projectDictationRecovery(props: DictationRecoveryActions) {
   const transcribing = props.status === 'transcribing';
   return {
-    reason: t(resolveVoiceDictationFailureTranslationKey(props.failure.reason)),
+    reason: presentVoiceDictationFailure(props.failure),
     modelRecovery: props.failure.reason === 'transcription_model_not_installed' ? <DictationModelPackRecovery /> : null,
     setup: voiceDictationFailureNeedsSetup(props.failure.reason)
       ? { label: t('voicePresence.recovery.setUp'), onPress: props.onOpenSetup, testID: `${props.testID}-setup` }

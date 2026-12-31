@@ -6,7 +6,9 @@ import type {
 
 import {
   resolveLocalVoiceAdapterSettingsFromVoice,
+  resolveLocalVoiceDaemonSpeechModels,
   resolveLocalVoiceRecognitionLanguage,
+  type UnrecognisedSpeechLanguage,
 } from '@/voice/local/localVoiceSettings';
 import {
   projectVoiceReadinessRequirement,
@@ -48,6 +50,7 @@ type VoiceDictationProviderProjection = Readonly<{
   settingsProjection: VoiceProviderSettingsProjection | null;
   usesDaemonLocalNeural: boolean;
   nativeLocalNeuralPackId: string | null;
+  unrecognisedSpeechLanguage: UnrecognisedSpeechLanguage | null;
 }>;
 
 export type VoiceDictationNativeLocalNeuralModelSelection = Readonly<{
@@ -64,7 +67,7 @@ function projectVoiceDictationProvider(input: Readonly<{
   const { source, settings: runtimeSettings } = projectVoiceDictationRuntimeSettings(input.settings, input.registry);
   if (source === 'hosted') return {
     providerId: 'hosted', providerEnvelope: null, entry: null, settingsProjection: null,
-    usesDaemonLocalNeural: false, nativeLocalNeuralPackId: null,
+    usesDaemonLocalNeural: false, nativeLocalNeuralPackId: null, unrecognisedSpeechLanguage: null,
   };
   const localStt = resolveLocalVoiceAdapterSettingsFromVoice(runtimeSettings.voice).config.stt;
   const providerId = localStt.provider;
@@ -87,6 +90,9 @@ function projectVoiceDictationProvider(input: Readonly<{
     nativeLocalNeuralPackId: providerId === 'local_neural' && !usesDaemonLocalNeural
       ? localStt.localNeural.assetId
       : null,
+    unrecognisedSpeechLanguage: resolveLocalVoiceDaemonSpeechModels(runtimeSettings.voice, {
+      recognition: true, synthesis: false, capturePurpose: 'dictation', platformOs: input.platform,
+    }).unrecognisedSpeechLanguage,
   });
 }
 
@@ -200,6 +206,9 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
   });
   if (readiness.status === 'ready' && daemonPrerequisiteReadiness) {
     return daemonPrerequisiteReadiness;
+  }
+  if (readiness.code === 'language_unavailable' && projection.unrecognisedSpeechLanguage) {
+    return { ...readiness, unrecognisedSpeechLanguage: projection.unrecognisedSpeechLanguage };
   }
   return readiness;
 }

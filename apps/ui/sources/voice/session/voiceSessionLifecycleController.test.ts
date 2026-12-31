@@ -938,7 +938,7 @@ describe('createVoiceSessionLifecycleController', () => {
         const fixture = await createActualLifecycle();
         try {
             await fixture.start();
-            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, sessionId: fixture.runtime.historySessionId, status: 'connected', mode: 'idle', canStop: true });
+            expect(fixture.lifecycle.getSnapshot()).toMatchObject({ adapterId: OPENAI_PROVIDER_ID, sessionId: fixture.runtime.historySessionId, status: 'connected', mode: 'listening', canStop: true });
             expect(fixture.lifecycle.getAttemptTargetSessionAddress()).toEqual(fixture.target);
             expect(fixture.browser.micTrack.enabled).toBe(true);
             expect(fixture.browser.peer.channel.sent.map(frame => JSON.parse(frame).type)).toContain('session.update');

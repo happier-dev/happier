@@ -123,7 +123,7 @@ async function checkBrowserHold(
             await vi.waitFor(() => expect(call.speaker.sources).toHaveLength(sources + 1));
             call.speaker.sources.at(-1)?.onended?.();
         });
-        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('idle'));
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
 
         if (control === 'pause') {
             const nextEdit = fill('Change the recipient to the second address', 'second@example.test');

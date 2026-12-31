@@ -84,9 +84,9 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
                 if (result.pending) setFeedback({ ...result.pending, account });
                 return true;
             }
-            setFeedback(result.message ?? t('errors.voiceServiceUnavailable'));
+            setFeedback(result.message ?? t('voicePresence.typedNotSent'));
         } else {
-            setFeedback(voice.startRefusal?.reason ?? t('errors.voiceServiceUnavailable'));
+            setFeedback(voice.startRefusal?.reason ?? t('voicePresence.typedNotSent'));
         }
         return false;
     });
@@ -100,7 +100,7 @@ export const VoiceGlanceComposer = React.memo(function VoiceGlanceComposer(props
             // Words typed while the turn was on its way stay.
             if (accepted) setText(current => current.trim() === words ? '' : current);
         }).catch((error: unknown) => {
-            setFeedback(t('errors.voiceServiceUnavailable'));
+            setFeedback(t('voicePresence.typedNotSent'));
             throw error;
         }).finally(() => {
             sendingRef.current = false;

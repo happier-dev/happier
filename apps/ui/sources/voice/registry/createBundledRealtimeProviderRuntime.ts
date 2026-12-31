@@ -1763,6 +1763,11 @@ export function createBundledRealtimeProviderRuntime(
     };
     // The machine follows sound; between sounds the reply being made is what Voice is doing.
     if (projected.status === 'connected' && projected.mode === 'idle' && runtime?.isAnswering()) projected.mode = 'thinking';
+    // Then it is the person's turn, when their microphone is open. An Agent's own call never reports when it speaks.
+    else if (projected.status === 'connected' && projected.mode === 'idle' && attemptId != null
+      && !projected.presentationState && projected.micMuted !== true && !isPrivateEntryOpen()
+      && resourceAttempts.get(attemptId)?.holdCaptureOpen !== false
+      && config.execution.kind !== 'experimental_agent_session_realtime') projected.mode = 'listening';
     if (projected.status === 'connected') projected.silentSince = runtime?.silentSince() ?? undefined;
     if (projected.status !== 'connected') projected.inUseVoice = undefined;
     if (projected.status !== 'connected') projected.preparedInstructionsFor = undefined;

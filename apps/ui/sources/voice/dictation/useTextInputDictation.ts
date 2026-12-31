@@ -5,7 +5,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
 import { useVoiceDictation } from './useVoiceDictation';
-import { resolveVoiceDictationFailureTranslationKey, resolveVoiceDictationStartErrorTranslationKey,
+import { presentVoiceDictationFailure, resolveVoiceDictationStartErrorTranslationKey,
     voiceDictationFailureNeedsSetup } from './voiceDictationErrorCopy';
 import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { useCurrentUiContextFocusedCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -216,9 +216,9 @@ export function useTextInputDictation(input: Readonly<{
         const { failure } = dictation;
         if (failure.kind === 'mic_permission_denied') showMicrophoneRefused();
         else if (voiceDictationFailureNeedsSetup(failure.reason)) setNotice({ kind: 'setup',
-            title: t(resolveVoiceDictationFailureTranslationKey(failure.reason)),
+            title: presentVoiceDictationFailure(failure),
             action: { label: t('voicePresence.recovery.setUp'), onPress: onOpenSetup } });
-        else showMessage(t(resolveVoiceDictationFailureTranslationKey(failure.reason)));
+        else showMessage(presentVoiceDictationFailure(failure));
         dictation.dismissFailure(failure.id);
     }, [dictation.dismissFailure, dictation.failure, onOpenSetup, showMessage, showMicrophoneRefused]);
 

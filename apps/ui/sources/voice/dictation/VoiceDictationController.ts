@@ -6,6 +6,7 @@ import { isHostedVoiceStopCause, type HostedVoiceStopCause } from '@happier-dev/
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
+import { resolveLocalVoiceDaemonSpeechModels, type UnrecognisedSpeechLanguage } from '@/voice/local/localVoiceSettings';
 import { normalizeRecognizedTranscriptText } from '@/voice/transcript/normalizeRecognizedTranscriptText';
 import type {
     LocalVoiceCaptureOwner,
@@ -71,6 +72,8 @@ export type VoiceDictationFailure = Readonly<{
     sessionId: string;
     kind: VoiceMachineErrorKind;
     reason: VoiceDictationFailureReason;
+    /** With `stt_language_unavailable`: what the chosen speech model can't recognise. */
+    unrecognisedSpeechLanguage?: UnrecognisedSpeechLanguage;
     /** Present while a failed recording is retained; true once capture teardown settles. */
     canRetry?: boolean;
 }>;
@@ -117,6 +120,15 @@ function resolveDictationTranscriptionFailureReason(
         default:
             return 'transcription_failed';
     }
+}
+
+/** The language this attempt's model on the computer can't recognise, from the same choice its transcription makes. */
+function readUnrecognisedDictationLanguage(
+    attempt: Pick<ActiveDictation, 'provider' | 'settings'>,
+): UnrecognisedSpeechLanguage | null {
+    return attempt.provider === 'hosted' ? null : resolveLocalVoiceDaemonSpeechModels(attempt.settings.voice, {
+        recognition: true, synthesis: false, capturePurpose: 'dictation',
+    }).unrecognisedSpeechLanguage;
 }
 
 export type VoiceDictationToggleResult =
@@ -344,6 +356,8 @@ export function createVoiceDictationController(deps: Readonly<{
         attempt.retryableRecording = retainRecording;
         attempt.abortController.abort();
         if (active === attempt) {
+            const unrecognisedSpeechLanguage = failure.reason === 'stt_language_unavailable'
+                ? readUnrecognisedDictationLanguage(attempt) : null;
             publish({
                 sessionId: null,
                 status: 'idle',
@@ -351,6 +365,7 @@ export function createVoiceDictationController(deps: Readonly<{
                     id: nextFailureId++,
                     sessionId: attempt.sessionId,
                     ...failure,
+                    ...(unrecognisedSpeechLanguage ? { unrecognisedSpeechLanguage } : {}),
                     ...(retainRecording ? { canRetry: false } : {}),
                 },
             });
@@ -657,6 +672,11 @@ export function createVoiceDictationController(deps: Readonly<{
         }) ?? null;
         publish({ sessionId, status: 'starting' });
         try {
+            // Said before the microphone opens: these words could never be written.
+            if (readUnrecognisedDictationLanguage(attempt)) {
+                failAttempt(attempt, { kind: 'provider_error', reason: 'stt_language_unavailable' });
+                return { kind: 'cancelled' };
+            }
             const captureStart = deps.captureOwner.startCapture({
                 sessionId,
                 provider: plan.provider,

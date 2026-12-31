@@ -2215,7 +2215,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         emit({ type: 'response.created', event_id: `${told}_created`, response: { id: told, status: 'in_progress' } });
         ends(told);
       }
-      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' }));
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' }));
       expect(asked().slice(before)).toHaveLength(5);
     } finally {
       answersSessions.resolve(undefined);
@@ -2784,7 +2784,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'thinking' });
       emit({ type: 'response.created', event_id: 'saying', response: { id: 'said', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'said_done', response: { id: 'said', status: 'completed', output: [] } });
-      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'idle' }));
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', mode: 'listening' }));
       binding.release();
       await vi.waitFor(() => expect(computerUpdates().at(-1)).toMatch(/nothing is shared/i));
 
@@ -2905,7 +2905,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const endReply = async (id: string) => {
         emit({ type: 'response.created', event_id: id + '-responding', response: { id, status: 'in_progress' } });
         emit({ type: 'response.done', event_id: id + '-finished', response: { id, status: 'completed', output: [] } });
-        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('idle'));
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('listening'));
       };
 
       expect(await mark('first', 10)).toBe(true);
@@ -3050,7 +3050,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       begins('answer');
       await speaks('answer');
       ends('answer');
-      await isHeard('idle');
+      await isHeard('listening');
       expect(sounds).toHaveLength(0);
 
       // Two steps in the same silence are one wait.
@@ -3075,7 +3075,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       begins('done');
       await speaks('done');
       ends('done');
-      await isHeard('idle');
+      await isHeard('listening');
 
       await personSays('another');
       begins('third');
@@ -5578,6 +5578,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await starting;
       await composed.runtime.adapter.setMuted({ sessionId: composed.controlSessionId, muted: userMuted });
       expect(composed.runtime.adapter.getSnapshot().canHoldToTalk).toBe(true);
+      // At rest an open microphone hears the person; a closed one never claims to.
+      expect(composed.runtime.adapter.getSnapshot().mode).toBe(userMuted ? 'idle' : 'listening');
       const send = browser.peer.channel.send.bind(browser.peer.channel);
       browser.peer.channel.send = (value: string) => {
         const event = JSON.parse(value);
