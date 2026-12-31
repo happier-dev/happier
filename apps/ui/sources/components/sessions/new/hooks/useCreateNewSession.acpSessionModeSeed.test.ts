@@ -200,6 +200,7 @@ async function createHarness() {
       if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v1/account/profile') return Response.json({ id: target.origin === 'https://server-b' ? 'account-b' : 'account-a' });
       if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      if (path === '/v1/home/governance/get' && JSON.parse(String(init?.body)).projection === 'session_defaults') return Response.json({ homeDefaults: null });
       if (target.origin === 'https://server-b' && path === '/v1/account/plugin-settings/happier.agent.codex'
         && currentHarnessOptions?.destinationCodexSettings) {
         const { scopedMode } = currentHarnessOptions.destinationCodexSettings;
