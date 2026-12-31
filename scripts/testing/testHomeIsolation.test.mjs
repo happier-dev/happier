@@ -151,12 +151,18 @@ test('package harnesses isolate even a configuration import before worker setup'
   const sentinel = createTestTempDirectory('happier-home-sentinel-');
   const before = { ...process.env };
   try {
+    await import('./process/registerCliSourceRuntime.mjs');
+    const { workspacePackageSourcesPlugin } = await import('../../apps/cli/scripts/vitestWorkspacePackageResolution.ts');
     for (const config of configs) {
       process.env.HAPPIER_HOME_DIR = sentinel.root;
       const ctx = await createVitest('test', {
         config: resolve(repoRoot, config), root: dirname(resolve(repoRoot, config)),
         watch: false, include: [],
-      }, { resolve: { alias: [{ find: /^@\//u, replacement: `${resolve(repoRoot, 'apps/cli/src')}/` }] } });
+      }, {
+        // This fixture imports CLI source through harnesses that do not own its dependency graph.
+        plugins: [workspacePackageSourcesPlugin],
+        resolve: { alias: [{ find: /^@\//u, replacement: `${resolve(repoRoot, 'apps/cli/src')}/` }] },
+      });
       try {
         // Vitest installs config.env before loading setup-file dependencies.
         // Deliberately capture configuration before any worker setup/reload.
