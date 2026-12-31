@@ -98,7 +98,9 @@ vi.mock('@/keyboard/KeyboardShortcutProvider', async (importOriginal) => ({
   useKeyboardShortcutHandlers: () => true,
 }));
 vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), hydrateSessionListRows: async () => {} } }));
-vi.mock('@/components/discussions/useDiscussionDraft', () => ({
+vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/discussions/useDiscussionDraft')>()),
+    useDiscussionGuestPassOnDraft: () => ({ selection: null, flush: async () => {}, clear: () => {} }),
     useDiscussionDraft: () => draftState,
     useDiscussionDraftComposerValue: () => draftState,
     useDiscussionDraftHasText: () => draftState.text.trim() !== '',

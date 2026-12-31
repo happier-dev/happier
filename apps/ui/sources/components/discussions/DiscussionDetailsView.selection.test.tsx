@@ -491,7 +491,9 @@ vi.mock('@/components/discussions/DiscussionComposer', () => ({
     return null;
   },
 }));
-vi.mock('@/components/discussions/useDiscussionDraft', () => ({
+vi.mock('@/components/discussions/useDiscussionDraft', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/discussions/useDiscussionDraft')>()),
+  useDiscussionGuestPassOnDraft: () => ({ selection: null, flush: async () => {}, clear: () => {} }),
   // As the owner: a page that leaves the text to its composer reads none here.
   useDiscussionDraft: ({ composer }: { composer?: boolean }) => composer === false
     ? Object.create(draftState, { text: { value: '' }, mentions: { value: [] } })
