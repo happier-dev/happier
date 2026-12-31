@@ -21190,6 +21190,41 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `codingPromptBehaviorOverrides` (json): Coding prompt behavior overrides
 - `teamCredentialSessionBindingConsent` (json): Team credential session binding consent
 
+## `review.tryIt.compare.get`
+
+**Read Review comparison** — Read the tester’s paired before and after moments.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+**Input guidance**
+
+- `reviewId` (text, required): Review id
+- `roundOrdinal` (integer, required): Round ordinal
+- `reviewerId` (text, required): Reviewer id
+
+## `review.tryIt.compare.start`
+
+**Start Review comparison** — Replay the tester’s captured steps against the supplied base address.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `api`.
+
+**Input guidance**
+
+- `reviewId` (text, required): Review id
+- `roundOrdinal` (integer, required): Round ordinal
+- `reviewerId` (text, required): Reviewer id
+- `baseUrl` (url, required): Base url
+- `machineId` (text): Machine id
+- `cwd` (text): Cwd
+
 ## `review.walkthrough`
 
 **Walk through review** — No additional description is published.

@@ -780,6 +780,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "review.prepare_round",
   "review.reviewers.set",
   "review.start",
+  "review.tryIt.compare.start",
   "review.verdict.submit",
   "review.walkthrough",
   "reviews.comments.attachEvidence",
@@ -3565,6 +3566,12 @@ export type GeneratedActions = Readonly<{
       readonly set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.reviewers.set">>;
     }> ;
     readonly start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.start">>;
+    readonly tryIt: Readonly<{
+      readonly compare: Readonly<{
+        readonly get: (input: PublicActionInputById["review.tryIt.compare.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.tryIt.compare.get">>;
+        readonly start: (input: PublicActionInputById["review.tryIt.compare.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.tryIt.compare.start">>;
+      }> ;
+    }> ;
     readonly verdict: Readonly<{
       readonly submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"review.verdict.submit">>;
     }> ;
@@ -7399,6 +7406,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           set: (input: PublicActionInputById["review.reviewers.set"], options?: ActionExecutionOptions) => execute("review.reviewers.set", input, options),
         },
         start: (input: PublicActionInputById["review.start"], options?: ActionExecutionOptions) => execute("review.start", input, options),
+        tryIt: {
+          compare: {
+            get: (input: PublicActionInputById["review.tryIt.compare.get"], options?: ActionExecutionOptions) => execute("review.tryIt.compare.get", input, options),
+            start: (input: PublicActionInputById["review.tryIt.compare.start"], options?: ActionExecutionOptions) => execute("review.tryIt.compare.start", input, options),
+          },
+        },
         verdict: {
           submit: (input: PublicActionInputById["review.verdict.submit"], options?: ActionExecutionOptions) => execute("review.verdict.submit", input, options),
         },

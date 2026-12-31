@@ -5339,6 +5339,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.token'
     | 'plugins.design.ui.token2'
     | 'plugins.design.ui.tokenName'
+    | 'plugins.design.ui.tokenNameInUse'
     | 'plugins.design.ui.tokenUnused'
     | 'plugins.design.ui.tokenUsedBy'
     | 'plugins.design.ui.tokenValue'
@@ -18020,6 +18021,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.token",
   "plugins.design.ui.token2",
   "plugins.design.ui.tokenName",
+  "plugins.design.ui.tokenNameInUse",
   "plugins.design.ui.tokenUnused",
   "plugins.design.ui.tokenUsedBy",
   "plugins.design.ui.tokenValue",

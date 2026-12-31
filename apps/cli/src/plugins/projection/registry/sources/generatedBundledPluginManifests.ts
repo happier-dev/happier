@@ -3013,6 +3013,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "verdict",
       "prepare-round",
       "new-round",
+      "try-it",
       "get",
       "publication",
       "history",

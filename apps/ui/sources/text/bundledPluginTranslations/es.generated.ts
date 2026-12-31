@@ -5341,6 +5341,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "Token de {name}",
   "plugins.design.ui.token2": "Token",
   "plugins.design.ui.tokenName": "Nombre del token",
+  "plugins.design.ui.tokenNameInUse": "Este nombre ya está en uso.",
   "plugins.design.ui.tokenUnused": "Ninguna capa lo usa todavía.",
   "plugins.design.ui.tokenUsedBy": "Lo usan {layers} en {frames}. Al cambiarlo se repintan.",
   "plugins.design.ui.tokenValue": "Valor de {name}",

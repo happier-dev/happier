@@ -172,6 +172,14 @@ export type IntentStartActionInputById = {
         costConsent?: boolean | undefined;
         continuedReviewId?: string | undefined;
     };
+    readonly "review.tryIt.compare.start": {
+        reviewId: string;
+        roundOrdinal: number;
+        reviewerId: string;
+        baseUrl: string;
+        machineId?: string | undefined;
+        cwd?: string | undefined;
+    };
     readonly "review.start": ActionDtoShape_37905f0b52c58cdf;
     readonly "review.import": {
         engineId: string;
@@ -290,6 +298,10 @@ export type IntentStartActionResultById = {
         machineId?: string | undefined;
         sessionId?: null | string | undefined;
     } | ActionDtoShape_293a0391a2d0d569 | ActionDtoShape_5b67e82dd14f649a;
+    readonly "review.tryIt.compare.start": {
+        runId: string;
+        baseUrl: string;
+    };
     readonly "review.start": ActionDtoShape_018437f8f05070dd;
     readonly "review.import": ActionDtoShape_018437f8f05070dd;
     readonly "review.apply": ActionDtoShape_7f905c4274510382 | {

@@ -5341,6 +5341,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.design.ui.token": "{name}令牌",
   "plugins.design.ui.token2": "令牌",
   "plugins.design.ui.tokenName": "令牌名称",
+  "plugins.design.ui.tokenNameInUse": "此名称已被使用。",
   "plugins.design.ui.tokenUnused": "还没有图层使用它。",
   "plugins.design.ui.tokenUsedBy": "用于 {frames}中的 {layers}。更改后会重新着色。",
   "plugins.design.ui.tokenValue": "{name} 的值",

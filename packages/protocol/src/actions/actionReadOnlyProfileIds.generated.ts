@@ -333,6 +333,7 @@ export function isBuiltInReadOnlyProfileActionId(id: string): boolean {
     "review.history.list",
     "review.human.get",
     "review.publication.preview",
+    "review.tryIt.compare.get",
     "reviews.comments.get",
     "reviews.comments.list",
     "reviews.list",
