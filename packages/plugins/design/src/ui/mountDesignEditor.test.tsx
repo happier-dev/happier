@@ -5552,6 +5552,7 @@ describe('Studio tools on a brand-new Work', () => {
 
     it.each([
         { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
+        { family: 'Playfair Display', outcome: 'reopen-failed', style: '"Playfair Display", serif' },
         { family: 'Barlow', outcome: 'adopted', style: '"Barlow"' },
         { family: 'Barlow', outcome: 'refused', style: 'system-ui, sans-serif' },
         { family: 'Brand Serif', outcome: 'adopted', style: '"Brand Serif"' },
@@ -5569,7 +5570,15 @@ describe('Studio tools on a brand-new Work', () => {
             title: 'Untitled design', work: pricing, canEdit: true, media };
         let head = opened;
         const held = Promise.withResolvers<void>();
-        const reopen = vi.fn(async () => head);
+        let failedReads = outcome === 'reopen-failed' ? 2 : 0;
+        const reopen = vi.fn(async () => {
+            if (failedReads > 0) {
+                failedReads--;
+                throw new PluginError({ code: 'action_failed', message: 'Font reopen failed.' });
+            }
+            return head;
+        });
+        const onStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
         const system = { artifactId: 'brand-kit', revision: { headerVersion: 3, bodyVersion: 9 } };
         const brand = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 9));
         const brandBytes = encodeDesignPackageV1({
@@ -5580,7 +5589,7 @@ describe('Studio tools on a brand-new Work', () => {
         const fromSystem = family === 'Brand Serif';
         const readProjectLibrary = vi.fn(async () => system.artifactId);
         const studio = await mountBlank({
-            opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
+            opened, reopen, onStatus, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
             ...(fromSystem ? { readProjectLibrary, binary: {
                 withStagedUpload: async () => { throw new Error('Artifact binary upload is owned by the daemon action'); },
                 read: async (target) => {
@@ -5655,6 +5664,16 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => held.resolve());
         await studio.settle();
         expect(reopen).toHaveBeenCalled();
+        if (outcome === 'reopen-failed') {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                expect(layerFamily()).toBe('system-ui, sans-serif');
+                const retry = onStatus.mock.lastCall?.[1];
+                expect(retry?.label).toBe('Retry');
+                await act(async () => retry!.run());
+            }
+            await studio.settle();
+            expect(studio.calls.filter(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)).toHaveLength(1);
+        }
         expect(layerFamily()).toBe(style);
         expect(head.work.frames['pricing-page']!.layerTree.nodes[otherLayer]).toEqual(pricing.frames['pricing-page']!.layerTree.nodes[otherLayer]);
     });

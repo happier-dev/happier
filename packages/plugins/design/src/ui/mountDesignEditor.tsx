@@ -3876,15 +3876,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Add the family, reopen the Work with its own faces, then edit the chosen layer. */
   function addFont(family: string, onAdded: () => void, system?: DesignSystemFontSource) {
-    enqueue(async (_snapshot, refuse) => {
+    void enqueueReopeningMutation(async refuse => {
       const { ref, revision } = artifactBasis();
       const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, {
         artifactId: ref.artifactId, expectedRevision: revision, family, ...(system ? { system } : {}),
       }, options);
-      if (!await adoptMutation(result, 'font', undefined, refuse) || !root || input.signal.aborted) return;
+      if (awaitingApproval(result, 'font', refuse)) {
+        if (!repo) await reopen();
+        return;
+      }
+      return { result };
+    }, () => {
       input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
       onAdded();
-    });
+    }, ({ result }) => reopen(undefined, readRevision(result), 'own-write'));
   }
 
   async function chooseRepoFolderImport(signal: AbortSignal) {
