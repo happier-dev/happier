@@ -90,7 +90,9 @@ async function openReviewListPage(scope: ServerAccountScope, page: ReviewListRes
 type ReviewListResult<T> = Readonly<{ kind: 'completed'; value: T }>
     | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
 export type ReviewListReadResult = ReviewListResult<OpenedReviewListPage>;
-type DocumentReviewRound = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number }>;
+export type DocumentReviewRound = ReviewRoundEvidenceAddressV1 & Readonly<{ bodyVersion: number;
+    /** The opened round: who read, when, and how it ended. */
+    round: ReviewArtifactV1['rounds'][number] }>;
 export type DocumentReviewListReadResult = ReviewListResult<Readonly<{
     rounds: readonly DocumentReviewRound[];
     /** False if an admitted Review could not be opened or a round's Document was unknown. */
@@ -142,10 +144,11 @@ async function readDocumentReviewList(scope: ServerAccountScope, documentArtifac
                     complete = false;
                     continue;
                 }
-                for (const { ordinal, subject } of record.rounds) {
+                for (const round of record.rounds) {
+                    const { ordinal, subject } = round;
                     if (!subject) complete = false;
                     else if (subject.artifactId === documentArtifactId) {
-                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion });
+                        rounds.push({ reviewId, roundOrdinal: ordinal, bodyVersion: subject.bodyVersion, round });
                     }
                 }
             }

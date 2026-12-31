@@ -97,7 +97,7 @@ import { canonicalJson } from '@happier-dev/protocol/plugins/data/collectionCont
 import { patchHappierActionInputPath } from '@happier-dev/plugin-ui/presentation';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { readReviewLauncherDocument, readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
 import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
 import {
@@ -661,7 +661,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewKind = intent !== 'review' ? null : reviewLauncherRunsOnlyTryIt(actionInput) ? 'qa' as const
         : readReviewLauncherSteps(actionInput).some(isReviewTryItStep) ? 'reviewAndTry' as const : 'review' as const;
     // What reviewers, or testers alone, are asked when the person writes nothing.
-    const defaultReviewInstructions = t(reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.defaultInstructions' : 'reviewWalkthrough.dialog.defaultInstructions');
+    const reviewsDocument = intent === 'review' && readReviewLauncherDocument(actionInput) !== null;
+    const defaultReviewInstructions = t(reviewsDocument ? 'documentReview.instructions' : reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.defaultInstructions' : 'reviewWalkthrough.dialog.defaultInstructions');
     const reviewInventoryRefused = reviewInventory.status === 'error';
     const reviewInventoryFailure = reviewInventoryRefused ? reviewInventory.failure : undefined;
     const needsReviewInventory = !(props.sessionId === null && props.comparisonReview == null
@@ -1771,7 +1772,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const headMachine = machine.name;
     // A plain review's lead names the folder it reads; with testers it says what the sheet's head says.
     const testersWords = reviewKind === 'qa' || reviewKind === 'reviewAndTry' ? reviewStartHeadWords({ kind: reviewKind, machine: headMachine }) : null;
-    React.useLayoutEffect(() => { if (reviewKind) sheetHeadChange?.({ kind: reviewKind, machine: headMachine }); }, [headMachine, reviewKind, sheetHeadChange]);
+    React.useLayoutEffect(() => { if (reviewKind) sheetHeadChange?.({ kind: reviewsDocument ? 'document' : reviewKind, machine: headMachine }); }, [headMachine, reviewKind, reviewsDocument, sheetHeadChange]);
     // The sheet's Machine is its footer's one chip beside Start, on every width (plan 04 Start anatomy; lab `start-sheet`).
     // A folder the person chooses, with its checkout, leads the body: the footer has room for one chip. A host's selector
     // (a Hunt's) keeps the whole place in its body, beside the choices it returns (U8 R9 B2). With no starting place the
@@ -1802,7 +1803,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             <ModalCardFooterActions lead={footerMachine} leadBeside
                 cancel={phoneSheet ? undefined : { onPress: sheetCancel, testID: 'review-execution-run-launch-cancel' }}>
                 {/* The link holds its own start alignment; its wrapper takes the footer's centre line. */}
-                {selectingReviewInput || phoneSheet ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
+                {selectingReviewInput || phoneSheet || reviewsDocument ? null : <View><TextLinkButton testID="review-start-footer-save-as-workflow" size="meta"
                     label={t('workflows.run.saveAsWorkflow')} disabled={!editable} onPress={saveMountedReviewAsWorkflow} /></View>}
                 {/* A host selection settles through the same composer submission; it returns the input and starts nothing. */}
                 <RoundButton testID={selectingReviewInput ? 'review-start-footer-use-selection' : 'review-start-footer-start'}
@@ -1810,7 +1811,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     disabled={footerStartDisabled} loading={phase === 'starting'} onPress={startFromFooter} />
             </ModalCardFooterActions>
         </View>);
-    }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, editable,
+    }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, reviewsDocument, editable,
         saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter, unavailableReason, styles.sheetFooter]);
     React.useEffect(() => () => sheetFooterChange?.(null), [sheetFooterChange]);
 
@@ -1963,7 +1964,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     />
                 </View>
             ) : null}
-            {(choosingReviewWorkspace || sheetHosted || (intent === 'review' && choosingDetachedWorkspace)) && !(machineInFooter && folderFixed)
+            {(choosingReviewWorkspace || sheetHosted || (intent === 'review' && choosingDetachedWorkspace)) && !(machineInFooter && (folderFixed || reviewsDocument))
                 ? <ContextualStartWhere model={contextualComposer} part={machineInFooter ? 'folder' : undefined}
                     hideOfflineOutcome={offlineExplainedInFooter} /> : null}
             {intent === 'review' && !offlineInventoryFailure ? <ComparisonReviewFailure
@@ -1986,7 +1987,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 walkthrough={comparisonReview.fields.walkthrough} walkthroughOffered={!repositoryComposition}
                 disabled={!editable} credentials={reviewOptions.controls}
                 onSaveAsWorkflow={sheetHosted && (!phoneSheet || selectingReviewInput) ? undefined : saveMountedReviewAsWorkflow}
-                subject={reviewSubject} more={reviewMore} tryIt={!repositoryComposition ? reviewTryIt : undefined}
+                subject={reviewsDocument ? null : reviewSubject} more={reviewMore} tryIt={!repositoryComposition && !reviewsDocument ? reviewTryIt : undefined}
                 narrator={reviewNarrator} /> : <ContextualStartComposerBody model={contextualComposer}
                 // A crew row's Role is part of the row, so this start offers no other.
                 whoAccessory={crewRowId ? undefined : { label: roleItem?.name ?? (rolesStatus === 'loading' ? t('common.loading') : roleValue ?? t('roles.rail.title')),

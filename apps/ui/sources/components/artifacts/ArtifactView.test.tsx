@@ -1064,7 +1064,8 @@ describe('Artifact composed view reads', () => {
             expect(screen.getTextContent()).not.toContain('reviewWalkthrough.detail.verdictApproved');
             expect(screen.getTextContent()).not.toContain('The original round is ready to merge.');
             expect(served.requests.filter(request => request.method !== 'GET' && request.path.includes('/verdict'))).toEqual([]);
-            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(1);
+            // Once for the Review and once for the people the opened earlier round had asked.
+            expect(served.requests.filter(request => request.path === '/v1/reviews/get')).toHaveLength(2);
             expect(served.requests.filter(request => request.path === `/v1/reviews/${reviewId}/human`)).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
@@ -1266,9 +1267,13 @@ describe('Artifact composed view reads', () => {
         }
     });
 
-    it('opens Review metadata on the Team Home when the focused Home has the same Artifact id', async () => {
+    it.each(['repository', 'document'] as const)('opens %s Review on its own Home when ids coincide with the focused Home', async subjectKind => {
         const reviewId = 'same-review-id';
-        const record = JSON.stringify({ v: 1, rounds: [] });
+        const documentId = 'same-document-id';
+        const subject = { kind: 'document', artifactId: documentId, bodyVersion: 2 } as const;
+        const record = JSON.stringify({ v: 1, rounds: subjectKind === 'document'
+            ? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [], subject }]
+            : [] });
         const served = await serveActionHomes({
             homes: [
                 { key: 'team', serverUrl: 'https://team-review-scope.test', accountId: 'team-admin' },
@@ -1281,8 +1286,14 @@ describe('Artifact composed view reads', () => {
                         header: encodePlainArtifactStoredContent({ kind: 'review.v1', v: 1, reviewId, title: 'Team Review' }),
                         body: encodePlainArtifactStoredContent({ body: record }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
                 }
+                if (request.home === 'team' && request.path === `/v1/artifacts/${documentId}`) {
+                    return Response.json({ id: documentId, ownerAccountId: 'team-other-owner', access: 'view',
+                        publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
+                        header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Team Document' }),
+                        body: encodePlainArtifactStoredContent({ body: 'The Team edition.' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                }
                 if (request.path === '/v1/reviews/get') return Response.json({
-                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind: 'repository',
+                    review: { reviewId, projectSourceId: null, workflowId: null, subjectKind,
                         sourceKind: 'direct', state: 'completed', currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2,
                         createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 } },
                     human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
@@ -1300,6 +1311,11 @@ describe('Artifact composed view reads', () => {
             header: { kind: 'review.v1', v: 1, reviewId, title: 'Personal Review' }, body: record, storageMode: 'plain',
             ownerAccountId: 'active-owner', sourceServerId: served.homes.active!.id, access: 'owner',
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+        if (subjectKind === 'document') getStorage().getState().addArtifact({ id: documentId, title: 'Personal Document', isDecrypted: true,
+            header: { kind: 'markdown', title: 'Personal Document' }, body: 'The personal edition.', storageMode: 'plain',
+            ownerAccountId: 'active-owner', sourceServerId: served.homes.active!.id, access: 'owner',
+            headerVersion: 1, bodyVersion: 7, seq: 7, createdAt: 1, updatedAt: 7 });
+        vi.mocked(Modal.show).mockClear();
         reviewDestinationNavigation.params = { id: reviewId, serverId: served.homes.team!.id };
         const screen = await renderScreen(<ArtifactDetailScreen />);
         try {
@@ -1313,6 +1329,54 @@ describe('Artifact composed view reads', () => {
                 ]);
             });
             expect(screen.getTextContent()).not.toContain('Personal Review');
+            if (subjectKind === 'document') {
+                const newRound = () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.menu?.props.actions
+                    .find((item: { id: string }) => item.id === 'new-round');
+                await waitForHomeGovernance(() => expect(newRound()).toBeDefined());
+                await act(async () => { await newRound().onSelect(); });
+                await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
+                expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props).toMatchObject({ subject: { ...subject, bodyVersion: 3 } });
+            }
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('only offers Document versions from the Home where the Review will start', async () => {
+        const { ReviewStartDocumentVersion } = await import('@/components/reviews/start/ReviewStartDocumentVersion');
+        const { FlowSelectField } = await import('@/components/ui/forms/dropdown/FlowSelectField');
+        const artifactId = 'same-doc-id';
+        const path = `/v1/artifacts/${artifactId}`;
+        const revisions = [7, 6].map(bodyVersion => ({ bodyVersion, createdAt: bodyVersion, sizeBytes: 20,
+            body: encodePlainArtifactStoredContent({ body: `Notes ${bodyVersion}` }) }));
+        const served = await serveActionHomes({
+            homes: [
+                { key: 'first', serverUrl: 'https://review-picker-first.test', accountId: 'first-reader' },
+                { key: 'second', serverUrl: 'https://review-picker-second.test', accountId: 'second-reader' },
+            ],
+            route: request => {
+                if (request.path !== path && request.path !== `${path}/revisions`) return undefined;
+                if (request.home === 'second') return Response.json({ error: 'artifact_not_found' }, { status: 404 });
+                if (request.path.endsWith('/revisions')) return Response.json({ retentionCount: 10, revisions });
+                return Response.json({ id: artifactId, ownerAccountId: 'first-reader', access: 'owner',
+                    publicAudience: 'none', encryptionMode: 'plain', headerVersion: 1, bodyVersion: 7, seq: 7, createdAt: 1, updatedAt: 7,
+                    header: encodePlainArtifactStoredContent({ kind: 'markdown', title: 'Review notes' }),
+                    body: revisions[0]!.body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER });
+            },
+        });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const onChange = vi.fn();
+        const field = (home: 'first' | 'second', bodyVersion: number) => <ReviewStartDocumentVersion
+            scope={{ serverId: served.homes[home]!.id, accountId: `${home}-reader` }}
+            subject={{ kind: 'document', artifactId, bodyVersion }} disabled={false} onChange={onChange} />;
+        const screen = await renderScreen(field('first', 7));
+        const picker = () => screen.findByType(FlowSelectField).props;
+        try {
+            await waitForHomeGovernance(() => expect(picker().items.map((item: { id: string }) => item.id)).toEqual(['7', '6']));
+            await screen.update(field('second', 3));
+            await waitForHomeGovernance(() => expect(served.requests).toContainEqual(expect.objectContaining({ home: 'second', method: 'GET' })));
+            expect(picker()).toMatchObject({ selectedId: '3', items: [], readOnly: true });
         } finally {
             await screen.unmount();
         }

@@ -15,6 +15,7 @@ import {
   type ReviewDraftStep,
   type ReviewTryItStep,
 } from '@/components/reviews/start/reviewTryItDraft';
+import { ReviewStartVersionField } from '@/components/reviews/start/ReviewStartDocumentVersion';
 import { ReviewStartOptions, type ReviewStartThen } from '@/components/reviews/start/ReviewStartOptions';
 import { ReviewStartSubject, type ReviewStartSubjectValue } from '@/components/reviews/start/ReviewStartSubject';
 import {
@@ -62,6 +63,8 @@ const SPECIMEN_SUBJECT_CHANGES = {
   committed: { files: 3, added: 41, removed: 6 },
   uncommitted: { files: 12, added: 159, removed: 27 },
 } as const;
+
+const SPECIMEN_VERSIONS = [3, 2, 1].map(bodyVersion => ({ bodyVersion, createdAt: Date.now() - (4 - bodyVersion) * 3_600_000 }));
 
 const SPECIMEN_NARRATORS = [
   { engineId: 'claude', label: 'Claude', enabled: true, structuredNarration: true },
@@ -184,6 +187,7 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   'improve-no-limit': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'improve-invalid': [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'people-only': [{ kind: 'review', reviewers: pick('mika'), instructions: '' }],
+  document: [{ kind: 'review', reviewers: pick('claude'), instructions: '' }],
   sheet: [
     { kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' },
     {
@@ -354,14 +358,15 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
   const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa';
   const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
   // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
-  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind, machine: 'MacBook Pro' }),
+  useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind: scene === 'document' ? 'document' : kind, machine: 'MacBook Pro' }),
     footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
-      <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>
+      {scene === 'document' ? null : <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>}
       <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
-    </ModalCardFooterActions> }), [kind, props.onClose]));
+    </ModalCardFooterActions> }), [kind, props.onClose, scene]));
   const [then, setThen] = React.useState<ReviewStartThen>(scene.startsWith('improve') ? 'improve' : 'report');
   const [fixRounds, setFixRounds] = React.useState(scene === 'improve' ? '3' : scene === 'improve-invalid' ? '0' : '');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
+  const [version, setVersion] = React.useState(3);
   const [walkthrough, setWalkthrough] = React.useState(false);
   const [narratorEngineId, setNarratorEngineId] = React.useState<string | null>(null);
   // Two model engines review, so one writes the walkthrough (Advanced › Narrator).
@@ -415,9 +420,10 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
 
   return (
       <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
-        <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
-          changes={SPECIMEN_SUBJECT_CHANGES} />
+        {scene === 'document' ? <ReviewStartVersionField versions={SPECIMEN_VERSIONS} chosen={version} disabled={false} onChange={setVersion} /> : <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
+          changes={SPECIMEN_SUBJECT_CHANGES} />}
         <ReviewStartSteps
+          readsText={scene === 'document'}
           steps={steps}
           onStepsChange={setSteps}
           presentReviewer={present}
@@ -431,7 +437,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
             })} /> : undefined}
           transcriptAvailable
         />
-        {kind === 'qa' ? null : <ReviewStartOptions
+        {kind === 'qa' || scene === 'document' ? null : <ReviewStartOptions
           then={then}
           improvable={steps.some(step => step.reviewers.some(reviewer => reviewer.kind !== 'person'))}
           automaticFixRounds={{ text: fixRounds, noLimit: fixRounds.trim() === '',

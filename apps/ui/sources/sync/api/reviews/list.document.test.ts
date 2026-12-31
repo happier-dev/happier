@@ -84,8 +84,8 @@ describe('one Document’s Reviews', () => {
             const signal = new AbortController().signal;
             expect(await readReviewList(scope, { documentArtifactId: artifactId }, signal)).toEqual({
                 kind: 'completed', value: { rounds: [
-                    { reviewId: 'older-review', roundOrdinal: 1, bodyVersion: 2 },
-                    { reviewId: 'older-review', roundOrdinal: 2, bodyVersion: 4 },
+                    { reviewId: 'older-review', roundOrdinal: 1, bodyVersion: 2, round: expect.objectContaining({ ordinal: 1, state: expect.any(String), startedAt: expect.any(Number) }) },
+                    { reviewId: 'older-review', roundOrdinal: 2, bodyVersion: 4, round: expect.objectContaining({ ordinal: 2 }) },
                 ], complete: false },
             });
             expect(reads).toEqual([

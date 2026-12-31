@@ -10,6 +10,7 @@ import { isReviewTryItStep, readReviewTesterSizes, setReviewTesterSizes, type Re
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ReviewStartOptions, type ReviewStartOptionsProps } from '@/components/reviews/start/ReviewStartOptions';
+import { ReviewStartDocumentVersion } from '@/components/reviews/start/ReviewStartDocumentVersion';
 import { ReviewStartSubject, type ReviewStartChangeArea, type ReviewStartSubjectChanges } from '@/components/reviews/start/ReviewStartSubject';
 import { ReviewStartAudienceRow } from '@/components/reviews/start/ReviewStartAudienceRow';
 import { useReviewCreationAudience, type ReviewStartProjectSubject } from '@/components/reviews/start/useReviewCreationAudience';
@@ -35,7 +36,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { t } from '@/text';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { canReviewLauncherImprove, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { canReviewLauncherImprove, readReviewLauncherDocument, readReviewLauncherReviewers, readReviewLauncherSteps, readReviewInventoryItemForReviewer, updateReviewLauncherStepInput, selectReviewLauncherEngines, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -245,6 +246,7 @@ export function ReviewStartBody(props: Props) {
             return true;
         },
     }] : []);
+    const document = readReviewLauncherDocument(props.input);
     return <View>
         {accountLifetime ? <ReviewParticipantDiscovery accountLifetime={accountLifetime}
             enabled={props.source.enabled && whoDemanded} onChange={setParticipantSnapshot} /> : null}
@@ -253,7 +255,9 @@ export function ReviewStartBody(props: Props) {
         {tryIt && project?.directory && accountScope && steps.some(isReviewTryItStep) ? <ReviewTryItServices serverId={accountScope.serverId}
             machineId={project.machineId} directory={project.directory} sessionId={props.consumerSessionId ?? null}
             onChange={tryIt.onServicesChange} /> : null}
-        {props.subject && showSubject ? <ReviewStartSubject onlyTried={onlyTried}
+        {document && accountScope ? <ReviewStartDocumentVersion scope={accountScope} subject={document} disabled={props.disabled}
+            onChange={bodyVersion => props.onChange(previous => ({ ...previous, subject: { ...document, bodyVersion } }))} /> : null}
+        {!document && props.subject && showSubject ? <ReviewStartSubject onlyTried={onlyTried}
             options={captured ? [] : props.subject.options} captured={captured}
             branch={!captured && branch ? { head: branch.head } : null} commit={!captured && commit !== null}
             value={subjectValue} changes={props.subject.changes}
@@ -274,14 +278,14 @@ export function ReviewStartBody(props: Props) {
             {subjectValue === 'commit' && commit ? commit.renderBase() : null}
         </ReviewStartSubject> : null}
         <ReviewStartSteps steps={steps} onStepsChange={update} disabled={props.disabled} onWhoDemandChange={setWhoDemanded}
-            transcriptAvailable={props.transcriptAvailable} focusInComposer={props.focusInComposer}
-            presentReviewer={presentReviewer} renderWho={renderWho} renderTryIt={tryIt && whereMachineId ? renderTryIt : undefined} />
+            transcriptAvailable={props.transcriptAvailable} readsText={document !== null} focusInComposer={props.focusInComposer}
+            presentReviewer={presentReviewer} renderWho={renderWho} renderTryIt={tryIt && whereMachineId && !document ? renderTryIt : undefined} />
         {/* Run QA reports what passed: nothing follows findings, and there is no reading order to walk through. */}
-        {onlyTried ? null : <ReviewStartOptions improvable={improvable}
-            then={props.input.then === 'fix' ? 'fix' : props.input.then === 'improve' && improvable ? 'improve' : 'report'}
-            onThenChange={props.fixable ? then => props.onChange(previous => ({ ...previous, then })) : null}
+        {onlyTried ? null : <ReviewStartOptions improvable={improvable && !document}
+            then={document ? 'report' : props.input.then === 'fix' ? 'fix' : props.input.then === 'improve' && improvable ? 'improve' : 'report'}
+            onThenChange={props.fixable && !document ? then => props.onChange(previous => ({ ...previous, then })) : null}
             walkthrough={props.walkthrough}
-            onWalkthroughChange={props.walkthroughOffered === false ? null
+            onWalkthroughChange={props.walkthroughOffered === false || document ? null
                 : walkthrough => props.onChange(previous => ({ ...previous, outputs: walkthrough ? ['walkthrough'] : [] }))}
             automaticFixRounds={props.automaticFixRounds} narrator={props.narrator} credentials={props.credentials} counts={props.counts} disabled={props.disabled}
             onSaveAsWorkflow={props.onSaveAsWorkflow} more={props.more}

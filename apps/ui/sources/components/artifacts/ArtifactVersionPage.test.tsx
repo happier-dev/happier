@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, Text } from 'react-native';
+import { Dimensions, Platform, Pressable, Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1, type ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -17,18 +17,20 @@ import { sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/ac
 import { ModalProvider } from '@/modal';
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useArtifactVersion } from './useArtifactVersion';
-import { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { readSessionDraftComposerSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { presentDocumentReviewCorrection } from './presentDocumentReviewCorrection';
+import { useDocumentChangeRequest, useDocumentReviewParts } from './review/DocumentReviewSteps';
+import { useDocumentReview } from './review/useDocumentReview';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { encodeBase64 } from '@/encryption/base64';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
-import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
+import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -450,6 +452,21 @@ describe('What can be done with an opened result', () => {
         await screen.unmount();
     });
 
+    it.each([{ width: 1440, row: ['artifact:use-again', 'artifact:openPage', 'artifact:askForChange'], menu: [] },
+        { width: 390, row: ['artifact:use-again', 'artifact:openPage'], menu: ['artifact:askForChange'] }])('puts Use again first, in words, at $width', async ({ width, row, menu }) => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        const { screen } = await openVersion({ v2: '<p>January</p>', v3: '<p>February</p>', page: true, bodyVersion: 3, returns: { earlier: 'earlier-return', later: maker } });
+        holdMaker(true);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact:use-again')).not.toBeNull());
+            const shown = () => [...new Set(screen.findAll(node => ['artifact:use-again', 'artifact:openPage', 'artifact:askForChange'].includes(node.props.testID)).map(node => node.props.testID as string))];
+            await waitForHomeGovernance(() => expect(shown()).toEqual(row));
+            expect(screen.getTextContent(screen.findByTestId('artifact:use-again')!)).toContain(t('repeatResult.again'));
+            await screen.pressByTestIdAsync('artifact:more.trigger');
+            await waitForHomeGovernance(() => expect(shown().filter(id => !row.includes(id))).toEqual(menu));
+        } finally { dimensions.mockRestore(); await screen.unmount(); }
+    });
+
     it('offers no way back where the person can only read that conversation or it ended for good, and none from an earlier version', async () => {
         for (const { bodyVersion, canWrite, goesOn } of [{ bodyVersion: 3, canWrite: false, goesOn: true },
             { bodyVersion: 3, canWrite: true, goesOn: false }, { bodyVersion: 2, canWrite: true, goesOn: true }]) {
@@ -495,19 +512,21 @@ describe('What can be done with an opened result', () => {
     });
 });
 
-it('confirms correction for the displayed return, retries a lost reply once, and offers the chooser for an edition without a Session', async () => {
+it.each(['deleted', 'archived'] as const)('sends a correction for the exact edition once and preserves its words when the source Session is %s', async (sourceState) => {
     const earlier = 'earlier-return';
     const later = 'later-return';
     const accepted = new Map<string, { sessionId: string; message: string }>();
     const retries: { sessionId: string; localId: string }[] = [];
     const drafts: string[] = [];
     const outcomes: unknown[] = [];
+    let target: string | null | undefined;
     const executor = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
-        resolveSessionReference: async ({ context: { serverId }, sessionId }) => serverId && (sessionId === earlier || sessionId === later)
+        resolveSessionReference: async ({ context: { serverId }, sessionId }) => serverId && (sessionId === earlier || (sessionId === later && sourceState === 'archived'))
             ? { kind: 'unique', address: { serverId, sessionId } }
             : { kind: 'none' },
         // Transport accepted one message, but the App outbox has yet to learn that.
         sessionSendMessage: async ({ localId, sessionId, message }) => {
+            if (sessionId === later) return { status: 'rejected', code: 'session_input_archived' };
             if (!localId || accepted.size) throw new Error('Expected only one identified handoff');
             accepted.set(localId, { sessionId, message });
             return { status: 'outcomeUnknown', localId, code: SESSION_INPUT_PENDING_CODE };
@@ -523,7 +542,7 @@ it('confirms correction for the displayed return, retries a lost reply once, and
     }), 'owner');
     const text = 'Correct the customer count.';
 
-    function DocumentEdition({ bodyVersion, serverId }: { bodyVersion: number; serverId: string }) {
+    function DocumentEdition({ bodyVersion, serverId, anotherDocument }: { bodyVersion: number; serverId: string; anotherDocument?: boolean }) {
         const read = useArtifactVersion('report', bodyVersion);
         const artifact = read.result?.artifact;
         const lifetime = read.lifetime;
@@ -536,55 +555,74 @@ it('confirms correction for the displayed return, retries a lost reply once, and
             outcomes.push(result);
             return result;
         };
-        return <Pressable testID="correct-open-edition" onPress={() => {
-            void presentDocumentReviewCorrection({
-                artifact, lifetime, execute, text,
-                confirmation: ({ sessionId }) => ({ title: sessionId ?? 'New Session', confirmText: 'Send' }),
-            });
-        }}><Text>{String(artifact.body)}</Text></Pressable>;
+        return <OpenEdition artifact={anotherDocument ? { ...artifact, id: 'another-report' } : artifact} lifetime={lifetime} execute={execute} />;
     }
-    const show = (bodyVersion: number, serverId: string) => <ModalProvider><DocumentEdition bodyVersion={bodyVersion} serverId={serverId} /></ModalProvider>;
+    function OpenEdition({ artifact, lifetime, execute }: Pick<Parameters<typeof presentDocumentReviewCorrection>[0], 'lifetime' | 'execute'>
+        & { artifact: DecryptedArtifact }) {
+        const change = useDocumentChangeRequest({ artifact, lifetime, execute });
+        const { end, bar } = useDocumentReviewParts({ change, artifact, lifetime, scope: lifetime.scope, canStart: true, canChange: true, earlier: false, column: null,
+            review: useDocumentReview({ artifactId: artifact.id, shownVersion: artifact.bodyVersion, scope: null, enabled: false }) });
+        if (change.asking) target = change.asking.request.session?.sessionId ?? null;
+        return <>
+            <Text>{String(artifact.body)}</Text>
+            <Pressable testID="fix-open-edition" onPress={() => { void change.start('fix', text); }} />
+            <Pressable testID="ask-open-edition" onPress={() => { void change.start('ask', ''); }} />
+            {end}{bar}
+        </>;
+    }
+    const show = (bodyVersion: number, serverId: string, anotherDocument = false) => <ModalProvider><DocumentEdition bodyVersion={bodyVersion} serverId={serverId} anotherDocument={anotherDocument} /></ModalProvider>;
     const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.',
         returns: { earlier, later }, render: serverId => show(2, serverId) });
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(earlier);
-        expect(screen.getTextContent()).not.toContain(later);
-        expect(accepted.size).toBe(0);
-
-        await screen.pressByTestIdAsync('web-modal-confirm');
+        await screen.pressByTestIdAsync('fix-open-edition');
         await waitForHomeGovernance(() => expect(outcomes).toHaveLength(1));
-        expect(accepted.size, JSON.stringify(outcomes)).toBe(1);
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.retry')));
-        expect(screen.findByTestId('web-modal-confirm')).not.toBeNull();
-        expect([...accepted.values()]).toEqual([{ sessionId: earlier, message: expect.stringContaining(text) }]);
+        expect([...accepted.values()], JSON.stringify(outcomes)).toEqual([{ sessionId: earlier, message: expect.stringContaining(text) }]);
         expect([...accepted.values()][0]?.message).toContain(artifactViewRoute('report', { serverId, bodyVersion: 2 }));
+        // The message may have arrived: its words can't change any more, only be asked for again.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).not.toBeNull());
+        expect(screen.findByTestId('document-ask:message')?.props.editable).toBe(false);
+        expect(screen.getTextContent()).toContain(t('common.retry'));
 
-        await screen.pressByTestIdAsync('web-modal-confirm');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
+        const retry = screen.findByTestId('document-ask:send')!.props.onPress;
+        await act(async () => { retry(); retry(); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:sent')).not.toBeNull());
+        expect(screen.findByTestId('document-ask:send')).toBeNull();
         expect(retries).toEqual([{ sessionId: earlier, localId: [...accepted.keys()][0] }]);
+
+        await screen.update(show(2, serverId, true));
+        expect(screen.findByTestId('document-ask:sent')).toBeNull();
 
         await screen.update(show(1, serverId));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A version with no source Session.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
+        await screen.pressByTestIdAsync('ask-open-edition');
         await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session'), screen.getTextContent()).not.toBeNull());
-        expect(screen.findByTestId('web-modal-confirm')).toBeNull();
+        expect(screen.findByTestId('document-ask:send')).toBeNull();
         await screen.pressByTestIdAsync('transcript-send-to-session-option-new-session');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        await screen.pressByTestIdAsync('web-modal-confirm');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).toBeNull());
-        expect(drafts).toEqual([expect.stringContaining(artifactViewRoute('report', { serverId, bodyVersion: 1 }))]);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:message')).not.toBeNull());
+        expect(target).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session')).toBeNull());
+        await act(async () => { screen.findByTestId('document-ask:message')?.props.onChangeText('It is nine.'); });
+        await screen.pressByTestIdAsync('document-ask:send');
+        await waitForHomeGovernance(() => expect(drafts).toHaveLength(1));
+        expect(drafts[0]).toContain('It is nine.');
+        expect(drafts[0]).toContain(artifactViewRoute('report', { serverId, bodyVersion: 1 }));
         expect(accepted.size).toBe(1);
 
         await screen.update(show(3, serverId));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
-        await screen.pressByTestIdAsync('correct-open-edition');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('web-modal-confirm')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(later);
-        expect(screen.getTextContent()).not.toContain(earlier);
-        await screen.pressByTestIdAsync('web-modal-cancel');
+        await screen.pressByTestIdAsync('ask-open-edition');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).not.toBeNull());
+        expect(target).toBe(later);
+        await act(async () => { screen.findByTestId('document-ask:message')?.props.onChangeText('It is eight.'); });
+        await screen.pressByTestIdAsync('document-ask:send');
+        // The original Session cannot accept input. The person chooses where the same words go.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('transcript-send-to-session-option-new-session'), JSON.stringify(outcomes.at(-1))).not.toBeNull());
+        expect(screen.findByTestId('document-ask:message')?.props.value).toBe('It is eight.');
+        await screen.pressByTestIdAsync('transcript-send-to-session-option-new-session');
+        await waitForHomeGovernance(() => expect(drafts).toHaveLength(2));
+        expect(drafts[1]).toContain('It is eight.');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-ask:send')).toBeNull());
         expect(accepted.size).toBe(1);
     } finally {
         await screen.unmount();

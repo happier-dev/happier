@@ -1,5 +1,6 @@
 import { reviewOneByOne } from './features/reviewOneByOne.fr';
 import { reviewImprove } from './features/reviewImprove.fr';
+import { documentReview } from './features/documentReview.fr';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2511,6 +2512,7 @@ export const fr: TranslationStructure = {
     ...walkthroughStartTranslations.fr,
     ...reviewOneByOne,
     ...reviewImprove,
+    ...documentReview,
     ...reviewWalkthroughTranslations.fr,
     ...commitProposalTranslations.fr,
     sessionRemotePermissionGrants: sessionRemotePermissionGrantTranslations.fr,

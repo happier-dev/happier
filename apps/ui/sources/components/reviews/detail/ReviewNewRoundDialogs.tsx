@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewEngineInventorySchema, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { projectReviewRunnerOptionContextV1, ReviewEngineInputSchema,
@@ -43,6 +44,8 @@ type Execution = ReturnType<typeof useMountedActionExecution>;
 type RoundScopeChoice = Readonly<{
     pullRequest?: ReviewNewRoundPullRequest;
     scope?: ReviewNewRoundScopeV1;
+    /** The saved version this round reads, when the Review is about a Document. */
+    subject?: ReviewDocumentSubjectV1;
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;
 import { reviewRoundReviewerIdentity, type ReviewRoundCrew, type reviewRosterOf } from '../reviewRoundReviewers';
@@ -225,6 +228,7 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                     ? [[row.id, { kind: 'options' as const, options: row.optionsDraft }] as const] : []), ...engines.changed]);
             const result = await props.execute('review.new_round', { runId: preview.runId, continuedReviewId: props.reviewId,
                 ...(props.scope === undefined ? {} : { scope: props.scope }),
+                ...(props.subject ? { subject: props.subject } : {}),
                 ...(retried ? { reviewerIds: [...retried] } : {}),
                 ...(Object.keys(reviewers).length > 0 ? { reviewers } : {}) }, {
                 externalActionTarget: { kind: 'machine', machineId: preview.machineId } });
@@ -295,6 +299,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const onStart: ReviewNewRoundStart = async () => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId, continuedReviewId: props.reviewId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
+            ...(props.subject ? { subject: props.subject } : {}),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
             ...(changed ? { reviewer: changed } : !props.reference.sessionId && run?.reviewChoicesReceipt
                 ? { reviewChoicesReceipt: run.reviewChoicesReceipt } : {}) }, props.reference.sessionId ? undefined : {

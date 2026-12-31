@@ -1,3 +1,4 @@
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -20,6 +21,13 @@ export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope
 export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRunLauncherDraftSeed {
     return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
         actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' } } }) };
+}
+
+/** The same start for one saved version of a Document: its readers read only that, so nothing about code is asked. */
+export function detachedDocumentReviewStartSeed(scope: ServerAccountScope, subject: ReviewDocumentSubjectV1): ExecutionRunLauncherDraftSeed {
+    return { scope, sessionId: null, actionId: 'review.start', input: buildExecutionRunActionDraftInputForUi({
+        actionId: 'review.start', sessionId: null, instructions: '', extra: { target: { kind: 'detached' }, subject, scope: 'document',
+            changeType: 'uncommitted', base: { kind: 'none' }, outputs: [] } }) };
 }
 
 export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraftSeed & Readonly<{ sessionId: string }>) {

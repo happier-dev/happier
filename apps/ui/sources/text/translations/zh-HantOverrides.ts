@@ -1,5 +1,6 @@
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
 import { reviewImprove } from './features/reviewImprove.zh-Hant';
+import { documentReview } from './features/documentReview.zh-Hant';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { machineRepairTranslations } from './machineRepairTranslations';
 import { experiments } from './features/experiments.zh-Hant';
@@ -2291,6 +2292,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     ...walkthroughStartTranslations['zh-Hant'],
     ...reviewOneByOne,
     ...reviewImprove,
+    ...documentReview,
     ...reviewWalkthroughTranslations['zh-Hant'],
     ...commitProposalTranslations['zh-Hant'],
     ...walkthroughSettingsTranslations['zh-Hant'],

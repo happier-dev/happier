@@ -7,6 +7,7 @@ import { targetsForeignReviewMachine } from '@/sync/ops/actions/executionRunActi
 import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
 import type { ReviewTryItRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewDocumentSubjectV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -86,6 +87,8 @@ export function useReviewNewRound(input: Readonly<{
     canEdit: boolean;
     observedHead?: string;
     people: readonly ReviewNewRoundReviewer[];
+    /** The Document's version on screen, or its newest: what the next round reads instead of the last round's version. */
+    subject?: ReviewDocumentSubjectV1;
 }>) {
     const execution = useMountedActionExecution(input.canEdit ? input.scope : null);
     const previous = input.canEdit ? input.record?.rounds.at(-1) : undefined;
@@ -145,7 +148,7 @@ export function useReviewNewRound(input: Readonly<{
     };
     const open = React.useCallback(async (scope?: ReviewNewRoundScopeV1) => {
         if (!available || !input.record || !previous || activeStart && 'runId' in activeStart.outcome) return;
-        const rangeOption = scope === undefined ? {} : { scope };
+        const rangeOption = { ...(scope === undefined ? {} : { scope }), ...(input.subject ? { subject: input.subject } : {}) };
         const pullRequest = readPullRequest(previous, input.scope);
         const attempt = execution.binding
             ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal,
@@ -168,12 +171,12 @@ export function useReviewNewRound(input: Readonly<{
             return;
         }
         const { projectReviewNewRoundStart, showReviewNewRoundDialog } = await import('./ReviewNewRoundDialog');
-        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people, pullRequest,
+        showReviewNewRoundDialog({ previousRound: previous.ordinal, reviewers: input.people, pullRequest, subject: input.subject,
             onStart: async () => {
                 const result = await execution.execute('review.new_round', { reviewId: input.record!.reviewId, ...rangeOption });
                 return projectReviewNewRoundStart(result, onRangeRefusal);
             } });
-    }, [activeStart, available, execution.binding, execution.execute, input.observedHead, input.people, input.record, input.scope, native, previous, workflow]);
+    }, [activeStart, available, execution.binding, execution.execute, input.observedHead, input.people, input.record, input.scope, input.subject, native, previous, workflow]);
     // Retrying reviewers that didn't finish starts a new round of the same Workflow with only them (`review.new_round
     // { runId, reviewerIds }`); a round its Workflow did not run has no per-reviewer retry.
     const retryAvailable = available && Boolean(workflow);

@@ -104,6 +104,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     currentBodyMarkdown?: string;
     reviewContext?: React.ComponentProps<typeof ReviewFindingBody>['reviewContext'];
     seenBefore?: React.ComponentProps<typeof ReviewFindingBody>['seenBefore'];
+    excerptOf?: React.ComponentProps<typeof ReviewFindingBody>['excerptOf'];
     /** Who found it, when the review has several reviewers ("Sonnet 5", "Both"); `null` for one. */
     attribution: Readonly<{ label: string; backendIds: readonly string[] }> | null;
     /** Every reviewer that reported it, first reporter first: the opened finding's conversation names them. */
@@ -361,7 +362,7 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
  * The opened finding's body (why, where, verification, history, conversation) for a page whose header already
  * names the finding: the opened page row, and a phone's pushed finding page (lab `detail-finding-390`).
  */
-export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'excerptOf' | 'arrange'> & {
+export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'arrange'> & {
     ask: (messageMarkdown: string) => Promise<boolean>;
 }>) {
     const { finding, rowId } = props;

@@ -19,6 +19,7 @@ import {
     type ReviewEngineReviewerSelectionV1,
     type ReviewReviewerSelectionInputV1,
     type ReviewReviewerSelectionV1,
+    ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1,
 } from '@happier-dev/protocol/reviews/reviewStart';
 
 const configurationKeys = Object.keys(ReviewEngineReviewerSelectionV1Schema.shape)
@@ -120,6 +121,13 @@ export function readReviewLauncherSteps(input: Record<string, unknown>): readonl
 function readReviewLauncherChoiceForEngine(choices: readonly ExecutionRunLauncherBackendChoice[], engineId: string) {
     const matchesEngine = matchReviewEngineInventoryIdV1(engineId);
     return choices.find(item => matchesEngine({ engineId: item.reviewEngineId ?? item.backendId, value: item.targetKey }));
+}
+
+/** The saved Document this start is about, when it reviews one instead of changes. */
+export function readReviewLauncherDocument(input: Record<string, unknown>): ReviewDocumentSubjectV1 | null {
+    if (input.scope !== 'document') return null;
+    const subject = ReviewDocumentSubjectV1Schema.safeParse(input.subject);
+    return subject.success ? subject.data : null;
 }
 
 /** An explicitly placed Provider can proceed to normal Start admission when the Machine withholds Account inventory. */

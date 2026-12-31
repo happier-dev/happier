@@ -37,7 +37,7 @@ export const repeatResult = createRepeatResultTranslations({
     noLimit: 'Без лимита',
     limitMonth: ({ amount }) => `${amount} в месяц`,
     limitBody: 'Потом он остановится и сообщит тебе. Неизвестное не считается.',
-    again: 'Использовать снова',
+    again: 'Повторить',
     anotherMonth: 'Другой месяц',
     anotherMonthBody: 'Ты выбираешь какой',
     comesByItself: 'Приходит сам',

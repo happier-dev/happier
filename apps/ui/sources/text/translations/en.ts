@@ -1,5 +1,6 @@
 import { reviewOneByOne } from './features/reviewOneByOne.en';
 import { reviewImprove } from './features/reviewImprove.en';
+import { documentReview } from './features/documentReview.en';
 import { EXTERNAL_ACTION_ADMISSION_UNAVAILABLE_MESSAGE } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -28273,6 +28274,7 @@ export const en: TranslationStructure = {
   ...walkthroughStartTranslations.en,
   ...reviewOneByOne,
   ...reviewImprove,
+  ...documentReview,
   ...reviewWalkthroughTranslations.en,
   ...commitProposalTranslations.en,
   sessionRemotePermissionGrants: enSessionRemotePermissionGrants,
@@ -28883,7 +28885,7 @@ type EnglishNamespaces7 = TranslationOverlay<
 
 type EnglishNamespaces8 = TranslationOverlay<
   EnglishNamespaces7,
-  typeof reviewWalkthroughTranslations.en & typeof reviewOneByOne
+  typeof reviewWalkthroughTranslations.en & typeof reviewOneByOne & typeof documentReview
 >;
 
 type EnglishNamespaces9 = TranslationOverlay<

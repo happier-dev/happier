@@ -1,5 +1,6 @@
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hans';
 import { reviewImprove } from './features/reviewImprove.zh-Hans';
+import { documentReview } from './features/documentReview.zh-Hans';
 import { HEALTH_CHECK_FAILURE_COPY } from '@happier-dev/protocol/deployments/healthCheckFailureCopy';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
@@ -2499,6 +2500,7 @@ export const zhHans: TranslationStructure = {
     ...walkthroughStartTranslations['zh-Hans'],
     ...reviewOneByOne,
     ...reviewImprove,
+    ...documentReview,
     ...reviewWalkthroughTranslations['zh-Hans'],
     ...commitProposalTranslations['zh-Hans'],
     ...walkthroughSettingsTranslations['zh-Hans'],

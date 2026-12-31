@@ -11,11 +11,12 @@ import { usePublishCurrentUiContext } from '@/components/appShell/currentUiConte
 import type { CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { Redirect, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
 import { PageHeaderCountAction, PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChrome';
+import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
@@ -31,7 +32,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { t } from '@/text';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { artifactEditRoute, artifactViewRoute } from './artifactViewRoute';
 import { ArtifactOfficeComputerAway } from './ArtifactOfficeComputerAway';
 import { ArtifactBodyReadFailure, readArtifactSignInTeamId } from './ArtifactBodyReadFailure';
@@ -63,7 +64,7 @@ import { useAskForChange } from './useAskForChange';
 import { useArtifactDownload } from './useArtifactDownload';
 import { useArtifactBinaryActions } from './ArtifactBinaryBody';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { useDocCollaboration, type DocCollaboration } from './useDocCollaboration';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginAppPageRoutePath';
 import { isReviewArtifact, ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
@@ -74,9 +75,13 @@ import { clearDocReturn, peekDocReturn, trackDocScroll } from './docThreadReturn
 import { HomeReachabilityGate, useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { UseResultAgainButton } from '@/components/workflows/repeat/UseResultAgainButton';
+import { useRepeatResultRow } from '@/components/workflows/repeat/useRepeatResultRow';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS, Popover } from '@/components/ui/popover';
 import type { ScrollView, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import { useDocumentReview } from './review/useDocumentReview';
+import { useDocumentReviewMargin } from './review/useDocumentReviewMargin';
+import { useDocumentReviewSteps, type DocumentReviewSteps } from './review/DocumentReviewSteps';
 
 /**
  * One artifact, read: in the browser's details pane (`pane`: the pane band carries the title) or as
@@ -256,7 +261,8 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // beside the body read, while prose-dependent thread placement waits for opened content.
     const collaboration = useDocCollaboration(earlier ? null : artifact, operations.canEdit, addressedScope, body.state === 'loading');
     const activeScope = useActiveServerAccountScope();
-    const scope = addressedScope ?? activeScope;
+    const scope = addressedScope ?? (artifact?.sourceServerId && activeScope
+        ? selectActiveServerAccountScopeForServer(activeScope, artifact.sourceServerId) : activeScope);
     // The full page is the foreground reader. The collection owns context while its preview sits beside the list.
     const opened = props.presentation === 'page' && body.state === 'ready' && artifact?.isDecrypted ? artifact : null;
     const artifactId = opened?.id;
@@ -301,6 +307,20 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         onOpenThreadList: openThreadList,
         idle: columnStatus === null ? null : <DocCommentsColumnState status={columnStatus} locked={hasLockedGuestComments} />,
     } : undefined, [collaboration?.margin, columnStatus, hasLockedGuestComments, openThreadList]);
+    // Who read this Document, version by version; what they found stands among its comments.
+    const text = body.state === 'ready' && artifact?.isDecrypted && isArtifactTextDocument(artifact) && typeof artifact.body === 'string' ? artifact.body : null;
+    const review = useDocumentReview({ artifactId: props.artifactId, shownVersion: artifact?.bodyVersion, scope, enabled: text !== null });
+    const router = useRouter();
+    const { onChooseVersion } = props;
+    const openVersion = React.useCallback((bodyVersion: number) => {
+        if (onChooseVersion) onChooseVersion(bodyVersion);
+        else router.push(artifactViewRoute(props.artifactId, { serverId: scope?.serverId, bodyVersion }) as never);
+    }, [onChooseVersion, props.artifactId, router, scope?.serverId]);
+    const findings = React.useMemo(() => review.findings && earlier !== null ? { ...review.findings, onLeave: null, onUndo: null } : review.findings,
+        [earlier !== null, review.findings]);
+    const readMargin = useDocumentReviewMargin({ threads: margin, findings, artifactId: props.artifactId, source: text,
+        revision: artifact?.bodyVersion === undefined ? null : { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion }, onOpenVersion: openVersion });
+    const activeLifetime = useActiveServerAccountScopeLifetime();
     const styles = stylesheet;
     // Back from a passage's thread lands where the reader was (lab K1-Ap/Rp).
     const scroller = React.useRef<ScrollView>(null);
@@ -318,13 +338,16 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // A Doc's page always takes the wide column: the body keeps its reading measure on the left and its
     // comments column stands beside it from the first frame, so nothing moves when threads arrive (lab K1-A/R).
     const docColumn = collaboration !== null;
+    // Under the text who read it, at the page's foot what the person asks for (agents-at-work lab, story 6).
+    const steps = useDocumentReviewSteps({ review, artifact: text === null ? null : artifact, scope, lifetime: props.lifetime ?? (areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null),
+        canChange: operations.canEdit, canStart: areServerAccountScopesEqual(scope, activeScope), column: props.presentation === 'pane' ? null : docColumn ? 'wide' : 'reading', earlier: earlier !== null });
 
     const askForChange = useAskForChange({ artifactId: props.artifactId, title: artifact?.title || t('artifacts.untitled'), bodyVersion: artifact?.bodyVersion,
-        sessionId: openedVersion !== undefined && artifact?.isDecrypted && !earlier ? readArtifactMakerSessionId(artifact) ?? props.besideSessionId ?? null : null,
-        scope: artifact?.sourceServerId && scope && !addressedScope ? selectActiveServerAccountScopeForServer(scope, artifact.sourceServerId) : scope,
+        sessionId: openedVersion !== undefined && artifact?.isDecrypted && !earlier && (text === null || operations.canEdit) ? readArtifactMakerSessionId(artifact) ?? props.besideSessionId ?? null : null,
+        scope,
         besideSessionId: props.besideSessionId });
 
-    const onRelink = useAccountContentRelink(useRouter(), scope);
+    const onRelink = useAccountContentRelink(router, scope);
     const known = artifact ?? props.pressed ?? null;
     const kind = known?.isDecrypted ? classifyArtifactViewKind(known) : null;
     const notFound = body.state === 'missing' || (artifact === null && body.state === 'ready');
@@ -369,7 +392,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         <PaneLoadingFallback testID="artifact:bodyLoading" />
     ) : (
         <ArtifactBodyActionsProvider value={publishBodyActions}>
-            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={margin} lifetime={props.lifetime}
+            <ArtifactBody artifact={body.result?.artifact ?? artifact} prepared={body.result} onRetry={body.retry} margin={readMargin} lifetime={props.lifetime}
                 canEdit={operations.canEdit && !props.earlier} />
         </ArtifactBodyActionsProvider>
     ));
@@ -393,38 +416,53 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     </>;
     const actions = { artifact, earlier, operations, collaboration, threadMenuOpen, onThreadMenuOpenChange, addressedScope, bodyActions, askForChange };
     const facts = { artifact, collaboration, provenanceAddress, fileFacts: bodyActions?.facts };
+    // Any saved Document shows its versions there; other kinds once they were opened as a result. A side pane's head has its own.
+    const newestVersion = artifact.bodyVersion;
+    const versionChoice = openedVersion !== undefined && props.presentation === 'page' && onChooseVersion
+        || openedVersion === undefined && text !== null && newestVersion !== undefined && newestVersion > 1
+        ? <ArtifactVersionChoice artifactId={artifact.id} bodyVersion={openedVersion ?? artifact.bodyVersion!} latestVersion={openedVersion === undefined ? newestVersion : props.latestVersion} home={addressedScope} onChoose={openVersion} /> : null;
     // An opened result reads as one, wherever it stands: the work, what can be done with it, what it is, and who made it.
+    // On a phone a Document's actions stand at the page's foot (labs 4-3, 6-review); a page or a picture keeps them right under it (lab 2-8).
+    const pinned = phone && classifyArtifactViewKind(artifact) === 'document';
+    const resultActions = openedVersion === undefined || body.state === 'loading' ? null
+        : <ArtifactActions {...actions} presentation="result" pinned={pinned ? props.presentation : undefined} review={steps.steps} asking={steps.asking} />;
     const result = openedVersion === undefined ? null : <>
         {unreachable}
         {content}
-        {body.state === 'loading' ? null : <View style={Platform.OS === 'web' && !phone ? styles.resultFoot : null}>
-            <ArtifactActions {...actions} presentation="result" />
-        </View>}
+        {pinned ? null : resultActions}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
             serverId={fileSourceServerId} />}
         <ArtifactMadeBy {...facts} />
+        {steps.end}
     </>;
+    // An opened result has those steps among its actions, which a Document on a phone pins at its foot; one request under way stands there everywhere.
+    const foot = result && !steps.asking ? pinned ? resultActions : null : steps.bar;
+    // The page keeps its place, and what is open in it, when its foot comes and goes.
+    const withFoot = (page: React.ReactElement) => <View style={styles.withFoot}>{page}{foot}</View>;
     if (props.presentation === 'pane') {
-        if (result) return <ItemList testID="artifact:pane"><View style={styles.paneColumn}>{result}</View></ItemList>;
-        return (
+        if (result) return withFoot(<ItemList testID="artifact:pane"><View style={styles.paneColumn}>{result}</View></ItemList>);
+        return withFoot(
             <ItemList testID="artifact:pane">
                 <View style={styles.paneColumn}>
-                    <ArtifactFacts {...facts} />
+                    <View style={styles.paneHead}>
+                        <View style={styles.paneFacts}><ArtifactFacts {...facts} versionShown={versionChoice !== null} /></View>
+                        {versionChoice}
+                    </View>
                     <ArtifactActions {...actions} presentation="pane" />
                     <View style={styles.paneRule} />
                     {unreachable}
                     {content}
+                    {steps.end}
                 </View>
             </ItemList>
         );
     }
-    return (
+    return withFoot(
         <ItemList testID="artifact:page" ref={scroller} pageColumn={docColumn ? 'wide' : 'reading'}
             onScroll={onScroll} scrollEventThrottle={64} onContentSizeChange={onContentSizeChange}>
             <ArtifactPageHeader {...facts} result={openedVersion !== undefined} openThreadList={openThreadList}
-                versionChoice={openedVersion !== undefined && props.onChooseVersion ? <ArtifactVersionChoice artifactId={artifact.id} bodyVersion={openedVersion}
-                    latestVersion={props.latestVersion} home={addressedScope} onChoose={props.onChooseVersion} /> : null} />
+                versionChoice={versionChoice} />
             <ItemGroup surface="none">
                 {result ? <BareSectionContent>{result}</BareSectionContent> : <>
                     {/* The title keeps the whole column; the artifact's operations sit under its facts, as in the pane. */}
@@ -432,19 +470,26 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
                     <View style={styles.paneRule} />
                     {unreachable}
                     <BareSectionContent>{content}</BareSectionContent>
+                    {steps.end ? <BareSectionContent>{steps.end}</BareSectionContent> : null}
                 </>}
             </ItemGroup>
         </ItemList>
     );
 }
 
-function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, result: boolean,
-    openThreadList?: () => void, fileFacts?: string, audience: ArtifactAudience | null = collaboration?.audience ?? null): readonly PageHeaderMetaFact[] {
+function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration | null, options: Readonly<{
+    versionShown: boolean;
+    result?: boolean;
+    openThreadList?: () => void;
+    fileFacts?: string;
+    audience?: ArtifactAudience | null;
+}>): readonly PageHeaderMetaFact[] {
+    const { versionShown, result, openThreadList, fileFacts, audience = collaboration?.audience ?? null } = options;
     const kind = artifactKindFact(classifyArtifactViewKind(artifact), readArtifactCodeLanguage(artifact));
     // A Doc with collaboration leads with the version being read and ends with who it reaches (K1-R);
     // a fact that is not known yet is left out rather than guessed.
-    // An opened result's version stands in its head.
-    const lead: PageHeaderMetaFact = !result && collaboration && collaboration.version !== null
+    // A version that stands in the head isn't said a second time.
+    const lead: PageHeaderMetaFact = !versionShown && collaboration && collaboration.version !== null
         ? { key: 'version', text: t('artifacts.browser.facts.version', { n: collaboration.version }), icon: kind.icon }
         : { key: 'kind', text: fileFacts ?? kind.label, icon: kind.icon };
     // A page snapshot is dated by what it shows, not by when it was filed.
@@ -485,6 +530,8 @@ type ArtifactFactsProps = Readonly<{
     fileFacts?: string;
     /** Opened as a result, at one version: its head carries the version, and who made it closes it. */
     result?: boolean;
+    /** The version stands beside these facts as a choice. */
+    versionShown?: boolean;
 }>;
 
 function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: boolean }>) {
@@ -516,7 +563,7 @@ function ArtifactProvenanceChip(props: ArtifactFactsProps & Readonly<{ dated?: b
 /** The pane's identity line: where it came from, then its kind and age (the pane band holds the title). */
 function ArtifactFacts(props: ArtifactFactsProps) {
     const styles = stylesheet;
-    const facts = readFacts(props.artifact, props.collaboration, false, undefined, props.fileFacts);
+    const facts = readFacts(props.artifact, props.collaboration, { versionShown: props.versionShown === true, fileFacts: props.fileFacts });
     return (
         <View style={styles.facts}>
             <ArtifactProvenanceChip {...props} />
@@ -541,7 +588,7 @@ export function ArtifactResultFactsLine(props: Pick<ArtifactFactsProps, 'artifac
     const { theme } = useUnistyles();
     const styles = stylesheet;
     if (props.earlier) return <Text style={[styles.factLine, styles.resultFacts]} testID="artifact:earlierVersion">{t('sessionWork.allResults.earlierVersion')}</Text>;
-    const facts = readFacts(props.artifact, props.collaboration, true, props.openThreadList, props.fileFacts, props.audience);
+    const facts = readFacts(props.artifact, props.collaboration, { versionShown: true, result: true, openThreadList: props.openThreadList, fileFacts: props.fileFacts, audience: props.audience });
     const audience = facts.find(fact => fact.key === 'audience');
     return <View style={styles.resultFactRow} testID="artifact:facts">
         <Text style={[styles.factLine, styles.resultFacts]}>{facts.filter(fact => fact !== audience).map((fact, index) => <React.Fragment key={fact.key}>
@@ -570,8 +617,9 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
             title={props.artifact.title || t('artifacts.untitled')}
             // A phone names an opened result in its bar, beside Back, so the work itself comes first.
             alwaysShowTitle={props.result !== true}
-            meta={props.result ? undefined : readFacts(props.artifact, props.collaboration, false, props.openThreadList, props.fileFacts)}
+            meta={props.result ? undefined : readFacts(props.artifact, props.collaboration, { versionShown: props.versionChoice !== null, openThreadList: props.openThreadList, fileFacts: props.fileFacts })}
             navigationTrailing={props.versionChoice ?? undefined}
+            {...(props.result || props.versionChoice === null ? {} : { actionsLayout: 'inline' as const })}
             details={props.result || !showsProvenanceChip(props.artifact, props.collaboration) ? undefined : (
                 <View style={stylesheet.headerDetails}>
                     <ArtifactProvenanceChip {...props} />
@@ -584,12 +632,17 @@ function ArtifactPageHeader(props: ArtifactFactsProps & Readonly<{ openThreadLis
 /**
  * Edit and History quiet, Share bordered, rare operations (Delete) behind ⋯ — in the pane and on the page. Under an
  * opened `result` one leads (open the page, save the file, or go to the newest), the way back to its Agent stands
- * beside it, and everything rarer waits behind ⋯.
+ * beside it, and everything rarer waits behind ⋯. Once a reader found something, putting that right leads. `pinned`
+ * at a phone's foot, the leading one stands on the right, or as wide as the screen when it puts something right.
  */
-function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
+export function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     /** An earlier version is read, compared, downloaded and shared; changing the document starts from the newest one. */
     earlier: EarlierVersion | null; presentation: 'pane' | 'page' | 'result';
-    askForChange: (() => void) | null; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
+    askForChange: (() => void) | null;
+    /** Pinned at the foot of a phone's page, or of a pane on it. */
+    pinned?: 'pane' | 'page';
+    /** What can be asked for about a Document somebody read; while one request is under way nothing else is asked for. */
+    review?: DocumentReviewSteps | null; asking?: boolean; operations: ReturnType<typeof useArtifactOperations>; collaboration: DocCollaboration | null;
     threadMenuOpen: boolean; onThreadMenuOpenChange: (open: boolean) => void;
     /** A file body's View full screen and Download, quiet beside History. */
     bodyActions: ArtifactBodyActions | null; addressedScope?: ServerAccountScope }>) {
@@ -614,6 +667,8 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     const anchorRef = React.useRef<View>(null);
     const network = useArtifactNetworkEditor(artifact, canEdit, anchorRef, props.addressedScope);
     const activeScope = useActiveServerAccountScope();
+    const resultServerId = props.addressedScope?.serverId ?? activeScope?.serverId ?? null;
+    const again = useRepeatResultRow(result && !props.earlier ? artifact : null, artifact.bodyVersion, resultServerId) !== null;
     const kind = (artifact.rawHeader ?? artifact.header)?.kind;
     // Studio reads the Home the app is on, so a Design read from another Home stays a reading.
     const opensStudio = canEdit && isDesignArtifactKindV1(kind) && kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1 && (!props.addressedScope
@@ -638,7 +693,11 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
     const edit = () => opensStudio ? openStudio() : router.push(artifactEditRoute(artifact.id, props.addressedScope?.serverId) as never);
     const openHistory = () => history(props.collaboration?.acceptedVersions);
     if (result) {
-        const { earlier, askForChange } = props;
+        const { earlier } = props;
+        const review = props.review ?? null;
+        const askForChange = props.asking ? null : props.askForChange;
+        const fix = review?.fix ?? null;
+        const asks = askForChange !== null || review !== null;
         const size = phone ? 'normal' : 'small';
         const openPage = props.bodyActions?.openFullScreen ?? null;
         const { bodyVersion } = artifact;
@@ -646,31 +705,37 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             loading: downloads.downloading, onSelect: downloads.download ?? (() => {}) } : null;
         const toShare = (anchor: Parameters<typeof share>[0]) => share(anchor, artifact);
         // One line of a phone holds two worded buttons and ⋯, no third.
-        const shareInMenu = canShare && Boolean(earlier || phone && askForChange);
+        const shareInMenu = canShare && Boolean(earlier || phone && (asks || again));
+        // There using it again keeps its words, so asking its Agent moves behind ⋯. What a reader found is put right in the row.
+        const listedAsk = phone && again && fix === null ? askForChange ?? review?.onAsk ?? null : null;
         const more: PageHeaderMenuAction[] = [
+            ...(listedAsk ? [{ id: 'askForChange', title: t('sessionWork.allResults.askForChange'), testID: 'artifact:askForChange', onSelect: listedAsk }] : []),
             ...(shareInMenu ? [{ id: 'share', title: t('artifacts.browser.actions.share'), testID: 'artifact:share',
                 onSelect: () => toShare({ kind: 'view', ref: anchorRef }) }] : []),
-            ...(!isPage && openPage ? [{ id: 'fullScreen', title: t('files.viewer.viewFullScreen'), testID: 'artifact:fullScreen', onSelect: openPage }] : []),
-            ...(isPage && save ? [save] : []),
+            ...((!isPage || fix && phone) && openPage ? [{ id: 'fullScreen', title: t('files.viewer.viewFullScreen'), testID: 'artifact:fullScreen', onSelect: openPage }] : []),
+            ...(save && (isPage || fix) ? [save] : []),
             ...(edits ? [{ id: 'edit', title: t('artifacts.browser.actions.edit'), testID: 'artifact:edit', onSelect: () => { void edit(); } }] : []),
             ...(earlier ? [{ id: 'compare', title: t('artifacts.browser.history.compareLatest'), testID: 'artifact:compareLatest',
                 onSelect: () => { history(undefined, earlier.bodyVersion); } }] : []),
             { id: 'history', title: t('artifacts.browser.actions.history'), testID: 'artifact:history', onSelect: () => { openHistory(); } },
             ...menu,
         ];
-        return <View ref={anchorRef} collapsable={false} style={styles.resultActions} testID="artifact:actions">
-            {earlier ? <RoundButton testID="artifact:viewLatest" size={size}
-                title={earlier.latest.bodyVersion === undefined ? t('artifacts.browser.history.viewLatest')
-                    : t('sessionWork.allResults.goToVersion', { n: earlier.latest.bodyVersion })} onPress={earlier.onViewLatest} /> : null}
-            {isPage ? <RoundButton testID="artifact:openPage" size={size} display={earlier ? 'secondary' : 'default'} disabled={openPage === null}
-                title={earlier && bodyVersion !== undefined ? t('sessionWork.allResults.openVersion', { n: bodyVersion }) : t('sessionWork.cameBack.open.page')}
-                onPress={openPage ?? undefined} />
-                : save ? <RoundButton testID={save.testID} size={size} display={earlier ? 'secondary' : 'default'} loading={save.loading}
-                    title={save.title} onPress={save.onSelect} /> : null}
-            {!earlier && askForChange ? <RoundButton testID="artifact:askForChange" size={size} display="secondary"
-                title={t('sessionWork.allResults.askForChange')} onPress={askForChange} /> : null}
-            {earlier ? null : <UseResultAgainButton artifact={artifact} bodyVersion={bodyVersion} serverId={props.addressedScope?.serverId ?? activeScope?.serverId ?? null}
-                size={size} iconOnly={phone && askForChange !== null} />}
+        const lead = earlier ? <RoundButton testID="artifact:viewLatest" size={size}
+            title={earlier.latest.bodyVersion === undefined ? t('artifacts.browser.history.viewLatest')
+                : t('sessionWork.allResults.goToVersion', { n: earlier.latest.bodyVersion })} onPress={earlier.onViewLatest} /> : null;
+        const page = (display: 'default' | 'secondary') => <RoundButton testID="artifact:openPage" size={size} display={display} disabled={openPage === null}
+            title={earlier && bodyVersion !== undefined ? t('sessionWork.allResults.openVersion', { n: bodyVersion }) : t('sessionWork.cameBack.open.page')}
+            onPress={openPage ?? undefined} />;
+        const wide = props.pinned !== undefined && fix !== null;
+        const work = fix ? <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform">{fix}</RoundButtonSizeScope>
+            : isPage ? page(earlier ? 'secondary' : 'default')
+            : save ? <RoundButton testID={save.testID} size={size} display={earlier ? 'secondary' : 'default'} loading={save.loading}
+                title={save.title} onPress={save.onSelect} /> : null;
+        const ask = listedAsk ? null : !earlier && askForChange ? <RoundButton testID="artifact:askForChange" size={wide ? 'large' : size} display="secondary"
+            title={t('sessionWork.allResults.askForChange')} onPress={askForChange} />
+            : review ? <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform">{review.ask}</RoundButtonSizeScope> : null;
+        const useAgain = again ? <UseResultAgainButton artifact={artifact} bodyVersion={bodyVersion} serverId={resultServerId} size={size} iconOnly={phone && fix !== null} /> : null;
+        const rest = <>
             {shareInMenu || !canShare ? null : phone
                 ? <IconButton testID="artifact:share" variant="plain" iconName="share" accessibilityLabel={t('artifacts.browser.actions.share')}
                     onPress={(event) => toShare(resolvePressTriggerAnchor(event))} />
@@ -679,6 +744,22 @@ function ArtifactActions(props: Readonly<{ artifact: DecryptedArtifact;
             {props.collaboration ? <ArtifactThreadsMenu collaboration={props.collaboration} open={props.threadMenuOpen} onOpenChange={props.onThreadMenuOpenChange} /> : null}
             <PageHeaderMenu testID="artifact:more" actions={more} />
             {network.panel}
+        </>;
+        if (props.pinned) return <PagePinnedBar testID="artifact:foot" appearance={props.pinned === 'pane' ? 'embedded' : 'page'} style={props.pinned === 'pane' ? styles.paneFoot : undefined}>
+            <View ref={anchorRef} collapsable={false} style={fix ? styles.phoneFix : null} testID="artifact:actions">
+                {fix ? work : null}
+                <RoundButtonSizeScope size={wide ? 'large' : size} presentation="uniform"><View style={styles.phoneRow}>
+                    {fix ? <View style={styles.phoneAsk}>{ask}</View> : lead ? work : null}
+                    {useAgain}
+                    {fix || lead ? null : ask}
+                    {fix ? null : <View style={styles.phoneGap} />}
+                    {rest}
+                    {fix ? null : lead ?? work}
+                </View></RoundButtonSizeScope>
+            </View>
+        </PagePinnedBar>;
+        return <View ref={anchorRef} collapsable={false} style={[styles.resultActions, Platform.OS === 'web' && !phone ? styles.resultFoot : null]} testID="artifact:actions">
+            {useAgain}{lead}{work}{fix && isPage && !phone ? page('secondary') : null}{ask}{rest}
         </View>;
     }
     return (
@@ -925,9 +1006,19 @@ const stylesheet = StyleSheet.create((theme) => ({
     paneActions: {
         marginTop: 14,
     },
+    withFoot: { flex: 1, minHeight: 0, minWidth: 0 },
+    paneHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
+    paneFacts: { flex: 1, minWidth: 0 },
     resultActions: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s12 },
     // Straight under the work. Of a long letter they stay in reach at the pane's bottom edge until its end is on screen.
-    resultFoot: { position: 'sticky' as ViewStyle['position'], bottom: 0, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    // It reaches as far out as a finding's slip, so none shows beside it.
+    resultFoot: { position: 'sticky' as ViewStyle['position'], bottom: 0, zIndex: 1, backgroundColor: theme.colors.surface.base,
+        marginHorizontal: -theme.space.s12, paddingHorizontal: theme.space.s12 },
+    paneFoot: { paddingHorizontal: PANE_TEXT_INSET_PX, paddingVertical: theme.space.s12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle },
+    phoneFix: { gap: theme.space.s8 },
+    phoneRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8 },
+    phoneAsk: { flex: 1 },
+    phoneGap: { flex: 1 },
     resultFactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
     resultAudience: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1 },
     resultFacts: { color: theme.colors.text.secondary },

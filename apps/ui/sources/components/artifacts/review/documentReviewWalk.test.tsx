@@ -1,0 +1,351 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Dimensions } from 'react-native';
+import { captureDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema,
+    ReviewCommentPrepareMutationResponseV1Schema, type ReviewCommentPrepareMutationResponseV1 } from '@happier-dev/protocol/reviews/comments/mutation';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+
+import { standardCleanup } from '@/dev/testkit';
+import { DestinationInstanceContext, type DestinationNavigation } from '@/components/appShell/workspace/destinationInstanceContext';
+import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
+import { reviewViewRoute } from '../artifactViewRoute';
+import { t } from '@/text';
+import { Modal } from '@/modal';
+
+let width = 1440;
+installSessionFilesViewBoundaries({ platformOS: 'web' });
+await prepareSessionFilesViewTestkit();
+const { ArtifactView } = await import('../ArtifactView');
+await import('@/components/reviews/finding/ReviewFindingBody');
+const { useArtifact } = await import('@/sync/store/hooks');
+
+/** The page as its route opens it: with the row the App holds. */
+function LetterPage({ bodyVersion }: Readonly<{ bodyVersion?: number }>) {
+    return <ArtifactView artifactId="letter" artifact={useArtifact('letter')} presentation="page" bodyVersion={bodyVersion} />;
+}
+
+let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
+beforeEach(() => {
+    vi.spyOn(Dimensions, 'get').mockImplementation(() => ({ width, height: 900, scale: 1, fontScale: 1 }));
+});
+afterEach(async () => {
+    standardCleanup();
+    await fixture?.dispose();
+    fixture = undefined;
+    vi.mocked(Dimensions.get).mockRestore();
+    width = 1440;
+});
+
+const READ = 'Dear hosts,\n\nNothing is lost. We will move everything over for you soon.\n\nYour old login keeps working.\n\nJust write to us.';
+const NEWEST = 'Dear hosts,\n\nNothing is lost. We move your bookings on the night of 14 March.\n\nYour old login keeps working.';
+
+/** A Home with a letter and one Review whose round read version 2 of it. */
+async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[];
+    /** Another page over the same Home, and a finding somebody took on there. */
+    page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
+    const serverUrl = `https://${input.name}.test`;
+    const passage = (quote: string) => {
+        const start = READ.indexOf(quote);
+        return captureDocPassageV1({ ref: { kind: 'doc', artifactId: 'letter', serverId: 'home' }, revision: { headerVersion: 1, bodyVersion: 2 },
+            source: READ, range: { start, end: start + quote.length } });
+    };
+    const finding = (id: string, quote: string, title: string): ReviewCommentV1 => buildReviewCommentFixture({ id, threadId: id, reviewId: 'check', accountId: 'alice',
+        roundOrdinal: 1, findingIdentity: id.padEnd(64, '0'), appearances: [{ roundOrdinal: 1, runId: 'run-1', reviewerId: 'reviewer-1' }],
+        anchor: { kind: 'doc_passage', passage: passage(quote) }, finding: { id, title, summary: `${title} Explained.`, severity: 'high', category: 'docs' } });
+    let comments = [finding('aa', 'We will move everything over for you soon.', 'Say when.'),
+        finding('bb', 'Your old login keeps working.', 'Until when?'), finding('cc', 'Just write to us.', 'No address.')]
+        .map((comment): ReviewCommentV1 => comment.id === input.accepted ? { ...comment, reviewTriageStatus: 'accept' }
+            : comment.id === 'aa' && input.leftByAnother ? {
+                ...comment, state: 'dismissed', reviewTriageStatus: 'reject', serverRevision: 2,
+                transitions: [{ transitionId: 'other-leave', fromState: 'open', toState: 'dismissed', transitionedAt: 2,
+                    transitionedBy: { kind: 'user', userId: 'another-account' }, reviewTriageStatus: 'reject' }],
+            } : comment);
+    let prepared: ReviewCommentPrepareMutationResponseV1 | undefined;
+    const rounds = input.rounds ?? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer-1'], runs: [],
+        reviewerDisplayNames: { 'reviewer-1': 'Claude' }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } }];
+    const plain = (id: string, header: ArtifactHeader, body: string, bodyVersion: number) => createPlainArtifactHttpFixture({ id, title: 'x', isDecrypted: true,
+        header, body, ownerAccountId: id === 'letter' && input.shared ? 'another-account' : 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion, seq: 1, createdAt: 1, updatedAt: 3 }, 'alice');
+    const review = plain('check', { kind: 'review.v1', v: 1, reviewId: 'check', title: 'Letter' }, JSON.stringify({ v: 1, rounds }), 1);
+    // The Home's Review reads carry the Artifact without the hints its own list adds.
+    const contentArtifact = projectArtifactBoundaryReadRow(review);
+    const last = rounds.at(-1) ?? { state: 'completed', ordinal: 1, finishedAt: 2 };
+    const row = { reviewId: 'check', projectSourceId: null, workflowId: null, subjectKind: 'document', sourceKind: 'direct', state: last.state,
+        currentRoundOrdinal: last.ordinal, startedAt: 1, finishedAt: last.finishedAt, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 3 } };
+    const needsYou = { reviewId: 'check', roundOrdinal: last.ordinal, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false };
+    fixture = await createSessionFilesViewFixture({ serverUrl, request: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/reviews/list') return Response.json({ cursor: null, items: rounds.length === 0 ? [] : [{ ...row, needsYou, roundEvidence: { contentArtifact,
+            rounds: [{ roundOrdinal: last.ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: true }] } }] });
+        if (path === '/v1/reviews/get' && input.reviewMissing) return Response.json({ error: 'review_not_found' }, { status: 404 });
+        if (path === '/v1/reviews/get') return Response.json({ review: row, contentArtifact,
+            human: { reviewId: 'check', roundOrdinal: last.ordinal, requests: [], verdicts: [], needsYou } });
+        if (path === '/v1/reviews/comments') return Response.json({ items: comments.map(storePlainReviewCommentFixture), cursor: null });
+        if (path === '/v1/reviews/comments/mutations/prepare') {
+            if (input.offlineDecision) throw new TypeError('Network request failed');
+            const request = ReviewCommentPrepareMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const { commentId } = request.mutation.input as Readonly<{ commentId: string }>;
+            const prior = storePlainReviewCommentFixture(comments.find(({ id }) => id === commentId)!);
+            const derived = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'alice', actor: { kind: 'user', userId: 'alice' },
+                current: [prior.structural], runtime: { now: () => 3, createId: prefix => `${prefix}-decision-${prior.structural.serverRevision}` } });
+            prepared = ReviewCommentPrepareMutationResponseV1Schema.parse({ v: 1, request, receipt: 'decision', replayed: false, ...derived,
+                records: derived.records.map(item => ({ ...item, previous: { structural: prior.structural, source: { v: 1, layout: 'canonical_v1', envelope: prior.sensitiveEnvelope } } })) });
+            return Response.json(prepared);
+        }
+        if (path === '/v1/reviews/comments/mutations/commit') {
+            const request = ReviewCommentCommitMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const stored = { v: 1 as const, structural: prepared!.records[0]!.structural, sensitiveEnvelope: request.records[0]!.sensitiveEnvelope };
+            const opened = openStoredReviewCommentV1({ stored, mode: 'plain' });
+            if (opened.status !== 'available') throw new Error('The decision must open');
+            comments = comments.map(comment => comment.id === opened.comment.id ? opened.comment : comment);
+            input.onCommit?.(opened.comment);
+            if (input.loseDecisionReply) throw new TypeError('Network request failed after saving');
+            return Response.json({ v: 1, comments: [stored], replayed: false, failed: [] });
+        }
+        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: READ }), createdAt: 2, sizeBytes: 10 });
+        if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: NEWEST }), createdAt: 3, sizeBytes: 10 });
+        // The Document and the Review themselves are read from the Home's own store.
+        return null;
+    } });
+    fixture.artifacts.replaceStoredRow(plain('letter', { kind: 'markdown', title: 'Letter to the hosts' }, input.newest === 3 ? NEWEST : READ, input.newest));
+    fixture.artifacts.replaceStoredRow(review);
+    if (input.shared) fixture.artifacts.seedAccountGrant('letter', 'alice', 'view');
+    return fixture.render(input.page ?? <LetterPage bodyVersion={input.bodyVersion} />);
+}
+
+it('says under a version made after the last reading that it was not read, and what each sentence said before', async () => {
+    const screen = await openLetter({ name: 'letter-newer', newest: 3 });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:cc')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain(t('documentReview.notThisOne', { name: 'Claude', version: 2 }));
+        // The sentence that still stands can be left; one that is gone keeps its finding and what it said.
+        expect(screen.findHostByTestId('document-finding:bb.leave')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:cc.leave')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('documentReview.saidBefore', { text: 'Just write to us.' }));
+        // A rewritten sentence keeps its finding where it stands now.
+        expect(screen.getTextContent()).toContain(t('documentReview.saidBefore', { text: 'We will move everything over for you soon.' }));
+        expect(screen.getTextContent()).toContain(t('documentReview.gone', { version: 3 }));
+        expect(screen.findHostByTestId('document-finding:aa')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:aa.settled')).toBeNull();
+        // Nobody has looked at this version, so nothing in it is called put right and nothing can be fixed from it.
+        expect(screen.getTextContent()).not.toContain(t('documentReview.putRight'));
+        expect(screen.findHostByTestId('document-review:fix')).toBeNull();
+        expect(screen.findHostByTestId('document-review:have')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('keeps an earlier version and what was said about it readable on a phone, and only leads to the latest', async () => {
+    width = 390;
+    const screen = await openLetter({ name: 'letter-earlier', newest: 3, bodyVersion: 2 });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 3 }));
+        expect(screen.findHostByTestId('artifact:earlierVersion')).not.toBeNull();
+        expect(screen.findHostByTestId('artifact:viewLatest')).not.toBeNull();
+        for (const id of ['document-finding:aa.leave', 'document-review:have', 'document-review:ask', 'document-review:fix']) expect(screen.findHostByTestId(id)).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it.each([1440, 390])('puts the fix among the actions of an opened result at %i, with saving behind the menu and one way to ask', async (at) => {
+    width = at;
+    const screen = await openLetter({ name: `letter-opened-${at}`, newest: 2, bodyVersion: 2 });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-review:fix')).not.toBeNull(), { timeout: 10_000 });
+        // A phone pins them at the foot, so nobody scrolls to the letter's end for them.
+        expect(screen.findHostByTestId('artifact:foot') !== null).toBe(at === 390);
+        expect(screen.findHostByTestId('artifact:actions')).not.toBeNull();
+        expect(screen.findHostByTestId('document-review:foot')).toBeNull();
+        expect(['document-review:ask', 'artifact:askForChange'].filter(id => screen.findHostByTestId(id) !== null)).toHaveLength(1);
+        expect(screen.findHostByTestId('artifact:download')).toBeNull();
+        await screen.pressByTestIdAsync('artifact:more.trigger');
+        await vi.waitFor(() => expect(screen.findHostByTestId('artifact:download')).not.toBeNull());
+    } finally { await screen.unmount(); }
+});
+
+it('calls nothing put right in an opened result nobody read yet', async () => {
+    const screen = await openLetter({ name: 'letter-opened-newer', newest: 3, bodyVersion: 3 });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain(t('documentReview.notThisOne', { name: 'Claude', version: 2 }));
+        expect(screen.getTextContent()).toContain(t('documentReview.saidBefore', { text: 'We will move everything over for you soon.' }));
+        expect(screen.getTextContent()).not.toContain(t('documentReview.putRight'));
+    } finally { await screen.unmount(); }
+});
+
+it('takes a finding the person leaves out of what is asked for', async () => {
+    const screen = await openLetter({ name: 'letter-leave', newest: 2 });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 3 })), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('document-finding:aa.leave');
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.left')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.fix', { count: 2 })));
+        expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 2 }));
+    } finally { await screen.unmount(); }
+});
+
+it('never calls a check that failed a check, and offers it again', async () => {
+    const screen = await openLetter({ name: 'letter-failed', newest: 2, rounds: [{ ordinal: 1, state: 'failed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer-1'], runs: [],
+        reviewerDisplayNames: { 'reviewer-1': 'Claude' }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } }] });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-review:have')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain(t('reviewWalkthrough.collection.stateFailed'));
+        expect(screen.getTextContent()).not.toContain(t('documentReview.nobodyYet'));
+    } finally { await screen.unmount(); }
+});
+
+it('offers a Document nobody has read to a reader', async () => {
+    const screen = await openLetter({ name: 'letter-unread', newest: 2, rounds: [] });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-review:have')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.getTextContent()).toContain(t('documentReview.nobodyYet'));
+    } finally { await screen.unmount(); }
+});
+
+it('shows that Leave it failed and restores the finding when the Home goes offline', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const screen = await openLetter({ name: 'letter-offline', newest: 2, offlineDecision: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull(), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('document-finding:aa.leave');
+        await vi.waitFor(() => expect(alert).toHaveBeenCalled(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:aa.undo')).toBeNull();
+    } finally {
+        alert.mockRestore();
+        await screen.unmount();
+    }
+});
+
+it('saves a double Leave and double Undo once each without reporting a failed choice', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const onCommit = vi.fn<(comment: ReviewCommentV1) => void>();
+    const screen = await openLetter({ name: 'letter-double-decision', newest: 2, onCommit });
+    const doublePress = async (testID: string) => {
+        await vi.waitFor(() => expect(screen.findHostByTestId(testID)).not.toBeNull(), { timeout: 10_000 });
+        await act(async () => {
+            screen.pressByTestId(testID);
+            screen.pressByTestId(testID);
+        });
+    };
+    try {
+        await doublePress('document-finding:aa.leave');
+        await doublePress('document-finding:aa.undo');
+        await vi.waitFor(() => expect(onCommit.mock.calls.map(([comment]) => comment.reviewTriageStatus)).toEqual(['reject', 'needs_refinement']));
+        await act(async () => { await Promise.resolve(); });
+        expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:aa.undo')).toBeNull();
+        expect(alert).not.toHaveBeenCalled();
+    } finally {
+        alert.mockRestore();
+        await screen.unmount();
+    }
+});
+
+it('reloads a saved Leave when its reply is lost and lets its author Undo', async () => {
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const onCommit = vi.fn<(comment: ReviewCommentV1) => void>();
+    const screen = await openLetter({ name: 'letter-lost-decision-reply', newest: 2, loseDecisionReply: true, onCommit });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull(), { timeout: 10_000 });
+        await screen.pressByTestIdAsync('document-finding:aa.leave');
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.undo')).not.toBeNull(), { timeout: 10_000 });
+        expect(onCommit).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('document-finding:aa.undo');
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull(), { timeout: 10_000 });
+        await vi.waitFor(() => expect(onCommit.mock.calls.map(([comment]) => comment.reviewTriageStatus)).toEqual(['reject', 'needs_refinement']));
+    } finally {
+        alert.mockRestore();
+        await screen.unmount();
+    }
+});
+
+function inReviewTab(page: React.ReactElement, navigation: DestinationNavigation) {
+    return <DestinationInstanceContext.Provider value={{
+        tabId: 'review', ref: { kind: 'review', params: { id: 'check' } }, pathname: reviewViewRoute('check'),
+        focused: true, visible: true, isFocused: () => true, navigation,
+    }}>{page}</DestinationInstanceContext.Provider>;
+}
+
+function expectReadVersion(href: unknown) {
+    const url = new URL(String(href), 'https://app.test');
+    expect(url.pathname).toBe('/artifacts/letter');
+    expect(url.searchParams.get('bodyVersion')).toBe('2');
+}
+
+it('leads from the Review to the Document as it was read, with no walk through code and no fix in a folder', async () => {
+    const { ReviewDetailHost } = await import('@/components/reviews/detail/ReviewDetailHost');
+    const { ReviewDetailView } = await import('@/components/reviews/detail/ReviewDetailView');
+    const push = vi.fn();
+    const page = inReviewTab(<ReviewDetailHost reviewId="check" />, { push, replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'letter-review', newest: 3, accepted: 'aa', page });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-toggle:aa')).not.toBeNull(), { timeout: 10_000 });
+        const { primaryAction, menu, tabs } = screen.findByType(ReviewDetailView).props;
+        expect(primaryAction?.testID).toBe('review-detail:document');
+        expect(tabs.map(({ id }: { id: string }) => id)).not.toContain('changes');
+        expect((menu ?? []).map((item: Readonly<{ id: string }>) => item.id)).not.toContain('copy-fix-prompt');
+        expect((menu ?? []).map((item: Readonly<{ id: string }>) => item.id)).not.toContain('hand-over');
+        expect(screen.findHostByTestId('review-detail:implement-primary')).toBeNull();
+        expect(screen.findHostByTestId('review-findings:one-by-one')).toBeNull();
+        await screen.pressByTestIdAsync('review-finding-toggle:aa');
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-finding-passage')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('We will move everything over for you soon.');
+        await act(async () => { await primaryAction?.onPress(); });
+        expectReadVersion(push.mock.lastCall?.[0]);
+    } finally { await screen.unmount(); }
+});
+
+it('sends an old link to the walk through code on to the Document', async () => {
+    const { ReviewDetailHost } = await import('@/components/reviews/detail/ReviewDetailHost');
+    const redirect = vi.fn();
+    const page = inReviewTab(<ReviewDetailHost reviewId="check" oneByOne />, { redirect, push: vi.fn(), replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'letter-walk', newest: 3, page });
+    try {
+        await vi.waitFor(() => expectReadVersion(redirect.mock.lastCall?.[0]), { timeout: 10_000 });
+    } finally { await screen.unmount(); }
+});
+
+it('omits Undo for a choice made by another account on a shared Review', async () => {
+    const screen = await openLetter({ name: 'letter-other-leave', newest: 2, leftByAnother: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa.left')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:aa.undo')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('keeps independently shared Review findings readable without offering Document changes to a view recipient', async () => {
+    const screen = await openLetter({ name: 'letter-shared-view', newest: 2, shared: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:aa')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-review:ask')).toBeNull();
+        expect(screen.findHostByTestId('document-review:fix')).toBeNull();
+        expect(screen.findHostByTestId('document-finding:aa.leave')).not.toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('withdraws a reading when its Review has been deleted since the list was read', async () => {
+    const screen = await openLetter({ name: 'letter-review-deleted', newest: 2, reviewMissing: true });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-review:failed')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:aa')).toBeNull();
+        expect(screen.findHostByTestId('document-review:fix')).toBeNull();
+    } finally { await screen.unmount(); }
+});
+
+it('links a carried finding to its own edition after a newer edition also gets read', async () => {
+    const rounds = [2, 3].map(version => ({ ordinal: version - 1, state: 'completed', startedAt: version, finishedAt: version + 1,
+        reviewerIds: ['reviewer-1'], runs: [], reviewerDisplayNames: { 'reviewer-1': 'Claude' },
+        subject: { kind: 'document', artifactId: 'letter', bodyVersion: version } }));
+    const screen = await openLetter({ name: 'letter-read-again', newest: 3, rounds });
+    try {
+        await vi.waitFor(() => expect(screen.findHostByTestId('document-finding:bb')).not.toBeNull(), { timeout: 10_000 });
+        expect(screen.findHostByTestId('document-finding:bb.version')).not.toBeNull();
+        expect(screen.findHostByTestId('document-finding:bb.leave')).toBeNull();
+    } finally { await screen.unmount(); }
+});

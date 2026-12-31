@@ -1,3 +1,4 @@
+import Color from 'color';
 import * as React from 'react';
 import { View, type StyleProp, type TextStyle } from 'react-native';
 import { useWindowHeight } from '@/utils/platform/useWindowHeight';
@@ -7,13 +8,15 @@ import { HappierReviewFindingBody, type HappierReviewFindingBodyProps } from '@h
 import type { HappierWorkHost } from '@happier-dev/plugin-ui/presentation';
 
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewSeenBeforeResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { Link } from '@/components/appShell/workspace/destinationRoute';
+import { Link, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { resolveReviewCommentSnapshot } from '@/components/reviews/content';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { resolveMarkdownEmphasisTextStyle } from '@/components/markdown/markdownEmphasis';
@@ -25,6 +28,7 @@ import { CodeLinesView } from '@/components/ui/code/view/CodeLinesView';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { DiffReviewCommentsViewer } from '@/components/ui/code/diff/reviewComments/DiffReviewCommentsViewer';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
@@ -96,6 +100,7 @@ export function ReviewFindingBody(
   const theme = useWorkTheme();
   const code = useFindingCode(finding, props.excerptOf);
   const picture = check?.kind === 'tried' ? check.picture : null;
+  const passage = props.excerptOf?.anchor.kind === 'doc_passage' ? props.excerptOf.anchor.passage : null;
   return (
     <HappierReviewFindingBody
       rowId={props.rowId}
@@ -112,7 +117,7 @@ export function ReviewFindingBody(
         picture={picture && !arrange ? <ReviewFindingCheckPicture picture={picture} role="page" /> : null}>{evidence}</ReviewFindingCheck> : undefined}
       arrange={arrange ? parts => arrange({ ...parts, picture: picture ? <ReviewFindingCheckPicture picture={picture} role="lead" /> : null, verified: check ? parts.verified : finding.evidence ? <ReviewFindingHow evidence={finding.evidence} /> : null, code: code ? <ReviewFindingCodeLines {...code} /> : null, notice: props.notice ?? null,
         fix: finding.suggestion && !finding.patch ? <MarkdownView markdown={finding.suggestion} textStyle={styles.quietProse} /> : null }) : undefined}
-      notice={props.notice}
+      notice={passage ? <><DocumentFindingExcerpt passage={passage} />{props.notice}</> : props.notice}
       reviewers={props.reviewers.length > 0 ? <ReviewFindingReviewers reviewers={props.reviewers} /> : null}
       extensions={props.reviewContext && finding.extensions
         ? <ReviewFindingPluginContent {...props.reviewContext} extensions={finding.extensions} /> : null}
@@ -383,8 +388,29 @@ const CORNER_LINES = 3;
 export function ReviewFindingExcerpt({ comment }: Readonly<{ comment: ReviewCommentV1 }>) {
   const excerpt = React.useMemo(() => readFindingExcerpt(comment), [comment]);
   const comments = React.useMemo(() => [comment], [comment]);
+  if (comment.anchor.kind === 'doc_passage') return <DocumentFindingExcerpt passage={comment.anchor.passage} />;
   if (!excerpt) return null;
   return <ReviewFindingCode {...excerpt.code} reviewComments={comments} reviewCommentSource={excerpt.fromFile ? 'file' : 'diff'} />;
+}
+
+/** What a finding about a Document is about: its sentence as it was read, marked among the words beside it. */
+function DocumentFindingExcerpt({ passage }: Readonly<{ passage: DocPassageRefV1 }>) {
+  const { theme } = useUnistyles();
+  const router = useRouter();
+  const { ref, revision } = passage;
+  return (
+    <View testID="review-finding-passage" style={styles.passage}>
+      <Text style={styles.passageWords}>
+        {passage.prefix}
+        <Text style={{ color: theme.colors.text.primary, backgroundColor: Color(theme.colors.state.warning.border).alpha(0.28).rgb().string() }}>{passage.quote}</Text>
+        {passage.suffix}
+      </Text>
+      <View style={styles.passageLink}>
+        <TextLinkButton testID="review-finding-passage:open" size="meta" label={t('documentReview.see', { version: revision.bodyVersion })}
+          onPress={() => router.push(artifactViewRoute(ref.artifactId, { serverId: ref.serverId, bodyVersion: revision.bodyVersion }) as never)} />
+      </View>
+    </View>
+  );
 }
 
 /**
@@ -430,6 +456,9 @@ function ReviewFindingReviewers(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  passage: { gap: theme.space.s8, marginTop: theme.space.s8, paddingLeft: theme.space.s12, borderLeftWidth: 2, borderLeftColor: theme.colors.border.default },
+  passageWords: { color: theme.colors.text.secondary },
+  passageLink: { alignItems: 'flex-start' },
   cause: {
     color: theme.colors.text.secondary,
     ...Typography.variant('body'),
