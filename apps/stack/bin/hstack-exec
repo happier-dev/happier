@@ -591,6 +591,9 @@ serve() { # checkout-id folder size places needs command...
   case " $*" in
     *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
+  # Tests need the JavaScript of the packages they build, not the types (scripts/workspaces/ensureWorkspacePackagesBuilt.mjs).
+  # The tests of the build scripts themselves run with node --test and expect every build in full.
+  if [[ $* =~ vitest|playwright|test:|\.(test|spec)\. && ! $* =~ --test\ |typecheck|runTypeScriptCli|tsc|landed/ ]]; then export HAPPIER_WORKSPACE_BUILD_FOR_TESTS=1; fi
   run=$base/runs/$place
   # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
   [ "${copied:0:1}" != '^' ] || run=$run.own
@@ -941,7 +944,9 @@ connect() {
       elif [ -f "$file" ]; then echo "$file" >>"$own/plain"; fi
     done <"$own/edited"
     git hash-object -w --no-filters --stdin-paths <"$own/plain" >"$own/ids" || exit
-    paste -d ' ' "$own/ids" "$own/plain" | while read -r one file; do [ -x "$file" ] && echo "100755 $one $file" || echo "100644 $one $file"; done >>"$own/files"
+    # Read from a file: from a pipe the shell takes one byte at a time.
+    paste -d ' ' "$own/ids" "$own/plain" >"$own/both-names"
+    while read -r one file; do [ -x "$file" ] && echo "100755 $one $file" || echo "100644 $one $file"; done <"$own/both-names" >>"$own/files"
     git -c core.quotePath=false ls-files --format='%(objectmode) %(objectname) %(path)' | awk -v edited="$own/edited" '
       BEGIN { while ((getline name <edited) > 0) skip[name] } $1 != 160000 { name = $0; sub(/^[^ ]* [^ ]* /, "", name); if (!(name in skip)) print }' >>"$own/files"
     ) 2>"$own/problem" && break

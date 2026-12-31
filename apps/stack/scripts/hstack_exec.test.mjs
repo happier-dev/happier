@@ -891,6 +891,14 @@ test('a named test that needs more memory than a small run gets a large place wi
   for (const options of [[], ['--large']]) assert.match(limit(...options), new RegExp(`^(${20 * 2 ** 30}|none)$`));
 });
 
+test('package builds of a run know whether it only executes tests', { skip }, t => {
+  const { run } = checkout(t);
+  const told = command => run('--worker', '--', 'sh', '-c', `echo "for tests: $HAPPIER_WORKSPACE_BUILD_FOR_TESTS."; : ${command}`).stdout.match(/for tests: (\d*)\./)?.[1];
+  assert.equal(told('pnpm --dir apps/cli build:shared; pnpm exec vitest run src/a.test.ts'), '1');
+  // The types of a package, a package build of its own and the tests of the build scripts read the declarations too.
+  for (const command of ['pnpm --dir packages/b typecheck; vitest run a.test.ts', 'pnpm --dir packages/b build', 'node --test scripts/a.test.mjs']) assert.equal(told(command), '', command);
+});
+
 test('a worker with memory for it takes one more large run, however many it has', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
