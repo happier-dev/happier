@@ -1916,7 +1916,7 @@ function settleDirectMessageContent(
     const provenance = settleSessionMessageProvenanceV1({ directInputAdmissionReceipt: receipt });
     if (!provenance) return content;
     const meta = 'meta' in body && body.meta && typeof body.meta === "object" && !Array.isArray(body.meta)
-        ? body.meta
+        ? body.meta as Record<string, unknown>
         : undefined;
     return {
         t: "plain",

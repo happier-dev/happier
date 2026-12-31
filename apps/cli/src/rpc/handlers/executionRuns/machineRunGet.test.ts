@@ -224,6 +224,13 @@ describe('Machine Run get through the shared registered handler', () => {
             expect.soft(JSON.stringify(update)).not.toContain(display.participantLabel);
         }
         expect(ExecutionRunGetResponseSchema.parse({ run: titledRun }).run.display).toEqual(display);
+        // Who gets the result is for the person's own reads, not for the clear frame.
+        const recipient = { resultRecipientSessionId: 'private-lead', resultOutstanding: true, resultHostMachineId: 'private-computer' };
+        const reportingRun = { ...privateRead.run, ...recipient };
+        for (const update of [projectExecutionRunSessionUpdateState(reportingRun), ExecutionRunSessionUpdateStateSchema.parse(reportingRun)]) {
+            expect.soft(JSON.stringify(update)).not.toMatch(/private-lead|private-computer|resultOutstanding/);
+        }
+        expect(ExecutionRunGetResponseSchema.parse({ run: reportingRun }).run).toMatchObject(recipient);
         // Removing the published registration must make this same front door
         // fail, even though the in-process handler remains available.
         published.delete(`machine:${SESSION_RPC_METHODS.EXECUTION_RUN_GET}`);

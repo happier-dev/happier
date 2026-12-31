@@ -16,7 +16,7 @@ export class WorkflowSessionCompositionError extends Error {
     readonly launchFailure?: SessionLaunchRetiredV1, readonly runtimeIssueV1?: SessionRuntimeIssueV1,
     readonly failureCause?: ActionFailureCauseV1) {
     super(message);
-    if (details?.code === 'workflow_conversation_unavailable') logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
+    if (details && 'code' in details && details.code === 'workflow_conversation_unavailable') logger.infoFile(JSON.stringify({ event: 'workflow_conversation_refused', errorCode: code, ...details }));
   }
 }
 
