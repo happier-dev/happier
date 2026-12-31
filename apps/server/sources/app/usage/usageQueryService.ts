@@ -16,7 +16,7 @@ import { getUsageAnalyticsRankedDimensions, projectUsageRankCoverage, type Usage
 import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsContribution, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from "@/storage/inTx";
 import {
-    buildUsageInsights,
+    buildUsageInsightsSteps,
     groupUsageContributionsByBucket,
     type UsageContributionBucketGroup,
 } from "./query/buildUsagePremiumSections";
@@ -212,8 +212,9 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const messageCounts = selectUsageMessageCounts(request, sessionIds, snapshot.messageCountsBySession);
     const chartRows = population.chartContributions ?? rows;
     const insights = request.includeInsights && messageCounts
-        ? buildUsageInsights(chartRows, messageCounts, { sessionCount: sessionIds.length, modelChangeCount: population.modelChangeCount ?? 0 },
-            request.timeZoneOffsetMinutes)
+        ? yield* inUsageAnalyticsSlices(shouldYield => buildUsageInsightsSteps(
+            chartRows, messageCounts, { sessionCount: sessionIds.length, modelChangeCount: population.modelChangeCount ?? 0 },
+            request.timeZoneOffsetMinutes, shouldYield))
         : undefined;
     const messageStats = messageCounts
         ? {

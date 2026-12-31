@@ -383,12 +383,25 @@ function* projectUsageAgentCalendarPopulationSteps(input: UsageAgentCalendarInpu
     const rows = suppliedRows?.filter(row => row.observedAtMs >= period.startMs && row.observedAtMs < period.endMs);
     // Resolve overlap against the whole selected query before partitioning; the report's
     // covered earlier estimates cannot become another charge in an earlier calendar bucket.
-    const selectedCosts = rows === undefined ? [] : input.accountingSelectedCosts
+    const resolvedCosts: UsageSelectedCostAccumulator[] = [];
+    if (rows && !input.accountingSelectedCosts) {
+        for (const cost of resolveUsageContributionCosts(rows, costMode)) {
+            resolvedCosts.push(selectResolvedUsageCost(cost, costMode));
+            if (shouldYield?.()) yield;
+        }
+    }
+    const selectedCosts = rows && input.accountingSelectedCosts
         ? input.accountingSelectedCosts(rows, costMode)
-        : resolveUsageContributionCosts(rows, costMode).map(cost => selectResolvedUsageCost(cost, costMode));
+        : resolvedCosts;
     // Wider calendars re-use admitted measurements and coverage keys in their
     // witnessed row order. Regrouping decimal addition changes public Numbers.
-    const accountingOperands = rows?.map(admitCalendarAccountingOperand);
+    const accountingOperands: UsageCalendarAccountingOperand[] | undefined = rows ? [] : undefined;
+    if (rows && accountingOperands) {
+        for (const row of rows) {
+            accountingOperands.push(admitCalendarAccountingOperand(row));
+            if (shouldYield?.()) yield;
+        }
+    }
     const hasAccountingInput = rows !== undefined;
     const intervals = input.detailStatus !== 'unknown' && input.intervals && input.intervals.period.startMs <= period.startMs
         && input.intervals.period.endMs === period.endMs && input.intervals.timeZoneOffsetMinutes === timeZoneOffsetMinutes ? input.intervals : null;
