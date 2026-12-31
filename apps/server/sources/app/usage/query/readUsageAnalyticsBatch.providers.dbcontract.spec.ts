@@ -90,3 +90,51 @@ it('reads grouped counted money, clock offsets, evidence, and ordered Insights t
 });
 
 if (!mysql) it('queries published messages only for the counted Sessions in each range', () => assertUsageMessageCountReadCost('postgres'));
+
+it('retains the latest counted context across timestamp ties and page boundaries', async () => {
+    const { id: accountId } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+    const conversationId = randomUUID();
+    try {
+        await db.usageCountedConversation.create({ data: {
+            id: conversationId, accountId, generation: 'r1', subject: '[]', written: 1, counted: 1, firstCount: false,
+        } });
+        const { id: sourceId } = await db.usageCountedSource.create({ data: {
+            accountId, identity: 'context', path: 'runtime', execution: 'happier',
+            publicEligible: false, amountMask: 0, modelId: 'gpt-5.2',
+        } });
+        const dayMs = 86_400_000;
+        const start = Date.parse('2026-09-11T00:00:00Z');
+        const size = 4_103;
+        for (let offset = 0; offset < size; offset += 400) {
+            await db.usageCounted.createMany({ data: Array.from({ length: Math.min(400, size - offset) }, (_, index) => {
+                const i = offset + index;
+                const day = i < 2_500 ? 0 : 1;
+                const observedMs = start + day * dayMs + 123;
+                // The latest context can be on an earlier page than later inserted rows with the same observedAt.
+                const winner = i === 1 || i === 2_501;
+                return {
+                    accountId, conversationId, sourceId, contributionId: 'context-' + i,
+                    observedAt: new Date(observedMs), createdAt: new Date(observedMs),
+                    lastAt: new Date(observedMs + (winner ? 3 : 1)),
+                    contextCreatedAt: new Date(observedMs + 1), contextOrderId: 'context-' + i,
+                    contextUsedTokens: winner ? 10 + day * 10 : 1, contextWindowTokens: 100,
+                    events: 1, contributions: 1,
+                };
+            }) });
+        }
+        const query = UsageAnalyticsQueryRequestSchema.parse({
+            dateRange: { startMs: start, endMs: start + 2 * dayMs },
+            granularity: 'day', includeSeries: true, breakdowns: ['model'],
+        });
+        const result = await queryUsageAnalytics(accountId, query);
+        expect(result.totals).toMatchObject({ eventCount: size, context: { usedTokens: 20, windowTokens: 100 } });
+        expect(result.series?.map(bucket => bucket.context)).toMatchObject([
+            { usedTokens: 10, windowTokens: 100 }, { usedTokens: 20, windowTokens: 100 },
+        ]);
+        expect(result.breakdowns?.model).toMatchObject([{ context: { usedTokens: 20, windowTokens: 100 } }]);
+    } finally {
+        await db.usageCounted.deleteMany({ where: { accountId } });
+        await db.usageCountedConversation.deleteMany({ where: { accountId } });
+        await db.account.delete({ where: { id: accountId } });
+    }
+});

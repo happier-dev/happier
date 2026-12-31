@@ -472,7 +472,7 @@ describe("accountRoutes v2 usage", () => {
                 const sql = request.rawSql ?? '';
                 if (request.model === 'UsageEvent' || /\bUsageEvent\b/.test(sql)) rawReads++;
                 const orderedCountedPage = /\bUsageCounted\b/.test(sql) && /\bORDER BY[\s\S]+\bLIMIT\b/.test(sql)
-                    && /\bcontributionId\b/.test(sql);
+                    && sql.includes('AS "contributionId"');
                 const loadedCountedRows = request.model === 'UsageCounted' && request.action === 'findMany';
                 if (!orderedCountedPage && !loadedCountedRows) return;
                 detailReads++;

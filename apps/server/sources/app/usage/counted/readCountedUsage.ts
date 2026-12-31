@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { hasUsageTimelineDemand, type UsageAnalyticsContribution, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
@@ -100,6 +101,9 @@ export async function prepareCountedUsageSelection(tx: Tx, accountId: string, qu
         unlinked: mysql ? sql.sql`(${linked} = 0)` : sql.sql`NOT ${linked}` };
 }
 
+// Bound counted fact transfers without limiting the requested history.
+export const countedUsageReadPageRows = 2048;
+
 export type CountedSelection = Awaited<ReturnType<typeof prepareCountedUsageSelection>>;
 type GroupedRow = Record<string, unknown> & {
     id: string | Uint8Array;
@@ -112,6 +116,8 @@ type GroupedRow = Record<string, unknown> & {
     modelChanges: number | bigint;
 };
 
+const accountingDayMs = 86_400_000;
+
 export function countedTimeDemand(query: UsageAnalyticsQueryRequest, includeExecutionBuckets = false) {
     const timeline = hasUsageTimelineDemand(query);
     const publicTurns = query.population === 'public_eligible_personal';
@@ -119,7 +125,7 @@ export function countedTimeDemand(query: UsageAnalyticsQueryRequest, includeExec
     // The compact accounting calendar emits dated hours even for a day-grid Activity request.
     const hourly = query.includeInsights || query.includeActivity
         || bucketed && query.granularity === 'hour';
-    const width = hourly ? 3_600_000 : bucketed || publicTurns ? 86_400_000 : undefined;
+    const width = hourly ? 3_600_000 : bucketed || publicTurns ? accountingDayMs : undefined;
     return { width, offsetMs: width === undefined ? 0 : query.timeZoneOffsetMinutes * 60_000, publicTurns };
 }
 
@@ -251,14 +257,15 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
         ? sql.sql`${sql.raw(String(firstKeys.length))}, ${keys(firstKeys.length - 1)}`
         : keys(firstKeys.length);
     // Only the reusable leaf aggregate retains description × time. It does not carry any description text.
-    const first = sql.sql`SELECT ${groupBy(firstKeys)}, ${amounts(false, !compact, demand.work, demand.modelChanges)}
-        FROM ${from} GROUP BY ${leafOrder}`;
+    const first = (range = sql.empty) => sql.sql`SELECT ${groupBy(firstKeys)}, ${amounts(false, !compact, demand.work, demand.modelChanges)}
+        FROM ${from} ${range} GROUP BY ${leafOrder}`;
     const descriptionsFrom = (g: Sql) => sql.sql`SELECT 0 AS shape, ${sql.join(description(false))},
         g.*, ${dates(demand.work)}, ${as(sql.sql`NULL`, 'hasMachine')} FROM ${g} ${joinDescription}`;
-    let statement: Sql;
-    if (!compact) {
-        statement = descriptionsFrom(sql.sql`(${first}) AS g`);
-    } else {
+    async function* readGroups(): AsyncGenerator<GroupedRow[]> {
+        if (!compact) {
+            yield await tx.$queryRaw<GroupedRow[]>(descriptionsFrom(sql.sql`(${first()}) AS g`));
+            return;
+        }
         const described = firstKeys.filter(([name]) => name !== 'localBucket').map(([name]) => [name, grouped(name)] as [string, Sql]);
         const bucketType = sql.raw(dialect === 'postgres' ? 'TIMESTAMP' : dialect === 'mysql' ? 'SIGNED' : 'BIGINT');
         const plain = sql.sql`SELECT ${groupBy(described)}, ${amounts(true, true, demand.work, demand.modelChanges)},
@@ -280,22 +287,48 @@ export async function readCountedUsage(tx: Tx, selection: CountedSelection,
             GROUP BY ${sql.raw(chartKeys.join(', '))}, ${grouped('costBreakdown')}, ${grouped('positiveCosts')},
                 ${grouped('localBucket')}, ${field('amountMask')}`;
         const materialized = dialect === 'postgres' ? sql.sql`MATERIALIZED` : sql.empty;
-        statement = sql.sql`WITH ${col('usageGroups')} AS ${materialized} (${first})
-            ${demand.description ? sql.sql`${descriptionsFrom(sql.sql`(${plain}) AS g`)} UNION ALL` : sql.empty} ${chart}`;
-    }
-    const rows = await tx.$queryRaw<GroupedRow[]>(statement);
-    return completeUsageAnalyticsProjection(inUsageAnalyticsSlices(function* (shouldYield) {
-        const result: CountedSummary = { descriptions: [], chart: [] };
-        for (const raw of rows) {
-            const line = toLine(selection, raw);
-            if (Number(raw.shape) === 0) result.descriptions.push(line);
-            else result.chart.push(line.contribution);
-            if (shouldYield()) yield;
+        const withGroups = (leaf: Sql) => sql.sql`WITH ${col('usageGroups')} AS ${materialized} (${leaf})`;
+        const details = descriptionsFrom(sql.sql`(${plain}) AS g`);
+        if (dialect !== 'sqlite') {
+            yield await tx.$queryRaw<GroupedRow[]>(sql.sql`${withGroups(first())}
+                ${demand.description ? sql.sql`${details} UNION ALL` : sql.empty} ${chart}`);
+            return;
         }
-        result.descriptions.sort((left, right) => compareCountedContributions(left.contribution, right.contribution));
-        result.chart.sort(compareCountedContributions);
-        return result;
-    }), isReaderClosed);
+
+        // Preserve the full-period description rollup, including its order of floating-point sums.
+        // A chart group belongs to one local day, so only chart reads can use independent ranges.
+        if (demand.description) yield await tx.$queryRaw<GroupedRow[]>(sql.sql`${withGroups(first())} ${details}`);
+        const observedAt = field('observedAt');
+        let remaining = sql.empty;
+        for (;;) {
+            await setImmediate();
+            assertUsageReaderOpen(isReaderClosed);
+            const [next] = await tx.$queryRaw<{ observedMs: number | bigint }[]>(sql.sql`
+                SELECT ${selection.epoch(observedAt)} AS ${col('observedMs')} FROM ${from} ${remaining}
+                ORDER BY ${observedAt} LIMIT 1`);
+            if (!next) return;
+            const start = Number(next.observedMs);
+            const end = (Math.floor((start + time.offsetMs) / accountingDayMs) + 1) * accountingDayMs - time.offsetMs;
+            yield await tx.$queryRaw<GroupedRow[]>(sql.sql`
+                ${withGroups(first(sql.sql`AND ${observedAt} >= ${start} AND ${observedAt} < ${end}`))} ${chart}`);
+            remaining = sql.sql`AND ${observedAt} >= ${end}`;
+        }
+    }
+
+    const result: CountedSummary = { descriptions: [], chart: [] };
+    for await (const rows of readGroups()) {
+        await completeUsageAnalyticsProjection(inUsageAnalyticsSlices(function* (shouldYield) {
+            for (const raw of rows) {
+                const line = toLine(selection, raw);
+                if (Number(raw.shape) === 0) result.descriptions.push(line);
+                else result.chart.push(line.contribution);
+                if (shouldYield()) yield;
+            }
+        }), isReaderClosed);
+    }
+    result.descriptions.sort((left, right) => compareCountedContributions(left.contribution, right.contribution));
+    result.chart.sort(compareCountedContributions);
+    return result;
 }
 
 export function compareCountedContributions(left: UsageAnalyticsContribution, right: UsageAnalyticsContribution): number {

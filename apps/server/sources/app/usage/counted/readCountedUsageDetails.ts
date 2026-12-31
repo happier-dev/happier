@@ -1,11 +1,9 @@
+import { setImmediate } from 'node:timers/promises';
 import type { UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from '@/storage/inTx';
 import { assertUsageReaderOpen } from '../query/projectUsageAnalyticsDemands';
-import type { CountedSelection } from './readCountedUsage';
+import { countedUsageReadPageRows, type CountedSelection } from './readCountedUsage';
 import { fromUsageCountedContribution, usageCountedAmountColumns, usageCountedSourceColumns, type UsageCountedContributionRow } from './usageCountedRow';
-
-// Fetch ahead inside the snapshot. Only the cursor binds parameters, and delivery keeps its 256-row frames.
-const countedDetailReadRows = 2048;
 
 const detailSourceColumns = usageCountedSourceColumns.filter(name =>
     name !== 'publicEligible' && name !== 'nativeSourceKey' && name !== 'connectedAccount');
@@ -44,7 +42,7 @@ export async function* readCountedUsageDetailPages(tx: Tx, selection: CountedSel
                 ${exactText(sql.sql`${cursor.contributionId}`)}, ${cursor.id})`;
         const rows: DetailRow[] = await tx.$queryRaw<DetailRow[]>(sql.sql`
             SELECT ${sql.join(fields)} FROM ${counted} WHERE ${contributions} ${evidence} ${after}
-            ORDER BY ${sql.join(order)} LIMIT ${countedDetailReadRows}`);
+            ORDER BY ${sql.join(order)} LIMIT ${countedUsageReadPageRows}`);
         if (!rows.length) return;
         assertUsageReaderOpen(isReaderClosed);
         const page = rows.map(row => {
@@ -58,6 +56,7 @@ export async function* readCountedUsageDetailPages(tx: Tx, selection: CountedSel
         });
         cursor = rows[rows.length - 1];
         yield page;
-        if (rows.length < countedDetailReadRows) return;
+        if (rows.length < countedUsageReadPageRows) return;
+        await setImmediate();
     }
 }
