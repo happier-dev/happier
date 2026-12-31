@@ -71,9 +71,9 @@ function PageChrome(props: { children: React.ReactNode }) {
 
 describe('plugin Details page navigation', () => {
     it('publishes the mounted plugin page over the phone Details model and withdraws on close', async () => {
-        const { details, renderer } = createFixture();
-        let published: ReturnType<typeof usePresentedDetailNavigationChrome> = null;
-        function Observer() { published = usePresentedDetailNavigationChrome(); return null; }
+        const { details, placement, renderer } = createFixture();
+        const published: { current: ReturnType<typeof usePresentedDetailNavigationChrome> } = { current: null };
+        function Observer() { published.current = usePresentedDetailNavigationChrome(); return null; }
         const render = (active: boolean) => <PresentedDetailNavigationProvider><PageChrome>
             <Observer />
             <PluginDetailsDestinationLaunchScope scopeId="session:session-1" accountLifetime={captureActiveServerAccountScopeLifetime()}>
@@ -87,15 +87,26 @@ describe('plugin Details page navigation', () => {
         const setPageNavigation = (host.props.binding as BoundPluginSurfaceBinding).mountedHostApiHandlers?.setPageNavigation;
         expect(setPageNavigation).toBeDefined();
         await act(async () => {
-            setPageNavigation?.({ payload: { navigation: { pageKind: { pluginId: 'com.example.viewer', localId: 'workspace-file' }, value: 'primary', items: [{ kind: 'page', value: 'primary', title: 'Primary', phonePlacement: 'bar' }] } } });
+            setPageNavigation?.({
+                version: 1,
+                requestId: 'publish-details-navigation',
+                method: 'setPageNavigation',
+                surface: {
+                    pluginId: placement.pluginId, contributionId: placement.renderer.contributionId,
+                    surfaceId: details.descriptor.surfaceId, sessionId: 'session-1',
+                    placement: 'sessionPane', platform: 'web', channel: 'development',
+                    resourceScope: [], diagnostics: [],
+                },
+                payload: { navigation: { pageKind: { pluginId: 'com.example.viewer', localId: 'workspace-file' }, value: 'primary', items: [{ kind: 'page', value: 'primary', title: 'Primary', phonePlacement: 'bar' }] } },
+            });
         });
-        expect(published?.identity).toBe('com.example.viewer/workspace-file');
-        expect(published?.activeId).toBe('primary');
+        expect(published.current?.identity).toBe('com.example.viewer/workspace-file');
+        expect(published.current?.activeId).toBe('primary');
         // A press in the page's own tabs answers from this page, not from the one it covers.
         const owner = (screen.findByType(PluginSurfacePlacementHost).props.binding as BoundPluginSurfaceBinding).scopeActionOwner;
         expect(owner?.kind === 'shell.columns' ? owner.columns.main?.().tabs : null).toEqual(['primary']);
         await screen.update(render(false));
-        expect(published).toBeNull();
+        expect(published.current).toBeNull();
     });
 
     it('keeps wide beside-Details mounts from publishing page navigation', async () => {
