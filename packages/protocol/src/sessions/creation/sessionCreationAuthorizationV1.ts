@@ -210,10 +210,13 @@ export async function readAuthorizationRecipientV1({ binding, installationRecipi
   return verified ? await loadInstallationRecipientV1(verified) : null;
 }
 
-/** Background content from a plain guest requires the computer owner's proof. */
-export async function readProvenAuthorizationRecipientV1({ binding, installationRecipient }:
+/**
+ * The installation that receives a plain guest's background start: the one the Home named, `missing` when it named none.
+ * A computer without a published binding is used as named. A binding that is there must match.
+ */
+export async function readBackgroundStartRecipientV1({ binding, installationRecipient }:
   Pick<ExternalActionExecutionAuthorizationV1, 'binding' | 'installationRecipient'>): Promise<
-    { kind: 'verified'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
+    { kind: 'available'; recipient: InstallationRecipientV1 } | { kind: 'missing' } | { kind: 'invalid' }
   > {
   if (!installationRecipient) return { kind: 'missing' };
   const installationPublicKey = decodeBase64(installationRecipient.installationPublicKey, 'base64url');
@@ -222,10 +225,9 @@ export async function readProvenAuthorizationRecipientV1({ binding, installation
     || (signature !== undefined && !verifyMachineInstallationXWingKeyV1({
       ...installationRecipient, installationPublicKey, signature,
     }))) return { kind: 'invalid' };
-  if (!installationRecipient.installationBinding) return { kind: 'missing' };
-  if (!installationRecipient.custodianRecipient) return { kind: 'invalid' };
+  if (installationRecipient.installationBinding && !installationRecipient.custodianRecipient) return { kind: 'invalid' };
   const verified = await verifyInstallationRecipientV1({ binding, installation: installationRecipient });
-  return verified ? { kind: 'verified', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
+  return verified ? { kind: 'available', recipient: await loadInstallationRecipientV1(verified) } : { kind: 'invalid' };
 }
 
 type GuestSessionInstallationRecipientInput = Readonly<{

@@ -249,7 +249,7 @@ import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protoco
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { buildDiscussionModelSessionCreationProofPayloadV1, loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1, type SessionCreationAuthorizationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual, type DiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isSessionStopChildRootV1, isSessionStopChildV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -3284,11 +3284,11 @@ async function prepareOriginalAccountAction(
       }
     }
     const plainRestrictedStart = mode.mode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
-    const plainStartRecipient = plainRestrictedStart ? await readProvenAuthorizationRecipientV1(minted.authorization) : undefined;
+    const plainStartRecipient = plainRestrictedStart ? await readBackgroundStartRecipientV1(minted.authorization) : undefined;
     if (plainStartRecipient?.kind === 'invalid' || plainRestrictedStart && signedAuthorization.managedFiniteWake) {
       return fail('admission_unavailable', 'dispatch.restricted_run_installation');
     }
-    const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'verified')
+    const preparesScopedRunStart = (encryptedScopedRun || plainStartRecipient?.kind === 'available')
       && actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     if (encryptedForeignRun || preparesScopedRunStart) {
       if (!plainRestrictedStart && !startRecipient) return fail('admission_unavailable', 'dispatch.background_run_recipient');
@@ -3525,7 +3525,7 @@ async function prepareOriginalAccountAction(
             : isDelegatedPresetStartV1(root) ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined);
         if (restrictedDeploymentCarrier && !controllerCodecMaterial) return fail('admission_unavailable', 'dispatch.controller_codec');
         if (plainStartRecipient) {
-          if (plainStartRecipient.kind === 'verified') {
+          if (plainStartRecipient.kind === 'available') {
             const startReads = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, isCurrent, signal: input.signal,
               serverIdentityId: root.serverIdentityId, machineId: root.machineId, custodianAccountId: root.custodianAccountId };
             const { createRequesterAgentReads } = await import('@/session/creation/requesterAgentReads');

@@ -238,6 +238,12 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   computer saves the schedule again when one changes (`readKeptAccountsStateV1`).
   They are kept with the Run key, and each step Session gets only its own as a
   sealed grant.
+- **A plain guest's background start on another person's Machine.** The guest's App or
+  CLI seals the sign-ins and start content of a scoped Run, Review or Workflow to the
+  installation keys the Home names (`readBackgroundStartRecipientV1`). The Machine's
+  owner needs no published installation binding for this. When the Home sends a
+  binding, it must match, or the start is refused before anything is sent. A Workflow
+  that uses connected accounts is also refused when the Home names no installation.
 - **That Run's step Sessions.** The Machine starts them as scoped Sessions of
   the guest, without the sign-in in the Session's process. Session key and
   owner-metadata key derive from the Run key and Session id

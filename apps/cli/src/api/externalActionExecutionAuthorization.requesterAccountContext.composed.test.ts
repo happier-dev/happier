@@ -862,7 +862,7 @@ it.each(plainGuestStartActions.flatMap(actionId =>
     scopedInstallation: { installation, opener: receiver.opener },
     ...(workflow ? { workflowInstallation: installation } : {}),
     requesterSavedSecrets: { resources: [guestSecret, ownerSecret] },
-    onSavedSecretRequest: ids => expect(ids).toEqual(proof === 'verified' ? [guestSecret.resourceId] : []),
+    onSavedSecretRequest: ids => expect(ids).toEqual(proof === 'invalid' ? [] : [guestSecret.resourceId]),
     restrictedProfile: {
       installationXWingPublicKey: installation.installationXWingPublicKey,
       observeGrants: async () => {},
@@ -901,13 +901,9 @@ it.each(plainGuestStartActions.flatMap(actionId =>
   }
   expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: true });
   const received = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
-  if (proof === 'missing') {
-    expect(received.envelope.v).toBe(1);
-    expect(received.executionAuthorization?.requesterAccountContext).toBeUndefined();
-    expect(JSON.stringify(received)).not.toContain(guestValue);
-    expect(JSON.stringify(received)).not.toContain(ownerValue);
-    return;
-  }
+  expect(received.envelope.v).toBe(1);
+  expect(JSON.stringify(received)).not.toContain(guestValue);
+  expect(JSON.stringify(received)).not.toContain(ownerValue);
   const opened = await openManagedControllerActionCodecV1({ authorization: received.executionAuthorization!, includeInvocation: true,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId, installationXWing: receiver.opener });
   expect(opened).toMatchObject({ backgroundStartMode: 'plain', runSignIns: { accounts: [] } });

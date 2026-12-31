@@ -46,7 +46,7 @@ import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } fro
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
-    loadInstallationKeysV1, loadInstallationRecipientV1, loadMachineRowRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+    loadInstallationKeysV1, loadInstallationRecipientV1, loadMachineRowRecipientV1, readAuthorizationRecipientV1, readBackgroundStartRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -3070,10 +3070,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (workflowNeedsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
         if (plainScopedBackgroundStart) {
             if (wake) return failure('admission_unavailable');
-            const proof = await readProvenAuthorizationRecipientV1(authorization.data);
-            if (proof.kind === 'invalid') return failure('admission_unavailable');
-            if (workflowNeedsRecipient && proof.kind === 'missing') return { ...failure('recipient_key_unavailable'), effectAttempted: false };
-            if (proof.kind === 'verified') {
+            const named = await readBackgroundStartRecipientV1(authorization.data);
+            if (named.kind === 'invalid') return failure('admission_unavailable');
+            if (workflowNeedsRecipient && named.kind === 'missing') return { ...failure('recipient_key_unavailable'), effectAttempted: false };
+            if (named.kind === 'available') {
                 if (restrictedWorkflowRequest?.success) {
                     const sources = {
                         request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [],
@@ -3099,7 +3099,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const machineKey = getRandomBytes(32);
                 try {
                     executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
-                        ...proof.recipient, material: { type: 'dataKey', machineKey }, backgroundStartMode: 'plain',
+                        ...named.recipient, material: { type: 'dataKey', machineKey }, backgroundStartMode: 'plain',
                         runSignIns, randomBytes: getRandomBytes });
                 } finally {
                     machineKey.fill(0);

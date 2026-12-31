@@ -122,10 +122,10 @@ vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({ spies: { confirm: disclosureConsent } }).module;
 });
-// The app's packaged plugin inventory; a case can put one plugin in it as a fresh page load has it.
-const packagedPlugins = vi.hoisted(() => ({ cold: undefined as unknown }));
+// The app's packaged plugin inventory, as a fresh page load has it. The app reads the list once, so it names every plugin a case here uses.
+const packagedPlugins = vi.hoisted(() => ({ cold: [] as unknown[] }));
 vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
-    get BUNDLED_PLUGIN_UI_APP_DECLARATIONS() { return packagedPlugins.cold ? [packagedPlugins.cold] : []; },
+    get BUNDLED_PLUGIN_UI_APP_DECLARATIONS() { return packagedPlugins.cold; },
     BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [], BUNDLED_PLUGIN_BRAND_MARKS: [], BUNDLED_PLUGIN_PACKAGED_RESOURCES: [],
 }));
 // Only authenticated HTTP and device credential IO leave this process.
@@ -1873,23 +1873,31 @@ describe('captured Account Action response decoding', () => {
                 }] } },
             }) } });
     }
-    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee', settings?: unknown) {
-        if (!captured) throw new Error('Expected captured Account');
-        const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
-        const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/codex/src/manifest');
+    async function loadPackagedPlugins() {
         const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
         const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
         const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
-        const { replacePluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded } =
-            await import('@/sync/domains/plugins/availability/projection');
+        const availability = await import('@/sync/domains/plugins/availability/projection');
+        const packaged = [
+            { displayName: 'Codex', packageName: '@happier-dev/plugins-codex', ...await import('../../../../../packages/plugins/codex/src/manifest') },
+            { displayName: 'Claude', packageName: '@happier-dev/plugins-claude', ...await import('../../../../../packages/plugins/claude/src/manifest') },
+        ];
+        packagedPlugins.cold = await Promise.all(packaged.map(async ({ displayName, packageName, PLUGIN_MANIFEST }) => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+            const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName, packageName,
+                normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+                artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+            return { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+        }));
+        onTestFinished(() => { packagedPlugins.cold = []; });
+        await availability.ensureBundledPluginUiDeclarationsLoaded();
+        return availability;
+    }
+    async function installOwnCodexAccount(captured: Awaited<ReturnType<typeof captureEncryptedActionHome>>, mode: 'plain' | 'e2ee' = 'e2ee', settings?: unknown) {
+        if (!captured) throw new Error('Expected captured Account');
+        const { service, revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
+        const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
-        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Codex',
-            packageName: '@happier-dev/plugins-codex', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
-            artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
-        packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
-        onTestFinished(() => { packagedPlugins.cold = undefined; });
-        await ensureBundledPluginUiDeclarationsLoaded();
         const { scope } = captured.accountLifetime;
         replacePluginAccountAvailabilityProjection({ scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
@@ -1940,22 +1948,13 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)).toHaveLength(0);
     });
 
-    it.each([false, true])('requires a verified computer for a Plain guest Workflow using an API key (verified: %s)', async verified => {
+    it.each([
+        { recipient: 'no installation' }, { recipient: 'an installation without a binding' },
+        { recipient: 'a signed installation' }, { recipient: 'an installation with another binding' },
+    ] as const)('handles a Plain guest Workflow using an API key when the Home names $recipient', async ({ recipient }) => {
         if (!account) throw new Error('Expected the plain Account');
-        const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/claude/src/manifest');
-        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
-        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
-        const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
-        const { replacePluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded } =
-            await import('@/sync/domains/plugins/availability/projection');
+        const { replacePluginAccountAvailabilityProjection } = await loadPackagedPlugins();
         const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
-        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
-        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Claude',
-            packageName: '@happier-dev/plugins-claude', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
-            artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
-        packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
-        onTestFinished(() => { packagedPlugins.cold = undefined; });
-        await ensureBundledPluginUiDeclarationsLoaded();
         replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
             snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
         homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
@@ -1974,7 +1973,8 @@ describe('captured Account Action response decoding', () => {
         const installation = installationRecipientAnswerFixture(installedEd, installationId);
         const homeId = binding.serverIdentityId;
         let installationRecipient: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['installationRecipient'];
-        if (verified) {
+        if (recipient === 'an installation without a binding') installationRecipient = { ...installation, accessClass: 'restricted' };
+        if (recipient === 'a signed installation' || recipient === 'an installation with another binding') {
             const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
             const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
             const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
@@ -1987,7 +1987,8 @@ describe('captured Account Action response decoding', () => {
             const installationBinding = await signMachineInstallationBindingV1({
                 recoverySecret, randomBytes: getRandomBytes,
                 accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
-                payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
+                payload: { v: 1, homeId, accountId: custodian.accountId, machineId,
+                    installationId: recipient === 'a signed installation' ? installationId : 'another-installation',
                     installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
             });
             if (!installationBinding) throw new Error('Expected the signed installation fixture');
@@ -2018,8 +2019,10 @@ describe('captured Account Action response decoding', () => {
             machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
         });
         const dispatched = homes.requestsFor(actionPath);
-        if (!verified) {
-            expect(result).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', effectAttempted: false });
+        if (recipient === 'no installation' || recipient === 'an installation with another binding') {
+            expect(result).toMatchObject({ ok: false,
+                ...(recipient === 'no installation' ? { errorCode: 'recipient_key_unavailable', effectAttempted: false }
+                    : { errorCode: 'admission_unavailable' }) });
             expect(dispatched).toHaveLength(0);
             return;
         }
