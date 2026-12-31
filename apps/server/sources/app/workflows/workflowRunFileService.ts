@@ -48,7 +48,7 @@ type FilmUpload = Readonly<{
 function readFilmUploadEnvelope({ upload, accountId, runId, invocationId }: FilmUpload) {
     const envelope = parseWorkflowStoredContentEnvelopeV1(upload.filmEnvelope);
     if (!envelope) return null;
-    const mode = envelope.t === 'plain' ? 'plain' : 'e2ee';
+    const mode: 'plain' | 'e2ee' = envelope.t === 'plain' ? 'plain' : 'e2ee';
     const binding = { v: 1, purpose: 'invocation_film', accountId, runId, recordId: invocationId } as const;
     assertWorkflowStoredEnvelopeOuterForMode({ raw: upload.filmEnvelope, mode, binding });
     if (upload.file && (upload.file.t === 'plain') !== (mode === 'plain')) return null;
