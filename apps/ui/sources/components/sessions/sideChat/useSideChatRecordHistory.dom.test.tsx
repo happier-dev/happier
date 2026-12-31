@@ -8,7 +8,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useSideChatRecordHistory } from './useSideChatRecordHistory';
 
-it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect when %s', async order => {
+it.each(['more-first', 'reconnect-first', 'more-fails'] as const)('settles More and reconnect when %s', async order => {
     const sockets = installDisconnectedServerSocketBoundary();
     const { serveAccountHomes } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
@@ -24,7 +24,10 @@ it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect 
             if (request.path !== SESSION_RECORD_HISTORY_PATH_V1) return undefined;
             const { cursor } = SessionRecordHistoryRequestV1Schema.parse(request.body);
             cursors.push(cursor);
-            if (cursors.length === 2) await releaseRead.promise;
+            if (cursors.length === 2) {
+                await releaseRead.promise;
+                if (order === 'more-fails') return Response.json({}, { status: 503 });
+            }
             if (!cursor) {
                 const head = changed ? added : first;
                 return Response.json({ sessions: [head], nextCursor: head });
@@ -48,7 +51,7 @@ it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect 
         await vi.waitFor(() => expect(history?.nextCursor).toEqual(first));
         changed = true;
 
-        if (order === 'more-first') {
+        if (order !== 'reconnect-first') {
             await act(async () => history!.loadNext());
             await vi.waitFor(() => expect(cursors).toEqual([undefined, first]));
             await act(async () => { wake(); wake(); });
@@ -61,7 +64,12 @@ it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect 
         expect(cursors).toHaveLength(2);
         await act(async () => releaseRead.resolve(undefined));
 
-        if (order === 'reconnect-first') {
+        if (order === 'more-fails') {
+            await vi.waitFor(() => expect(history?.loading).toBe(false));
+            expect(rowIds()).toEqual([added.sessionId, first.sessionId]);
+            expect(history?.failed).toBe(true);
+            await act(async () => history!.retry());
+        } else if (order === 'reconnect-first') {
             await vi.waitFor(() => expect(history?.loading).toBe(false));
             expect(rowIds()).toEqual([added.sessionId, first.sessionId]);
             expect(history?.nextCursor).toEqual(first);
@@ -71,9 +79,10 @@ it.each(['more-first', 'reconnect-first'] as const)('settles More and reconnect 
         await vi.waitFor(() => expect(rowIds()).toEqual([added.sessionId, first.sessionId, second.sessionId]));
         expect(history?.nextCursor).toEqual(second);
         expect(history?.loading).toBe(false);
-        expect(cursors).toEqual(order === 'more-first'
-            ? [undefined, first, undefined, added, first]
-            : [undefined, undefined, added, first]);
+        const expected = [undefined, undefined, added, first];
+        if (order !== 'reconnect-first') expected[1] = first;
+        if (order !== 'reconnect-first') expected.splice(2, 0, undefined);
+        expect(cursors).toEqual(expected);
     } finally {
         releaseRead.resolve(undefined);
         await act(async () => root.unmount());

@@ -74,14 +74,13 @@ export function useSideChatRecordHistory(scope: ServerAccountScope | null, recor
         // Reconcile only the pushes delivered during the in-flight response.
         let pending: Map<string, RowChange> | null = null;
         let refreshPending = false;
-        let retryRead = () => read();
+        let retryRequest: { cursor?: Row; backgroundRefresh: boolean } | undefined;
         async function read(next?: SessionRecordHistoryRowV1, backgroundRefresh = false) {
             if (pending) {
                 if (backgroundRefresh) refreshPending = true;
                 return;
             }
             pending = new Map();
-            retryRead = () => read(next, backgroundRefresh);
             setState(current => {
                 const failed = backgroundRefresh && current.failed;
                 return current.loading && current.failed === failed ? current : { ...current, loading: true, failed };
@@ -107,6 +106,11 @@ export function useSideChatRecordHistory(scope: ServerAccountScope | null, recor
                     page = { sessions, nextCursor: page.nextCursor };
                 }
                 loadedCursor = page.nextCursor;
+                // Refresh covers only the loaded range. Keep a failed More pointed
+                // at the refreshed tail until pagination succeeds or reaches the end.
+                const retryCursor = backgroundRefresh && retryRequest?.cursor ? page.nextCursor : null;
+                retryRequest = retryCursor ? { cursor: retryCursor, backgroundRefresh: false } : undefined;
+                const failed = retryRequest !== undefined;
                 const changes = Array.from(pending.values());
                 setState(current => {
                     const known = next ? new Set(current.rows.map(row => row.sessionId)) : null;
@@ -118,13 +122,14 @@ export function useSideChatRecordHistory(scope: ServerAccountScope | null, recor
                         retainedRows === current.rows
                         && retainedCursor === current.nextCursor
                         && !current.loading
-                        && !current.failed
+                        && current.failed === failed
                     ) {
                         return current;
                     }
-                    return { rows: retainedRows, nextCursor: retainedCursor, loading: false, failed: false };
+                    return { rows: retainedRows, nextCursor: retainedCursor, loading: false, failed };
                 });
             } catch {
+                if (!backgroundRefresh || !retryRequest?.cursor) retryRequest = { cursor: next, backgroundRefresh };
                 if (!lifetime.signal.aborted) setState(current => ({ ...current, loading: false, failed: true }));
             } finally {
                 pending = null;
@@ -151,7 +156,7 @@ export function useSideChatRecordHistory(scope: ServerAccountScope | null, recor
                 return rows === current.rows ? current : { ...current, rows };
             });
         }, { serverIds: [serverId], sessionRecordHistory: true, reconnect: 'refresh' });
-        load.current = next => { void (next ? read(next) : retryRead()); };
+        load.current = next => { void (next ? read(next) : read(retryRequest?.cursor, retryRequest?.backgroundRefresh)); };
         void read();
         return () => {
             lifetime.abort();
