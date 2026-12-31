@@ -57,6 +57,7 @@ import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
+import { DiscussionReservedParticipantLaunchV1Schema, type DiscussionReservedParticipantLaunchV1 } from '../../discussions/modelParticipantLaunch.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1, readSkillBundleMarkdownV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
 import { readRecord } from '../../inputs/inputRecords.js';
@@ -250,6 +251,8 @@ export const HeldDiscussionV1Schema: z.ZodMiniType<HeldDiscussionV1> = lazyZodSc
   dataKey: z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32)),
 }));
 
+const StartedParticipantLaunchV1Schema: z.ZodMiniType<DiscussionReservedParticipantLaunchV1> = lazyZodSchema(() => DiscussionReservedParticipantLaunchV1Schema);
+
 const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
@@ -290,6 +293,8 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   project: z.optional(z.literal(true)),
   /** The Discussion this Session answers in, for a participant that starts without its person's sign-in. */
   discussion: z.optional(HeldDiscussionV1Schema),
+  /** What the person's device reserved in that Discussion. The start itself names accounts and secrets in another form. An encrypted start seals it. */
+  discussionParticipantLaunch: z.optional(StartedParticipantLaunchV1Schema),
   /** Setup for the newly rented computer, carried only inside the sealed first start. */
   creationSetup: z.optional(ManagedMachineForegroundCreationSetupV1Schema),
   /** The already-effective quiet report interval of the same encrypted Session being moved. */

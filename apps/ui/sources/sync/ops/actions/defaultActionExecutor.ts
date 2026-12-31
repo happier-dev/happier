@@ -1490,6 +1490,9 @@ function deferActionPort<T>(create: () => T): () => T {
           startsScoped = true;
         }
       }
+      // This place already has its Session, and such a start can't be repeated under its key. The question waits there.
+      if (startsScoped && context.discussionParticipantSessionId) return { type: 'pending' as const, retryWithSameCreationKey: true as const,
+        outcome: 'accepted' as const, sessionId: context.discussionParticipantSessionId };
       // A scoped start runs the person's Before rules in the core executor, with their Action settings. The core
       // calls back without a press. An ordinary start meets those rules at its receiver.
       const teamPresetController = scopedController && scopedController.custodian.accountId !== accountContext.accountId;
@@ -1549,7 +1552,7 @@ function deferActionPort<T>(create: () => T): () => T {
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
           input: wireInput,
-          ...(reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch } : {}),
+          ...(heldLaunch ? { reservedDiscussionParticipantLaunch: heldLaunch } : {}),
           ...((context as UiActionExecutorContext).foregroundCreationSetup
             ? { foregroundCreationSetup: (context as UiActionExecutorContext).foregroundCreationSetup } : {}),
           ...((context as UiActionExecutorContext).recoverScopedSessionStart

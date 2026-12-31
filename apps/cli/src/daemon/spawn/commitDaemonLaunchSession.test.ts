@@ -523,6 +523,10 @@ describe('commitDaemonLaunchSession', () => {
         const discussion = startSecret && { participant: { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' },
           launch: { kind: 'sealed' as const, agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' }, launch: encodeBase64(randomBytes(32)), tag: `${'a'.repeat(42)}A` },
           held: { discussionId: 'their-discussion', dataKey: encodeBase64(randomBytes(32)) } };
+        // Without encryption the launch names the place itself.
+        const plainPlace = mode === 'plain' && fixture === 'exact grant' ? { discussionParticipant: { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' },
+          discussionParticipantLaunch: { executionTarget: { serverId: homeId, machineId }, directory: { kind: 'path' as const, path: '/repo' },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } } : undefined;
         const movedQuietInterval = 180_000;
         const startValues = fixture === 'Session that moves here' && mode === 'e2ee'
           ? { tellLeadWhenQuietAfterMs: movedQuietInterval } : copies ? { recap: { copies: { sessionId: sourceId, upToSeqInclusive: 2,
@@ -696,7 +700,8 @@ describe('commitDaemonLaunchSession', () => {
             order.push('birth');
             expect(body).toMatchObject({ encryptionMode: mode, metadataLayoutVersion: 1,
               ...(encryptedBirth ? { ...encryptedBirth, preparedFinalSessionId: sessionId } : {}),
-              ...(discussion ? { originKind: 'discussion', discussionParticipant: discussion.participant, discussionParticipantLaunch: discussion.launch } : { originKind: 'none' }) });
+              ...(discussion ? { originKind: 'discussion', discussionParticipant: discussion.participant, discussionParticipantLaunch: discussion.launch }
+                : plainPlace ? { originKind: 'discussion', ...plainPlace } : { originKind: 'none' }) });
             if (discussion) expect(JSON.stringify(body)).not.toContain(discussion.held.dataKey);
             if (fixture === 'pending content root') {
               return { status: 409, data: { error: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } };
@@ -831,7 +836,7 @@ describe('commitDaemonLaunchSession', () => {
               ...(fixture === 'admitted Automation' ? { initialTriggers: admittedReviewAutomation() } : {}),
               ...(fixture === 'nothing picked' ? {}
                 : { secretReferenceOverlay: { v: 1 as const, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } }),
-              ...startLimits, initialSessionRolesV1: startRole,
+              ...startLimits, initialSessionRolesV1: startRole, ...plainPlace,
               ...(quietInterval !== undefined ? { tellLeadWhenQuietAfterMs: quietInterval } : {}),
               ...(fixture === 'Team model whose key never came' ? { modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team',
                 resourceId: 'team-model', expectedResourceRevision: 1, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } } } : {}),

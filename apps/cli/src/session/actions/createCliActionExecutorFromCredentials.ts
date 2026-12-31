@@ -2718,7 +2718,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     copyGuestReplay: (machineId: string) => sessionDispatch!.copyGuestReplay!(machineId, requestId),
                   } : {}),
                   ...(parsedActionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 ? {
-                    ...(launch && 'reserved' in launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
+                    ...(launch ? { reservedDiscussionParticipantLaunch: launch } : {}),
+                    ...(requesterContext.discussionParticipantSessionId ? { discussionParticipantSessionId: requesterContext.discussionParticipantSessionId } : {}),
                     ...(context.resumeActionRequest ? { resumeActionRequest: true as const } : {}),
                     runRestrictedSpawnWithBeforeActions: async () => {
                       const executor = await resolveExecutor(credentials, undefined, context);

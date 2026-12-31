@@ -946,7 +946,7 @@ type OriginalAccountActionTransportParams = DeploymentReviewTransport & ScopedSe
     handoffAdmission?: ExternalActionRequestEnvelopeV2['handoffAdmission'];
     pluginInvocation?: ExternalActionRequestEnvelopeV2['pluginInvocation'];
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
-    reservedDiscussionParticipantLaunch?: Parameters<typeof sealExternalActionRequestV2>[0]['reservedDiscussionParticipantLaunch'];
+    reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The requester's evaluated Before rules; the Home signs them into an encrypted Restricted start. */
     restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
@@ -1805,6 +1805,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignSessionSpawn = custody !== undefined && (custody.sessionStart === 'scoped' || plainRecapMove)
         && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
+    const placeLaunch = params.reservedDiscussionParticipantLaunch;
+    const sealedParticipantLaunch = placeLaunch && 'reserved' in placeLaunch ? placeLaunch : undefined;
+    const readableParticipantLaunch = placeLaunch && !('reserved' in placeLaunch) ? placeLaunch : undefined;
     const spawnDefaults = params.invocation?.sessionCreationDefaults;
     if (params.movesSession && (!foreignSessionSpawn || (params.movesSession.dataKey !== null) !== encryptedRestrictedSpawn)) {
         const modeMismatch = foreignGuest && (params.movesSession.dataKey !== null) !== (custody.accountMode === 'e2ee');
@@ -2196,7 +2199,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
             restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
         }
-        if (encryptedRestrictedSpawn && params.reservedDiscussionParticipantLaunch && spawnInput.discussionParticipant) {
+        if (encryptedRestrictedSpawn && sealedParticipantLaunch && spawnInput.discussionParticipant) {
             // The Session answers in this one Discussion. Its computer gets that Discussion's key and no other.
             const { discussionId } = spawnInput.discussionParticipant;
             const { readDiscussionKeyForSessionInAccountContext } = await import('./discussions/discussionActions');
@@ -2205,6 +2208,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (!dataKey) return { ...failure('discussion_participant_launch_unavailable'),
                 error: t('session.collaboration.discussion.participantNeedsNewDiscussion'), effectAttempted: false };
             restrictedStartValues = { ...restrictedStartValues, discussion: { discussionId, dataKey } };
+        }
+        if (!encryptedRestrictedSpawn && readableParticipantLaunch && spawnInput.discussionParticipant) {
+            restrictedStartValues = { ...restrictedStartValues, discussionParticipantLaunch: readableParticipantLaunch };
         }
         startSecrets = prepared.secretEnvironment;
         startSkills = prepared.startSkills;
@@ -2417,7 +2423,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const material = retainedSessionKey ? { type: 'dataKey' as const, machineKey: retainedSessionKey }
         : codecMaterial ?? transportMaterial ?? accountCrypto?.material;
     try {
-    if (params.reservedDiscussionParticipantLaunch && !material) return failure('discussion_participant_launch_unavailable');
+    if (sealedParticipantLaunch && !material) return failure('discussion_participant_launch_unavailable');
     if (custody && !codecMaterial && !plainDeploymentRead && (custody.accountMode === 'e2ee') !== Boolean(material)) return failure('content_unavailable');
     const publicOperands = { ...operands, ...(sessionSpawnAdmission ? { sessionSpawnAdmission } : {}),
         ...(params.pluginInvocation ? { pluginInvocation: params.pluginInvocation } : {}) };
@@ -2511,7 +2517,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 binding, material, writePolicy: accountCrypto?.writePolicy ?? 'invocation', randomBytes: getRandomBytes, input,
                 ...publicOperands, ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
                 ...(invocationContent ? { invocationContent } : {}),
-                ...(params.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: params.reservedDiscussionParticipantLaunch } : {}),
+                ...(sealedParticipantLaunch ? { reservedDiscussionParticipantLaunch: sealedParticipantLaunch } : {}),
                 ...(serviceDatabaseFinding ? { serviceDatabaseFinding } : {}) });
         } catch (error) {
             if (error instanceof AccountScopedContentRootRequiredError) return failure(error.code);
@@ -3983,7 +3989,7 @@ type OriginalAccountMachineActionParams = DeploymentReviewTransport & ScopedSess
     nativeServiceStartApproval?: ActionExecutorContext['nativeServiceStartApproval'];
     reviewedChild?: ReviewedActionChildHttpProofV1;
     resourceContinuation?: Parameters<typeof sealExternalActionRequestV2>[0]['resourceContinuation'];
-    reservedDiscussionParticipantLaunch?: Parameters<typeof sealExternalActionRequestV2>[0]['reservedDiscussionParticipantLaunch'];
+    reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
     managedContinuation?: ExternalActionExecutionAuthorizationRequestV1['managedContinuation'];
     /** The Discussion of the Run a new round continues; its request names only the Run. */
     reviewDiscussionId?: string;

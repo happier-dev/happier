@@ -568,7 +568,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const discussionParticipantLaunch = discussionParticipant
         ? isDiscussionSealedParticipantLaunch(admittedDiscussionLaunch)
           || isDiscussionCrewParticipantLaunch(admittedDiscussionLaunch) ? admittedDiscussionLaunch
-          : crewLaunch ?? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
+          : admittedStartValues?.discussionParticipantLaunch ?? crewLaunch ?? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
         : undefined;
       const sessionAllowedTools = allowedTools ?? configurationSnapshot?.allowedTools;
       const sessionUnlistedTools = unlistedTools ?? configurationSnapshot?.unlistedTools;

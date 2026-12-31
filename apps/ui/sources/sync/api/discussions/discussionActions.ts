@@ -1562,7 +1562,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             && model?.participant.participantSlotId === input.participant.participantSlotId
             && modelParticipantLaunchesEqual(model.launch, input.participant.launch)
             && (!('startNow' in input) || input.startNow !== true || model.sessionId !== null)) return outcome;
-        if (start?.type !== 'success' || outcome.value.modelParticipant?.sessionId !== start.sessionId) {
+        if (!start || start.type === 'error' || !model?.sessionId || model.sessionId !== start.sessionId) {
             return { kind: 'checking', value: outcome.value };
         }
         return outcome;

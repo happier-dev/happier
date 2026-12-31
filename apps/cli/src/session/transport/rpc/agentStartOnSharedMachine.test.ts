@@ -188,15 +188,17 @@ it.each([
     privateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey,
     origin: { v: 1 as const, caller: agent, sourceTurnId: 'source-turn', callerPermissionMode: null, requestId: 'start-on-share' },
   } : undefined;
-  const result = await dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
+  const start = (placeSessionId?: string) => dispatchRequesterSessionSpawnNewRpc({ credentials, serverId: server.serverId,
     ...(source ? { scopedSessionSource: source } : {}),
     serverUrl: server.serverHttpBaseUrl, serverIdentityId: 'srv_home',
     // The executor has already chosen the person's own Before rules: here, none.
     context: { ...context, ...(source ? { actionRequestId: source.origin.requestId } : {}),
+      ...(placeSessionId ? { discussionParticipantSessionId: placeSessionId } : {}),
       ...(prepared ? { sessionCreationDefaults: prepared.defaults } : {}),
       actionAutomationAdmission: createActionAutomationInvocationV1({ actionId: 'session.spawn_new', context,
         selection: { status: 'ready', subjects: [], before: [], after: [] }, port: createEmptyActionAutomationPort('bob') }) },
     input: prepared?.input ?? input });
+  const result = await start();
 
   if (delivery === 'native_extension') {
     expect.soft(notices).toEqual([{ v: 1, items: [{ kind: 'mcp_server', name: 'guest-tools', itemId: 'selected',
@@ -220,4 +222,8 @@ it.each([
   expect(births).toEqual(mode === 'e2ee' ? [expect.objectContaining({ sessionDataKey: expect.any(String) })] : []);
   if (mode === 'plain') expect(JSON.stringify(sent)).not.toContain('requesterAccountContext');
   expect(JSON.stringify(sent)).not.toContain(token);
+  // Asked again for a place in a Discussion that already has this Session: the same Session, and no second start.
+  expect(await start('bob-session-there')).toMatchObject({ ok: true,
+    result: { type: 'pending', outcome: 'accepted', sessionId: 'bob-session-there' } });
+  expect(sent).toHaveLength(1);
 });

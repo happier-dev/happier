@@ -49,6 +49,8 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
   discussionSourceGap?: boolean; canGrantSource?: boolean; grantLeavesGap?: boolean; createRefused?: boolean; inviteRefused?: boolean;
   reviewers?: readonly DiscussionSecondOpinionReviewerV1[];
   sourceText?: () => string;
+  /** The Session the Home has bound to the reviewer's place. */
+  placeSessionId?: () => string | null;
   sourceReadable?: () => boolean;
   sourceMessageCount?: number;
   useApprovalArtifactIdentity?: boolean;
@@ -157,7 +159,7 @@ function fixture(options: { needsGrant?: boolean; sourceReady?: boolean; lostCre
         return { discussionId: 'opinion', ownerAccountId: 'alice', access: 'owner', grants: [], changed: true,
         ...(invite.participant.kind === 'model' ? { modelParticipant: {
           participant: { kind: 'model', participantSlotId: invite.participant.participantSlotId }, launch: invite.participant.launch,
-          sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+          sessionId: options.placeSessionId?.() ?? null, answerPolicy: 'when_addressed', createdAt: 1,
         } } : {}) }; }
       if (args.actionId === 'discussion.post') {
         posts.push(args.input);
@@ -684,6 +686,36 @@ describe('Second opinion canonical Action composition', () => {
       initialInput: { text: 'unreviewed work' } })).toBeNull();
     expect(f.posts[0]).toMatchObject({ content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'allocated-reviewer' } },
       { t: 'text', text: ` ${request.question}` }] } });
+  });
+  it('asks a reviewer whose computer has only accepted the start, and names its Session when the same question is asked again', async () => {
+    const reviewer: DiscussionSecondOpinionReviewerV1 = { participantSlotId: 'opinion-reviewer-slot', selection: { kind: 'model', launch: {
+      executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'path', path: '/work' },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.agents', localId: 'reviewer' } }, permissionMode: 'read-only',
+    } } };
+    let place: string | null = null;
+    let accepts = false;
+    const continued: unknown[] = [];
+    const f = fixture({ reviewer, placeSessionId: () => place, deps: { sessionSpawnNew: async args => {
+      continued.push(args.context?.discussionParticipantSessionId);
+      if (!accepts) return { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' };
+      place = 'starting-reviewer';
+      return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId: place };
+    } } });
+    const ask = () => f.executor.execute('discussion.second_opinion.start', { ...request, reviewers: [reviewer], intent: 'ask',
+      confirmedPreview: f.preview() }, f.context);
+    // Nobody knows yet whether this start has a Session, so there is nobody to ask.
+    expect(await ask()).toMatchObject({ ok: true, result: { status: 'pending', stage: 'invite', errorCode: 'outcome_unknown' } });
+    expect(f.posts).toHaveLength(0);
+    accepts = true;
+    for (const _ of ['first', 'again']) {
+      const asked = await ask();
+      expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { status: 'asked' } });
+    }
+    expect(continued).toEqual([undefined, undefined, 'starting-reviewer']);
+    expect(f.posts).toHaveLength(2);
+    expect(f.posts[0]).toMatchObject({ content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'starting-reviewer' } },
+      { t: 'text', text: ` ${request.question}` }] } });
+    expect(f.posts[1]).toEqual(f.posts[0]);
   });
   it.each(['answered', 'refused before it began'] as const)('says why a reviewer could not start and asks once after another choice (%s)', async refusal => {
     const reviewer = (id: string): DiscussionSecondOpinionReviewerV1 => ({ participantSlotId: `slot-${id}`, selection: { kind: 'model', launch: {

@@ -122,7 +122,7 @@ export function readRestrictedMachineSessionSignedRequest(request: Authenticated
 const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
     "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth", "currentStorageState",
     "managedCreation"]);
-/** An encrypted person's start for one place in a Discussion. The birth writer checks that place, its reservation and that the start is theirs. */
+/** A person's start for one place in a Discussion. The birth writer checks that place, its reservation and that the start is theirs. */
 const discussionBirthFields = new Set(["discussionParticipant", "discussionParticipantLaunch"]);
 
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
@@ -189,7 +189,10 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
-        const answersInDiscussion = body?.originKind === "discussion" && binding.accountEncryptionMode === "e2ee" && !binding.enrolledWorkflowRunStep;
+        // A place names the computer it is kept for. A Crew or sealed launch names no computer, so nothing is compared here.
+        const placeMachineId = readRecord(readRecord(body?.discussionParticipantLaunch)?.executionTarget)?.machineId;
+        const answersInDiscussion = body?.originKind === "discussion" && !binding.enrolledWorkflowRunStep
+            && (placeMachineId === undefined || placeMachineId === machineId);
         // A requester-sealed birth carries the admitted depth without identifying the parent Session.
         const hasScopedWorkDepth = body?.workDepth !== undefined
             && binding.accountEncryptionMode === "e2ee" && binding.accountId !== binding.custodianAccountId

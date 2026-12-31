@@ -1221,7 +1221,8 @@ type OriginalAccountActionInput = Readonly<{
   copyGuestReplay?: (machineId: string) => Promise<ActionExecuteResult>;
   /** Private operand of this child start, carried only to the scoped seal. */
   copiesSession?: CopiedSessionStart;
-  reservedDiscussionParticipantLaunch?: DiscussionParticipantLaunchReservationV1;
+  reservedDiscussionParticipantLaunch?: ActionExecutorContext['reservedDiscussionParticipantLaunch'];
+  discussionParticipantSessionId?: string;
   /** Host provenance retained inside the existing installation-bound private box. */
   invocation?: ExternalActionRequesterInvocationV1;
   /** The requesting CLI owns any Ask after Home admits this exact guest command. */
@@ -2425,7 +2426,13 @@ async function prepareOriginalAccountAction(
   const spawnInstallation = foreignDirectSpawn ? await readInstalledMachine(foreignDirectSpawn) : null;
   if (foreignDirectSpawn && !spawnInstallation?.accessClass) return fail('requester_account_material_unavailable');
   const restrictedSpawn = spawnInstallation?.access?.sessionStart === 'scoped' || spawnInstallation !== null && input.startsWithoutSignIn === true;
+  // This place already has its Session, and such a start can't be repeated under its key. The question waits there.
+  if (restrictedSpawn && input.discussionParticipantSessionId) return { ok: true, result: { type: 'pending',
+    retryWithSameCreationKey: true, outcome: 'accepted', sessionId: input.discussionParticipantSessionId } };
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
+  const placeLaunch = input.reservedDiscussionParticipantLaunch;
+  const sealedParticipantLaunch = placeLaunch && 'reserved' in placeLaunch ? placeLaunch : undefined;
+  const readableParticipantLaunch = placeLaunch && !('reserved' in placeLaunch) ? placeLaunch : undefined;
   if (input.copiesSession && !encryptedRestrictedSpawn) return fail('target_unavailable');
   // Full grants can bring a sign-in for a Run even when ordinary Session starts are scoped.
   const detachedMachine = installedRead.status === 'fulfilled' ? installedRead.value : undefined;
@@ -2546,6 +2553,9 @@ async function prepareOriginalAccountAction(
       // That Machine can't open this Account. An encrypted start seals its Roles further below.
       if (!encryptedRestrictedSpawn && sessionInput.data.roleId) {
         restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, roles: await prepared.readRequesterRoles(sessionInput.data.roleId) } };
+      }
+      if (!encryptedRestrictedSpawn && readableParticipantLaunch && sessionInput.data.discussionParticipant) {
+        restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, discussionParticipantLaunch: readableParticipantLaunch } };
       }
       startConnectedServices = prepared.connectedServices ?? startConnectedServices;
     } catch (error) {
@@ -2910,14 +2920,14 @@ async function prepareOriginalAccountAction(
       ? projectPresentSessionSpawnFirstInputCreationTagV1(envelopeInput, requestId) : undefined;
     const invocationContent = input.invocation && actionCrypto && actionCrypto.writePolicy !== 'invocation'
       ? splitExternalActionInvocationContentV1(input.invocation).content : undefined;
-    if (input.reservedDiscussionParticipantLaunch && (!binding || !actionCrypto || actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)) {
+    if (sealedParticipantLaunch && (!binding || !actionCrypto || actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1)) {
       return fail('discussion_participant_launch_unavailable');
     }
     originalEnvelope = binding && actionCrypto
       ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
           binding, ...actionCrypto, input: envelopeInput, randomBytes,
           ...(sessionSpawnFirstInputCreationTag ? { sessionSpawnFirstInputCreationTag } : {}),
-          ...(input.reservedDiscussionParticipantLaunch ? { reservedDiscussionParticipantLaunch: input.reservedDiscussionParticipantLaunch } : {}),
+          ...(sealedParticipantLaunch ? { reservedDiscussionParticipantLaunch: sealedParticipantLaunch } : {}),
           ...(invocationContent ? { invocationContent } : {}),
           ...(workflowPreparation ? { workflowPreparation } : {}),
           ...(sessionSpawnAdmission && (sessionSpawnAdmission.machineSetupRequested || sessionPresetAcquisition)

@@ -92,6 +92,8 @@ it.each([
   // A person without encryption: nothing is sealed, so only Home's signature says whose start it is.
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true },
   { origin: 'the app, on an Account without encryption,', surface: 'ui', receiving: 'Full', observe: false, plain: true },
+  // Its device reserved the place in the Discussion with this launch. The Home compares it when the Session is created.
+  { origin: 'the app, for a Discussion on an Account without encryption,', surface: 'ui', receiving: 'Restricted', observe: false, plain: true, inDiscussion: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Restricted', observe: false, plain: true },
   { origin: 'their own API key', surface: 'api', receiving: 'Full', observe: false, plain: true },
   // The owner chose Restricted for this computer: their own start brings what it needs, exactly like the guest's.
@@ -226,7 +228,7 @@ it.each([
   const pickedServer = { id: 'release-tools', name: 'Release tools' };
   const participant = { discussionId: 'their-discussion', participantSlotId: 'reviewer-slot' };
   const input = SessionSpawnNewInputV2Schema.parse({ creationKey: 'member-scoped-start',
-    ...('keyFor' in row ? { discussionParticipant: participant } : {}),
+    ...('keyFor' in row || 'inDiscussion' in row ? { discussionParticipant: participant } : {}),
     executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: h.cwd },
     agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } }, memoryEnabled: false,
     ...(observe ? { observeSessionCommit: true } : {}),
@@ -424,7 +426,8 @@ it.each([
   // Without encryption the start values go along readable, beside the input Home signed.
   const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
     instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });
-  const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' } };
+  const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' },
+    ...('inDiscussion' in row ? { discussionParticipantLaunch: participantLaunch } : {}) };
   const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues,
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
@@ -505,7 +508,8 @@ it.each([
   if (!byApiToken) {
     expect(JSON.stringify(outcome)).toContain(launchBoundary);
     // The launch names the mode itself, so what this Machine keeps of the start holds it too.
-    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
+    expect(launches).toEqual([expect.objectContaining({ permissionMode: 'read-only', ...('inDiscussion' in row
+      ? { originKind: 'discussion', discussionParticipant: participant, discussionParticipantLaunch: participantLaunch } : {}) })]);
   }
   else {
     // The launch waits for exactly the secret their key named; Home seals it when this Machine asks.

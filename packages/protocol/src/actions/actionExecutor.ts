@@ -8890,16 +8890,19 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }));
             }
             const started = await executeHostChild('session.spawn_new', startInput,
-              { ...ctx, reservedDiscussionParticipantLaunch: launchReservation ?? launch });
+              { ...ctx, reservedDiscussionParticipantLaunch: launchReservation ?? launch,
+                ...(modelParticipant.sessionId ? { discussionParticipantSessionId: modelParticipant.sessionId } : {}) });
             if (!started.ok || isDeferredApprovalResult(started)) return started;
             const sessionStart = SessionSpawnNewMachineActionResultV1Schema.safeParse(started.result);
-            if (!sessionStart.success || (sessionStart.data.type === 'success' && modelParticipant.sessionId !== null
-              && modelParticipant.sessionId !== sessionStart.data.sessionId)) {
+            // An accepted start on another person's computer already has its Session. It takes part while it still starts.
+            const startedSessionId = sessionStart.success && sessionStart.data.type !== 'error' ? sessionStart.data.sessionId : undefined;
+            if (!sessionStart.success || (startedSessionId && modelParticipant.sessionId !== null
+              && modelParticipant.sessionId !== startedSessionId)) {
               return invalidActionOutputFailure(sessionStart.success ? undefined : sessionStart.error);
             }
             return { ok: true, result: { ...publicReservation,
               modelParticipant: { ...publicReservation.modelParticipant,
-                sessionId: sessionStart.data.type === 'success' ? sessionStart.data.sessionId : modelParticipant.sessionId },
+                sessionId: startedSessionId ?? modelParticipant.sessionId },
               sessionStart: readSessionSpawnNewActionResultV1(sessionStart.data) } };
           }
         }

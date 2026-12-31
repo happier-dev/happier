@@ -1,6 +1,7 @@
 import { z } from 'zod/mini';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -43,6 +44,8 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   token: string;
   metadata: SessionMetadata & SessionStartApprovalProfile;
   managedCreation?: SessionManagedCreationV1;
+  /** The place this start has in a Discussion. An encrypted start brings its own with what the person's device sealed. */
+  discussion?: Pick<SessionCreateOriginFieldsV1, 'discussionParticipant' | 'discussionParticipantLaunch'>;
   keptOutsideHome?: boolean;
   signal?: AbortSignal;
   onHttpRefusal?: (status: number) => void;
@@ -54,15 +57,16 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   const workflowStep = readRestrictedSessionWorkflowStep(authorization);
   const admitted = readRestrictedSessionBirthCarrier(authorization);
   const encryptedStep = admitted?.workflowStep;
+  const discussion = mode === 'plain' ? input.discussion : admitted?.discussion && {
+    discussionParticipant: admitted.discussion.participant, discussionParticipantLaunch: admitted.discussion.launch };
   const placement = { encryptionMode: mode,
     ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
     ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}),
     ...(workflowStep
       ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
         ...(encryptedStep ? { ownerRecipientContentPublicKeyFingerprint: encryptedStep.recipientFingerprint } : {}) }
-      : admitted?.discussion
-      ? { originKind: 'discussion', discussionParticipant: admitted.discussion.participant,
-        discussionParticipantLaunch: admitted.discussion.launch, workDepth: 0 }
+      : discussion?.discussionParticipant
+      ? { originKind: 'discussion', ...discussion, workDepth: 0 }
       : { originKind: 'none', workDepth: 0 }) };
   let body: Readonly<Record<string, unknown>> | undefined;
   if (mode === 'plain') {

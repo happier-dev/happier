@@ -1605,6 +1605,8 @@ export type ActionExecutorContext = Readonly<{
   /** Home's original model slot identity for the host's nested Session start. */
   reservedDiscussionParticipantLaunch?: import('../../discussions/modelParticipantLaunch.js').DiscussionReservedParticipantLaunchV1
     | import('../../discussions/modelParticipantLaunch.js').DiscussionParticipantLaunchReservationV1;
+  /** Host-only: the Session that already has this place in the Discussion. */
+  discussionParticipantSessionId?: string;
 
   /** Authored first input supplied by the mounted Bot composer and sealed by the prepared birth owner. */
   botTemplatePreparedFirstInput?: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewInitialInputV1;

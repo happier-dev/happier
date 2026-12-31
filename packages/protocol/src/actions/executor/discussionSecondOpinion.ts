@@ -250,7 +250,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       const resultRecord = invited.result && typeof invited.result === 'object' ? invited.result as Record<string, unknown> : {};
       const started = SessionSpawnNewResultV1Schema.safeParse(resultRecord.sessionStart);
       if (started.success && started.data.type === 'error') return pending(onReviewerComputer(projectSessionSpawnNewRefusalFailureV1(started.data), selected.selection));
-      if (!reservation.success || !started.success || started.data.type !== 'success' || !reservation.data.modelParticipant?.sessionId) {
+      if (!reservation.success || !started.success || !reservation.data.modelParticipant?.sessionId) {
         return pending('outcome_unknown');
       }
       sessionId = reservation.data.modelParticipant.sessionId;
