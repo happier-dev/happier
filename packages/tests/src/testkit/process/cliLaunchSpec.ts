@@ -8,7 +8,6 @@ import {
   renameSync,
   rmSync,
   statSync,
-  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { rm } from 'node:fs/promises';
@@ -82,129 +81,27 @@ function resolvePreparedDistSnapshotEntrypoint(snapshotDir: string): string {
   return entrypoint;
 }
 
-type CliSnapshotNodeModulesMode = 'auto' | 'copy' | 'symlink';
-
 let sourceSnapshotGeneration = 0;
 
-function resolveCliSnapshotNodeModulesMode(env: NodeJS.ProcessEnv): CliSnapshotNodeModulesMode {
-  const raw = (env.HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE ?? '')
-    .toString()
-    .trim()
-    .toLowerCase();
-  if (raw === 'copy' || raw === 'symlink') return raw;
-  return raw ? 'copy' : 'auto';
+/** A source launch runs the workspace itself, which needs no built package, unless a caller asks for an isolated copy. */
+function wantsCliSourceCopy(env: NodeJS.ProcessEnv): boolean {
+  const raw = (env.HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE ?? '').trim().toLowerCase();
+  return raw !== '' && raw !== 'auto' && raw !== 'symlink';
 }
 
-function materializeCliSourceSnapshot(
-  snapshotDir: string,
-  rootDir: string,
-  snapshotNodeModulesMode: CliSnapshotNodeModulesMode,
-): void {
+function materializeCliSourceCopy(snapshotDir: string, rootDir: string): void {
   mkdirSync(snapshotDir, { recursive: true });
-
-  const linkTargets = ['src', 'scripts', 'tools', 'bin', 'assets'];
-  for (const relPath of linkTargets) {
+  for (const relPath of ['src', 'scripts', 'tools', 'bin', 'assets']) {
     const target = resolve(rootDir, 'apps', 'cli', relPath);
     if (!existsSync(target)) continue;
-    const dest = resolve(snapshotDir, relPath);
-    if (existsSync(dest)) continue;
-    if (snapshotNodeModulesMode === 'copy') {
-      cpSync(target, dest, {
-        recursive: true,
-        dereference: true,
-        preserveTimestamps: true,
-      });
-      continue;
-    }
-    symlinkSync(target, dest, process.platform === 'win32' ? 'junction' : 'dir');
+    cpSync(target, resolve(snapshotDir, relPath), { recursive: true, dereference: true, preserveTimestamps: true });
   }
-
-  const snapshotNodeModulesDir = resolve(snapshotDir, 'node_modules');
-  let snapshotNodeModulesUsesSymlinkOverlay = false;
-
-  const symlinkNodeModule = (source: string, dest: string): void => {
-    if (existsSync(dest)) return;
-    try {
-      const stat = lstatSync(source);
-      const type = stat.isDirectory()
-        ? process.platform === 'win32'
-          ? 'junction'
-          : 'dir'
-        : 'file';
-      symlinkSync(source, dest, type);
-    } catch {
-      // Best-effort only.
-    }
-  };
-
-  const linkNodeModulesOverlayEntries = (sourceDir: string): void => {
-    if (!existsSync(sourceDir)) return;
-    for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
-      const source = resolve(sourceDir, entry.name);
-      const dest = resolve(snapshotNodeModulesDir, entry.name);
-      if (entry.name.startsWith('@') && entry.isDirectory()) {
-        mkdirSync(dest, { recursive: true });
-        for (const scopedEntry of readdirSync(source, { withFileTypes: true })) {
-          symlinkNodeModule(resolve(source, scopedEntry.name), resolve(dest, scopedEntry.name));
-        }
-        continue;
-      }
-      symlinkNodeModule(source, dest);
-    }
-  };
-
-  const ensureSymlinkNodeModules = (): void => {
-    if (existsSync(snapshotNodeModulesDir)) {
-      try {
-        const stat = lstatSync(snapshotNodeModulesDir);
-        if (snapshotNodeModulesMode !== 'symlink') {
-          return;
-        }
-        if (stat.isSymbolicLink() || stat.isDirectory()) {
-          rmSync(snapshotNodeModulesDir, { recursive: true, force: true });
-        }
-      } catch {
-        return;
-      }
-    }
-    const rootNodeModulesDir = resolve(rootDir, 'node_modules');
-    const cliNodeModulesDir = resolve(rootDir, 'apps', 'cli', 'node_modules');
-    const sourceDirs = [cliNodeModulesDir, rootNodeModulesDir].filter((sourceDir) => existsSync(sourceDir));
-    if (sourceDirs.length === 0) return;
-
-    mkdirSync(dirname(snapshotNodeModulesDir), { recursive: true });
-    try {
-      mkdirSync(snapshotNodeModulesDir, { recursive: true });
-      for (const sourceDir of sourceDirs) {
-        linkNodeModulesOverlayEntries(sourceDir);
-      }
-      snapshotNodeModulesUsesSymlinkOverlay = true;
-    } catch {
-      // Best-effort only.
-    }
-  };
-
-  if (snapshotNodeModulesMode !== 'copy') {
-    ensureSymlinkNodeModules();
-  }
-
-  const snapshotNodeModulesIsSymlink = (() => {
-    if (!existsSync(snapshotNodeModulesDir)) return false;
-    try {
-      return lstatSync(snapshotNodeModulesDir).isSymbolicLink();
-    } catch {
-      return false;
-    }
-  })();
-
-  if (!snapshotNodeModulesUsesSymlinkOverlay && !snapshotNodeModulesIsSymlink && snapshotNodeModulesMode !== 'symlink') {
-    ensureCliDistSnapshotNodeModules({
-      snapshotDir,
-      snapshotDistDir: resolve(snapshotDir, 'dist'),
-      rootDir,
-      firstPartyClosureMode: snapshotNodeModulesMode === 'copy' ? 'bundled-only' : 'workspace-overlay',
-    });
-  }
+  ensureCliDistSnapshotNodeModules({
+    snapshotDir,
+    snapshotDistDir: resolve(snapshotDir, 'dist'),
+    rootDir,
+    firstPartyClosureMode: 'bundled-only',
+  });
 
   for (const relPath of ['package.json', 'tsconfig.json']) {
     const target = resolve(rootDir, 'apps', 'cli', relPath);
@@ -399,7 +296,7 @@ function publishCliSourceCopySnapshot(
   mkdirSync(snapshotParentDir, { recursive: true });
   rmSync(stagingSnapshotDir, { recursive: true, force: true });
   try {
-    materializeCliSourceSnapshot(stagingSnapshotDir, rootDir, 'copy');
+    materializeCliSourceCopy(stagingSnapshotDir, rootDir);
     if (!hasCliDistSnapshotFirstPartyCopyClosure({ snapshotDir: stagingSnapshotDir, rootDir })) {
       throw new Error(
         `CLI source snapshot first-party dependency closure is incomplete or aliases live node_modules: ${stagingSnapshotDir}`,
@@ -422,12 +319,9 @@ async function resolveCliSourceLaunchSpec(
   rootDir: string,
   options: CliLaunchOptions,
 ): Promise<CliTestLaunchSpec> {
-  // Default source launches use workspace exports directly. Explicit snapshot
-  // modes retain their dependency preparation and publication below.
-  const snapshotNodeModulesMode = resolveCliSnapshotNodeModulesMode(params.env);
   const workspaceSourceLoader = pathToFileURL(resolve(rootDir, 'packages/cli-common/registerSourceRuntime.mjs')).href;
   const hasWorkspaceSourceLoader = params.env.NODE_OPTIONS?.includes(workspaceSourceLoader);
-  if (snapshotNodeModulesMode === 'auto' || hasWorkspaceSourceLoader) {
+  if (!wantsCliSourceCopy(params.env) || hasWorkspaceSourceLoader) {
     const sourceEntrypoint = resolveCliSourceEntrypoint(rootDir);
     if (!existsSync(sourceEntrypoint)) {
       throw new Error(`CLI source entrypoint missing for test launch: ${sourceEntrypoint}`);
@@ -457,27 +351,15 @@ async function resolveCliSourceLaunchSpec(
     );
   };
 
-  let snapshotDir: string;
-  let cleanup: (() => Promise<void>) | undefined;
-  if (snapshotNodeModulesMode === 'copy') {
-    const publishedSnapshot = await withWorkspaceBundleLock(
-      async ({ heldLockValue }) => {
-        const lockedEnv = {
-          ...params.env,
-          HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
-        };
-        await ensureSharedDeps(lockedEnv);
-        if (skipSharedDepsBuild || options.skipSourceFreshnessCheck === true) {
-          await ensureCliSourceDevSharedDepsCurrent(
-            { ...params, env: lockedEnv },
-            {
-              repoRoot: rootDir,
-              runCommand: options.runCommand,
-              buildTimeoutMs: options.buildTimeoutMs,
-            },
-          );
-        }
-        await ensureCliBundledPluginProjectionsCurrent(
+  const { snapshotDir, cleanup } = await withWorkspaceBundleLock(
+    async ({ heldLockValue }) => {
+      const lockedEnv = {
+        ...params.env,
+        HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD: heldLockValue,
+      };
+      await ensureSharedDeps(lockedEnv);
+      if (skipSharedDepsBuild || options.skipSourceFreshnessCheck === true) {
+        await ensureCliSourceDevSharedDepsCurrent(
           { ...params, env: lockedEnv },
           {
             repoRoot: rootDir,
@@ -485,24 +367,26 @@ async function resolveCliSourceLaunchSpec(
             buildTimeoutMs: options.buildTimeoutMs,
           },
         );
-        return publishCliSourceCopySnapshot(options.snapshotDir, rootDir);
-      },
-      {
-        lockPath: resolveWorkspaceBundleLockPath(rootDir),
-        heldLockValue: params.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
-        timeoutMs: options.timeoutMs,
-        pollIntervalMs: options.pollIntervalMs,
-        staleAfterMs: options.staleAfterMs,
-        errorLabel: 'CLI source snapshot dependency-closure lock',
-      },
-    );
-    snapshotDir = publishedSnapshot.snapshotDir;
-    cleanup = publishedSnapshot.cleanup;
-  } else {
-    await ensureSharedDeps(params.env);
-    snapshotDir = options.snapshotDir;
-    materializeCliSourceSnapshot(snapshotDir, rootDir, snapshotNodeModulesMode);
-  }
+      }
+      await ensureCliBundledPluginProjectionsCurrent(
+        { ...params, env: lockedEnv },
+        {
+          repoRoot: rootDir,
+          runCommand: options.runCommand,
+          buildTimeoutMs: options.buildTimeoutMs,
+        },
+      );
+      return publishCliSourceCopySnapshot(options.snapshotDir, rootDir);
+    },
+    {
+      lockPath: resolveWorkspaceBundleLockPath(rootDir),
+      heldLockValue: params.env.HAPPIER_WORKSPACE_DIST_BUILD_LOCK_HELD,
+      timeoutMs: options.timeoutMs,
+      pollIntervalMs: options.pollIntervalMs,
+      staleAfterMs: options.staleAfterMs,
+      errorLabel: 'CLI source snapshot dependency-closure lock',
+    },
+  );
 
   try {
     const sourceEntrypoint = resolveCliSnapshotSourceEntrypoint(snapshotDir);
@@ -523,11 +407,11 @@ async function resolveCliSourceLaunchSpec(
         NODE_OPTIONS: withWorkspaceSourceRuntime(params.env, rootDir).NODE_OPTIONS,
         TSX_TSCONFIG_PATH: resolveCliTsconfigPath(snapshotDir),
       },
-      ...(cleanup ? { cleanup } : {}),
+      cleanup,
     };
   } catch (error) {
     try {
-      await cleanup?.();
+      await cleanup();
     } catch (cleanupError) {
       const primary = error instanceof Error ? error : new Error(String(error));
       const cleanupFailure = cleanupError instanceof Error

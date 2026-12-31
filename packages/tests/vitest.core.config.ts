@@ -8,19 +8,44 @@ export default mergeConfig(createUiProductionHooksVitestConfig(), defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
-    include: [
-      'suites/contracts/**/*.test.ts',
-      'suites/core-layer/**/*.test.ts',
-      'suites/core-e2e/**/*.test.ts',
-      'suites/runtime-unification/**/*.test.ts',
-      'src/testkit/**/*.{test,spec}.ts',
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'core-in-process',
+          // These tests create their own build fixtures; CI prepared only the journey workspace.
+          env: {
+            HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
+            HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '0',
+          },
+          include: [
+            'suites/contracts/**/*.test.ts',
+            'suites/runtime-unification/**/*.test.ts',
+            'src/testkit/**/*.{test,spec}.ts',
+            'src/testkit/liveQa/databaseWorkbenchFindingReceipt.test.mjs',
+            'src/testkit/tls/strictHomeGateway.test.mjs',
+          ],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'core-journeys',
+          include: [
+            'suites/core-layer/**/*.test.ts',
+            'suites/core-e2e/**/*.test.ts',
+          ],
+          globalSetup: ['src/testkit/vitest/globalSetup.coreFast.ts'],
+        },
+      },
     ],
+    exclude: [...resolveVitestFeatureTestExcludeGlobs()],
     testTimeout: 180_000,
     hookTimeout: 180_000,
     globals: false,
-    exclude: [...resolveVitestFeatureTestExcludeGlobs()],
     env: {
       HAPPIER_FEATURE_POLICY_ENV: '',
+      HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
     },
   },
 }));

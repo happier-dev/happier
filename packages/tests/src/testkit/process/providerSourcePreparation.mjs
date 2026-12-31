@@ -41,5 +41,5 @@ export function resolveServerSourceModeDefaults(env) {
  * (for example `=0`), under either prefix, is kept. Returns only the defaults to add.
  */
 export function resolveCoreSourceModeDefaults(env) {
-  return sourceDefaults(env, [...SERVER_SOURCE_MODE, 'USE_CLI_SOURCE_ENTRYPOINT', 'SKIP_CLI_SHARED_DEPS_BUILD']);
+  return { ...resolveServerSourceModeDefaults(env), ...sourceDefaults(env, ['USE_CLI_SOURCE_ENTRYPOINT', 'SKIP_CLI_SHARED_DEPS_BUILD']) };
 }

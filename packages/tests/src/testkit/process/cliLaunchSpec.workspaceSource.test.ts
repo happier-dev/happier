@@ -11,7 +11,7 @@ import { startTestDaemon } from '../daemon/daemon';
 import { resolveCliTestLaunchSpec } from './cliLaunchSpec';
 import { withWorkspaceSourceRuntime } from './tsxImportHook';
 
-it.each(['inherited', 'installed'] as const)('runs the workspace source CLI with the %s source loader without a dist snapshot prerequisite', async (loader) => {
+it.each(['inherited', 'installed', 'symlink'] as const)('runs the workspace source CLI with the %s source loader without a dist snapshot prerequisite', async (loader) => {
   const testDir = await mkdtemp(join(tmpdir(), 'happier-cli-workspace-source-'));
   const rootDir = repoRootDir();
   const snapshotDir = join(testDir, 'unused-snapshot');
@@ -19,6 +19,7 @@ it.each(['inherited', 'installed'] as const)('runs the workspace source CLI with
     ...process.env,
     NODE_OPTIONS: '',
     HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: loader === 'symlink' ? 'symlink' : undefined,
   };
   const env = loader === 'inherited' ? withWorkspaceSourceRuntime(sourceEnv) : sourceEnv;
   try {

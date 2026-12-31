@@ -524,7 +524,12 @@ test.describe('plugin UI: current generated RNW artifact delivery', () => {
             currentCliLaunchSpec = await resolveCliTestLaunchSpec(
                 {
                     testDir: suiteDir,
-                    env: process.env,
+                    // This suite examines the built program.
+                    env: {
+                        ...process.env,
+                        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '0',
+                        HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0',
+                    },
                 },
                 {
                     snapshotDir: join(suiteDir, 'cli-runtime'),

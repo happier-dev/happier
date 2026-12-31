@@ -265,7 +265,7 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
 }> = {}) {
   const related = changedFiles.map(file => resolve(rootDir, file)).filter(existsSync);
   // The Gate's unit plan runs beside journey-select, which walks the journeys itself.
-  const allJourneys = related.length === 0 || options.unitsOnly ? [] : await selectRelated({ rootDir, workspaceDir: TESTS_DIR, config: 'vitest.core.config.ts', related, include: [
+  const allJourneys = related.length === 0 || options.unitsOnly ? [] : await selectRelated({ rootDir, workspaceDir: TESTS_DIR, config: 'vitest.agents.config.ts', related, include: [
     'suites/contracts/**/*.test.ts', 'suites/core-layer/**/*.test.ts', 'suites/core-e2e/**/*.test.ts',
     'suites/runtime-unification/**/*.test.ts', 'src/testkit/**/*.{test,spec}.ts', 'suites/ui-e2e/**/*.spec.ts', 'suites/agents/**/*.test.ts',
   ] });

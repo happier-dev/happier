@@ -301,7 +301,7 @@ test.describe('ui e2e: tmux spawn → attach', () => {
 
         // Attach non-interactively: emulate being already inside the same isolated tmux server.
         const cliDistEntrypoint = await ensureCliDistSnapshotEntrypoint(
-            { testDir, env: process.env },
+            { testDir, env: { ...process.env, HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '0' } },
             { snapshotDir: resolve(testDir, 'cli-dist') },
         );
         const attachRes = spawnSync(

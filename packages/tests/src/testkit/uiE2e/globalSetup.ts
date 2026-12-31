@@ -1,11 +1,11 @@
 import { resolve } from 'node:path';
 
 import { repoRootDir } from '../paths';
-import { resolveServerSourceModeDefaults } from '../process/providerSourcePreparation.mjs';
+import { resolveCoreSourceModeDefaults } from '../process/providerSourcePreparation.mjs';
 import { prepareServerSharedDepsForRun } from '../process/serverLight';
 
 export default async function globalSetupUiE2e(): Promise<void> {
-  Object.assign(process.env, resolveServerSourceModeDefaults(process.env));
+  Object.assign(process.env, resolveCoreSourceModeDefaults(process.env));
   const logsRoot = process.env.HAPPIER_E2E_LOGS_DIR?.trim();
   await prepareServerSharedDepsForRun({
     testDir: logsRoot

@@ -174,7 +174,7 @@ test('journeys share one environment graph and a broken sibling cannot hide affe
   try {
     await mkdir(suite, { recursive: true });
     await cp('packages/tests/fixtures/cli-backends', join(dir, 'fixtures/cli-backends'), { recursive: true });
-    await writeFile(join(dir, 'vitest.core.config.ts'), `
+    await writeFile(join(dir, 'vitest.agents.config.ts'), `
       import { appendFileSync } from 'node:fs';
       export default { test: { environment: 'journey', resolveSnapshotPath(file, ext) {
         if (file.endsWith('unreadable.test.ts')) throw new Error('unreadable snapshot path');
@@ -325,7 +325,7 @@ test('first-open browser journey reaches UI and Home auth changes across spawned
   try {
     const spec = 'packages/tests/suites/ui-e2e/firstOpen.browser.spec.ts';
     const webSetup = 'packages/tests/suites/ui-e2e/setup.onboardingWizard.web.spec.ts';
-    const config = 'packages/tests/vitest.core.config.ts';
+    const config = 'packages/tests/vitest.agents.config.ts';
     await mkdir(join(root, spec, '..'), { recursive: true });
     await writeFile(join(root, spec), 'export {};');
     await writeFile(join(root, webSetup), 'export {};');
