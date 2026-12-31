@@ -1,3 +1,5 @@
+import { logger } from '@/ui/logger';
+import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -1321,6 +1323,41 @@ describe('workflow detached Execution Run step executor', () => {
     expect(store.list().find(row => row.blockId === params.step.id))
       .toMatchObject({ lifecycle: 'needs_attention', reason: runtimeIssueV1.code, runtimeIssueV1 });
     expect(reads).toBe(1);
+  });
+
+  it.each(['preflight', 'launch'] as const)('logs safe detached start refusal evidence from %s', async stage => {
+    const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    onTestFinished(() => { warning.mockRestore(); });
+    const errorCode = 'execution_run_target_unavailable';
+    const privateText = 'private fixture text';
+    const preflight = { phase: 'capabilities.describe', cause: { code: 'server_scope_mismatch' } } as const;
+    const reason = 'local_account_admission_unavailable';
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => stage === 'preflight'
+        ? { ok: false, errorCode, error: privateText, details: { executionRunPreflight: preflight } }
+        : { ok: true, exactMachineId: 'machine-1' },
+      executionRunStart: async () => ({
+        ok: false, code: errorCode, message: privateText,
+        details: withExecutionRunStartFailureDetails({ reason }, 'noRunCreated'),
+      }),
+    } as unknown as ActionExecutorDeps);
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+
+    await expect(executeStep(params)).resolves.toMatchObject({ kind: 'failed', code: errorCode });
+    const events = warning.mock.calls.filter(([message]) => message === '[Workflow] Detached Run start failed');
+    expect(events).toHaveLength(1);
+    expect(events[0]?.[1]).toMatchObject({
+      runId: params.runId,
+      requestId: expect.stringMatching(/:execution-run-start$/),
+      errorCode,
+      runCreation: 'noRunCreated',
+      ...(stage === 'preflight' ? { preflight } : { reason }),
+    });
+    expect(JSON.stringify(events)).not.toContain(privateText);
   });
 
   it.each(['execution_run_target_unavailable', 'execution_run_protocol_unsupported'] as const)(

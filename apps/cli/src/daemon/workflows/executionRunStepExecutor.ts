@@ -1,3 +1,4 @@
+import { logger } from '@/ui/logger';
 import { areWorkflowRetainedRuntimeSelectionsEqualV1, projectWorkflowRetainedRuntimeSelectionV1, WorkflowRetainedRuntimeSelectionV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
@@ -256,15 +257,33 @@ async function actionContextFor(
 
 function classifyActionFailure(
   result: Extract<Awaited<ReturnType<RpcActionExecutor['execute']>>, { ok: false }>,
-  request?: Readonly<{ kind: 'start' | 'send'; id: string; signal?: AbortSignal }>,
+  request?: Readonly<
+    | { kind: 'start'; id: string; workflowRunId: string; signal?: AbortSignal }
+    | { kind: 'send'; id: string; signal?: AbortSignal }
+  >,
 ): WorkflowStepExecutionResult {
   const start = request?.kind === 'start';
   // Dispatch supplied the originating request. Observation must never replace
   // that identity with the ID of the subsequent Get.
   const failureCause = request ? withWorkflowActionFailureRequestId(result.failureCause, result.requestId ?? request.id) : result.failureCause;
   const diagnostic = failureCause === undefined ? {} : { failureCause };
-  if ((start && readExecutionRunStartRunCreation(result.details) !== 'noRunCreated')
-    || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
+  const runCreation = start ? readExecutionRunStartRunCreation(result.details) : undefined;
+  if (request?.kind === 'start' && result.errorCode === 'execution_run_target_unavailable') {
+    const details = ExecutionRunStartFailureDetailsV1Schema.safeParse(result.details).data;
+    logger.warnLocalFile('[Workflow] Detached Run start failed', {
+      runId: request.workflowRunId,
+      requestId: request.id,
+      errorCode: result.errorCode,
+      runCreation,
+      reason: details?.reason,
+      refusal: details?.executionRunStart.refusal,
+      preflight: details?.executionRunPreflight,
+      failurePhase: failureCause?.phase,
+      failureCode: failureCause?.errorCode,
+      nativeErrorReason: failureCause && !('kind' in failureCause) ? failureCause.nativeErrorReason : undefined,
+    });
+  }
+  if ((start && runCreation !== 'noRunCreated') || isActionOutcomeUnknownErrorCodeV1(result.errorCode)) {
     return { kind: 'outcome_uncertain', code: result.errorCode, ...diagnostic };
   }
   if (start && result.errorCode === 'invalid_parameters') {
@@ -994,7 +1013,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           },
           startContext,
         );
-        if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, signal: params.signal });
+        if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
         if (await retainApproval('execution.run.start', started.result, undefined, providerResumeIdentity)) return { kind: 'needs_attention', code: 'approval_required' };
         const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
         if (!payload.success) {
@@ -1036,7 +1055,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         },
         startContext,
       );
-      if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, signal: params.signal });
+      if (!started.ok) return classifyActionFailure(started, { kind: 'start', id: startContext.actionRequestId, workflowRunId: params.runId, signal: params.signal });
       if (await retainApproval('execution.run.start', started.result)) return { kind: 'needs_attention', code: 'approval_required' };
       const payload = ExecutionRunStartResponseSchema.safeParse(started.result);
       if (!payload.success) {
