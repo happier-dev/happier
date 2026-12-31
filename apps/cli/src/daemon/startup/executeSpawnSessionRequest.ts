@@ -88,6 +88,7 @@ import type {
 import {
     SPAWN_SESSION_ERROR_CODES,
     projectSpawnValidationFailure,
+    projectAcpCatalogSpawnFailure,
     projectWorkspaceSpawnFailure,
     projectDaemonSpawnUnavailable,
     projectSessionRunnerLaunchAdmissionFailure,
@@ -2237,6 +2238,7 @@ export async function executeSpawnSessionRequest(
                 admittedAgentCliLaunch: cloudAgentCliAdmission ?? (memberAgentCliLaunch ? undefined : admittedAgentCliLaunch),
                 providerToolPrerequisitesAdmitted: daemonProviderLaunch.providerToolPrerequisitesAdmitted,
                 memberAgentCliLaunch,
+                suppliedDefinition: suppliedAcpDefinition,
                 savedSecretOperationContext: acpOperationContext,
                 readMachineResourcesPolicy: params.readMachineResourcesPolicy,
                 options: effectiveOptionsForSpawn,
@@ -2988,7 +2990,7 @@ export async function executeSpawnSessionRequest(
                     const refusal = projectSpawnValidationFailure(failureCause.code);
                     return { ...refusal, errorDetail: { ...refusal.errorDetail, failureCause } };
                 }
-                return projectSpawnValidationFailure(error.code, 'The selected Custom ACP definition is unavailable.');
+                return projectAcpCatalogSpawnFailure(error);
             }
             if (error instanceof AgentCliNotFoundError && !incompleteRetirement) {
                 return { type: 'error', errorCode: error.errorCode, agentId: error.agentId, errorMessage };

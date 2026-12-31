@@ -3,10 +3,10 @@ import type { Readable, Writable } from 'node:stream';
 import { z } from 'zod';
 import type { AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { DaemonAgentInstallStartRequestSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { AcpBackendDefinitionV1Schema, AcpBackendLaunchV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AgentInstallJobRegistry } from './agentInstallJobOwner';
 import { PluginAgentCliAuthMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
-import { buildMemberAgentCliResolutionEnvironment, resolveMemberAgentInstallCli } from './memberResolveEffect';
+import { buildMemberAgentCliResolutionEnvironment, resolveMemberAgentInstallCli, resolveMemberConfiguredAcpExecutable } from './memberResolveEffect';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 
 // This pipe is private to the admitted host. Declaration data already belongs to
@@ -18,6 +18,9 @@ const OperationSchema = z.discriminatedUnion('kind', [
     runtimeManagedDependencyId: z.string().nullable() }),
   z.strictObject({ kind: z.literal('resolve'), runtimeSpec: z.custom<AgentCliRuntimeDescriptor>(),
     sharedManagedToolsRoot: z.string().optional() }),
+  z.strictObject({ kind: z.literal('resolveConfiguredAcp'),
+    definition: z.strictObject({ id: z.string().min(1), title: z.string().min(1), launch: AcpBackendLaunchV1Schema }),
+    accountId: z.string().min(1).optional(), cwd: z.string().min(1), sharedManagedToolsRoot: z.string().optional() }),
   z.strictObject({ kind: z.literal('probeAuth'), runtimeSpec: z.custom<AgentCliRuntimeDescriptor>(),
     auth: PluginAgentCliAuthMetadataSchema, sharedManagedToolsRoot: z.string().optional() }),
 ]);
@@ -54,6 +57,11 @@ export async function runMemberAgentInstallEffect(input: Readable, output: Writa
         continue;
       }
       completion = (async () => {
+        if (operation.kind === 'resolveConfiguredAcp') {
+          const launch = await resolveMemberConfiguredAcpExecutable(operation, { ...environment });
+          write({ t: 'configuredAcpResolved', launch });
+          return;
+        }
         if (operation.kind === 'probeAuth') {
           const installed = resolveMemberAgentInstallCli(operation, { ...environment }) !== null;
           const { probeNativeLoginMetadata } = await import('../cliAuth/probeNativeLoginMetadata');

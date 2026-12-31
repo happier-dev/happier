@@ -78,7 +78,9 @@ export function buildChildExitBeforeWebhookFailure(
     ...(cause ? { cause } : {}),
   };
   let failureCause = input.failureCause;
-  if (!isInterruptedSessionStartupHomeRead(failureCause) && (input.code === null ? input.signal !== null : input.code !== 0)
+  const acpCatalogRefusal = failureCause?.code === 'ACP_CATALOG_UNAVAILABLE';
+  if (!acpCatalogRefusal && !isInterruptedSessionStartupHomeRead(failureCause)
+    && (input.code === null ? input.signal !== null : input.code !== 0)
     && !failureCause?.providerErrorMessage
     && (!failureCause || failureCause.phase === 'client_start' || failureCause.phase === 'authentication')) {
     const tail = sanitizeChildStderrTail(omitSessionRunnerFailureCauseRecords(input.stderrTail ?? ''), sanitizeDiagnosticText);
@@ -111,7 +113,7 @@ export function buildChildExitBeforeWebhookFailure(
     errorMessage: message, errorDetail: { ...errorDetail, code: input.failureCause?.code ?? errorDetail.code } };
   // Keep the existing broker classifier authoritative for Pending recovery,
   // including a runner that could not register its webhook before construction failed.
-  return isSessionSpawnBrokerUnavailable(failureWithTypedCause) ? failureWithTypedCause
+  return acpCatalogRefusal || isSessionSpawnBrokerUnavailable(failureWithTypedCause) ? failureWithTypedCause
     : { type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK,
       errorMessage: message, errorDetail };
 }

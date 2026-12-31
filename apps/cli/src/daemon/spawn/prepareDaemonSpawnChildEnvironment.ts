@@ -53,6 +53,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     signal?: AbortSignal;
     providerToolPrerequisitesAdmitted?: import('./resolveSpawnChildEnvironment').AdmittedProviderToolPrerequisites;
     memberAgentCliLaunch?: import('@/plugins/runtime/exec/system/tools/agentCliBinding').MemberAgentCliLaunchContext;
+    suppliedDefinition?: import('@/agent/runtime/registry/engineRegistry/accountConfiguredAcp').SessionSuppliedAcpDefinition;
     savedSecretOperationContext?: import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1;
     readMachineResourcesPolicy?: MachineResourcesPolicyReader;
     options: SpawnSessionOptions;
@@ -127,6 +128,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     const retainedConnectedServices = input.retainedConnectedServices ?? input.managedPurpose?.connectedServices;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
+        suppliedDefinition: input.suppliedDefinition,
         signal: input.signal,
         admittedAgentCliLaunch: input.admittedAgentCliLaunch,
         providerToolPrerequisitesAdmitted: input.providerToolPrerequisitesAdmitted,

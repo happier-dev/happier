@@ -1,7 +1,10 @@
-import { agentCliPathRequiresJavaScriptRuntime, resolveAgentCliCommandForRuntime, resolveManagedToolsRoot, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
+import { agentCliPathRequiresJavaScriptRuntime, resolveAgentCliCommandForRuntime, resolveManagedToolsRoot, type AgentCliCommandResolution, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { managedJavaScriptRuntimeBinPath, resolveDirectJavaScriptRuntimeCommand } from '@happier-dev/cli-common/agents/managedJavaScriptRuntime';
 import { FIRST_PARTY_INSTALL_HOME_ENV_KEY, MANAGED_TOOLS_ROOT_ENV_KEY } from '@happier-dev/cli-common/firstPartyRuntime/installLayoutContract';
 
+import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
+
+import type { AcpLaunchDefinition } from '@/agent/acp/catalog/configured/resolveAcpLaunch';
 import { buildMemberAgentExecutionPath } from './memberAgentExecutionPath';
 
 import { buildAgentCliLaunchSpecFromResolution, type AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -44,9 +47,35 @@ export function resolveMemberAgentInstallCli(input: Readonly<{
   const processEnv = buildMemberAgentCliResolutionEnvironment(environment, input.sharedManagedToolsRoot);
   const resolved = resolveAgentCliCommandForRuntime(input.runtimeSpec, { processEnv, sourcePolicy: 'member',
     memberSharedManagedToolsRoot: input.sharedManagedToolsRoot });
-  if (!resolved) return null;
-  const launch = buildAgentCliLaunchSpecFromResolution(resolved, { processEnv });
+  return resolved ? buildMemberCliLaunchSpec(resolved, processEnv) : null;
+}
+
+function buildMemberCliLaunchSpec(resolved: AgentCliCommandResolution,
+  processEnv: NodeJS.ProcessEnv, cwd?: string): AgentCliLaunchSpec | null {
+  const launch = buildAgentCliLaunchSpecFromResolution(resolved, { processEnv, cwd });
   if (launch && agentCliPathRequiresJavaScriptRuntime(resolved.command)
     && launch.command !== processEnv.HAPPIER_JS_RUNTIME_PATH) return null;
   return launch;
+}
+
+/** Resolve exactly the admitted definition in the native member process, without an Account lookup or install. */
+export async function resolveMemberConfiguredAcpExecutable(input: Readonly<{
+  accountId?: string;
+  definition: AcpLaunchDefinition;
+  cwd: string;
+  sharedManagedToolsRoot?: string;
+}>, environment: NodeJS.ProcessEnv) {
+  const processEnv = buildMemberAgentCliResolutionEnvironment(environment, input.sharedManagedToolsRoot);
+  const { accountId, definition, cwd } = input;
+  const { resolveAcpLaunch } = await import('@/agent/acp/catalog/configured/resolveAcpLaunch');
+  const resolved = await resolveAcpLaunch({ accountId, definition, cwd,
+    platform: process.platform, arch: process.arch, env: processEnv });
+  if (resolved.kind !== 'ready') return null;
+  const command = resolveExecutableCommand(resolved.command, { cwd, env: processEnv });
+  if (!command) return null;
+  const launch = buildMemberCliLaunchSpec({ command, source: definition.launch.kind === 'command' ? 'system' : 'managed' },
+    processEnv, cwd);
+  if (!launch) return null;
+  return { spec: { ...launch, args: [...launch.args, ...resolved.args] },
+    env: resolved.env, ...(resolved.runtimeEnv ? { runtimeEnv: resolved.runtimeEnv } : {}) };
 }

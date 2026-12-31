@@ -289,13 +289,30 @@ vi.mock('../../../../server/sources/storage/db', async importOriginal => {
   };
 });
 
-const memberRunAs = vi.hoisted(() => ({ resolvedPath: '', sessionLaunches: null as (string | undefined)[] | null }));
+const memberRunAs = vi.hoisted(() => ({ resolvedPath: '', configuredHome: '', memberChild: undefined as ChildProcess | undefined,
+  sessionLaunches: null as (string | undefined)[] | null }));
 // The member RunAs process is the OS boundary: answer the member's own Agent lookup
 // as that process would. Member selection, admission and the spawn path stay real.
 vi.mock('@/daemon/agentIsolation/runMemberNativeOperation', async importOriginal => {
   const actual = await importOriginal<typeof import('@/daemon/agentIsolation/runMemberNativeOperation')>();
   return { ...actual, runMemberAgentEffect: async (input: Parameters<typeof actual.runMemberAgentEffect>[0]) => {
     const request = input.request as { kind?: unknown };
+    if (request.kind === 'resolveConfiguredAcp' && memberRunAs.configuredHome) {
+      const stdin = new PassThrough();
+      const stdout = new PassThrough();
+      let response = '';
+      stdout.on('data', chunk => { response += String(chunk); });
+      try {
+        stdin.end(JSON.stringify(input.request) + '\n');
+        await runMemberAgentInstallEffect(stdin, stdout, input.signal,
+          buildMemberAgentInstallEnvironment(memberRunAs.configuredHome));
+        return input.readRecord(JSON.parse(response));
+      } finally {
+        stdin.destroy();
+        stdout.destroy();
+        await input.launch.release();
+      }
+    }
     if (!memberRunAs.resolvedPath || request.kind !== 'resolve') return await actual.runMemberAgentEffect(input);
     await input.launch.release();
     return input.readRecord({ t: 'resolved', launch: { source: 'managed', resolvedPath: memberRunAs.resolvedPath,
@@ -435,6 +452,7 @@ vi.mock('node:child_process', async importOriginal => {
     }
     if (memberRunAs.sessionLaunches && Array.isArray(argv) && argv.includes('--happy-starting-mode')) {
       memberRunAs.sessionLaunches.push(options?.env?.[SESSION_REQUESTED_DIRECTORY_ENV]);
+      if (memberRunAs.memberChild) return memberRunAs.memberChild;
       throw new Error('Observed member session launch boundary');
     }
     return actual.spawn(...args);
@@ -6290,6 +6308,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     reopenShares?: Parameters<typeof createHomeForBrokeredModelRetry>[0]['revoke'];
     /** The person has Restricted access here, so their sign-in stays on their device. */
     restricted?: true;
+    memberCustomAcp?: 'requester' | 'owner-only';
     workflowStep?: true;
     /** The start's Preset fills this name from a saved secret of the person who starts. */
     presetKeyName?: string;
@@ -6352,6 +6371,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
       ...(input.plainAccount ? {} : { restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [],
         ...(input.restricted ? {} : { sealsRequesterSignIn: true as const }) }),
     } as const;
+    const memberDefinitionId = input.memberCustomAcp === 'requester' ? 'member-only' : 'alpha';
+    const memberHome = join(storage.home, 'acp-member');
+    const memberDirectory = join(memberHome, 'workspace');
+    const memberCommand = './picked-agent';
+    if (input.memberCustomAcp) {
+      await mkdir(memberDirectory, { recursive: true });
+      await writeExecutableShim({ dir: memberDirectory, fileName: 'picked-agent', contents: '#!/bin/sh\nexit 0\n' });
+    }
+    const startValues = input.memberCustomAcp === 'requester' ? RestrictedSessionStartValuesV1Schema.parse({
+      agent: { id: memberDefinitionId, name: memberDefinitionId, title: 'Requester Agent', createdAt: 1, updatedAt: 1,
+        launch: { kind: 'command', command: memberCommand, args: ['--from-requester'] },
+        defaultModel: 'requester/model' },
+    }) : undefined;
     const { requesterAccountContext } = input.plainAccount ? { requesterAccountContext: undefined } : sealManagedControllerActionCodecV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
       material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
@@ -6367,7 +6399,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           // The installation signs the Session's socket and its detail read; nothing else.
           [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
             ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
-    if (!input.plainAccount) retainRestrictedSessionBirthCarrier(authorization, { birth,
+    if (!input.plainAccount) retainRestrictedSessionBirthCarrier(authorization, { birth, startValues,
       ...(input.workflowStep ? { workflowStep: { runId: 'workflow-run', workDepth: 1, recipientFingerprint: 'a'.repeat(43),
         publish: async () => { throw new Error('The refused Session must not publish grants'); } } } : {}),
       ...(input.actionChoices ? { invocation: { surface: 'ui' as const, authority: 'present_user' as const,
@@ -6577,10 +6609,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
       return await readHome(url, config);
     });
     let launched: NodeJS.ProcessEnv | undefined;
-    const prepared = params('alpha', async () => {
+    let memberBootstrap: ReturnType<typeof AgentRuntimeRunnerBootstrapV1Schema.parse> | undefined;
+    const prepared = params(memberDefinitionId, async () => {
       const bootstrapDirectory = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
       const [file] = await readdir(bootstrapDirectory);
       storage.runnerBootstrapPath = join(bootstrapDirectory, file!);
+      if (input.memberCustomAcp) {
+        memberBootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(storage.runnerBootstrapPath, 'utf8')));
+        return true;
+      }
       storage.runnerSpawn = (args, env) => {
         launched = env;
         runnerArgs = args;
@@ -6596,10 +6633,37 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const accountTargets = new ConnectedServiceRuntimeRegistry();
     const unusedHost = async (): Promise<never> => { throw new Error('This Session must not join the shared host'); };
     try {
-      if (input.runs || refusedReplacement) storage.runnerWrapperPid = process.pid;
+      const completesStart = input.runs || refusedReplacement || input.memberCustomAcp === 'requester';
+      if (completesStart) storage.runnerWrapperPid = process.pid;
+      if (input.memberCustomAcp === 'requester') {
+        runner = new ChildProcess();
+        Object.defineProperty(runner, 'pid', { value: storage.runnerWrapperPid });
+        runner.kill = () => true;
+        memberRunAs.memberChild = runner;
+      }
+      const memberSnapshot = { enabled: true, memberProvisioning: 'linuxUsersV1' as const,
+        status: { kind: 'effective' as const, platform: 'linux' as const }, workspaceRoots: [memberHome] };
+      const memberRequester = { kind: 'isolated' as const, homeServerIdentityId: homeId, separationRequired: true,
+        requester: { serverId: homeId, accountId: binding.accountId, machineId, installationId: identity.installationId } };
+      const current = userInfo();
+      const memberIdentity = { ...deriveAgentIsolationMemberIdentity(memberRequester), workspaceRoot: memberDirectory,
+        home: memberHome, username: current.username, agentUid: current.uid, agentGid: current.gid };
+      if (input.memberCustomAcp) {
+        memberRunAs.configuredHome = memberHome;
+        memberRunAs.sessionLaunches = [];
+      }
       const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: configuration.deviceLocalSecretKeyFile });
       const spawnParams = { ...prepared, credentials: installed, freshCallerDemand: new AbortController().signal,
         connectedServiceRuntimeRegistry: accountTargets, deviceLocalSecretStorage,
+        ...(input.memberCustomAcp ? {
+          agentIsolation: { managedHappierBinaryPath: '/opt/happier/cli/current/happier', read: () => memberSnapshot },
+          prepareAgentIsolationMember: async () => ({ kind: 'member' as const, identity: memberIdentity,
+            snapshot: memberSnapshot, requesterIdentity: memberRequester }),
+          prepareNativeFilesystemEffect: async () => ({
+            request: (command: unknown) => executeNativeSessionDirectoryPreparation(NativeSessionDirectoryCommandSchema.parse(command)),
+            async dispose() {},
+          }),
+        } : {}),
         connectedAccountRequestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), connectedAccountRequestAuthHttpPort: 18_765,
         ...(input.modelSelection || input.teamModel ? { resolveProvidersFeatureEnabled: () => true } : {}),
         ...(input.reopens || home ? { readMachineMetadataSnapshot: () => ({ status: 'ready' as const, metadataVersion: 1, metadata: {} }) } : {}),
@@ -6615,7 +6679,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           readIdleHost: unusedHost, stopIdleHost: unusedHost, adoptReattachedSessions: unusedHost },
         // The Machine owner's own Anthropic sign-in on this computer.
         processEnv: { ...process.env, HAPPIER_CLAUDE_PATH: executable, ANTHROPIC_API_KEY: 'sk-ant-machine-owner' },
-        options: { ...prepared.options, agentTarget: claude, terminal: { mode: 'plain' },
+        options: { ...prepared.options, terminal: { mode: 'plain' },
+          ...(input.memberCustomAcp ? { directory: memberDirectory } : { agentTarget: claude }),
           ...(input.openManagedSessionTarget ? { managedTargetPlacement: { managedId: 'picked-sandbox', workspaceRoot: '/workspace' } } : {}),
           ...(input.teamModel ? { modelSelection: input.reopens
             ? home?.keptSelection ?? { ...teamModelSelection, ref: { ...teamModelSelection.ref, ...input.reopens.kept } } : teamModelSelection } : {}),
@@ -6624,7 +6689,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
             requester: { homeServerIdentityId: homeId, start: { v: 1 as const, token: authorization.token, binding },
               attribution: { serverId: homeId, accountId: binding.accountId, machineId, installationId: identity.installationId } } } } : {}),
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
-          connectedServices: { v: 2, bindingsByServiceId: input.teamModel ? {} : { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
+          connectedServices: { v: 2, bindingsByServiceId: input.teamModel || input.memberCustomAcp ? {} : { [`happier.agent.claude/${pickedService}`]: teamPick ? teamSelection
             : { source: 'connected', selection: 'profile', profileId: 'member-work' } } },
           ...(input.presetKeyName ? { secretReferenceOverlay: { v: 1 as const, bindings: { [input.presetKeyName]: {
             ref: formatSharedSavedSecretRefV1(presetKey.resourceId), revision: presetKey.revision } } } } : {}),
@@ -6655,7 +6720,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (!spawnResult) throw new Error('The kept Session did not reach the daemon start');
         return spawnResult;
       })() : executeSpawnSessionRequest(spawnParams);
-      if (input.runs || refusedReplacement) {
+      if (completesStart) {
         const tracked = await Promise.race([vi.waitFor(() => {
           const [current] = prepared.trackedSessionsByKey.values();
           if (!current) throw new Error('Runner not tracked yet');
@@ -6666,8 +6731,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
         if (tracked.acceptedSpawnMarkerGate) await expect(tracked.acceptedSpawnMarkerGate).resolves.toBe(true);
         const report = createOnHappySessionWebhook({ trackedSessionsByKey: prepared.trackedSessionsByKey,
           spawnAwaiterByKey: prepared.spawnAwaiterByKey, deviceLocalSecretStorage, readCredentialsFn: async () => null });
-        await report(sessionId, { hostPid: tracked.pid, path: storage.home, startedBy: 'daemon' } as Parameters<typeof report>[1],
-          undefined, undefined, tracked.trackingKey);
+        await report(sessionId, { hostPid: tracked.pid, path: input.memberCustomAcp ? memberDirectory : storage.home,
+          startedBy: 'daemon' } as Parameters<typeof report>[1], undefined, undefined, tracked.trackingKey);
         if (home && renewToken && refusedReplacement) {
           expect(await request).toMatchObject({ type: 'success' });
           // The synthetic OS child now asks for the binding named in its actual launch controls.
@@ -6699,13 +6764,18 @@ describe('Custom ACP fresh daemon launch composition', () => {
           })).catch((error: unknown) => { brokerRefusal = error; });
         }
       }
-      return { result: await request, launched, runnerArgs, bornSession, homeCalls, settledAs, ownerReads, accountTargets, teamReads, reopenOffers, brokerRefusal,
+      return { result: await request, launched, memberBootstrap, memberLaunches: memberRunAs.sessionLaunches, runnerArgs, bornSession, homeCalls, settledAs, ownerReads, accountTargets, teamReads, reopenOffers, brokerRefusal,
         replacementResourceId: home?.replacementSelection.ref.resourceId, deliveryFailure: await home?.readDeliveryFailure(),
         teamModelMaterial: [...prepared.trackedSessionsByKey.values()][0]?.lentTeamModelMaterial,
         lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts,
         secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody };
     } finally {
       runner?.emit('exit', 0, null);
+      if (input.memberCustomAcp) {
+        memberRunAs.configuredHome = '';
+        memberRunAs.sessionLaunches = null;
+        memberRunAs.memberChild = undefined;
+      }
       storage.runnerWrapperPid = 0;
       storage.runnerCommand = '';
       homeWrites.mockImplementation(writeHome);
@@ -6714,6 +6784,26 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerBootstrapPath = '';
     }
   }
+
+  it.skipIf(process.platform !== 'linux').each(['requester', 'owner-only'] as const)(
+    'starts a separate Linux member with their admitted custom ACP definition (%s)',
+    async (memberCustomAcp) => {
+      const observed = await launchWithPickedAccount({ grant: 'served', restricted: true, memberCustomAcp });
+      expect(observed.ownerReads).toEqual([]);
+      if (memberCustomAcp === 'owner-only') {
+        expect(observed.result).toMatchObject({ type: 'error', errorDetail: { code: 'ACP_CATALOG_UNAVAILABLE',
+          failureCause: { providerErrorCode: 'definition-not-found' } } });
+        expect(observed.bornSession).toBeUndefined();
+        expect(observed.memberLaunches).toEqual([]);
+      } else {
+        expect(observed.result).toMatchObject({ type: 'success' });
+        expect(observed.memberBootstrap?.launch?.configuredAcp).toMatchObject({
+          definitionId: 'member-only', defaultModel: 'requester/model',
+        });
+        expect(observed.memberLaunches).toEqual([join(storage.home, 'acp-member', 'workspace')]);
+      }
+    },
+  );
 
   it.each([['Restricted', true], ['sealed Full', undefined]] as const)(
     'opens a sandbox as the guest after birth and cleans up a placement refusal with %s access',

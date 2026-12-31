@@ -2,6 +2,10 @@ import { AgentCliNotFoundError } from './agentCliNotFoundError';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveDeclaredAgentCliLaunch } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
+import {
+  resolveMemberConfiguredAcpLaunch,
+  type MemberAgentCliLaunchContext,
+} from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { commandExistsOnPath } from '@happier-dev/cli-common/process';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -26,6 +30,7 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
   options: Pick<SpawnSessionOptions, 'directory' | 'agentTarget' | 'runtimeDescriptorV1'>;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
   suppliedDefinition?: SessionSuppliedAcpDefinition;
+  memberLaunch?: MemberAgentCliLaunchContext;
   signal?: AbortSignal;
   hostProcessEnv?: NodeJS.ProcessEnv;
 }>): Promise<AgentCliLaunchSpec | null> {
@@ -48,8 +53,15 @@ export async function resolveAgentCliLaunchSpecForSession(agentId: string, opts:
     return await resolveDeclaredAgentCliLaunch({ ...launchOptions, runtimeSpec: declaration.runtimeSpec, definition });
   }
   // One resolution: the daemon keeps the admitted result for the runner it launches.
-  return await resolveAdmittedConfiguredAcpLaunchSpec(agentId, configured,
-    await configured.admitLaunch({ cwd: launchOptions.cwd, processEnv: launchOptions.processEnv }), launchOptions);
+  const memberLaunch = opts.memberLaunch;
+  const { nativeSpec, ...admitted } = await configured.admitLaunch({
+    cwd: launchOptions.cwd, processEnv: launchOptions.processEnv,
+    ...(memberLaunch ? { resolveExecutable: selection => resolveMemberConfiguredAcpLaunch({
+      ...selection, agentId, processEnv: opts.processEnv ?? sessionProcessEnvironment(), memberLaunch,
+    }) } : {}),
+  });
+  return nativeSpec ? { ...nativeSpec, configuredAcp: admitted }
+    : await resolveAdmittedConfiguredAcpLaunchSpec(agentId, configured, admitted, launchOptions);
 }
 
 type ConfiguredAcpLaunchOwner = NonNullable<Awaited<ReturnType<

@@ -1,3 +1,4 @@
+import type { AcpCatalogUnavailableError } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
 import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { z } from 'zod/mini';
@@ -374,6 +375,11 @@ export function projectSpawnValidationFailure(
     errorMessage: errorDetail.message,
     errorDetail,
   };
+}
+
+export function projectAcpCatalogSpawnFailure(error: AcpCatalogUnavailableError) {
+  return projectSpawnValidationFailure({ kind: 'launch_error', code: error.code,
+    message: 'The selected Custom ACP definition is unavailable.', failureCause: error.failureCause });
 }
 
 export function projectDaemonSpawnUnavailable(
