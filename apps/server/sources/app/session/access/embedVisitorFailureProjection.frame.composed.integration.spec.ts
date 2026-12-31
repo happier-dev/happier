@@ -238,6 +238,12 @@ describe("what the frame knows from a visitor's reduced answer", () => {
         expect(projectHttpAnswerForRequester({ ...request, externalActionExecutionAuthorized: true }, answer)).toEqual(answer);
         const encrypted = { message: { ...answer.message, content: { t: 'encrypted', c: 'sealed' } } };
         expect(projectHttpAnswerForRequester(request, encrypted)).toEqual(encrypted);
+        const accountActor = { v: 1, accountId: 'collaborator', profile: null };
+        const sealedLine = (messageRole: 'user' | 'event') => ({ message: { ...encrypted.message, messageRole, accountActor } });
+        expect(projectHttpAnswerForRequester(request, sealedLine('event'))).toEqual({
+            message: { ...encrypted.message, messageRole: 'event', accountActor: null },
+        });
+        expect(projectHttpAnswerForRequester(request, sealedLine('user'))).toEqual(sealedLine('user'));
     });
 
     it('groups compaction phases from the same lifecycle in the frame', async () => {

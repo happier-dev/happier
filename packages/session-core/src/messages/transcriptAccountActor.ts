@@ -39,6 +39,7 @@ export function applyTranscriptAccountActorMetadata(
         && previous.serverId === next.serverId
         && previous.accountId === next.accountId
         && previous.accessibility === next.accessibility
+        && previous.sentWithLimitedAccess === next.sentWithLimitedAccess
         && (previous.profile === next.profile || (previous.profile && next.profile
             && previous.profile.name === next.profile.name
             && previous.profile.firstName === next.profile.firstName

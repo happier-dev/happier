@@ -272,7 +272,9 @@ function projectVisitorRawMessage(message: Row): Row {
 }
 
 function projectOrdinaryVisitorMessage(message: Row): Row {
-    const projected = projectMessage(message, projectVisitorRawMessage);
+    // An encrypted event can't be read here; like a readable one, it doesn't tell the visitor who sent it.
+    const named = message.messageRole === 'event' && message.accountActor !== undefined ? { ...message, accountActor: null } : message;
+    const projected = projectMessage(named, projectVisitorRawMessage);
     if (!('inputAdmissionReceipt' in projected)) return projected;
     const { inputAdmissionReceipt, ...shown } = projected;
     const receipt = readStoredSessionInputAdmissionReceipt(inputAdmissionReceipt);

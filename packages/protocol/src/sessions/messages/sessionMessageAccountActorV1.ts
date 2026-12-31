@@ -26,6 +26,8 @@ export const SessionMessageAccountActorV1Schema = lazyZodSchema(() => z.strictOb
   accountId: SessionMessageActorAccountIdV1Schema,
   profile: z.nullable(AccountDisplayProfileV1Schema),
   accessibility: z.optional(z.enum(['current', 'former'])),
+  /** Display hint from the same admission receipt as the Account identity. */
+  sentWithLimitedAccess: z.optional(z.literal(true)),
 }));
 
 export type SessionMessageAccountActorV1 = z.infer<typeof SessionMessageAccountActorV1Schema>;
@@ -40,11 +42,9 @@ export function parseSessionMessageAccountActorV1(
 }
 
 /**
- * The sole receipt -> author-Account-id derivation.
+ * Derives the `SessionMessage.authorAccountId` query projection. The Home's
+ * transcript projector uses the receipt for display attribution.
  *
- * Persistence writers use it to fill the derived `SessionMessage.authorAccountId`
- * query projection and read projectors use it to resolve the wire actor, so a
- * stored column can never disagree with the receipt about who authored a row.
  * Only a valid V1 authenticated-Account receipt on a `messageRole: 'user'` row
  * yields an id; machine, legacy, malformed, unknown-version, and non-user rows
  * yield `null` rather than a guess.

@@ -10,7 +10,8 @@ import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portab
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionMessageAccountActorV1Schema, type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { parseSessionMessageRole } from '@/app/session/messageRole/resolveSessionMessageRole';
-import { readStoredSessionInputAdmissionReceipt, readVerifiedSessionInputActorAccountId } from '@/app/session/messages/sessionInputAdmission';
+import { readVerifiedSessionInputActorAccountId } from '@/app/session/messages/sessionInputAdmission';
+import { readSessionInputSentWithLimitedAccess, readStoredSessionInputAdmissionReceipt } from './storedSessionInputAdmissionReceipt';
 
 let resolvedAccountActorSchema: typeof SessionMessageAccountActorV1Schema | null = null;
 function getResolvedAccountActorSchema(): typeof SessionMessageAccountActorV1Schema {
@@ -167,8 +168,12 @@ export async function projectAuthenticatedAccountActorsById(
     return out;
 }
 
-function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceRow): string | null {
-    if (parseSessionMessageRole(row.messageRole) !== 'user') return null;
+function readSessionMessageActor(row: SessionMessageAccountActorSourceRow): Readonly<{
+    accountId: string;
+    sentWithLimitedAccess: true | undefined;
+}> | null {
+    const role = parseSessionMessageRole(row.messageRole);
+    if (role !== 'user' && role !== 'event') return null;
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     const accountId = readVerifiedSessionInputActorAccountId(receipt);
     if (accountId === null) return null;
@@ -178,7 +183,14 @@ function readSessionMessageActorAccountId(row: SessionMessageAccountActorSourceR
         }, "Session message author projection disagrees with its admission receipt");
         return null;
     }
-    return accountId;
+    return { accountId, sentWithLimitedAccess: readSessionInputSentWithLimitedAccess(receipt) };
+}
+
+function withLimitedAccess(
+    actor: SessionMessageAccountActorV1 | null,
+    sentWithLimitedAccess: true | undefined,
+): SessionMessageAccountActorV1 | null {
+    return actor && sentWithLimitedAccess ? { ...actor, sentWithLimitedAccess } : actor;
 }
 
 /**
@@ -202,13 +214,19 @@ export async function projectSessionMessageAccountActors(
     if (length === 0) return [];
     const accountIds = new Array<string | null>(length);
     let hasActor = false;
+    let limitedAccessRows: number[] | undefined;
     for (let i = 0; i < length; i += 1) {
-        const accountId = readSessionMessageActorAccountId(rows[i]!);
-        accountIds[i] = accountId;
-        if (accountId !== null) hasActor = true;
+        const actor = readSessionMessageActor(rows[i]!);
+        accountIds[i] = actor?.accountId ?? null;
+        if (actor) hasActor = true;
+        if (actor?.sentWithLimitedAccess) (limitedAccessRows ??= []).push(i);
     }
     if (!hasActor) return accountIds as null[];
-    return projectAuthenticatedAccountActorsById(reader, accountIds);
+    const actors = await projectAuthenticatedAccountActorsById(reader, accountIds);
+    for (const index of limitedAccessRows ?? []) {
+        actors[index] = withLimitedAccess(actors[index] ?? null, true);
+    }
+    return actors;
 }
 
 /**
@@ -220,15 +238,17 @@ export async function projectSessionMessageAccountActors(
 export async function resolveSessionMessageAccountActor(
     row: SessionMessageAccountActorSourceRow & Readonly<{ authorAccountProfile?: AccountDisplayProfileRow | null }>,
 ): Promise<SessionMessageAccountActorV1 | null> {
-    const accountId = readSessionMessageActorAccountId(row);
-    if (accountId === null) return null;
+    const attribution = readSessionMessageActor(row);
+    if (attribution === null) return null;
+    const { accountId, sentWithLimitedAccess } = attribution;
     const profile = row.authorAccountProfile;
     if (profile?.id === accountId) {
         const supporterEnabled = profile.supporterRing === true && await isServerFeatureEnabledForHome("supporter");
-        return projectAccountActor(accountId, projectAccountDisplayProfileV1(profile, supporterEnabled));
+        return withLimitedAccess(projectAccountActor(accountId, projectAccountDisplayProfileV1(profile, supporterEnabled)),
+            sentWithLimitedAccess);
     }
     // Older rows, and rows a computer passed on, can still need a profile lookup. The read-only snapshot keeps
     // a later SQLite writer from holding that lookup ahead of delivery.
     const [actor] = await inTx((tx) => projectAuthenticatedAccountActorsById(tx, [accountId]), { readOnly: true });
-    return actor ?? null;
+    return withLimitedAccess(actor ?? null, sentWithLimitedAccess);
 }

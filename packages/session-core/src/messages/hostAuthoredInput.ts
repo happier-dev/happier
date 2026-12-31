@@ -15,12 +15,16 @@ import type { TranscriptAccountActor } from './transcriptAccountActor.js';
 type HostInputMessage = Readonly<{
     localId?: string | null;
     meta?: unknown;
-    accountActor?: Pick<TranscriptAccountActor, 'accountId'> | null;
+    accountActor?: Pick<TranscriptAccountActor, 'accountId' | 'sentWithLimitedAccess'> | null;
     pendingSentWithLimitedAccess?: true;
 }>;
 
+function isSentWithLimitedAccess(message: HostInputMessage): true | undefined {
+    return message.pendingSentWithLimitedAccess ?? message.accountActor?.sentWithLimitedAccess;
+}
+
 function hasHostWriter(message: HostInputMessage, ownerAccountId: string | undefined): boolean {
-    return !message.pendingSentWithLimitedAccess
+    return !isSentWithLimitedAccess(message)
         && (message.accountActor == null || message.accountActor.accountId === ownerAccountId);
 }
 
@@ -183,7 +187,7 @@ export function isUnattributedHostInput(
     ownerAccountId: string | undefined,
     admittedPendingFollowInput?: SessionFollowInputV1 | null,
 ): boolean {
-    return ownerAccountId === undefined && message.accountActor != null && !message.pendingSentWithLimitedAccess
+    return ownerAccountId === undefined && message.accountActor != null && !isSentWithLimitedAccess(message)
         && (hasHostWrittenInputShape(message, admittedPendingFollowInput) || isComputerSentInput(message));
 }
 

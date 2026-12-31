@@ -7,7 +7,7 @@ import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessio
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PendingRequestedActionV1StoredSchema, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { isSessionReactionWakeAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
-import { readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { readSessionInputSentWithLimitedAccess, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/storedSessionInputAdmissionReceipt';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 
@@ -144,6 +144,7 @@ export function mapPendingMessageRow(
     const receipt = row.inputAdmissionReceipt == null
         ? undefined
         : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+    const sentWithLimitedAccess = readSessionInputSentWithLimitedAccess(receipt);
     // A stored cause that is not the closed typed cause still reads as a failed input, without its detail.
     const storedFailure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
         ? (row.deliveryFailure == null
@@ -168,8 +169,7 @@ export function mapPendingMessageRow(
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
             && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: row.createdAt.getTime() } : {}),
-        ...(receipt?.sentByEmbedVisitor || receipt?.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'owner'
-            && receipt.callerInputConstraints ? { sentWithLimitedAccess: true as const } : {}),
+        ...(sentWithLimitedAccess ? { sentWithLimitedAccess } : {}),
         ...(row.targetExecutionRunId == null ? {} : {
             recipient: { kind: "execution_run" as const, runId: row.targetExecutionRunId },
         }),

@@ -76,6 +76,11 @@ export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionI
     return parsed.success ? parsed.data : undefined;
 }
 
+export function readSessionInputSentWithLimitedAccess(receipt: SessionInputAdmissionReceiptV1 | undefined): true | undefined {
+    return receipt?.sentByEmbedVisitor || (receipt?.issuer === 'authenticatedAccount'
+        && receipt.sessionRelationship === 'owner' && receipt.callerInputConstraints) ? true : undefined;
+}
+
 /** Shared transcript readers receive attribution, never the native-only private rule proof. */
 export function projectSessionInputAdmissionReceipt(
     value: unknown,
