@@ -71,7 +71,7 @@ export type QaHostFixture = Readonly<{
     needsYou?: Readonly<Record<string, Readonly<{ runId: string; count: number }>>>;
     /** The verdicts of Runs, by Run. */
     results?: Readonly<Record<string, Readonly<{ purpose?: string; outcome?: string; at?: string; memberResults?: readonly object[] }>
-        & Pick<AddressedSummary, 'failedStepInvocationId' | 'origin' | 'ownerAccountId'>>>;
+        & Pick<AddressedSummary, 'failedStepInvocationId' | 'origin' | 'ownerAccountId' | 'workspaceRefId'>>>;
 }>;
 
 /** Answers the reads of the page. Any other Action is the test's own. */

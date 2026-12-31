@@ -29,7 +29,7 @@ import { readWorkflowLocatorFindings, type WorkflowLocatorFindings, type Workflo
 
 /** The Agent the search's own Run recorded. */
 export type WorkflowLocatorRepairAgentTarget = NonNullable<WorkflowMaterializedLeafV1['selection']['agentTarget']>;
-type Targets = NonNullable<ReturnType<typeof readWorkflowLocatorRepairSearchStepV1>>['marker']['targets'];
+type Targets = Parameters<typeof readWorkflowLocatorFindings>[0]['targets'];
 /** The search that looked for the open control: its stored question and, once it is over, its stored answer. */
 type OpenedSearch = Readonly<{ targets: Targets; result: WorkflowLocatorRepairResultV1 | null; agentTarget: WorkflowLocatorRepairAgentTarget | null }>;
 type Waiting = Readonly<{ artifactId: string; serverId: string }>;
@@ -136,7 +136,7 @@ export function useWorkflowLocatorRepair(params: Readonly<{
             if (controller.signal.aborted) return;
             const agentTarget = acceptedContext?.materializedLeaves.find((leaf) => leaf.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1)?.selection.agentTarget
                 ?? read.step.execution?.agentTarget ?? null;
-            setOpened((previous) => new Map(previous).set(wanted, { targets: read.marker.targets, result, agentTarget }));
+            setOpened((previous) => new Map(previous).set(wanted, { targets: [...read.marker.targets, ...(read.marker.refusals ?? [])], result, agentTarget }));
         })().catch((error: unknown) => {
             if (!controller.signal.aborted) report({ during: 'read', error, saved: null });
         });

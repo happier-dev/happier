@@ -668,3 +668,64 @@ describe('QA overview', () => {
         expect(await missingSource(false)).toBe(true);
     });
 });
+
+describe('suite failures in Needs you', () => {
+    const failed = run('suite-run', 'failed', 20);
+    const missing = (workflowRef: string, locator: string, invocation: string, row?: number) => ({
+        ...member(workflowRef, 'failed', 20, row), missingControl: { locator, ambiguous: false },
+        failedStepInvocationId: invocation,
+    });
+
+    it.each(['saved', 'repository'] as const)('shows both ref kinds from a %s suite with constant reads', async source => {
+        const measure = async (count: number) => {
+            const files = Array.from({ length: count - 1 }, (_, index) => fileRow(`repo-test-${index}`, 'test'));
+            const repoSuite = source === 'repository';
+            const reader = historyReader({
+                projects: [projectRow('ledger', checkout)], branches: { [checkout]: 'main' },
+                saved: [savedRow('saved-test', 'saved-test', 'test'), ...(!repoSuite ? [savedRow('release', 'release', 'suite')] : [])],
+                files: { [checkout]: [...files, ...(repoSuite ? [suiteFile] : [])] },
+                runs: repoSuite ? {} : { release: failed },
+                fileRuns: repoSuite ? { [checkout]: { [suiteFile.workflow]: failed } } : {},
+                results: { 'suite-run': { purpose: 'suite', outcome: 'failed',
+                    workspaceRefId: 'ref-ledger',
+                    memberResults: [
+                        missing('saved-test', '#control', 'saved-step'),
+                        ...files.map(({ workflow }, i) => missing(workflow, '#control', `repo-step-${i}`)),
+                    ] } },
+            });
+            const overview = await reader.read();
+            const rows = needsYou(overview);
+            const titles = rows.flatMap(row => row.tests).sort();
+            const expected = ['saved-test', ...files.map((_, i) => `repo-test-${i}`)].sort();
+            return { titles, expected, rowCount: rows.length, reads: reader.executeAction.mock.calls.length, opened: reader.opened() };
+        };
+        const small = await measure(2);
+        const large = await measure(20);
+        expect(small.reads).toBe(large.reads);
+        expect([small.rowCount, large.rowCount]).toEqual([1, 1]);
+        console.info(`Mixed ${source} suites, 2 and 20 members: ${small.reads} and ${large.reads} Action reads`);
+        expect(small.opened).toEqual(['suite-run']);
+        expect(large.opened).toEqual(['suite-run']);
+        expect(small.titles).toEqual(small.expected);
+        expect(large.titles).toEqual(large.expected);
+    });
+
+    it('opens both missing controls at their own steps without duplicating the test', async () => {
+        const overview = await historyReader(fromHistory('saved', { release: [failed] }, {
+            'suite-run': { purpose: 'suite', outcome: 'failed', memberResults: [
+                missing('payment', '#first', 'first-step', 0),
+                missing('payment', '#second', 'second-step', 1),
+                missing('payment', '#second', 'repeated-second-step', 2),
+            ] },
+        }, true)).read();
+        const tests = listQaTests(overview);
+        expect(tests.filter(({ purpose }) => purpose === 'test').map(({ title }) => title)).toEqual(['payment']);
+        expect(listQaNeedsYou(overview).rows.map(({ tests, runs, missingControl }) => ({
+            tests: tests.map(({ title }) => title), control: missingControl?.locator,
+            runs: runs.map(({ runId, failedStepInvocationId }) => [runId, failedStepInvocationId]),
+        }))).toEqual([
+            { tests: ['payment'], control: '#first', runs: [['suite-run', 'first-step']] },
+            { tests: ['payment'], control: '#second', runs: [['suite-run', 'second-step']] },
+        ]);
+    });
+});

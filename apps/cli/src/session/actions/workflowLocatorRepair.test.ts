@@ -39,6 +39,25 @@ describe('Workflow repair Session output', () => {
         ] });
     });
 
+    it('retains a source refusal ahead of a current target and checks the current Browser view', async () => {
+        const refusal = { kind: 'no_repair' as const, occurrence: 'unreadable', oldLocator: source.oldLocator,
+            reason: 'source_refused' as const, errorCode: 'target_unavailable' };
+        const views: string[] = [];
+        const result = await materializeWorkflowLocatorRepair({
+            sessionId: 'search-session',
+            marker: { ...marker, occurrences: [refusal.occurrence, occurrence], refusals: [refusal] },
+            answer: { repairs: [{ ...answer.repairs[0], occurrence: refusal.occurrence }, ...answer.repairs] },
+            read: async ({ viewId }) => {
+                views.push(viewId);
+                return { actions: viewId === 'locator-repair-1' ? [check] : [] };
+            },
+        });
+        expect(views).toEqual(['locator-repair-1']);
+        expect(result.repairs).toEqual([refusal,
+            { kind: 'verified', occurrence, locator, reason: 'The button was renamed.', source },
+        ]);
+    });
+
     it('uses matching evidence only while the Browser view stays on that page', async () => {
         let generation = 1;
         const service = createBrowserAutomationDaemonService({ adapter: {

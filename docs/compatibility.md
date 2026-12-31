@@ -13070,6 +13070,19 @@ Locator repair uses the existing authenticated Machine Session input
 Retained repair markers may omit Browser open and viewport operands. Older
 strict admission readers require an update to accept the Browser-only variant.
 
+Grouped locator searches retain a typed refusal for each stale or unreadable
+source while searching the remaining sources. The optional marker refusals and
+`source_refused` result rows require matching development Protocol, App, and
+Machine readers. Current readers accept older searches that omit refusals.
+Accepting a repair binds the prepared write to the version read at acceptance;
+the approval still covers that exact request and the writer compares that version.
+
+Addressed QA suite summaries optionally carry the Run's accepted
+`workspaceRefId` so QA can associate repository members with the right Project
+even when the suite was saved. Earlier strict development summary readers
+require a matching Protocol build when this field is present. Older Runs without
+a checkout reference still open and keep their saved-member results.
+
 Development Action field bindings support a flat `object` of existing value
 references alongside `list`. The preview caller uses this to combine the saved
 credential principal with a branch Action's returned native identity for the

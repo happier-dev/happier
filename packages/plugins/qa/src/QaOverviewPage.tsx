@@ -121,8 +121,8 @@ function NeedsYou({ waiting, red, readDone, phone, onOpenRun }: Readonly<{
     const all = [
         ...waiting.map(test => ({ id: `waiting.${test.key}`, status: 'waiting' as QaStatus, title: nameOf(t, test), reason: waitingWords(t, test),
             where: whereLabel(t, test), action: open, run: test.needsYou! as QaVerdictRun })),
-        ...red.rows.map(row => ({ id: `needsYou.${row.tests[0]!.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
-            where: whereLabel(t, row.tests[0]!), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
+        ...red.rows.map(row => ({ id: `needsYou.${row.key}`, status: row.outcome as QaStatus, ...needsYouWords(t, row),
+            where: row.project?.label ?? savedLabel(t), action: row.missingControl ? t('plugins.qa.needs.repair', 'Find a repair') : open, run: row.runs[0]! })),
     ];
     const { rows, hidden } = leadHappierListRows(all, expanded);
     const title = t('plugins.qa.needs.title', 'Needs you');

@@ -10,7 +10,7 @@ type RunSummaries = PluginActionResultById['workflow.run.summaries'];
 type SourceSummary = Extract<RunSummaries, { summaries: unknown }>['summaries'][number];
 type AddressedSummary = Extract<RunSummaries, { runSummaries: unknown }>['runSummaries'][number];
 type RunList = PluginActionResultById['workflow.run.list'];
-type VerdictSource = Readonly<{ key: string; keyOf: (workflowRef: string) => string | undefined }>;
+type VerdictSource = Readonly<{ key: string; keyOf: (workflowRef: string, summary: AddressedSummary) => string | undefined }>;
 type VerdictRun = VerdictSource & Readonly<{ runId: string }>;
 type HistorySelection = Pick<PluginActionInputById['workflow.run.list'], 'projection' | 'states' | 'limit' | 'cursor'>;
 type HistoryPage = Pick<RunList, 'nextCursor'> & Readonly<{
@@ -36,6 +36,8 @@ export type QaProject = Readonly<{
     label: string;
     /** The Account's own row for this checkout: the Workflow page finds the folder by it. */
     workspaceId: string;
+    /** Other listed checkouts of this Project can also have run a saved suite. */
+    checkoutIds?: readonly string[];
     /** None of the computers that have it can be reached. */
     offline: boolean;
     /** Missing when the Project has no computer to read its files from. */
@@ -47,13 +49,18 @@ export type QaOutcome = NonNullable<AddressedSummary['outcome']>;
 /** `failedStepInvocationId` is the step to open the Run at. `origin` and `ownerAccountId` are there for a Run an Automation started; its page is addressed by them. */
 export type QaVerdictRun = Readonly<{ runId: string }> & Pick<AddressedSummary, 'failedStepInvocationId' | 'origin' | 'ownerAccountId'>;
 export type QaSuiteResult = QaVerdictRun & Readonly<{ suiteId: string; outcome: QaOutcome; at: string; failedStepTitle?: string }>;
+export type QaVerdictProblem = Readonly<{ run: QaVerdictRun; outcome: QaOutcome }>
+    & Pick<AddressedSummary, 'errorCode' | 'failedStepTitle' | 'missingControl'>;
 /** What a finished Run, its own or a suite's, says about one test. */
-export type QaVerdict = Readonly<{
-    run: QaVerdictRun;
+export type QaVerdict = QaVerdictProblem & Readonly<{
     at: string;
+    workspaceRefId?: AddressedSummary['workspaceRefId'];
     /** The tests of this suite that didn't pass in that Run. */
     redTests: readonly string[];
-}> & Pick<AddressedSummary, 'errorCode' | 'failedStepTitle' | 'missingControl'> & Readonly<{ outcome: QaOutcome }>;
+    hasUnlistedRedTests?: true;
+    /** Actionable stops from the rows of this test in the same Run. */
+    controlFailures?: readonly QaVerdictProblem[];
+}>;
 /** The newest verdict of each test, by its key in the list. A test that is still running keeps the one before. */
 export type QaVerdicts = Readonly<{
     byKey: ReadonlyMap<string, QaVerdict>;
@@ -111,7 +118,9 @@ const FIRST_HISTORY_PAGE_SIZE = 8;
 export const savedTestKey = (definitionId: string) => `saved:${definitionId}`;
 export const repositoryTestKey = (projectKey: string, workflow: string) => `project:${projectKey}:${workflow}`;
 
-const isRed = (outcome: QaOutcome) => outcome === 'failed' || outcome === 'not_set_up';
+export const checkoutTestKey = (workspaceId: string, workflow: string) => `checkout:${workspaceId}:${workflow}`;
+
+export const isRed = (outcome: QaOutcome) => outcome === 'failed' || outcome === 'not_set_up';
 /** A Run that was stopped or skipped the test says nothing about it. */
 const isVerdict = (outcome: QaOutcome | undefined): outcome is QaOutcome => outcome !== undefined && outcome !== 'not_run' && outcome !== 'skipped';
 
@@ -122,26 +131,37 @@ function readRunAddress(runId: string, result: AddressedSummary | undefined, fai
 
 /** A member can run once per table row. Its worst result is the verdict for this Run. */
 function visitRunVerdicts({ key, runId, keyOf }: VerdictRun, result: AddressedSummary | undefined,
-    visit: (key: string, verdict: QaVerdict, hasUnlistedRedTests?: boolean) => void): void {
+    visit: (key: string, verdict: QaVerdict) => void): void {
     if (!result) return;
     const { outcome, at, errorCode, failedStepTitle, failedStepInvocationId, missingControl, memberResults } = result;
     const members = new Map<string, QaVerdict>();
+    const controlFailures = new Map<string, QaVerdictProblem[]>();
     let hasUnlistedRedTests = false;
     for (const member of memberResults ?? []) {
         if (!isVerdict(member.outcome)) continue;
-        const test = keyOf(member.workflowRef);
+        const test = keyOf(member.workflowRef, result);
         if (test === undefined) {
             hasUnlistedRedTests ||= isRed(member.outcome);
             continue;
         }
+        const problem = { run: readRunAddress(runId, result, member.failedStepInvocationId), outcome: member.outcome,
+            errorCode: member.errorCode, failedStepTitle: member.failedStepTitle, missingControl: member.missingControl };
+        if (member.missingControl && isRed(member.outcome)) {
+            const failures = controlFailures.get(test);
+            if (failures) failures.push(problem);
+            else controlFailures.set(test, [problem]);
+        }
         const known = members.get(test);
         if (known && OUTCOMES.indexOf(known.outcome) <= OUTCOMES.indexOf(member.outcome)) continue;
-        members.set(test, { run: readRunAddress(runId, result, member.failedStepInvocationId), at: member.at, outcome: member.outcome, errorCode: member.errorCode,
-            failedStepTitle: member.failedStepTitle, missingControl: member.missingControl, redTests: [] });
+        members.set(test, { ...problem, at: member.at, workspaceRefId: result.workspaceRefId, redTests: [] });
     }
-    for (const [test, verdict] of members) visit(test, verdict);
+    for (const [test, verdict] of members) {
+        const failures = controlFailures.get(test);
+        visit(test, failures ? { ...verdict, controlFailures: failures } : verdict);
+    }
     if (isVerdict(outcome) && at) visit(key, { run: readRunAddress(runId, result, failedStepInvocationId), at, outcome, errorCode, failedStepTitle, missingControl,
-        redTests: [...members].flatMap(([test, verdict]) => isRed(verdict.outcome) ? [test] : []) }, hasUnlistedRedTests);
+        redTests: [...members].flatMap(([test, verdict]) => isRed(verdict.outcome) ? [test] : []),
+        ...(hasUnlistedRedTests ? { hasUnlistedRedTests: true } : {}) });
 }
 
 /** Last-result cards and older Homes use the existing single Run summary for each file. */
@@ -178,13 +198,14 @@ async function readVerdicts(input: Readonly<{
     hostApi: QaHostApi;
     signal: AbortSignal;
     catalog: string;
-    sourceCount: number;
+    sourceKeys: ReadonlySet<string>;
     cards: readonly CardRun[];
     previous?: QaVerdicts;
     list: (selection: HistorySelection) => Promise<HistoryPage>;
     publish: (verdicts: QaVerdicts, cards: ReadonlyMap<string, AddressedSummary>, error?: unknown) => void;
 }>): Promise<void> {
-    const { hostApi, signal, cards, list, publish, sourceCount, catalog } = input;
+    const { hostApi, signal, cards, list, publish, sourceKeys, catalog } = input;
+    const sourceCount = sourceKeys.size;
     // Read going Runs before settled Runs. If one settles during this walk,
     // either this walk reads its verdict or the next refresh still knows its id.
     signal.throwIfAborted();
@@ -203,8 +224,10 @@ async function readVerdicts(input: Readonly<{
     let cursor: RunList['nextCursor'];
     let headRunId: string | undefined;
     let first = true;
+    let sourcesSeen = 0;
     const record = (key: string, verdict: QaVerdict, canClearWith: readonly string[], laterVerdicts: ReadonlyMap<string, QaVerdict | null>) => {
         if (seen.has(key)) return;
+        if (sourceKeys.has(key)) sourcesSeen += 1;
         const remaining = canClearWith.filter(test => {
             const later = laterVerdicts.get(test);
             return !later || isRed(later.outcome);
@@ -252,8 +275,8 @@ async function readVerdicts(input: Readonly<{
             if (result) cardResults.set(runId, result);
         }
         first = false;
-        for (const run of runs) visitRunVerdicts(run, read.get(run.runId) ?? cardResults.get(run.runId), (key, verdict, hasUnlistedRedTests) => {
-            record(key, verdict, isRed(verdict.outcome) && !hasUnlistedRedTests ? verdict.redTests : [], seen);
+        for (const run of runs) visitRunVerdicts(run, read.get(run.runId) ?? cardResults.get(run.runId), (key, verdict) => {
+            record(key, verdict, isRed(verdict.outcome) && !verdict.hasUnlistedRedTests ? verdict.redTests : [], seen);
         });
         if (suffix) {
             // Previous member passes were already accounted for when that suite
@@ -267,7 +290,7 @@ async function readVerdicts(input: Readonly<{
         }
         cursor = page.value?.nextCursor;
         const failure = page.error ?? error;
-        const done = suffix !== undefined || cursor === undefined || seen.size === sourceCount;
+        const done = suffix !== undefined || cursor === undefined || sourcesSeen === sourceCount;
         const complete = done && failure === undefined;
         const byKey = new Map<string, QaVerdict>();
         for (const [key, verdict] of seen) if (verdict) byKey.set(key, verdict);
@@ -313,8 +336,12 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
     // The same files stand in every checkout of a Project, so one is read: one that answers, then one linked to a Source.
     const rank = (row: Row) => (row.machineId ? 4 : 0) + (row.reachable === false ? 0 : 2) + (row.sourceId ? 1 : 0);
     const chosen = new Map<string, Row>();
+    const checkoutIds = new Map<string, Set<string>>();
     for (const row of page.items) {
         if (!row.listed || row.hidden) continue;
+        const ids = checkoutIds.get(row.project.projectKey);
+        if (ids) ids.add(row.workspaceAddress.workspaceId);
+        else checkoutIds.set(row.project.projectKey, new Set([row.workspaceAddress.workspaceId]));
         const current = chosen.get(row.project.projectKey);
         if (!current || rank(row) > rank(current)) chosen.set(row.project.projectKey, row);
     }
@@ -322,6 +349,7 @@ async function readProjects(hostApi: QaHostApi, serverId: string, signal: AbortS
         key: project.projectKey,
         label: projectLabel(label, rootPath),
         workspaceId: workspaceAddress.workspaceId,
+        ...((checkoutIds.get(project.projectKey)?.size ?? 0) > 1 ? { checkoutIds: [...checkoutIds.get(project.projectKey)!] } : {}),
         offline: reachable === false,
         ...(machineId ? { target: { kind: 'machine', machineId,
             project: { machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId } } } : {}),
@@ -358,10 +386,11 @@ async function readLibrary(hostApi: QaHostApi, serverId: string | undefined, sig
 
     const sourceArtifactIds = definitions.map(({ definitionId }) => definitionId);
     const savedIds = new Set(sourceArtifactIds);
-    const keyOf = (ref: string) => savedIds.has(ref) ? savedTestKey(ref) : undefined;
+    const keyOf = (ref: string, { workspaceRefId }: AddressedSummary) => savedIds.has(ref) ? savedTestKey(ref)
+        : workspaceRefId !== undefined && ref.startsWith('repo:') ? checkoutTestKey(workspaceRefId, ref) : undefined;
     let cardFacts: Pick<QaLibrary, 'definitions' | 'needsYou'> | undefined;
     await readVerdicts({
-        hostApi, signal, previous, sourceCount: definitions.length,
+        hostApi, signal, previous, sourceKeys: new Set(sourceArtifactIds.map(savedTestKey)),
         catalog: JSON.stringify([serverId, definitions.map(({ definitionId, purpose }) => [definitionId, purpose]).sort()]),
         cards: [...summaries.values()].flatMap(({ lastRun }) => lastRun
             ? [{ runId: lastRun.runId, settled: lastRun.workflowCustodyState === 'settled' }] : []),
@@ -463,7 +492,8 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
         return;
     }
     const called = new Set(definitions.map(definition => definition.workflow));
-    const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref) : undefined;
+    const keyOf = (ref: string) => called.has(ref) ? repositoryTestKey(key, ref)
+        : ref.includes(':') ? undefined : savedTestKey(ref);
     const files = definitions.map(({ workflow, purpose }) => ({
         key: repositoryTestKey(key, workflow),
         keyOf, purpose,
@@ -482,7 +512,7 @@ async function readRepositoryVerdicts(hostApi: QaHostApi, key: string, tests: Qa
     const cards = cardRead.value ?? [];
     let latestByKey: ReadonlyMap<string, QaVerdict> | undefined;
     await readVerdicts({
-        hostApi, signal, previous, sourceCount: files.length, cards,
+        hostApi, signal, previous, sourceKeys: new Set(files.map(file => file.key)), cards,
         catalog: JSON.stringify([serverId, files.map(({ key, purpose, asked }) => JSON.stringify([key, purpose, asked])).sort()]),
         list: async selection => {
             const page = await hostApi.executeAction('workflow.run.list', {

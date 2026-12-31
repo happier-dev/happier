@@ -3536,7 +3536,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         }
       };
       visit(workflowDefinitionInvocationBlocksV1(accepted.definition), []);
-      return { runId, purpose, ...summary, ...runFacts, memberResults };
+      const workspaceRefId = accepted.workspaceTarget?.project.workspaceRefId;
+      return { runId, purpose, ...summary, ...runFacts, ...(workspaceRefId === undefined ? {} : { workspaceRefId }), memberResults };
     }));
     return WorkflowRunAddressedSummariesResultV1Schema.parse({ runSummaries, nextCursor: page.nextCursor });
   };
@@ -5274,6 +5275,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return { occurrence, definitionRef, target, request, authoredFingerprint, row };
     }));
 
+    const failure = (error: unknown) => {
+      const typed = parseActionExecuteFailure(error instanceof Error ? error.cause : undefined) ?? parseActionExecuteFailure(error);
+      if (typed) return ActionExecuteFailureSchema.parse(typed);
+      const failureCause = projectActionFailureCauseV1(error, args.actionId, { allowUnknownErrorCode: true });
+      const errorCode = failureCause.errorCode ?? 'action_failed';
+      return { ok: false as const, errorCode, error: errorCode, failureCause };
+    };
     const readDefinition = async (request: typeof targets[number]['request']) => {
       const result = await child(WORKFLOW_DEFINITION_GET_ACTION_ID_V1, request, placement);
       if (!result.ok) throw createActionExecuteFailureError(result);
@@ -5298,7 +5306,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (binding !== undefined) browserRows.get(binding)?.push(row);
         }
       }
-      const captured = await Promise.all(targets.map(async (item, index) => {
+      const captures = await Promise.allSettled(targets.map(async (item, index) => {
         let reading = reads.get(item.definitionRef);
         if (!reading) {
           reading = readDefinition(item.request);
@@ -5328,6 +5336,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(digest !== undefined ? { digest } : { revision }),
           ...(binding === undefined ? {} : readLocatorRepairBrowserCapture(item.row, browserRows.get(binding) ?? [])) };
       }));
+      context.signal?.throwIfAborted();
+      const captured = captures.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      if (captured.length === 0) {
+        const first = captures.find(result => result.status === 'rejected');
+        throw first?.reason ?? workflowError('content_unavailable');
+      }
+      const refusals = captures.flatMap((result, index) => {
+        if (result.status === 'fulfilled') return [];
+        const { occurrence, target } = targets[index];
+        return [{ kind: 'no_repair' as const, occurrence, oldLocator: target.locator, reason: 'source_refused' as const,
+          errorCode: failure(result.reason).errorCode }];
+      });
+      const currentTargets = targets.filter((_, index) => captures[index].status === 'fulfilled');
       const readChoice = async (definition: WorkflowDefinitionV1, sourceKey: string,
         readInputs: () => Promise<typeof accepted.inputs>, occurrenceBlockId?: string) => {
         const defaults = definition.defaults;
@@ -5354,7 +5375,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       };
       const rootInputs = async () => accepted.inputs;
       let selection = await readChoice(accepted.authoredDefinition, '$root', rootInputs);
-      for (const { target, row } of targets) {
+      for (const { target, row } of currentTargets) {
         if (selection) break;
         if (target.definitionRef === null) {
           selection = await readChoice(target.definition, '$root', rootInputs, target.leafId);
@@ -5371,7 +5392,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             }, target.leafId);
         }
       }
-      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, targets.map(({ target }) => target.definition), selection);
+      const definition = workflowLocatorRepairDefinitionV1(repairInput, captured, currentTargets.map(({ target }) => target.definition),
+        selection, refusals);
       const started = await child(WORKFLOW_RUN_START_ACTION_ID_V1, {
         runId: searchId, source: { kind: 'inline', definition }, inputs: { repair: repairInput },
         executionTarget: { kind: 'session' },
@@ -5402,7 +5424,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
 
     type Target = typeof targets[number];
     type ChangeGroup = { first: Target; operations: {
-      captured: typeof searchStep.marker.targets[number]; target: Target['target']; locator: Target['target']['locator'];
+      target: Target['target']; locator: Target['target']['locator'];
       authoredFingerprint: Target['authoredFingerprint'];
     }[] };
     const changes = new Map<string, ChangeGroup>();
@@ -5419,23 +5441,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (previous && !sameStrictJsonValue(previous.locator, repair.locator)) {
         throw workflowError('invalid_input', { code: 'conflicting_locator_proposals', blockId: target.leafId });
       }
-      if (!previous) group.operations.push({ target, captured: capture, locator: repair.locator, authoredFingerprint: item.authoredFingerprint });
+      if (!previous) group.operations.push({ target, locator: repair.locator, authoredFingerprint: item.authoredFingerprint });
       changes.set(definitionRef, group);
     }
 
     const output = WorkflowActionOutputSchemasV1[WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1];
     type Receipt = Extract<zodMiniCore0.infer<typeof output>['writes'][number]['outcome'], { kind: 'updated' | 'already_updated' }>;
     const writes: zodMiniCore0.infer<typeof output>['writes'] = [];
-    const failure = (error: unknown) => {
-      const typed = parseActionExecuteFailure(error instanceof Error ? error.cause : undefined) ?? parseActionExecuteFailure(error);
-      if (typed) return ActionExecuteFailureSchema.parse(typed);
-      const failureCause = projectActionFailureCauseV1(error, args.actionId, { allowUnknownErrorCode: true });
-      const errorCode = failureCause.errorCode ?? 'action_failed';
-      return { ok: false as const, errorCode, error: errorCode, failureCause };
-    };
     const write = async (group: ChangeGroup) => {
       const current = await readDefinition(group.first.request);
-      const { captured } = group.operations[0];
       const authored = 'document' in current ? current.document.definition : current.definition;
       let definition = authored;
       const locatorEdits: string[] = [];
@@ -5453,11 +5467,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const receipt = (kind: Receipt['kind'], version: typeof current | zodMiniCore0.infer<typeof WorkflowDefinitionUpdateActionResultV1Schema>): Receipt =>
         'digest' in version ? { kind, digest: version.digest } : { kind, revision: version.revision };
       if (definition === authored) return receipt('already_updated', current);
-      const request = 'digest' in current && 'digest' in captured
-        ? { workflow: current.workflow, expectedHash: captured.digest, definition, locatorEdits }
-        : 'revision' in current && 'revision' in captured
-          ? { definitionId: current.definitionId, expectedRevision: captured.revision, definition, metadata: current.metadata } : null;
-      if (!request) throw workflowError('content_unavailable');
+      const request = 'digest' in current
+        ? { workflow: current.workflow, expectedHash: current.digest, definition, locatorEdits }
+        : { definitionId: current.definitionId, expectedRevision: current.revision, definition, metadata: current.metadata };
       const outcome = await child(WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, request, placement);
       if (!outcome.ok) throw createActionExecuteFailureError(outcome);
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(outcome.result);

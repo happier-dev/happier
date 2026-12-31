@@ -115,11 +115,11 @@ describe('QA overview page', () => {
                 results: { r1: red(9, saveFilter), r2: red(8, saveFilter), r3: red(7, { failedStepInvocationId: 'step-3' }), r4: red(6, { outcome: 'not_set_up', failedStepTitle: undefined }) },
             });
             await vi.waitFor(() => expect(row('saved:pay')).toContain('Didn’t pass at “Pay”'));
-            expect(row('saved:filter')).toContain('“Save filter” wasn’t found');
-            expect(row('saved:filter')).toContain('2 tests stopped here');
-            expect(row('saved:rename')).toBe('');
-            expect(row('saved:setup')).toContain('Couldn’t start');
             const section = byId('qa.needsYou')!.textContent!;
+            expect(section).toContain('“Save filter” wasn’t found');
+            expect(section).toContain('2 tests stopped here');
+            expect(section.match(/“Save filter” wasn’t found/g)).toHaveLength(1);
+            expect(row('saved:setup')).toContain('Couldn’t start');
             expect(section.indexOf('Test ask')).toBeLessThan(section.indexOf('Save filter'));
             await press('qa.needsYou.saved:pay');
             expect(opened).toEqual(['/workflows/runs/r3?invocationId=step-3&serverId=home']);

@@ -17,18 +17,22 @@ export async function materializeWorkflowLocatorRepair(input: Readonly<{
 }>): Promise<WorkflowLocatorRepairResultV1> {
     const model = readRecord(input.answer);
     const answers: readonly unknown[] = Array.isArray(model.repairs) ? model.repairs : [];
-    const repairs = await Promise.all(input.marker.occurrences.map(async (occurrence, ordinal): Promise<WorkflowLocatorRepairResultV1['repairs'][number]> => {
+    const targets = new Map(input.marker.targets.map((source, ordinal) => [source.occurrence, { source, ordinal }]));
+    const refusals = new Map(input.marker.refusals?.map(refusal => [refusal.occurrence, refusal]));
+    const repairs = await Promise.all(input.marker.occurrences.map(async (occurrence): Promise<WorkflowLocatorRepairResultV1['repairs'][number]> => {
+        const refusal = refusals.get(occurrence);
+        if (refusal) return refusal;
         const matches = answers.filter(answer => readRecord(answer).occurrence === occurrence);
         const answer = WorkflowLocatorRepairAnswerV1Schema.safeParse(matches.length === 1 ? matches[0] : undefined);
         if (!answer.success) return { kind: 'no_repair', occurrence, reason: 'no_answer' };
         const proposed = answer.data;
         if ('noRepair' in proposed) return { kind: 'no_repair', occurrence, reason: 'no_replacement', explanation: proposed.noRepair };
-        const source = input.marker.targets[ordinal];
-        if (!source || source.occurrence !== occurrence || sameStrictJsonValue(source.oldLocator, proposed.locator)) {
+        const target = targets.get(occurrence);
+        if (!target || sameStrictJsonValue(target.source.oldLocator, proposed.locator)) {
             return { kind: 'no_repair', occurrence, reason: 'browser_proof_unavailable' };
         }
         const facts = await input.read?.({
-            browserSessionId: input.sessionId, viewId: workflowLocatorRepairViewIdV1(ordinal),
+            browserSessionId: input.sessionId, viewId: workflowLocatorRepairViewIdV1(target.ordinal),
         });
         const matching = facts?.actions.filter(action => action.requestId === proposed.requestId) ?? [];
         const proof = matching.length === 1 ? matching[0] : undefined;
@@ -40,7 +44,7 @@ export async function materializeWorkflowLocatorRepair(input: Readonly<{
         }
         if (!proof.onCurrentNavigation) return { kind: 'no_repair', occurrence, reason: 'browser_proof_stale' };
         return { kind: 'verified', occurrence, locator: proposed.locator, reason: proposed.reason,
-            source: projectWorkflowLocatorRepairSourceV1(source) };
+            source: projectWorkflowLocatorRepairSourceV1(target.source) };
     }));
     return { kind: 'locator_repair.v1', repairs };
 }

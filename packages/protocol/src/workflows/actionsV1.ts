@@ -85,7 +85,7 @@ import {
   WorkflowRunMockOutputsV1Schema,
   WorkflowTriggerEventValuesV1Schema,
 } from './workflowDefinitionV1.js';
-import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowRunsOnTargetV1Schema } from './workflowWorkspaceV1.js';
+import { WorkflowAcceptedWorkspaceTargetV1Schema, WorkflowRunsOnTargetV1Schema, WorkflowWorkspaceDescriptorV1Schema } from './workflowWorkspaceV1.js';
 import {
   WorkflowDefinitionPurposeV1Schema,
   WorkflowDefinitionV1Schema,
@@ -841,6 +841,8 @@ export const WorkflowRunAddressedSummariesResultV1Schema = lazyZodSchema(() => z
     /** Whose Run it is and what started it, for a Run of an Automation: its page is addressed by them. */
     origin: z.optional(WorkflowRunSummaryV1Schema.shape.origin),
     ownerAccountId: z.optional(WorkflowRunSummaryV1Schema.shape.ownerAccountId),
+    /** The accepted checkout for repository members of a suite, including saved suites. */
+    workspaceRefId: WorkflowWorkspaceDescriptorV1Schema.shape.workspaceRefId,
     memberResults: z.optional(z.array(WorkflowSuiteMemberResultV1Schema)),
   })),
   nextCursor: z.optional(CursorSchema),

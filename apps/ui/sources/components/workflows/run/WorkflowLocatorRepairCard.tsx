@@ -263,10 +263,10 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
                 ...(onSignIn === null ? {} : { onSignIn }),
                 action: search(t('workflowLocatorRepair.action.again'), onSignIn === null), onOpenSearch: () => subject.onOpenRun(state.searchRunId) };
         }
-        case 'nothing': return { mark: 'magnifying-glass', body: explainNothing(state.findings),
+        case 'nothing': return { mark: 'magnifying-glass', body: explainNothing(state.findings, subject.offlineMachine),
             title: t(searchRuledOut(state.findings) ? 'workflowLocatorRepair.nothing.title' : 'workflowLocatorRepair.nothing.undecided'),
             action: search(t('workflowLocatorRepair.action.again'), false) };
-        case 'found': return { mark: 'magnifying-glass', ...presentFound(state.findings, after),
+        case 'found': return { mark: 'magnifying-glass', ...presentFound(state.findings, after, subject.offlineMachine),
             action: { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true, loading: pending === 'accept' } };
         case 'accepted': {
             const run = describeWorkflowRunState(state.run);
@@ -282,13 +282,14 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
     }
 }
 
-function presentFound(findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[]): Pick<Say, 'title' | 'body'> {
+function presentFound(findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[], machine: string | null): Pick<Say, 'title' | 'body'> {
     const name = after.length === 1 ? after[0]!.name : null;
     const total = findings.accepted.length + findings.unresolved.length;
     return {
         title: name === null ? t('workflowLocatorRepair.found.titleUnnamed') : t('workflowLocatorRepair.found.title', { name }),
         body: [...findings.proposals.map((proposal) => proposal.reason),
             findings.unresolved.length === 0 ? null : t('workflowLocatorRepair.found.partly', { count: findings.accepted.length, total }),
+            ...new Set(findings.unresolved.flatMap(refusal => refusal.reason === 'source_refused' ? [describeSourceRefusal(refusal.errorCode, machine)] : [])),
             t('workflowLocatorRepair.found.checksStay')].filter((line) => line !== null).join('\n'),
     };
 }
@@ -299,12 +300,18 @@ function searchRuledOut(findings: WorkflowLocatorFindings): boolean {
     return reason === undefined || reason === 'no_replacement';
 }
 
-function explainNothing(findings: WorkflowLocatorFindings): string {
+function describeSourceRefusal(code: string, machine: string | null): string {
+    return code === 'currentness_conflict' ? t('workflowLocatorRepair.changed.body')
+        : describeKnownWorkflowRunFailure(code, undefined, machine)?.message ?? t('workflowLocatorRepair.searchStopped.body');
+}
+
+function explainNothing(findings: WorkflowLocatorFindings, machine: string | null): string {
     const [first] = findings.unresolved;
     switch (first?.reason) {
         case 'browser_proof_unavailable': return t('workflowLocatorRepair.nothing.unproven');
         case 'browser_proof_stale': return t('workflowLocatorRepair.nothing.changedMeanwhile');
         case 'no_answer': return t('workflowLocatorRepair.nothing.noAnswer');
+        case 'source_refused': return describeSourceRefusal(first.errorCode, machine);
         default: return first?.explanation ?? t('workflowLocatorRepair.nothing.body');
     }
 }
