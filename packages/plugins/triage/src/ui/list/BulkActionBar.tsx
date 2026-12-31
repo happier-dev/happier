@@ -47,7 +47,7 @@ import { canRetryTriageBulkSessionsForSelectionV1, isTriageBulkSessionsPhaseRunn
  *
  * The bar answers two questions and hands both to one owner: WHICH configured
  * action the press applies — its profile, its prompt, its workspace mode and
- * its delivery, resolved once for the whole press — and WHICH of the three
+ * its delivery, resolved once for the whole press — and WHICH of the offered
  * destinations it lands in. It decides nothing else: it starts nothing, mints
  * nothing, and reads no outcome it was not handed.
  *
@@ -110,24 +110,35 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
   }>;
 }>;
 
-const DESTINATIONS: readonly Readonly<{
+export const TRIAGE_BULK_DESTINATIONS_V1: readonly Readonly<{
   destination: TriageBulkSessionDestinationV1;
   labelKey: string;
   fallback: string;
   glyph: IconName;
+  /** How it stands as a card once several entries are chosen; without one it waits under ⋯. */
+  card?: Readonly<{ picture: 'oneForAll' | 'oneEach' | 'sorted'; descriptionKey: string; description: string }>;
 }>[] = Object.freeze([
   {
     destination: 'oneSessionForAllEntries',
     labelKey: 'plugins.triage.surface.bulk.oneSession',
     fallback: 'One session for all',
-    // A phone shows the icons alone, so the two starts must differ in them.
+    // A phone shows the icons alone, so each launch has its own icon.
     glyph: 'chat',
+    card: { picture: 'oneForAll', descriptionKey: 'plugins.triage.surface.bulk.card.oneSession', description: 'One agent, one after the other' },
   },
   {
     destination: 'oneSessionPerEntry',
     labelKey: 'plugins.triage.surface.bulk.sessionPerEntry',
     fallback: 'A session each',
     glyph: 'conversations',
+    card: { picture: 'oneEach', descriptionKey: 'plugins.triage.surface.bulk.card.sessionPerEntry', description: '{count} chats, side by side' },
+  },
+  {
+    destination: 'organiseWithAgent',
+    labelKey: 'plugins.triage.surface.bulk.organiseWithAgent',
+    fallback: 'Let an agent organise it',
+    glyph: 'robot',
+    card: { picture: 'sorted', descriptionKey: 'plugins.triage.surface.bulk.card.organiseWithAgent', description: 'It puts together what belongs together' },
   },
   {
     destination: 'attachAllToNewSession',
@@ -138,7 +149,7 @@ const DESTINATIONS: readonly Readonly<{
 ]);
 
 function destinationOf(actionId: string): TriageBulkSessionDestinationV1 | null {
-  const found = DESTINATIONS.find((candidate) => candidate.destination === actionId);
+  const found = TRIAGE_BULK_DESTINATIONS_V1.find((candidate) => candidate.destination === actionId);
   return found?.destination ?? null;
 }
 
@@ -225,7 +236,7 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
   const action = offered.find((candidate) => candidate.actionId === props.selectedActionId) ?? offered[0];
   const destinations = React.useMemo(() => action === undefined
     ? []
-    : DESTINATIONS.map((candidate) => ({
+    : TRIAGE_BULK_DESTINATIONS_V1.map((candidate) => ({
       ...candidate,
       reason: props.destinationUnavailableReason({
         action,
@@ -233,7 +244,8 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
         keys: selectedKeys,
       }),
     })), [action, props.destinationUnavailableReason, selectedKeys]);
-  const unavailableDestinationReason = destinations.find(
+  const configuredDestinations = destinations.filter(({ destination }) => destination !== 'organiseWithAgent');
+  const unavailableDestinationReason = configuredDestinations.find(
     (candidate) => candidate.reason !== null,
   )?.reason ?? null;
 
@@ -245,11 +257,18 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
     : props.takeAgain !== undefined && snapshot.selectedKeys.size === 1 && snapshot.selectedKeys.has(props.takeAgain.key)
       && startedNothing(props.phase) ? props.takeAgain.onPress : null;
 
+  // One entry needs no choice of who looks after what: several do.
+  const asks = selectedKeys.length > 1 && destinations.some(({ reason, card }) => reason === null && card !== undefined);
+
   return (
     <Stack gap="small">
       <List.SelectionActionBar
         accessibilityLabel={text('plugins.triage.surface.bulk.label', 'Bulk actions')}
         testID="triage-bulk-action-bar"
+        {...(asks ? {
+          countLabel: text('plugins.triage.surface.bulk.chosen', '{count} chosen.', { count: String(selectedKeys.length) }),
+          question: text('plugins.triage.surface.bulk.question', 'Who should look after them?'),
+        } : {})}
         actions={[
           { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'), glyph: 'pin',
             disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
@@ -261,6 +280,10 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
           glyph: candidate.glyph,
           disabled: busy || props.pins.busy,
           testID: `triage-bulk-${candidate.destination}`,
+          ...(asks && candidate.card !== undefined ? {
+            card: { picture: candidate.card.picture, description: text(candidate.card.descriptionKey, candidate.card.description, { count: String(selectedKeys.length) }) },
+            ...(candidate.destination === 'organiseWithAgent' ? { emphasis: 'primary' as const } : {}),
+          } : {}),
         }))]}
         status={props.pins.busy ? text('plugins.triage.surface.bulk.updatingPins', 'Updating pins…') : props.pins.unavailableReason}
         // Dismiss may not make live work disappear. While work is active the
@@ -287,7 +310,7 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
       <Row gap="small" align="center" wrap>
         {props.phase.kind !== 'idle' && !takeOver ? <TriageBulkPhaseStatus phase={props.phase} />
           // What the action can't do is said once the person chose it, or when it leaves no way to start at all.
-          : unavailableDestinationReason !== null && (props.selectedActionId === action?.actionId || destinations.every(({ reason }) => reason !== null))
+          : unavailableDestinationReason !== null && (props.selectedActionId === action?.actionId || configuredDestinations.every(({ reason }) => reason !== null))
             ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} /> : null}
         {retry === null ? null : (
           <Button
@@ -411,10 +434,11 @@ function TriageBulkPhaseStatus(props: Readonly<{
     });
     const settlement = single && takeNotices.length > 0 ? null
       : <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
-    if (takeNotices.length === 0 && phase.retryRefusal === undefined && props.onClose === undefined) return settlement;
+    if (takeNotices.length === 0 && phase.retryRefusal === undefined && phase.folder === undefined && props.onClose === undefined) return settlement;
     const result = (
       <Stack gap="xsmall">
         {settlement}
+        {phase.folder?.status === 'unavailable' ? <TriageBulkFolderUnavailable failure={phase.folder.failure} /> : null}
         {takeNotices}
         {phase.retryRefusal === undefined ? null : phase.retryRefusal === 'catalogUnavailable'
           ? <Status tone="warning" labelKey="plugins.triage.surface.actions.startUnavailable"
@@ -427,6 +451,14 @@ function TriageBulkPhaseStatus(props: Readonly<{
       : <Row gap="small" align="center"><Stack style={RESULT_TEXT_STYLE_V1}>{result}</Stack><CloseResultButton onClose={props.onClose} /></Row>;
   }
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
+}
+
+function TriageBulkFolderUnavailable({ failure }: Readonly<{ failure: TriageNewSessionFailureV1 | undefined }>) {
+  const text = usePluginTranslation();
+  const fallback = text('plugins.triage.surface.bulk.folderUnavailable', 'The session folder could not be created.');
+  return failure === undefined ? <Status tone="warning" label={fallback} />
+    : <ActionFailureDetails code={failure.codes[0]} requestId={failure.requestId}
+        inline={{ fallback, diagnostics: failure.codes, withReason: reason => `${fallback} ${reason}` }} />;
 }
 
 function TriageBulkTaskChoicesNotice({ choices }: Readonly<{

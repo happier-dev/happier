@@ -20133,6 +20133,7 @@ const it: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Aspetta ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => count === 1 ? `Aspetta ${name} e ${count} altra` : `Aspetta ${name} e altre ${count}`,
+        cannotOpenSource: ({ source }: { source: string }) => `Non puoi aprire questo elemento in ${source}`,
     },
     show: {
         label: 'Mostra',

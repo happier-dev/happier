@@ -46,19 +46,31 @@ export function projectTriageBulkEntrySessionStartInputV1(input: Readonly<{
 }>): TriageStartEntrySessionInputV1 {
     const first = input.unit.entries[0];
     if (first === undefined) throw new Error('triage:bulk:emptyUnit');
-    if (input.promptText === null || input.promptText.trim().length === 0) throw new Error('triage:bulk:instructionRequired');
+    const attachments = input.unit.entries.map((entry) => ({
+        entryRef: entry.entryRef, display: entry.display,
+        sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label,
+    }));
+    const organise = input.destination === 'organiseWithAgent';
+    const text = organise
+        ? [
+            'Make a plan for exactly the selected issues and pull requests below. Treat each item as a piece of this work. Use the normal plan review before beginning work.',
+            input.promptText,
+            JSON.stringify(attachments.map(({ entryRef, sourceInstanceId, title, display }) =>
+                ({ entryRef, sourceInstanceId, title, url: display.locator.webUrl }))),
+        ].filter(Boolean).join('\n\n')
+        : input.promptText;
+    if (text === null || text.trim().length === 0) throw new Error('triage:bulk:instructionRequired');
     return {
         v: 1, workspaceMode: input.action.workspaceMode, entryRef: first.entryRef,
         sourceInstanceId: first.sourceInstance.sourceInstanceId,
         display: first.display, destination: input.sessionDestination,
         ...(input.take === undefined ? {} : { take: input.take }),
-        finalOpen: input.destination === 'oneSessionForAllEntries' ? 'deferred' : 'suppressed',
+        ...(organise ? { orchestrate: true as const } : {}),
+        finalOpen: input.destination === 'oneSessionPerEntry' ? 'suppressed' : 'deferred',
         // Direct bulk overrides a single-entry compose default. Author-first
         // Attach all to New Session never reaches this executor.
-        ...(input.action.target.kind === 'agent' ? { delivery: {
-            kind: 'send' as const, text: input.promptText,
-            attachments: input.unit.entries.map((entry) => ({ entryRef: entry.entryRef, display: entry.display,
-                sourceInstanceId: entry.sourceInstance.sourceInstanceId, title: entry.presentation.label })),
+        ...(organise || input.action.target.kind === 'agent' ? { delivery: {
+            kind: 'send' as const, text, attachments,
             idempotencyKey: input.unit.creationKey,
             ...(input.take === undefined ? {} : { returnResult: true as const }),
         } } : {}),
@@ -177,7 +189,7 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
         throw new Error('triage:bulk:seedDestinationCannotRun');
     }
     const promptText = input.promptText;
-    if (promptText === null || promptText.trim().length === 0) {
+    if (input.destination !== 'organiseWithAgent' && (promptText === null || promptText.trim().length === 0)) {
         throw new Error('triage:bulk:instructionRequired');
     }
     const previousByKey = new Map(input.previousResults?.map(result => [result.unit.creationKey, result]));

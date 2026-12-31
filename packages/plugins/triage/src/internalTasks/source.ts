@@ -659,6 +659,7 @@ export type InternalTaskBatchResultV1 = Readonly<{
   hasEarlierWork?: true;
   savedJobLeadSessionId?: string;
   savedLeadSessionId?: string;
+  about?: TriageEntryRefV1;
   ownTaskFacts?: OwnTaskFacts;
   parent?: Readonly<{ ref: TriageEntryRefV1; title: string }>;
   group?: true;
@@ -714,6 +715,7 @@ export async function getInternalTasks(inputs: readonly TriageGetInputV1[], cont
       sessionLinks: projectInternalTaskSessionLinks(input, { scope: list.scope, todos: task === undefined ? [] : [task],
         ...(missing === undefined ? {} : { unavailableTasks: [missing] }) }),
       ...(savedLeadSessionId === undefined ? {} : { savedLeadSessionId }),
+      ...(includeNativeTaskFacts && task?.about ? { about: task.about } : {}),
       ...(workSpendingLimit === undefined && workSpendingLimitReachedAt === undefined && hold === undefined ? {} : { ownTaskFacts: {
         ...(workSpendingLimit === undefined ? {} : { workSpendingLimit }),
         ...(workSpendingLimitReachedAt === undefined ? {} : { workSpendingLimitReachedAt }),

@@ -6,10 +6,19 @@ import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sess
 
 type SessionRecord = Readonly<Record<string, SessionRelationRecord>>;
 
-export type PutUnderEligibility = Readonly<{ allowed: true; expectedManagerSessionId: string | null }> | Readonly<{
-    allowed: false;
-    reason: 'unavailable' | 'different_home' | 'archived' | 'input' | 'read' | 'pairwise' | 'cycle' | 'already_under';
-}>;
+export type PutUnderSessionRestriction = 'unavailable' | 'archived' | 'input' | 'read';
+export type PutUnderReason = PutUnderSessionRestriction | 'different_home' | 'pairwise' | 'cycle' | 'already_under';
+export type PutUnderEligibility = Readonly<{ allowed: true; expectedManagerSessionId: string | null }>
+    | Readonly<{ allowed: false; reason: PutUnderReason }>;
+
+export function readPutUnderSessionRestriction(input: SessionRelationRecord | undefined): PutUnderSessionRestriction | null {
+    if (!input) return 'unavailable';
+    const session = readSessionPresentationRecord(input);
+    if (session.archivedAt != null) return 'archived';
+    if (session.access?.capabilities.readTranscript !== true) return 'read';
+    if (session.access?.capabilities.submitAgentInput !== true) return 'input';
+    return null;
+}
 export type PutUnderScope = Readonly<{ serverId?: string | null; accountId?: string; allowCurrentLead?: boolean }>;
 
 /** Structural exclusions are local; endpoint/context admission comes only from the Home owner. */
@@ -27,9 +36,8 @@ export function resolvePutUnderEligibility(
     if (!areServerProfileIdentifiersEquivalent(readSessionPresentationServerId(candidateInput) ?? null, serverId)
         || (scope.serverId !== undefined && !areServerProfileIdentifiersEquivalent(scope.serverId, serverId))) return { allowed: false, reason: 'different_home' };
     if (session.id === candidate.id) return { allowed: false, reason: 'cycle' };
-    if (session.archivedAt != null || candidate.archivedAt != null) return { allowed: false, reason: 'archived' };
-    if (session.access?.capabilities.readTranscript !== true || candidate.access?.capabilities.readTranscript !== true) return { allowed: false, reason: 'read' };
-    if (session.access?.capabilities.submitAgentInput !== true || candidate.access?.capabilities.submitAgentInput !== true) return { allowed: false, reason: 'input' };
+    const restriction = readPutUnderSessionRestriction(sessionInput) ?? readPutUnderSessionRestriction(candidateInput);
+    if (restriction !== null) return { allowed: false, reason: restriction };
     // The current Home read owns cycle admission, the relation and the mutation's CAS basis.
     // Retained list rows may still show previous edges; they cannot decide the current graph.
     if (!facts || !facts.isCurrent() || !areServerProfileIdentifiersEquivalent(facts.serverId, serverId) || facts.sessionId !== session.id

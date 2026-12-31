@@ -14,7 +14,10 @@ import { executeInternalTaskAction, executeInternalTaskReorder, type AccountJson
 import { buildTriageEntryRouteSegmentV1, TriageSourceDescriptorV1Schema } from '@happier-dev/triage-protocol/v1';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
+import { testkitEntryRef, testkitLocator, testkitSnapshot, testkitViewer } from '../corpus/testkit/observations.test-support.js';
+import { createTestkitEntrySessionLinkWriter, testkitConfiguredInstance, testkitReadOnlySourceSnapshot } from '../sessions/testkit/entrySessionTestkit.test-support.js';
 import { internalTaskRef } from '../internalTasks/source.js';
+import { removeConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { findLinkedTriageWorkItems, resolveTriageWorkItems, TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 } from './runtime.js';
 
@@ -22,6 +25,7 @@ describe('internal task Work Items batch', () => {
     it.each(['saved plan', 'single creates'] as const)('uses the stored phase and piece order from %s, then honors a fresh reorder', async kind => {
         const scope = { serverId: 'home', accountId: 'account' };
         const lead = 'lead';
+        const outside = testkitEntryRef();
         const rows = new Map<string, { value: unknown; version: number }>();
         const port: AccountJsonKvCollectionPort = {
             read: async key => rows.get(key) ?? { value: null, version: -1 },
@@ -48,7 +52,7 @@ describe('internal task Work Items batch', () => {
                 source: { kind: 'session_work', id: 'authored-order' }, sessionId: lead, title: 'Release',
                 milestones: [{ id: 'build', title: 'Build' }, { id: 'ship', title: 'Ship' }],
                 tasks: [
-                    { id: 'compile', title: 'Compile', milestoneId: 'build' },
+                    { id: 'compile', title: 'Compile', milestoneId: 'build', about: outside },
                     { id: 'test', title: 'Test', milestoneId: 'build' },
                     { id: 'publish', title: 'Publish', milestoneId: 'ship' },
                 ],
@@ -95,6 +99,9 @@ describe('internal task Work Items batch', () => {
                     const resolved = await resolveTriageWorkItems({ ...request, itemIds }, readContext);
                     return itemIds.flatMap(id => {
                         const item = resolved[id];
+                        if (kind === 'saved plan' && item?.task?.address.taskId === firstPiece) {
+                            expect(item.task.sourceItemId).toBe(buildTriageEntryRouteSegmentV1(outside));
+                        }
                         return item?.task && !item.task.group ? [[item.task.parent?.title, item.title]] : [];
                     });
                 };
@@ -432,8 +439,64 @@ describe('internal task Work Items batch', () => {
     });
 });
 
-async function createWorkItemsTestkit(actions: PluginServices['actions']) {
-    const { collections } = createTestkitCorpusCollections();
+it.each(['permission', 'transient', 'thrown', 'disconnected'] as const)(
+    're-reads selected links through the reader and preserves the unavailable source cause (%s)', async failure => {
+        const { collections } = createTestkitCorpusCollections();
+        const link = createTestkitEntrySessionLinkWriter(collections);
+        const selected = [testkitEntryRef(), testkitEntryRef({ kindId: 'issue', entryId: '42' })];
+        const locator = testkitLocator();
+        const sourceInstanceId = testkitConfiguredInstance().instance.sourceInstanceId;
+        for (const entryRef of selected) {
+            expect(await link({ entryRef, sourceInstanceId, sessionId: 'lead',
+                display: { locator, scopeLabel: 'Historical path', title: 'Historical tracker title' },
+            })).toEqual({ status: 'linked' });
+        }
+        let stillAvailable = true;
+        const get = { role: 'get' };
+        const actions = {
+            execute: async () => ({ status: 'ok', scope: { serverId: 'home', accountId: 'reader' }, todos: [] }),
+            executeAdmittedTargetedOperation: async (operation: unknown, input: unknown) => {
+                expect(operation).toBe(get);
+                const { localRef } = input as { localRef: Pick<(typeof selected)[number], 'kindId' | 'entryId' | 'collisionScope'> };
+                if (!stillAvailable) {
+                    if (failure === 'thrown' || failure === 'disconnected') throw new Error('Source unreachable');
+                    return { kind: 'unresolved', localRef, failure: { class: failure, code: 'source_read_failed' } };
+                }
+                return { kind: 'present', localRef, locator, snapshot: testkitSnapshot({ title: `Current title ${localRef.entryId}` }), viewer: testkitViewer() };
+            },
+        } as unknown as PluginServices['actions'];
+        const source = testkitReadOnlySourceSnapshot().contributions[0]!;
+        const { kit, onInvoke, invoke } = await createWorkItemsTestkit(actions, collections, {
+            source: { ...source, operations: { get } }, executeGet: actions.executeAdmittedTargetedOperation,
+        });
+        const itemIds = selected.map(buildTriageEntryRouteSegmentV1);
+        try {
+            onInvoke(async context => {
+                const request = { serverId: 'home', sessionIds: ['lead'], includeNativeTaskFacts: true as const };
+                expect((await findLinkedTriageWorkItems(request, context)).itemIds).toEqual(expect.arrayContaining(itemIds));
+                const visible = await resolveTriageWorkItems({ ...request, itemIds }, context);
+                expect(itemIds.map(id => visible[id]?.title)).toEqual(['Current title 17', 'Current title 42']);
+                expect(visible[itemIds[0]!]!.page).toBeDefined();
+                stillAvailable = false;
+                if (failure === 'disconnected') {
+                    expect(await removeConfiguredSourceInstance({ collections, sourceInstanceId })).toMatchObject({ kind: 'removed' });
+                    expect((await findLinkedTriageWorkItems(request, { ...context })).itemIds).toEqual(expect.arrayContaining(itemIds));
+                }
+                const denied = PluginWorkItemsResolveResultV1Schema.parse(await resolveTriageWorkItems({ ...request, itemIds }, { ...context }));
+                expect(itemIds.map(id => denied[id])).toEqual(['Pull request', 'Issue'].map(title => ({
+                    title, category: null, linkedSessions: [{ serverId: 'home', sessionId: 'lead' }],
+                    source: { tracker: 'Example source', unavailable: true, reason: failure === 'thrown' ? 'unavailable' : failure },
+                })));
+            });
+            await invoke();
+        } finally { await kit.dispose(); }
+    });
+
+async function createWorkItemsTestkit(
+    actions: PluginServices['actions'],
+    collections = createTestkitCorpusCollections().collections,
+    external?: Readonly<{ source: unknown; executeGet: PluginServices['actions']['executeAdmittedTargetedOperation'] }>,
+) {
     const storage = { account: { collection: (definition: { id: string }) => {
         if (definition.id === 'source-instances') return collections.sourceInstances;
         if (definition.id === 'session-links') return collections.sessionLinks;
@@ -446,17 +509,21 @@ async function createWorkItemsTestkit(actions: PluginServices['actions']) {
     let kit: Awaited<ReturnType<typeof createPluginTestkit>>;
     const targetedContributions = { observeForSelf: () => ({ readCurrent: async () => {
         const snapshot = kit.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
-        return { ...snapshot, contributions: snapshot.contributions.map(entry => ({ ...entry,
+        return { ...snapshot, contributions: [...snapshot.contributions.map(entry => ({ ...entry,
             descriptor: TriageSourceDescriptorV1Schema.parse(PLUGIN_MANIFEST.contributes.targetedPluginContributions
                 .find(candidate => candidate.id === entry.contributor.contributionId)?.descriptor), surfaces: {},
-        })) };
+        })), ...(external ? [external.source] : [])] };
     }, dispose() {} }) } as unknown as PluginServices['targetedContributions'];
     kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { ...TRIAGE_PLUGIN,
         activateAccount(api: PluginAccountApi) {
             TRIAGE_PLUGIN.activateAccount({ ...api, actions: { register(id, handler, options) {
                 api.actions.register(id, async (input, context) => {
                     const invoke = run; run = undefined;
-                    const current = { ...context, services: { ...context.services, targetedContributions } };
+                    const current = { ...context, services: { ...context.services, targetedContributions,
+                        ...(external ? { actions: { ...context.services.actions,
+                            executeAdmittedTargetedOperation: external.executeGet,
+                        } } : {}),
+                    } };
                     if (invoke) {
                         try {
                             await invoke(current);

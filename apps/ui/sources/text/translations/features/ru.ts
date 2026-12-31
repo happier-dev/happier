@@ -20166,6 +20166,7 @@ const ru: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Ждёт «${name}»`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Ждёт «${name}» и ещё ${count}`,
+        cannotOpenSource: ({ source }: { source: string }) => `Вы не можете открыть это в ${source}`,
     },
     show: {
         label: 'Показать',

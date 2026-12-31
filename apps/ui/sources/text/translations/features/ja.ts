@@ -20069,6 +20069,7 @@ const ja: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `${name}を待っています`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `${name}とほか${count}件を待っています`,
+        cannotOpenSource: ({ source }: { source: string }) => `${source} ではこれを開けません`,
     },
     show: {
         label: '表示',

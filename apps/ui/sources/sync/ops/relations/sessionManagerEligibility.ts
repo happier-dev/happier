@@ -28,12 +28,14 @@ export async function loadSessionManagerEligibility(input: Readonly<{
     serverId: string;
     sessionId: string;
     candidateSessionIds: readonly string[];
+    accountId?: string;
     signal?: AbortSignal;
 }>): Promise<SessionManagerEligibilitySnapshot | null> {
     let capturedAccount: LazyActionAccountContext | null = null;
     try {
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const account = capturedAccount = await captureLazyActionAccountContext(input.serverId, input.signal);
+        const account = capturedAccount = await captureLazyActionAccountContext(input.serverId, input.signal, undefined,
+            input.accountId === undefined ? undefined : { serverId: input.serverId, accountId: input.accountId });
         const candidateSessionIds = [...new Set(input.candidateSessionIds)];
         const response = await account.request(`/v1/sessions/${encodeURIComponent(input.sessionId)}/manager/options`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },

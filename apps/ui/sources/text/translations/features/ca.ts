@@ -20124,6 +20124,7 @@ const ca: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Espera ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Espera ${name} i ${count} més`,
+        cannotOpenSource: ({ source }: { source: string }) => `No pots obrir això a ${source}`,
     },
     show: {
         label: 'Mostra',

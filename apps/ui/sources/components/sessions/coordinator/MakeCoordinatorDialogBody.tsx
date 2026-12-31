@@ -49,6 +49,7 @@ import { getSessionName, shouldShowAbortButtonForSessionState, useSessionStatus 
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MakeCoordinatorRoleHeld } from './MakeCoordinatorRoleHeld';
+import type { ReadyFolderLead } from './adoptSessionFolderUnderLead';
 
 import {
     applyMakeCoordinatorEffectsToDraft,
@@ -62,7 +63,11 @@ import {
     type MakeCoordinatorKeep,
 } from './makeCoordinatorModel';
 
-export type MakeCoordinatorDialogProps = CustomModalInjectedProps & Readonly<{ sessionId: string; serverId: string }>;
+export type MakeCoordinatorDialogProps = CustomModalInjectedProps & Readonly<{
+    sessionId: string;
+    serverId: string;
+    onCoordinatorReady?: (lead: ReadyFolderLead) => void;
+}>;
 type RuleScope = 'project' | 'home';
 type RuleCount = FollowRuleMatchCount;
 type Census = SessionCoordinatorRuleCensusV1 | null | 'loading';
@@ -201,6 +206,7 @@ function MakeCoordinatorAdmittedDialog(props: MakeCoordinatorDialogProps & Reado
             return;
         }
         publishMakeCoordinatorNotice({ serverId, sessionId, name, ruleOn: draft.rules.some((rule) => rule.enabled) });
+        props.onCoordinatorReady?.({ serverId, sessionId });
         onClose();
     };
     const submitRef = React.useRef(submit);

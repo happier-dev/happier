@@ -1,3 +1,4 @@
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import { readPieceAgentFacts, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/presentation';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
@@ -22,6 +23,7 @@ export type WorkPieceRef =
 export const WORK_OVERVIEW_MIN = 7;
 
 export type WorkPieceFilter = 'everything' | 'work' | 'agents';
+type WorkPieceUnavailableSource = Readonly<Pick<NonNullable<PluginWorkItemV1['source']>, 'tracker' | 'reason'>>;
 type WorkPiecePicture = Extract<WorkerDeliverableReferenceV1, { kind: 'screenshot' }>;
 
 export type WorkPiecePhase = Readonly<{ key: string; title: string }>;
@@ -35,6 +37,7 @@ export type WorkPieceSource = Readonly<{
     classification: PieceGroupInput;
     blockedBy?: readonly TaskResourceAddressV1[];
     href?: string;
+    sourceUnavailable?: WorkPieceUnavailableSource;
     workerKeys?: readonly string[];
     workerRunId?: string;
     /** Given to this worker, who has not taken it: a name on the piece that says nothing about its state. */
@@ -56,6 +59,7 @@ export type WorkPiece = Readonly<{
     title: string;
     group: PieceGroup;
     href?: string;
+    sourceUnavailable?: WorkPieceUnavailableSource;
     workerKeys: readonly string[];
     assignedKey?: string;
     phase: WorkPiecePhase | null;
@@ -179,22 +183,33 @@ export function projectWorkPieces(
         if (runWorker !== undefined) assigned.add(runWorker);
         const active: string[] = [];
         const others: string[] = [];
+        let finishedWorkers = 0;
         for (const workerKey of assigned) {
             const worker = workerByKey.get(workerKey);
-            if (worker) (resolvePieceGroup(readWorkItemGroupInput(worker)) === 'working' ? active : others).push(workerKey);
+            if (!worker) continue;
+            const workerGroup = resolvePieceGroup(readWorkItemGroupInput(worker));
+            (workerGroup === 'working' ? active : others).push(workerKey);
+            if (workerGroup === 'done' && worker.settled && !isHeldWorker(worker)) finishedWorkers++;
         }
         const workerKeys = [...active, ...others];
         const workers = workerKeys.map(key => workerByKey.get(key)!);
-        // A started piece stands where whoever took it stands; what its own source says of it counts first.
-        const currentGroup = source.classification.state !== 'started' && (source.classification.state !== undefined || group !== 'waiting') ? group
-            : resolvePieceGroup({ ...readWorkersFacts(workers), ...source.classification }) ?? group;
+        // Tracker completion takes precedence. Open issues and PRs follow the workers linked to them.
+        const followsWorkers = source.ref.kind === 'source' && group !== 'done' && group !== 'canceled' && workers.length > 0;
+        const followsStartedWork = source.classification.state === 'started'
+            || (source.classification.state === undefined && group === 'waiting');
+        const currentGroup = followsWorkers && finishedWorkers === workers.length ? 'done'
+            : followsWorkers || followsStartedWork
+                ? resolvePieceGroup({ ...readWorkersFacts(workers), ...source.classification }) ?? group
+                : group;
         const cause = readWorkersCause(currentGroup, workers, source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item');
+        const sourceUnavailable = source.sourceUnavailable ?? origin?.sourceUnavailable;
         rows.push({
             kind: 'piece', key, ref: source.ref, title: source.title, group: currentGroup, workerKeys,
             ...(cause ? { cause } : {}),
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
+            ...(sourceUnavailable === undefined ? {} : { sourceUnavailable }),
             phase: source.phase ?? origin?.phase ?? null, picture: source.picture ?? origin?.picture ?? null,
             ...(source.heldCount === undefined ? {} : { heldCount: source.heldCount }),
             ...(source.pause === undefined ? {} : { pause: source.pause, pauseReason: source.pauseReason, pausedByMe: source.pausedByMe }),

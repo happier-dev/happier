@@ -20023,6 +20023,7 @@ const es: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Espera a ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Espera a ${name} y ${count} más`,
+        cannotOpenSource: ({ source }: { source: string }) => `No puedes abrir esto en ${source}`,
     },
     show: {
         label: 'Mostrar',

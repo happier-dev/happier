@@ -20030,6 +20030,7 @@ const zhHant: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `等待 ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `等待 ${name} 和另外 ${count} 項`,
+        cannotOpenSource: ({ source }: { source: string }) => `你無法在 ${source} 中開啟此項`,
     },
     show: {
         label: '顯示',

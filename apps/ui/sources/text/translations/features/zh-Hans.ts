@@ -20009,6 +20009,7 @@ const zhHans: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `等待 ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `等待 ${name} 和另外 ${count} 项`,
+        cannotOpenSource: ({ source }: { source: string }) => `你无法在 ${source} 中打开此项`,
     },
     show: {
         label: '显示',

@@ -68,6 +68,7 @@ import {
     type TriageBulkEntryOutcomeV1,
 } from '../ui/list/bulkSessionOutcome.js';
 import {
+    isTriageBulkOutsideWorkSelectionV1,
     planTriageBulkEntrySessions,
     type TriageBulkActionRefusalV1,
     type TriageBulkEntrySelectionV1,
@@ -127,7 +128,12 @@ function readBulkStartFailure(results: readonly TriageBulkSessionOutcomeV1[]) {
     return undefined;
 }
 
+export type TriageBulkFolderV1 =
+    | Readonly<{ status: 'created'; folderId: string; serverId: string; name: string }>
+    | Readonly<{ status: 'unavailable'; failure?: TriageNewSessionFailureV1 }>;
+
 export type TriageBulkSettledPhaseV1 = Readonly<{
+    folder?: TriageBulkFolderV1;
     kind: 'settled';
     retryRefusal?: 'catalogUnavailable' | 'unknownAction' | 'actionInapplicable';
     failure?: TriageNewSessionFailureV1;
@@ -456,6 +462,7 @@ export function resolveTriageBulkStartRouteV1(
     instruction: string | null,
 ): TriageBulkStartRouteV1 {
     if (destination === 'attachAllToNewSession') return 'seedNewSession';
+    if (destination === 'organiseWithAgent') return 'direct';
     // A direct destination may override the single-entry compose default, but
     // it cannot invent the task. Entry attachments supply facts, not intent;
     // promptless Ask remains on the authoring destination.
@@ -628,6 +635,26 @@ type TriageBulkRetryContextV1 = Readonly<{
     }>[];
 }>;
 
+async function createTriageBulkSessionFolderV1(
+    host: Pick<TriageBulkHostV1, 'context' | 'executeAction'>,
+    inputs: TriageBulkRetryContextV1['inputs'],
+    name: string,
+    signal: AbortSignal,
+): Promise<TriageBulkFolderV1> {
+    try {
+        const { accountScope } = await host.context({ signal });
+        // The folder Action belongs to the mounted Home. A recipe can select
+        // another Home, whose Session cannot use this folder's identity.
+        if (accountScope === undefined || inputs.some(({ input }) => input.destination.kind !== 'new'
+            || input.destination.spawn.executionTarget.serverId !== accountScope.serverId)) return { status: 'unavailable' };
+        const { folder } = await host.executeAction<'session.folders.create'>('session.folders.create', { name }, { signal });
+        return { status: 'created', folderId: folder.folderId, serverId: accountScope.serverId, name };
+    } catch (error) {
+        if (isHostCancellation(error, signal)) throw error;
+        return { status: 'unavailable', failure: projectTriageNewSessionFailureV1(error) };
+    }
+}
+
 type TriageBulkStartRecoveryV1 = Extract<TriageConfiguredStartRecoveryV1['state'], { kind: 'bulk' }>;
 
 /** One projection for both configured outcomes and echoed bulk custody. */
@@ -656,9 +683,13 @@ export function isTriageBulkSharedPlacementCompatibleV1(input: Readonly<{
 export function readTriageBulkDestinationUnavailableReasonV1(input: Readonly<{
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
-    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>)[];
+    entries: readonly (Pick<TriageBulkSelectedEntryV1, 'repository'> & Pick<TriageBulkEntrySelectionV1, 'entryRef' | 'workflowSubject'>)[];
+    unavailableCount?: number;
 }>): TriageBulkUnavailableReasonV1 | null {
     if (input.action.target.kind === 'reviewStart') return 'reviewStartUnsupported';
+    if (input.destination === 'organiseWithAgent') {
+        return isTriageBulkOutsideWorkSelectionV1(input.entries, input.unavailableCount) ? null : 'noEntriesAvailable';
+    }
     const applicable = input.entries.filter((entry) => entry.workflowSubject !== null
         && planTriageOfferedActionsV1([input.action], entry.workflowSubject).length > 0);
     if (input.destination !== 'oneSessionPerEntry' && applicable.length > 0
@@ -694,8 +725,9 @@ export function createTriageBulkEntrySessionsController(
         if (inFlight.current) return;
         clearConfiguredProjection();
         retryContext.current = null;
-        const action = request.action;
-        if (requiresTriageActionInstructionV1(action.target)
+        const organise = request.destination === 'organiseWithAgent';
+        const action = organise ? { ...request.action, workspaceMode: 'reference_only' as const } : request.action;
+        if (!organise && requiresTriageActionInstructionV1(action.target)
             && !hasTriageActionInstructionSourceV1(action.target)) {
             setPhase(unavailable('instructionMissing'));
             return;
@@ -708,6 +740,7 @@ export function createTriageBulkEntrySessionsController(
             action,
             destination: request.destination,
             entries: request.entries,
+            unavailableCount: request.unavailableKeys?.length ?? 0,
         });
         // Refused before anything opens, through the same compatibility answer
         // that omits the mounted dead control when all facts are already known.
@@ -1022,6 +1055,31 @@ export function createTriageBulkEntrySessionsController(
                     }));
                 }
 
+                const eachEntries = request.destination === 'oneSessionPerEntry'
+                    ? plan.units.flatMap((unit) => unit.entries) : [];
+                const first = eachEntries[0];
+                const folder = first !== undefined && isTriageBulkOutsideWorkSelectionV1(eachEntries)
+                    ? await createTriageBulkSessionFolderV1(host, inputs,
+                        `${first.presentation.label} +${eachEntries.length - 1}`, controller.signal)
+                    : undefined;
+                if (retired.current) return;
+                if (stopped || controller.signal.aborted) { setPhase(IDLE); return; }
+                const placedInputs = folder?.status === 'created' ? inputs.map(({ creationKey, input }) => {
+                    const { destination } = input;
+                    if (destination.kind !== 'new') return { creationKey, input };
+                    const { spawn } = destination;
+                    // The draft owner already validated the organization choices.
+                    // Keep its tags and replace its folder with the batch folder.
+                    const placement = spawn.organizationPlacement;
+                    const organizationPlacement = {
+                        tagIds: [],
+                        ...(placement !== null && typeof placement === 'object' ? placement : {}),
+                        folderId: folder.folderId,
+                    };
+                    return { creationKey, input: { ...input, destination: {
+                        ...destination, spawn: { ...spawn, organizationPlacement },
+                    } } };
+                }) : inputs;
                 const total = plan.units.length;
                 let started = 0;
                 retryContext.current = Object.freeze({
@@ -1032,7 +1090,7 @@ export function createTriageBulkEntrySessionsController(
                         'attachAllToNewSession'
                     >,
                     promptText,
-                    inputs: Object.freeze(inputs),
+                    inputs: Object.freeze(placedInputs),
                 });
                 setPhase(Object.freeze({ kind: 'starting', started, total }));
                 const results = await runTriageBulkEntrySessionStartsV1({
@@ -1041,7 +1099,7 @@ export function createTriageBulkEntrySessionsController(
                     action,
                     destination: request.destination,
                     promptText,
-                    inputForUnit: (unit) => inputs.find(
+                    inputForUnit: (unit) => placedInputs.find(
                         (candidate) => candidate.creationKey === unit.creationKey,
                     )!.input,
                     onPreparationCancelled: () => { stopped = true; },
@@ -1057,6 +1115,7 @@ export function createTriageBulkEntrySessionsController(
                 });
                 setPhase(Object.freeze({
                     kind: 'settled',
+                    ...(folder === undefined ? {} : { folder }),
                     results,
                     failure: readBulkStartFailure(results),
                     selectionKeys: Object.freeze([
@@ -1112,7 +1171,7 @@ export function createTriageBulkEntrySessionsController(
                     // Issued units retain custody even if provider facts are now unavailable.
                     // Only a unit never dispatched still needs current applicability evidence.
                     const previous = prior.results.find((result) => result.unit.creationKey === unit.creationKey);
-                    if (previous?.status !== 'notStarted') return true;
+                    if (previous?.status !== 'notStarted' || context.destination === 'organiseWithAgent') return true;
                     const subject = subjects.get(entry.key);
                     return subject !== undefined && subject !== null
                         && planTriageOfferedActionsV1([resolved.action], subject).length > 0;
@@ -1206,6 +1265,7 @@ export function createTriageBulkEntrySessionsController(
     };
     const prepareAction: TriageBulkSessionsControllerV1['prepareAction'] = (request, options) => {
         if (inFlight.current || retired.current || options.signal.aborted || configuredOutcomeUnknown && configuredResult?.recovery === undefined || request.entries.length === 0) return null;
+        if (request.destination === 'organiseWithAgent') return null;
         const entries = request.entries.map(entry => ({ entryRef: entry.entryRef, sourceInstanceId: entry.sourceInstance.sourceInstanceId }));
         const handoff = { task: 'fix', configuredActionId: request.action.actionId,
             context: { kind: 'entries', entries, destination: request.destination },
@@ -1279,7 +1339,7 @@ export function createTriageBulkEntrySessionsController(
         getRetryRefusal: () => phase.kind === 'settled' ? phase.retryRefusal ?? null : null,
         getRecovery: (): TriageBulkStartRecoveryV1 | null => {
             const context = retryContext.current;
-            if (phase.kind !== 'settled' || !readRetryable() || context === null) return null;
+            if (phase.kind !== 'settled' || !readRetryable() || context === null || context.destination === 'organiseWithAgent') return null;
             const inputByCreationKey = new Map<string, TriageBulkStartRecoveryV1['units'][number]['input']>();
             for (const candidate of context.inputs) {
                 if (!inputByCreationKey.has(candidate.creationKey)) inputByCreationKey.set(candidate.creationKey, candidate.input);

@@ -20161,6 +20161,7 @@ const fr: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Attend ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => count === 1 ? `Attend ${name} et ${count} autre` : `Attend ${name} et ${count} autres`,
+        cannotOpenSource: ({ source }: { source: string }) => `Vous ne pouvez pas ouvrir ceci dans ${source}`,
     },
     show: {
         label: 'Afficher',

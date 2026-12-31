@@ -102,6 +102,8 @@ function executionHarness(input: Readonly<{
     const lifecycle: string[] = [];
     const startInputs: TriageStartEntrySessionInputV1[] = [];
     const sendKeys: unknown[] = [];
+    const readSpawnInput = PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse;
+    const spawnInputs: ReturnType<typeof readSpawnInput>[] = [];
     let failOpen = input.failFirstOpen ?? false;
     const source = createTestkitPrepareReviewWorkspace({ results: [{
         kind: 'prepared', repositoryPath: '/workspaces/example-review', branch: 'pr-17', created: true,
@@ -127,7 +129,7 @@ function executionHarness(input: Readonly<{
     const execute = (async (actionId: string, actionInput: Readonly<{ idempotencyKey?: unknown }>) => {
         if (retired) throw new Error('triage:test:mountRetired');
         if (actionId === 'session.spawn_new') {
-            PLUGIN_ACTION_INPUT_SCHEMAS['session.spawn_new'].parse(actionInput);
+            spawnInputs.push(readSpawnInput(actionInput));
             lifecycle.push('spawn');
             const sessionId = sessions.shift();
             if (sessionId === undefined) throw new Error('triage:test:missingSpawn');
@@ -191,6 +193,7 @@ function executionHarness(input: Readonly<{
         host,
         lifecycle,
         startInputs,
+        spawnInputs,
         sendKeys,
         preparations: source.calls,
         remount() { retired = false; },
@@ -201,6 +204,31 @@ function executionHarness(input: Readonly<{
 import { graphFixture } from '../../internalTasks/taskGraph.test-support.js';
 
 describe('bulk Session execution lifecycle', () => {
+    it.each([2, 20])('starts a single coordinator with all %i selected entries', async (size) => {
+        const entries = Array.from({ length: size }, (_, i) => selectedEntry(`chosen-${i + 1}-end`));
+        const harness = executionHarness({ spawnSessionIds: ['lead'] });
+        const result = await runTriageBulkEntrySessionStartsV1({
+            host: harness.host,
+            units: [unit('organise', entries)],
+            action: action('send'),
+            destination: 'organiseWithAgent',
+            promptText: null,
+            settlement: SETTLEMENT,
+            signal: new AbortController().signal,
+        });
+        expect(result).toHaveLength(1);
+        expect(result[0]).toMatchObject({ status: 'settled', outcome: { start: { sessionId: 'lead' } } });
+        expect(harness.spawnInputs).toHaveLength(1);
+        expect(harness.spawnInputs[0]).toMatchObject({ roleId: 'orchestrator', initialTriggers: [{
+            target: { kind: 'workflow', ref: 'builtin:plan-with-a-panel' },
+        }] });
+        const request = harness.spawnInputs[0]?.initialTriggers?.[0]?.inputs?.request;
+        expect(typeof request).toBe('string');
+        const selected: unknown = JSON.parse(String(request).split('\n\n').at(-1) ?? '[]');
+        expect(selected).toEqual(entries.map(row => expect.objectContaining({ entryRef: row.entryRef })));
+        expect(harness.startInputs[0]?.delivery?.attachments?.map(ref => ref.entryRef)).toEqual(entries.map(row => row.entryRef));
+    });
+
     it.each([
         { previousStart: undefined },
         { previousStart: { type: 'openPending' as const, delivery: 'failed' as const } },

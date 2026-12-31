@@ -1,14 +1,13 @@
-import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
 import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/plugin-sdk/errors';
 import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
-import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
+import { admitSourceFacts, buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
     isInternalTaskReferenceV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema,
     triageTaskStatusCategoryV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageEntryRefV1, TriageEntryLocatorV1, TriageGetInputV1 } from '@happier-dev/triage-protocol/v1';
-import { reobserveTriageEntry } from '../actions/reobserveEntry.js';
+import { reobserveTriageEntry, type TriageReobserveEntryResultV1 } from '../actions/reobserveEntry.js';
 import { TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, type TriageTransitionTaskActionInputV1 } from '../actions/tasksProtocol.js';
 import type { TriageReadSourceSessionLinksInputV1 } from '../actions/sessionLinksProtocol.js';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
@@ -22,6 +21,23 @@ import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../ui/n
 import { INTERNAL_TASK_SOURCE_RECORD_V1, isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 import { getInternalTasks, INTERNAL_TASK_STATES_V1, projectInternalTaskSessionWorkRefs, readPassInternalTaskList } from '../internalTasks/source.js';
 import { readInternalTaskDetailDataV1 } from '../internalTasks/detailData.js';
+import { TRIAGE_APP_PAGE_LOCAL_ID_V1, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
+
+function isWorkSourcePiece(entryRef: TriageEntryRefV1, kind: Readonly<{ workflowSubject: string }> | undefined, includeWork: true | undefined): boolean {
+    return includeWork === true && !isInternalTaskReferenceV1(entryRef)
+        && (kind?.workflowSubject === 'issue' || kind?.workflowSubject === 'pullRequest');
+}
+
+type WorkSourceUnavailableReason = NonNullable<NonNullable<PluginWorkItemV1['source']>['reason']>;
+
+function readWorkSourceFailure(read: TriageReobserveEntryResultV1 | null): WorkSourceUnavailableReason {
+    const failure = read?.kind === 'unavailable' ? read.failure
+        : read?.kind === 'observed' && read.observation.outcome.kind === 'unresolved' ? read.observation.outcome.failure
+        : undefined;
+    if (failure?.class === 'permission') return 'permission';
+    if (failure?.class === 'transient' || failure?.class === 'rateLimit') return 'transient';
+    return 'unavailable';
+}
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
 const isJsonRecord = (value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> => isRecord(value);
@@ -38,7 +54,7 @@ type ResolvedWorkItem = Readonly<{
     locator: TriageEntryLocatorV1;
     /** Every move a request may name. The item offers all but the state the Task is in; asking for that one again stays harmless. */
     transitionIds: readonly string[];
-}>;
+}> | Readonly<{ item: PluginWorkItemV1 }>;
 
 export const TRIAGE_WORK_ITEMS_TRANSITION_ACTION_LOCAL_ID_V1 = 'work-items/transition-v1';
 
@@ -65,7 +81,7 @@ export async function findLinkedTriageWorkItems(request: PluginWorkItemsFindLink
     // The relation owner supplies both proven links and coverage, including partial reads.
     const linked = read.links.flatMap(link => {
         const kind = sources.get(renderSourceQualifiedId(link.entryRef.source))?.descriptor.kinds.find(kind => kind.id === link.entryRef.kindId);
-        return kind?.task === true ? [link.entryRef] : [];
+        return kind?.task === true || isWorkSourcePiece(link.entryRef, kind, request.includeNativeTaskFacts) ? [link.entryRef] : [];
     });
     const workLinks = request.includeNativeTaskFacts ? linked : undefined;
     const nativeSessionWork = tasks === null ? [] : projectInternalTaskSessionWorkRefs(tasks, sessionIds, workLinks);
@@ -93,7 +109,7 @@ export async function transitionTriageWorkItem(request: PluginWorkItemTransition
         input = { ...transition, entryRef, sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId };
     } else {
         const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context, { includeLinkedSessions: false })).get(request.itemId);
-        if (current === undefined || !current.transitionIds.includes(request.transitionId)) {
+        if (current === undefined || !('transitionIds' in current) || !current.transitionIds.includes(request.transitionId)) {
             throw new PluginError({ code: 'unsupportedOperation', effectAttempted: false });
         }
         input = { ...transition, entryRef: current.entryRef, sourceInstanceId: current.sourceInstanceId, lastKnownLocator: current.locator };
@@ -148,7 +164,8 @@ async function readWorkItems(
     const tasks = entries.flatMap(entry => {
         const source = view.sources.get(renderSourceQualifiedId(entry.entryRef.source));
         const kind = source?.descriptor.kinds.find(kind => kind.id === entry.entryRef.kindId);
-        return source && kind?.task === true ? [{ ...entry, source, kind }] : [];
+        const sourcePiece = isWorkSourcePiece(entry.entryRef, kind, request.includeNativeTaskFacts);
+        return source && kind && (kind.task === true || sourcePiece) ? [{ ...entry, source, kind, sourcePiece }] : [];
     });
     const demands = tasks.map(task => ({ task,
         instances: view.configured.rows.filter(row => row.sourceQualifiedId === renderSourceQualifiedId(task.entryRef.source)),
@@ -176,21 +193,41 @@ async function readWorkItems(
     await Promise.all(demands.map(async ({ task, instances }) => {
         const reads = await Promise.all(instances.map(row => reobserveTriageEntry({
             entryRef: task.entryRef, sourceInstanceId: row.configured.instance.sourceInstanceId,
+            ...(task.sourcePiece ? { summaryOnly: true } : {}),
         }, {
             readConfiguredInstance: async id => view.configured.rows.find(row => row.configured.instance.sourceInstanceId === id)?.configured ?? null,
             readSourceSnapshot: async () => ({ contributions: [...view.sources.values()] }),
             executeGet: async (operation, input, options) => native.get(task)?.observation
                 ?? admitSourceFacts(await context.services.actions.executeAdmittedTargetedOperation(operation, input, options)),
             nowMs: () => context.invokedAtMs, signal: context.signal,
+        }).catch((error: unknown) => {
+            if (!task.sourcePiece) throw error;
+            context.signal.throwIfAborted();
+            return null;
         })));
         const row = foldTriageListWindow({
-            observations: reads.flatMap(read => read.kind === 'observed' ? [read.observation] : []),
+            observations: reads.flatMap(read => read?.kind === 'observed' ? [read.observation] : []),
             lanes: [], configuredSourcesStatus: 'complete',
             activeSourceInstanceIds: instances.map(row => row.configured.instance.sourceInstanceId),
             lens: { ...TRIAGE_LIST_DEFAULT_LENS_V1, limit: 1 }, assembledAtMs: context.invokedAtMs,
         }).rows[0];
         const links = includeLinkedSessions ? (native.get(task)?.sessionLinks ?? linked.get(task)) : undefined;
-        if (row?.selected.kind !== 'selected' || row.content === null || (includeLinkedSessions && links?.kind !== 'complete')) return;
+        const linkedSessions = links && 'links' in links
+            ? links.links.map(link => ({ serverId: request.serverId, sessionId: link.sessionId })) : [];
+        const tracker = task.source.descriptor.displayName;
+        if (row?.selected.kind !== 'selected' || row.content === null) {
+            if (task.sourcePiece && linkedSessions.length > 0) {
+                const reasons = reads.map(readWorkSourceFailure);
+                const first = reasons[0];
+                const reason = instances.length === 0 && view.configured.status === 'complete' ? 'disconnected'
+                    : first !== undefined && reasons.every(candidate => candidate === first) ? first : 'unavailable';
+                result.set(task.itemId, { item: {
+                    title: task.kind.displayName, category: null, linkedSessions, source: { tracker, unavailable: true, reason },
+                } });
+            }
+            return;
+        }
+        if (includeLinkedSessions && links?.kind !== 'complete' && !task.sourcePiece) return;
         const snapshot = row.content.outcome.snapshot;
         const transitions = task.source.operations.transition === undefined ? undefined
             : (snapshot.taskCapabilities ?? task.kind.taskCapabilities)?.transitions?.flatMap(transition => {
@@ -233,6 +270,7 @@ async function readWorkItems(
                 ...(savedLeadSessionId === undefined || expectedVersion === undefined ? {} : {
                     savedTaskHandover: { leadSessionId: savedLeadSessionId, expectedVersion },
                 }),
+                ...(nativeRead?.about === undefined ? {} : { sourceItemId: buildTriageEntryRouteSegmentV1(nativeRead.about) }),
                 ...nativeRead?.ownTaskFacts,
                 ...(nativeRead?.parent === undefined ? {} : { parent: {
                     itemId: buildTriageEntryRouteSegmentV1(nativeRead.parent.ref), title: nativeRead.parent.title,
@@ -242,10 +280,17 @@ async function readWorkItems(
             title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),
             ...(snapshot.relations?.parent === undefined ? {} : { parentItemId: buildTriageEntryRouteSegmentV1(snapshot.relations.parent) }),
-            linkedSessions: links?.kind === 'complete' ? links.links.map(link => ({ serverId: request.serverId, sessionId: link.sessionId })) : [],
-            page: { pageId: 'tasks', subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
-                filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' }, selection: task.entryRef }) },
-            ...(offered === undefined ? {} : { transitions: offered }),
+            linkedSessions,
+            ...(task.sourcePiece ? { source: { tracker } } : {}),
+            page: {
+                pageId: task.sourcePiece ? TRIAGE_APP_PAGE_LOCAL_ID_V1 : TRIAGE_TASKS_PAGE_LOCAL_ID_V1,
+                subPath: buildTriageRouteSubPathV1({
+                    ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                    ...(task.sourcePiece ? {} : { filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } }),
+                    selection: task.entryRef,
+                }),
+            },
+            ...(offered === undefined || task.sourcePiece ? {} : { transitions: offered }),
         };
         result.set(task.itemId, { item, entryRef: task.entryRef, sourceInstanceId: row.selected.sourceInstanceId,
             locator: row.content.outcome.locator, transitionIds: transitions?.map(transition => transition.id) ?? [] });

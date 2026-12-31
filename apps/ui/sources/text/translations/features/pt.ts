@@ -20118,6 +20118,7 @@ const pt: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Espera por ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Espera por ${name} e mais ${count}`,
+        cannotOpenSource: ({ source }: { source: string }) => `Você não pode abrir isto em ${source}`,
     },
     show: {
         label: 'Mostrar',

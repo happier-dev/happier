@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
 import type { TodoReadinessV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
@@ -80,7 +81,7 @@ export function projectSessionTaskLinks(items: BoardTaskItems, sessionId: string
         if (ref.kind !== 'task') return [];
         const key = buildWorkBoardItemKeyV1(ref);
         const item = items.items.get(key);
-        if (!item?.page || !item.linkedSessions.some(link => link.sessionId === sessionId
+        if (!item?.page || item.source || !item.linkedSessions.some(link => link.sessionId === sessionId
             && areServerProfileIdentifiersEquivalent(link.serverId, serverId))) return [];
         const worker = item.task?.claim ?? item.task?.returnedBy;
         const works = worker?.sessionId === sessionId && worker.runId === undefined;
@@ -250,22 +251,38 @@ export function projectSessionWorkTaskPieces(taskItems: PresentedSessionTaskItem
     return linkedRefs.flatMap((ref): WorkPieceSource[] => {
         if (ref.kind !== 'task') return [];
         const item = items.get(buildWorkBoardItemKeyV1(ref));
-        if (!item?.task) return [];
-        const { parent, group, ...task } = item.task;
-        if (group && parent === undefined) return [];
-        const parentTask = parent && items.get(buildWorkBoardItemKeyV1({
-            ...ref, qualifiedId: { ...ref.qualifiedId, id: parent.itemId },
-        }))?.task;
-        const piece = projectSessionWorkTaskPiece({
-            ...task,
-            ...(parentTask === undefined ? { parent } : {}),
-            title: item.title, state: task.state ?? item.category ?? undefined,
-            href: item.page === undefined ? undefined : readWorkItemTaskHref(ref.pluginId, item.page),
-        }, taskItems.sessionId, taskItems.scope.accountId);
-        if (group) return [{ ...piece, flowGroup: true }];
-        if (parentTask?.group && parentTask.parent && parent) return [{
-            ...piece, phase: { key: readWorkPieceKey({ kind: 'task', ...parentTask.address }), title: parent.title },
+        if (!item) return [];
+        const href = item.page === undefined ? undefined : readWorkItemTaskHref(ref.pluginId, item.page);
+        if (item.task && !(item.task.group && item.task.parent === undefined)) {
+            const { parent, group, ...task } = item.task;
+            const parentTask = parent && items.get(buildWorkBoardItemKeyV1({
+                ...ref, qualifiedId: { ...ref.qualifiedId, id: parent.itemId },
+            }))?.task;
+            const piece = projectSessionWorkTaskPiece({
+                ...task,
+                ...(parentTask === undefined ? { parent } : {}),
+                title: item.title, state: task.state ?? item.category ?? undefined, href,
+            }, taskItems.sessionId, taskItems.scope.accountId);
+            if (group) return [{ ...piece, flowGroup: true }];
+            const origin = ref.pluginId === TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 && task.sourceItemId
+                ? readTriageEntryRouteSegmentV1(task.sourceItemId) : null;
+            return [{
+                ...piece,
+                ...(origin ? { savedFrom: { kind: 'source' as const, entryRef: origin } } : {}),
+                ...(parentTask?.group && parentTask.parent && parent ? {
+                    phase: { key: readWorkPieceKey({ kind: 'task', ...parentTask.address }), title: parent.title },
+                } : {}),
+            }];
+        }
+        if (ref.pluginId !== TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 || !item.source) return [];
+        const entryRef = readTriageEntryRouteSegmentV1(ref.qualifiedId.id);
+        const here = item.linkedSessions.filter(link => areServerProfileIdentifiersEquivalent(link.serverId, taskItems.scope.serverId));
+        if (entryRef === null || !here.some(link => link.sessionId === taskItems.sessionId)) return [];
+        return [{
+            ref: { kind: 'source', entryRef }, title: item.title, href,
+            classification: { state: item.category ?? undefined },
+            workerKeys: here.filter(link => link.sessionId !== taskItems.sessionId).map(link => readWorkSessionKey(link.sessionId)),
+            ...(item.source.unavailable ? { sourceUnavailable: { tracker: item.source.tracker, reason: item.source.reason } } : {}),
         }];
-        return [piece];
     });
 }

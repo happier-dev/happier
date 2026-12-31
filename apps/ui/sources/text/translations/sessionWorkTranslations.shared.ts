@@ -106,6 +106,7 @@ export const en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Waits for ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Waits for ${name} and ${count} more`,
+        cannotOpenSource: ({ source }: { source: string }) => `You can’t open this in ${source}`,
     },
     show: {
         label: 'Show',

@@ -5,6 +5,7 @@ import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
+import type { SessionFolderAdoptionResult, SessionFolderLeadIntent } from './adoptSessionFolderUnderLead';
 import type { MakeCoordinatorDialogProps } from './MakeCoordinatorDialogBody';
 
 const LazyMakeCoordinatorDialogBody = retryableLazy(() =>
@@ -42,6 +43,22 @@ export function MakeCoordinatorDialog(props: MakeCoordinatorDialogProps) {
     );
 }
 
-export function showMakeCoordinatorDialog(params: Readonly<{ sessionId: string; serverId: string }>): void {
+export function showMakeCoordinatorDialog(params: Pick<MakeCoordinatorDialogProps, 'sessionId' | 'serverId' | 'onCoordinatorReady'>): void {
     Modal.show({ component: MakeCoordinatorDialog, props: params });
+}
+
+/** The folder surface names its folder and candidate; Make coordinator owns when the lead is ready. */
+export function showFolderLeadCoordinatorDialog(input: Readonly<{
+    folder: SessionFolderLeadIntent;
+    sessionId: string;
+    onSettled: (result: SessionFolderAdoptionResult) => void;
+}>): void {
+    showMakeCoordinatorDialog({
+        sessionId: input.sessionId,
+        serverId: input.folder.serverId,
+        onCoordinatorReady: async lead => {
+            const { adoptSessionFolderUnderLead } = await import('./adoptSessionFolderUnderLead');
+            input.onSettled(await adoptSessionFolderUnderLead(input.folder, async () => lead));
+        },
+    });
 }

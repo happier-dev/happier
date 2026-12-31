@@ -268,19 +268,22 @@ it.each([
     enableAction.mockResolvedValue({ ok: true, result: { sessionId: 'coordinator', status: 'configured',
         effects: [{ operation: 'role', status: 'accepted' }] } });
     const closed = vi.fn();
+    const onCoordinatorReady = vi.fn();
     function Host() {
         const [chrome, setChrome] = React.useState<Parameters<NonNullable<CustomModalInjectedProps['setChrome']>>[0]>(null);
         return <>
-            <MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={closed} setChrome={setChrome} />
+            <MakeCoordinatorDialog serverId={serverId} sessionId="coordinator" onClose={closed} onCoordinatorReady={onCoordinatorReady} setChrome={setChrome} />
             {chrome?.kind === 'card' ? chrome.footer : null}
         </>;
     }
     const screen = await renderScreen(<Host />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('make-coordinator-submit')).toBeTruthy());
+    expect(onCoordinatorReady).not.toHaveBeenCalled();
     await act(async () => screen.pressByTestId('make-coordinator-submit'));
     await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
     expect(enableAction).toHaveBeenCalledWith('session.coordinator.enable', expect.objectContaining({ sessionId: 'coordinator',
         ruleSuggestions: suggest ? expect.arrayContaining([expect.anything()]) : [] }), expect.anything());
+    expect(onCoordinatorReady).toHaveBeenCalledExactlyOnceWith({ serverId, sessionId: 'coordinator' });
     expect(readPresentationNotice()?.message).toBe(message);
 });
 

@@ -29,9 +29,17 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
   parentTitle: z.optional(z.string().check(z.minLength(1))),
   linkedSessions: z.readonly(z.array(z.readonly(z.strictObject({ serverId: ItemId, sessionId: ItemId })))),
   page: z.optional(PluginNoticePageV1Schema),
+  /** A qualified outside Session link identified by this Work Item's id. */
+  source: z.optional(z.readonly(z.strictObject({
+    tracker: ItemId,
+    unavailable: z.optional(z.literal(true)),
+    reason: z.optional(z.enum(['permission', 'transient', 'disconnected', 'unavailable'])),
+  }))),
   /** Native Task facts from the same authorized read, available independently of manual Session links. */
   task: z.optional(z.readonly(z.strictObject({
     address: TaskResourceAddressV1Schema,
+    /** Qualified outside origin of the independently readable Task. */
+    sourceItemId: z.optional(ItemId),
     /** A phase is named only when its Task is readable in this Account. */
     parent: z.optional(z.readonly(z.strictObject({ itemId: ItemId, title: ItemId }))),
     group: z.optional(z.literal(true)),

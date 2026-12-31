@@ -38,8 +38,16 @@ export function useSelectionActionBarPinnedBottom(claimsPhoneBottom: boolean): n
         : (bottomChrome > 0 ? bottomChrome : safeArea.bottom) + PINNED_GAP_PX;
 }
 
-export function SelectionActionBarPinnedFrame(props: React.PropsWithChildren<Readonly<{ bottom: number; testID?: string }>>) {
-    return <View testID={props.testID} pointerEvents="box-none" style={[styles.pinned, { bottom: props.bottom }]}>{props.children}</View>;
+export function SelectionActionBarPinnedFrame(props: React.PropsWithChildren<Readonly<{ bottom: number; testID?: string; onHeight?: (height: number) => void }>>) {
+    const { onHeight } = props;
+    return <View testID={props.testID} pointerEvents="box-none" style={[styles.pinned, { bottom: props.bottom }]}
+        onLayout={onHeight ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}>{props.children}</View>;
+}
+
+/** A bar that asks (cards under its count) is taller than the one-row bar every page reserves for. */
+function useSelectionActionBarHeight(): readonly [number, (height: number) => void] {
+    const [height, setHeight] = React.useState(HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX);
+    return [height, React.useCallback((next: number) => setHeight(Math.max(HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX, Math.ceil(next))), [])];
 }
 
 /**
@@ -106,6 +114,7 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
             {props.children}
         </Animated.View>
     ) : props.children;
+    const [barHeight, setBarHeight] = useSelectionActionBarHeight();
     const portal = useLayerOverlayPortal();
     const portalId = React.useId();
     const bottom = useSelectionActionBarPinnedBottom(props.active);
@@ -115,11 +124,11 @@ export function PhoneSelectionActionBarFrame(props: React.PropsWithChildren<Read
     // holds its room, the band adds nothing, so the composer folds out from where it sits (owner 12-02).
     const shellBarHeight = useSessionCockpitBottomChromeHeight();
     const band = props.active && !(props.travels === true && shellBarHeight > 0)
-        ? bottom + HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX : 0;
+        ? bottom + barHeight + PINNED_GAP_PX : 0;
     React.useEffect(() => {
         report(band);
     }, [band, report]);
-    const content = props.active ? <SelectionActionBarPinnedFrame bottom={bottom}
+    const content = props.active ? <SelectionActionBarPinnedFrame bottom={bottom} onHeight={setBarHeight}
         testID={props.testID === undefined ? undefined : `${props.testID}:phone-slot`}>{capsule}</SelectionActionBarPinnedFrame> : null;
     useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: props.active, content });
     return props.active ? (portal ? null : content) : capsule;
@@ -148,11 +157,12 @@ function FramePinnedSelectionActionBar(props: React.PropsWithChildren<Readonly<{
     const portalId = React.useId();
     const bottom = useSelectionActionBarPinnedBottom(false);
     // Mounted while hidden too, so the bar's own exit plays in the frame.
-    const content = <SelectionActionBarPinnedFrame bottom={bottom}
+    const [barHeight, setBarHeight] = useSelectionActionBarHeight();
+    const content = <SelectionActionBarPinnedFrame bottom={bottom} onHeight={setBarHeight}
         testID={props.testID === undefined ? undefined : `${props.testID}:pinned`}>{props.children}</SelectionActionBarPinnedFrame>;
     useNativeOverlayPortalNode({ overlayPortal: props.frame, portalId, enabled: true, content });
     return props.shown ? <View testID={props.testID === undefined ? undefined : `${props.testID}:reserve`}
-        style={{ height: SELECTION_ACTION_BAR_RESERVE_PX }} /> : null;
+        style={{ height: barHeight + PINNED_GAP_PX * 2 }} /> : null;
 }
 
 const styles = StyleSheet.create((theme) => ({

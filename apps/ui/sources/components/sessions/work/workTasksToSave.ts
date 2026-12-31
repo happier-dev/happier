@@ -18,7 +18,7 @@ type PlanTask = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan
 type Work = NonNullable<PlanTask['work']>;
 type Attempt = Work['attempt'];
 
-export type WorkTaskSavePart = Readonly<{ key: string; workerKey: string; title: string; group: PieceGroup; work?: Work; endedAttempt?: Attempt }>;
+export type WorkTaskSavePart = Readonly<{ key: string; workerKey: string; title: string; group: PieceGroup; about?: PlanTask['about']; work?: Work; endedAttempt?: Attempt }>;
 export type WorkTasksToSave = Readonly<{ sourceId: string | null; parts: readonly WorkTaskSavePart[] }>;
 
 export type WorkTasksToSaveInput = Readonly<{
@@ -74,7 +74,7 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
         const piece = represented?.length === 1 && represented[0]?.workerKeys.length === 1 ? represented[0] : undefined;
         const attempt = readAttempt(item, sessionId, piece);
         if (!attempt) continue;
-        const title = piece?.title || item.title;
+        const title = piece?.sourceUnavailable ? item.title : piece?.title || item.title;
         const groupInput = readWorkItemGroupInput(item);
         const { questionWaiting, running, state, lastAttempt } = groupInput;
         const working = (questionWaiting === true && lastAttempt === undefined) || running === true || item.status.bucket === 'working';
@@ -82,7 +82,8 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
         const event = update && classifyWorkerUpdateEventV1(update);
         const failed = lastAttempt !== undefined || event === 'failed_or_stopped';
         const returned = state === 'completed' || state === 'ready_for_review' || event === 'finished';
-        if (working || failed || returned || isRepresented) yield { item, title, attempt, working, failed, returned, update, groupInput };
+        if (working || failed || returned || isRepresented) yield { item, title, attempt, working, failed, returned, update, groupInput,
+            about: piece?.ref.kind === 'source' ? piece.ref.entryRef : undefined };
     }
 }
 
@@ -96,7 +97,7 @@ export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId'
 /** Read the open sheet's existing sources by exact worker identity. No subscription or Task request here. */
 export function projectWorkTasksToSave(input: WorkTasksToSaveInput, includeRepresented = false): WorkTasksToSave {
     const candidates: { part: WorkTaskSavePart; started: number }[] = [];
-    for (const { item, title, attempt, working, failed, returned, update, groupInput } of readCandidates(input, includeRepresented)) {
+    for (const { item, title, attempt, working, failed, returned, update, groupInput, about } of readCandidates(input, includeRepresented)) {
         const key = attempt.runId ? savedWorkRunNameV1(attempt.runId) : item.key;
         let work: Work | undefined;
         let endedAttempt: Attempt | undefined;
@@ -118,7 +119,7 @@ export function projectWorkTasksToSave(input: WorkTasksToSaveInput, includeRepre
         }
         const group = work?.state === 'working' ? (resolvePieceGroup(groupInput) ?? 'working')
             : work?.state === 'returned' ? 'ready_for_review' : endedAttempt ? 'waiting' : 'can_start';
-        candidates.push({ part: { key, workerKey: item.key, title, group, ...(work ? { work } : {}),
+        candidates.push({ part: { key, workerKey: item.key, title, group, ...(about ? { about } : {}), ...(work ? { work } : {}),
             ...(endedAttempt ? { endedAttempt } : {}) }, started: item.timelineStartedAtMs ?? Infinity });
     }
     candidates.sort((a, b) => a.started - b.started || (a.part.key < b.part.key ? -1 : a.part.key > b.part.key ? 1 : 0));

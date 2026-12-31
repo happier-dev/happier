@@ -35,7 +35,7 @@ function SaveWorkOnce(props: Readonly<{
     const { press: { sessionId, serverId, account, offer }, finished, onAdded } = props;
     const router = useRouter();
     const { name: leadName } = useLeadAgent(sessionId, serverId);
-    const tasks = React.useMemo(() => offer.parts.map(({ key, title, work, endedAttempt }) => ({ id: key, title, ...(work ? { work } : {}), ...(endedAttempt ? { endedAttempt } : {}) })), [offer]);
+    const tasks = React.useMemo(() => offer.parts.map(({ key, title, about, work, endedAttempt }) => ({ id: key, title, ...(about ? { about } : {}), ...(work ? { work } : {}), ...(endedAttempt ? { endedAttempt } : {}) })), [offer]);
     const selectTasksBeforeSave = React.useCallback((list: Extract<InternalTaskListOutput, { status: 'ok' }>) => {
         const represented = readWorkTasksAlreadyRepresented(sessionId, offer.projection, offer.parts, list);
         if (tasks.every(({ id }) => represented.has(id))) return [];

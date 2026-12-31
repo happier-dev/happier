@@ -56,7 +56,7 @@ function findAskingWorker(piece: WorkPiece, workers: readonly WorkItem[]): WorkI
 
 /** What a piece says under its name: that it failed or could start where its column says less, then what goes on with it. */
 export function describePieceWork(piece: WorkPiece, workers: readonly WorkItem[]): string | null {
-    return joinHappierFacts(describePieceState(piece.group), describePieceDoing(piece, workers))
+    return joinHappierFacts(describePieceState(piece.group), describePieceDoing(piece, workers), describeOutsideAccess(piece))
         // Whoever made it left no word, so its mark says where the piece stands.
         || (piece.group === 'ready_for_review' ? t('stepIn.notChecked') : null);
 }
@@ -86,9 +86,18 @@ export function readPieceQuietSince(piece: WorkPiece, workers: readonly WorkItem
 export const countHeldByQuiet = (projection: WorkProjection, piece: WorkPiece, workers: readonly WorkItem[]) =>
     readPieceQuietSince(piece, workers) === null ? undefined : countWaitingPieces(projection, piece.key);
 
+function describeOutsideAccess(piece: WorkPiece): string | null {
+    const source = piece.sourceUnavailable;
+    if (!source) return null;
+    if (source.reason === 'permission') return t('sessionWork.pieces.cannotOpenSource', { source: source.tracker });
+    if (source.reason === 'disconnected') return t('newSession.missingForJob.notConnected', { name: source.tracker });
+    return t('promptLibrary.registriesStatus.unreachableSource', { source: source.tracker });
+}
+
 export function describePieceForReaders(piece: WorkPiece, workers: readonly WorkItem[]): string {
     const quietSinceMs = readPieceQuietSince(piece, workers);
-    return [t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...(quietSinceMs === null ? [] : [describeNoWord(Date.now() - quietSinceMs)]),
+    const sourceAccess = describeOutsideAccess(piece);
+    return [...(sourceAccess === null ? [] : [sourceAccess]), t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...(quietSinceMs === null ? [] : [describeNoWord(Date.now() - quietSinceMs)]),
         ...workers.map(worker => worker.title).filter(name => name !== piece.title)].join(', ');
 }
 
@@ -132,7 +141,10 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     const theme = useWorkTheme();
     const label = describePieceForReaders(piece, workers);
     const quietSinceMs = readPieceQuietSince(piece, workers);
-    const doing = quietSinceMs === null ? describePieceWork(piece, workers) : <NoWordFor sinceMs={quietSinceMs} waiting={props.waiting} />;
+    const sourceAccess = describeOutsideAccess(piece);
+    const doing = quietSinceMs === null ? describePieceWork(piece, workers) : (
+        <>{sourceAccess === null ? null : `${sourceAccess} · `}<NoWordFor sinceMs={quietSinceMs} waiting={props.waiting} /></>
+    );
     const column = pieceColumn(piece.group);
     const working = column === 'working';
     const time = renderWorkTime(piece.group, workers[0]);

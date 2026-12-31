@@ -107,6 +107,7 @@ function buildParts(plan: TodoPlan, rootId: string, grouped: boolean, owner: str
         ...(parentId === undefined ? {} : { parentId }), ...(kind === 'phase' ? { group: true } : {}),
         ...(details === undefined ? {} : { notes: details }),
         ...(draft?.howTested ? { howTested: draft.howTested } : {}),
+        ...(draft?.about ? { about: draft.about } : {}),
         ...(draft?.blockedBy === undefined ? {} : { blockedBy: draft.blockedBy.map(id => taskIds.get(id)!) }),
         ...(work?.state === 'returned' ? { state: 'ready_for_review' } : {}),
       }, now),

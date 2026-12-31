@@ -1,3 +1,7 @@
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { buildTriageEntryRouteSegmentV1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import { projectSessionWorkTaskPieces } from './sessionWorkTaskItems';
 import type { SessionWorkDisplayV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { describe, expect, it } from 'vitest';
 
@@ -7,6 +11,7 @@ import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWork
 import { deriveAgentActivityEntries, NO_SESSION_AGENT_ACTIVITY_ATTENTION, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
 import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 import { groupWorkForBoard } from './workBoardEntries';
+import { projectWorkTasksToSave } from './workTasksToSave';
 import { projectWork, type WorkProjectionInput } from './workProjection';
 import { groupPiecesByCause, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
 
@@ -211,5 +216,91 @@ describe('pieces in Session Work', () => {
         expect.soft(projection.agents[0]?.takesMessages).toBe(false);
         expect(projection.agents[1]?.takesMessages).toBeUndefined();
         expect(selectWorkPieces(projection, 'agents').entries).toEqual([...projection.sessions, ...projection.agents]);
+    });
+});
+
+describe('outside selections in the lead’s Work', () => {
+    function read(input: readonly [string, PluginWorkItemV1][], worker = working) {
+        const scope = { serverId: 'home', accountId: 'reader' };
+        const linkedRefs = input.map(([id]) => ({ kind: 'task' as const, pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+            qualifiedId: { serverId: scope.serverId, id } }));
+        const items = new Map(linkedRefs.map((ref, index) => [buildWorkBoardItemKeyV1(ref), input[index]![1]]));
+        const work = workInput('lead', projectSessionWorkTaskPieces({
+            sessionId: 'lead', scope, links: [], items: { refs: linkedRefs, linkedRefs, items, complete: true, settled: true },
+        }) ?? []);
+        return projectWork({ ...work, reportSessions: work.reportSessions.map(report => report.sessionId === 'active'
+            ? { ...report, statusFacts: worker } : report) });
+    }
+
+    function trackerEntry(entryId: string, kindId: 'issue' | 'pull-request', category: PluginWorkItemV1['category'], worker = false): [string, PluginWorkItemV1] {
+        return [buildTriageEntryRouteSegmentV1({ entryId, kindId, collisionScope: 'org/repo',
+            source: { pluginId: 'happier.github', localId: 'tracker' } }), {
+            title: `${kindId} ${entryId}`, category, source: { tracker: 'GitHub' },
+            linkedSessions: [{ serverId: 'home', sessionId: 'lead' }, ...(worker ? [{ serverId: 'home', sessionId: 'active' }] : [])],
+        }];
+    }
+
+    it('counts a closed issue and merged pull request as done from tracker state alone', () => {
+        const projection = read([trackerEntry('1', 'issue', 'completed'), trackerEntry('2', 'pull-request', 'completed')]);
+        expect(projection.pieces.map(({ group }) => group)).toEqual(['done', 'done']);
+        expect(projection.summary.ready).toEqual({ done: 2, total: 2 });
+    });
+
+    it('counts all three issues as done when their linked worker finishes one saved piece', () => {
+        const issues = ['1', '2', '3'].map(id => trackerEntry(id, 'issue', 'unstarted', true));
+        const saved = (state: 'started' | 'completed'): [string, PluginWorkItemV1] => ['saved', {
+            title: 'One shared fix', category: state, linkedSessions: [],
+            task: { address: { ownerAccountId: 'owner', taskId: 'saved' }, sourceItemId: issues[0]![0], state },
+        }];
+        const reopened = read([...issues, saved('completed')], settled);
+        expect(reopened.pieces.map(({ ref, group }) => [ref.kind, group])).toEqual([
+            ['source', 'done'], ['source', 'done'], ['task', 'done'],
+        ]);
+        expect(reopened.summary.ready).toEqual({ done: 3, total: 3 });
+        const started = read([...issues, saved('started')]);
+        expect(started.pieces.map(({ group }) => group)).toEqual(['working', 'working', 'working']);
+        expect(started.summary.ready).toEqual({ done: 0, total: 3 });
+        const unrelated = trackerEntry('4', 'issue', 'unstarted');
+        expect(read([...issues, unrelated, saved('completed')], settled).summary.ready).toEqual({ done: 3, total: 4 });
+    });
+
+    it('saves the worker title and preserves the exact issue address when the tracker cannot be opened', () => {
+        const [id, issue] = trackerEntry('8', 'issue', null, true);
+        const projection = read([[id, { ...issue, title: 'Issue', source: { tracker: 'GitHub', unavailable: true } }]]);
+        const part = projectWorkTasksToSave({ sessionId: 'lead', projection, isSideQuestion: () => false })
+            .parts.find(candidate => candidate.workerKey === 'session:active');
+        expect(part).toMatchObject({ title: 'active', about: {
+            entryId: '8', kindId: 'issue', collisionScope: 'org/repo', source: { pluginId: 'happier.github', localId: 'tracker' },
+        } });
+    });
+
+    it.each([2, 20])('projects %i linked issues and pull requests before a Task, and reopens from current links', count => {
+        const refs = Array.from({ length: count }, (_, index): TriageEntryRefV1 => ({
+            source: { pluginId: 'happier.github', localId: 'tracker' }, kindId: index % 2 ? 'pull-request' : 'issue',
+            collisionScope: index < 2 ? 'org/private' : 'org/elsewhere', entryId: String(index),
+        }));
+        const rows = refs.map((entry, index): [string, PluginWorkItemV1] => [
+            buildTriageEntryRouteSegmentV1(entry), {
+                title: `Tracker title ${index}`, category: null, source: { tracker: 'GitHub' },
+                linkedSessions: [{ serverId: 'home', sessionId: 'lead' }],
+            },
+        ]);
+        expect(read(rows).pieces.map(({ ref }) => ref)).toEqual(refs.map(entryRef => ({ kind: 'source', entryRef })));
+        const [issue, pull] = rows;
+        const linkedToWorker: [string, PluginWorkItemV1] = [pull![0], { ...pull![1],
+            linkedSessions: [...pull![1].linkedSessions, { serverId: 'home', sessionId: 'active' }] }];
+        const shared: [string, PluginWorkItemV1] = ['saved', { title: 'Shared work', category: 'unstarted',
+            task: { address: { ownerAccountId: 'owner', taskId: 'saved' }, sourceItemId: issue![0] }, linkedSessions: [] }];
+        const denied: [string, PluginWorkItemV1] = [issue![0], { ...issue![1], title: 'GitHub',
+            source: { tracker: 'GitHub', unavailable: true, reason: 'permission' } }];
+        const current = [denied, linkedToWorker, ...rows.slice(2), shared];
+        const shown = read(current);
+        expect(shown.pieces).toHaveLength(count);
+        expect(shown.pieces.find(({ ref }) => ref.kind === 'task')).toMatchObject({ title: 'Shared work', sourceUnavailable: { tracker: 'GitHub', reason: 'permission' } });
+        expect(shown.pieces.find(({ ref }) => ref.kind === 'source' && ref.entryRef.entryId === '1'))
+            .toMatchObject({ workerKeys: ['session:active'], group: 'working' });
+        expect(read(current).pieces).toEqual(shown.pieces);
+        expect(read([denied, [pull![0], { ...pull![1], linkedSessions: [{ serverId: 'home', sessionId: 'active' }] }],
+            ...rows.slice(2), shared]).pieces).toHaveLength(count - 1);
     });
 });

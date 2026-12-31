@@ -1806,11 +1806,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     action: TriageActionV1;
     destination: TriageBulkSessionDestinationV1;
     keys: readonly string[];
-  }>) => readTriageBulkDestinationUnavailableReasonV1({
-    action: input.action,
-    destination: input.destination,
-    entries: readBulkEntriesWithSubjects(input.keys).entries,
-  }), [readBulkEntriesWithSubjects]);
+  }>) => {
+    const selection = readBulkEntriesWithSubjects(input.keys);
+    return readTriageBulkDestinationUnavailableReasonV1({
+      action: input.action,
+      destination: input.destination,
+      entries: selection.entries,
+      unavailableCount: selection.unavailableKeys.length,
+    });
+  }, [readBulkEntriesWithSubjects]);
 
   const dismissBulkSelection = React.useCallback(() => {
     bulkSessions.reset();

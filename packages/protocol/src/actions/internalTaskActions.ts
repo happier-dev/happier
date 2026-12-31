@@ -70,6 +70,7 @@ const planTasksToSave = lazyZodSchema(() => {
     work: z.optional(planTaskWork),
     endedAttempt: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     representedBy: z.optional(TaskResourceAddressV1Schema),
+    about: TodoItemV1Schema.shape.about,
   }));
   return z.core.clone(tasks, { ...tasks.def, checks });
 });
@@ -90,7 +91,7 @@ export const InternalTaskPlanCreateInputSchema = lazyZodSchema(() => z.strictObj
   copy: z.optional(z.literal(true)),
 }).check(z.refine(plan => validPlanMilestoneReferences(plan) && !(plan.copy && plan.revision)
   && plan.tasks.every(task => (task.endedAttempt === undefined || (plan.source.kind === 'session_work' && task.work === undefined))
-    && (task.representedBy === undefined || plan.source.kind === 'session_work')))) }));
+    && ((task.representedBy === undefined && task.about === undefined) || plan.source.kind === 'session_work')))) }));
 export const InternalTaskCreateInputSchema = lazyZodSchema(() => z.union([singleTaskCreate, InternalTaskPlanCreateInputSchema]));
 export const InternalTaskEditInputSchema = lazyZodSchema(() => z.union([z.strictObject({ scope: z.optional(InternalTaskScopeSchema), ...taskAddress,
   expectedVersion, ask: z.optional(TodoAskChangeV1Schema), fields: z.optional(z.extend(TodoItemPatchV1Schema, {

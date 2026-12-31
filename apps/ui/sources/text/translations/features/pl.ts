@@ -20156,6 +20156,7 @@ const pl: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Czeka na: ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Czeka na: ${name} i jeszcze ${count}`,
+        cannotOpenSource: ({ source }: { source: string }) => `Nie możesz otworzyć tego w ${source}`,
     },
     show: {
         label: 'Pokaż',

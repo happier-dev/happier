@@ -20127,6 +20127,7 @@ const de: typeof en = {
     pieces: {
         waitsFor: ({ name }: { name: string }) => `Wartet auf ${name}`,
         waitsForMore: ({ name, count }: { name: string; count: number }) => `Wartet auf ${name} und ${count} weitere`,
+        cannotOpenSource: ({ source }: { source: string }) => `Du kannst dies in ${source} nicht öffnen`,
     },
     show: {
         label: 'Anzeigen',
