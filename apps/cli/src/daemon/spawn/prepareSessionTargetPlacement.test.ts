@@ -590,6 +590,30 @@ describe('Session placement on a managed target at spawn', () => {
         expect(missing.kind).toBe('none');
     });
 
+    it('uses the controller machine identity for a managed retained-copy source', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'stp-managed-retained-preview-')); directories.push(root);
+        const home = join(root, 'guest'); await mkdir(home);
+        const source = join(root, 'source'); await mkdir(source);
+        runGit(source, ['init', '-b', 'main']);
+        runGit(source, ['config', 'user.name', 'Placement test']);
+        runGit(source, ['config', 'user.email', 'placement@example.test']);
+        await writeFile(join(source, 'work.txt'), 'source');
+        runGit(source, ['add', 'work.txt']);
+        runGit(source, ['commit', '-m', 'Initial source']);
+        const sourceWorkspace = {
+            v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'source', managedId: 'managed-source',
+            controller: { machineId: 'source-machine', installationId: 'installation' }, rootPath: source,
+        };
+        const copy = resolveRetainedCopyPath({ home, requesterAccountId: 'owner', sourceWorkspace });
+        runGit(root, ['clone', source, copy]);
+        await writeFile(join(copy, 'work.txt'), 'local edit');
+
+        const result = await readRetainedCopyPreviewFromLocal({ home, requesterAccountId: 'owner', sourceWorkspace,
+            registry: createTestGitScmBackendRegistry(), signal: new AbortController().signal });
+
+        expect(result).toMatchObject({ kind: 'copy', retainedCopy: { folder: copy, localChangeCount: 1 } });
+    });
+
     it('delivers the chosen project before launching and maps the Session to its materialized guest root', async () => {
         const root = await mkdtemp(join(tmpdir(), 'stp-files-')); directories.push(root);
         const hostRoot = join(root, 'host');

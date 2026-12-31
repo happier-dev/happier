@@ -49,9 +49,11 @@ export type OpenManagedSessionTarget = (request: ManagedSessionTargetRequest) =>
 export function resolveRetainedCopyPath(input: Readonly<{
     home: string;
     requesterAccountId: string;
-    sourceWorkspace: Pick<WorkspaceAddressV2, 'serverId' | 'machineId' | 'rootPath'>;
+    sourceWorkspace: WorkspaceAddressV2;
 }>): string {
-    const sourceRoot = JSON.stringify([input.sourceWorkspace.serverId, input.sourceWorkspace.machineId, input.sourceWorkspace.rootPath]);
+    const machineId = 'machineId' in input.sourceWorkspace
+        ? input.sourceWorkspace.machineId : input.sourceWorkspace.controller.machineId;
+    const sourceRoot = JSON.stringify([input.sourceWorkspace.serverId, machineId, input.sourceWorkspace.rootPath]);
     const key = JSON.stringify([input.requesterAccountId, sourceRoot]);
     return posix.join(input.home, '.happier', 'workspaces', createHash('sha256').update(key).digest('hex'));
 }
@@ -781,7 +783,7 @@ async function readRetainedCopyFact(input: Readonly<{
 export async function readRetainedCopyPreviewFromLocal(input: Readonly<{
     home: string;
     requesterAccountId: string;
-    sourceWorkspace: Pick<WorkspaceAddressV2, 'serverId' | 'machineId' | 'rootPath'>;
+    sourceWorkspace: WorkspaceAddressV2;
     registry?: ScmBackendRegistry;
     signal: AbortSignal;
 }>): Promise<Exclude<SessionRetainedCopyLookupResultV1, { kind: 'not_known' }>> {
