@@ -223,6 +223,7 @@ export type RuntimeProviderAccountModelProjectionContext = Readonly<{
   resolveManagedPurposeBindingIntent: ResolveManagedProviderPurposeBindingIntent;
   resolveManagedPurposeBindingIntentSelection?: ResolveManagedProviderPurposeBindingIntentSelection;
   listProviderConnectedAccountProfiles?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listCoordinatorAccounts'];
+  listProviderConnectedAccountGroups?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['listProviderModelPools'];
   invokeConnectedAccountNativeModels?: InvokeConnectedAccountNativeModels;
   observeConnectedAccountSourceModels?: ObserveConnectedAccountSourceModels;
   signal: AbortSignal;
@@ -386,6 +387,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
   readConnectedPoolBrokerSelection?: import('./connectedAccountCatalog').ReadConnectedPoolBrokerSelection;
   readPoolTeamModels?: import('./connectedAccountCatalog').ReadPoolTeamModels;
   listProviderConnectedAccountProfiles?: RuntimeProviderAccountModelProjectionContext['listProviderConnectedAccountProfiles'];
+  listProviderConnectedAccountGroups?: RuntimeProviderAccountModelProjectionContext['listProviderConnectedAccountGroups'];
   observeConnectedAccountTargetAvailability?: import('@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime').DaemonConnectedAccountPurposeBindingRuntime['observeTargetAvailability'];
   readConnectedAccountCatalogCustodianMachineId?: (signal: AbortSignal) => string | undefined | Promise<string | undefined>;
   readModelProjection?: ProviderRuntimeModelProjectionReader;
@@ -858,8 +860,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           const allowPartial = request.connectedServices && !request.connectedAccountSourcePurpose && !sourceProjection
             && (request.mode === undefined || request.mode === 'picker');
           const observeSources = Boolean(allowPartial && sendReadUpdate);
-          const discoveries: Array<Promise<Source | null>> = [];
-          const discoveriesByService = new Map<string, Array<Promise<Source | null>>>();
+          const discoveries: Array<Promise<Source[]>> = [];
+          const discoveriesByService = new Map<string, Array<Promise<Source[]>>>();
           if (request.connectedServices) {
             const purpose = request.connectedAccountSourcePurpose;
             const declared = !purpose && agentId ? resolveAgentSpawnPurposeDeclarations({
@@ -887,8 +889,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               const listProfiles = accountContext
                 ? accountContext.listProviderConnectedAccountProfiles
                 : input.listProviderConnectedAccountProfiles;
-              if (!purpose && adapter && listProfiles) {
-                const inventories = new Map<string, ReturnType<typeof listProfiles>>();
+              const listPools = accountContext
+                ? accountContext.listProviderConnectedAccountGroups
+                : input.listProviderConnectedAccountGroups;
+              if (!purpose && adapter && (listProfiles || listPools)) {
+                const poolsByService = new Map<string, Promise<readonly Source['target'][]>>();
+                const profilesByService = new Map<string, ReturnType<NonNullable<typeof listProfiles>>>();
                 let serviceEntries: ReturnType<typeof connectedAccountProjectionFamily.project>['entriesById'] | undefined;
                 const now = Date.now();
                 for (const provider of registry.providersByContributionKey.values()) {
@@ -898,29 +904,45 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                         declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
                     const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
                     if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
-                    let inventory = inventories.get(serviceKey);
-                    if (!inventory) {
-                      serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
-                      const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
-                      if (service?.availability !== 'available') continue;
+                    serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
+                    const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
+                    if (service?.availability !== 'available') continue;
+                    let pools = poolsByService.get(serviceKey);
+                    if (!pools && listPools) {
+                      pools = listPools(service.service, operationLifetime.signal).then(groups => groups.map(({ ref }) =>
+                        ({ kind: 'group' as const, service: ref.service, groupId: ref.groupId })))
+                        .catch(error => {
+                          operationLifetime.signal?.throwIfAborted();
+                          logProviderUnexpectedFailure('model_projection', error);
+                          return [];
+                        });
+                      poolsByService.set(serviceKey, pools);
+                    }
+                    let inventory = profilesByService.get(serviceKey);
+                    if (!inventory && listProfiles) {
                       inventory = listProfiles(operationLifetime.signal, service.service).then(rows => rows.filter(profile =>
                         isQualifiedConnectedAccountProfileUsableV4({ profile, authentication: service.authentication, now })));
-                      inventories.set(serviceKey, inventory);
+                      profilesByService.set(serviceKey, inventory);
                     }
-                    const discovery = inventory.then((rows): Source | null => {
+                    const sessionPurpose = { consumer: provider.identity, purpose: declaration.purpose };
+                    const addDiscovery = (kind: Source['target']['kind'], discovery: Promise<Source[]>) => {
+                      discoveries.push(discovery);
+                      if (observeSources) {
+                        const key = `${serviceKey}:${kind}`;
+                        const sameSourceKind = discoveriesByService.get(key) ?? [];
+                        sameSourceKind.push(discovery);
+                        discoveriesByService.set(key, sameSourceKind);
+                      }
+                    };
+                    if (inventory) addDiscovery('account', inventory.then(rows => {
                       const profiles = rows.filter(profile =>
                         !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
                       return profiles.length === 1
-                        ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
-                            target: { kind: 'account', account: profiles[0]!.ref } }
-                        : null;
-                    });
-                    discoveries.push(discovery);
-                    if (observeSources) {
-                      const sameService = discoveriesByService.get(serviceKey) ?? [];
-                      sameService.push(discovery);
-                      discoveriesByService.set(serviceKey, sameService);
-                    }
+                        ? [{ provider, sessionPurpose, target: { kind: 'account', account: profiles[0]!.ref } }]
+                        : [];
+                    }));
+                    if (pools) addDiscovery('group', pools.then(targets =>
+                      targets.map(target => ({ provider, sessionPurpose, target }))));
                   }
                 }
               }
@@ -1049,13 +1071,13 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           if (observeSources) startSources(sources);
           const startDiscoveredSources = [...discoveriesByService.values()].map(async serviceDiscoveries => {
             const results = await Promise.all(serviceDiscoveries);
-            startSources(results.filter(source => source !== null));
+            startSources(results.flat());
           });
           if (discoveries.length) {
             const [discovered] = await awaitWithinProviderOperation(
               Promise.all([Promise.all(discoveries), ...startDiscoveredSources]), operationLifetime,
             );
-            sources.push(...discovered.filter(source => source !== null));
+            sources.push(...discovered.flat());
           }
           if (adapter) for (const { ref, binding } of request.favoriteConnectedAccountModels ?? []) {
             const purposeKey = qualifiedPurposeKey(binding.purpose);

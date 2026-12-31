@@ -360,6 +360,7 @@ export function createDaemonMachineBootstrapRuntime(
     connectedAccountUsage?: BootstrapRuntime['connectedAccountUsage'];
     connectedAccountProviderRequestAuth?: BootstrapRuntime['connectedAccountProviderRequestAuth'];
     listProviderConnectedAccountProfiles?: BootstrapRuntime['listProviderConnectedAccountProfiles'];
+    listProviderConnectedAccountGroups?: BootstrapRuntime['listProviderConnectedAccountGroups'];
     onAutomationWorkerStarted?: (worker: AutomationWorkerHandle) => void;
     onPublicVoiceModelPackRuntimeReady?: (runtime: DaemonPublicVoiceModelPackRuntime | null, worker: VoiceInferenceWorkerHandle | null) => void;
     /** The Machine's role set (P03-ROLES-POLICY). Missing = every core role (today). */
@@ -1371,6 +1372,7 @@ export function createDaemonMachineBootstrapRuntime(
     ...(params.teamCredentialShareAdmission ? { teamCredentialShareAdmission: params.teamCredentialShareAdmission } : {}),
     ...(params.teamCredentialNativeSource ? { teamCredentialNativeSource: params.teamCredentialNativeSource } : {}),
     listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
+    listProviderConnectedAccountGroups: params.listProviderConnectedAccountGroups,
     ...(params.createAgentCatalogObservation
       ? { createAgentCatalogObservation: params.createAgentCatalogObservation }
       : {}),

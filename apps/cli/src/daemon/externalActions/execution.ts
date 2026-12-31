@@ -1090,6 +1090,7 @@ resolveServerFeaturesSnapshot?: () =>
             resolveManagedPurposeBindingIntent: purposes.resolveBindingIntent,
             resolveManagedPurposeBindingIntentSelection: purposes.resolveBindingIntentSelection,
             listProviderConnectedAccountProfiles: purposes.listCoordinatorAccounts,
+            listProviderConnectedAccountGroups: purposes.listProviderModelPools,
             invokeConnectedAccountNativeModels: runtime.invokeConnectedAccountNativeModels,
             savedSecretOperationContext: account.operationContext,
             managedRuntimeAccount: {

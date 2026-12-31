@@ -151,6 +151,9 @@ export type DaemonConnectedAccountPurposeBindingRuntime = Readonly<{
     signal?: AbortSignal,
     service?: QualifiedConnectedAccountRef['service'] | readonly QualifiedConnectedAccountRef['service'][],
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
+  listProviderModelPools(
+    service: QualifiedConnectedAccountRef['service'], signal?: AbortSignal,
+  ): Promise<readonly QualifiedConnectedAccountGroupV4[]>;
   listGroupQuotaTargets(input: Readonly<{
     service: QualifiedConnectedAccountRef['service'];
     groupId: string;
@@ -915,6 +918,13 @@ export function createDaemonConnectedAccountPurposeBindingRuntime(params: Readon
       } finally {
         await lease.release();
       }
+    },
+    async listProviderModelPools(service, signal = new AbortController().signal) {
+      signal.throwIfAborted();
+      if (await params.resolveQualifiedConnectedAccountV4Support() !== 'advertised' || !params.qualifiedApi) return [];
+      const { groups } = await params.qualifiedApi.listGroups(service, signal);
+      signal.throwIfAborted();
+      return groups;
     },
     async listGroupQuotaTargets(input) {
       input.signal.throwIfAborted();

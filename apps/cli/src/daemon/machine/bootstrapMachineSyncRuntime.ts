@@ -728,6 +728,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   teamCredentialShareAdmission?: Pick<import('@/providers/broker/teamCredentialShareAdmission').TeamCredentialShareAdmission, 'admit'>;
   teamCredentialNativeSource?: import('@/providers/modelManagement/nativeProviderSource').TeamCredentialNativeSourceContext;
   listProviderConnectedAccountProfiles?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountProfiles'];
+  listProviderConnectedAccountGroups?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['listProviderConnectedAccountGroups'];
   readConnectedPoolBrokerSelection?: Parameters<typeof createRuntimeProviderModelManagementServices>[0]['readConnectedPoolBrokerSelection'];
   observeConnectedAccountTargetAvailability?: Parameters<
     typeof createRuntimeProviderModelManagementServices
@@ -1267,6 +1268,7 @@ export async function bootstrapMachineSyncRuntime(
       happyHomeDir: configuration.happyHomeDir,
       featureGate: providerFeatureGate,
       listProviderConnectedAccountProfiles: params.listProviderConnectedAccountProfiles,
+      listProviderConnectedAccountGroups: params.listProviderConnectedAccountGroups,
       readConnectedPoolBrokerSelection: params.readConnectedPoolBrokerSelection,
       ...(storedCredentials ? { openDirectCatalogMaterial: async request => {
         const { createRequesterTeamCredentialDirectMaterialClient } = await import('@/daemon/connectedServices/directMaterial/teamCredentialDirectMaterialClient');

@@ -5417,6 +5417,7 @@ export async function startDaemon(
         connectedAccountProviderRequestAuth,
         connectedAccountUsage,
         listProviderConnectedAccountProfiles: connectedAccountPurposeBindingRuntime.listCoordinatorAccounts,
+        listProviderConnectedAccountGroups: connectedAccountPurposeBindingRuntime.listProviderModelPools,
         onAutomationWorkerStarted: (worker: AutomationWorkerHandle) => {
           automationWorker = worker;
           automationActivity.notifyChanged();

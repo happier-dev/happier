@@ -66,7 +66,7 @@ import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSec
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { readAccountAgentProviderRequirements } from '@/providers/catalog/accountProviderDeclarations';
-import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
+import { createProviderConnectionsDescribeFixture, createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { resolveProviderBindingCompatibilityWithFingerprintV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -1196,6 +1196,7 @@ describe('New Session selected credential launch gate', () => {
         { native: 'signedOut' as const, connected: false, selected: 'account-provider', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'account-provider-picked', acpReady: true, ready: true },
         { native: 'signedIn' as const, connected: false, selected: 'account-provider-favorite', acpReady: true, ready: true },
+        { native: 'signedIn' as const, connected: false, selected: 'gateway-pool-picked', acpReady: true, ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native-with-provider', acpReady: true, ready: false },
         // Uncertain Provider facts never hold Start: the Machine's own start answers with the exact reason.
         { native: 'signedOut' as const, connected: false, selected: 'provider-unconfirmed', acpReady: true, ready: true },
@@ -1206,6 +1207,12 @@ describe('New Session selected credential launch gate', () => {
         const accountId = `credential-launcher-${scenario.native}-${scenario.connected}-${scenario.selected}-${scenario.acpReady}`;
         const signInRecovery = scenario.selected.startsWith('sign-in-');
         const savedAccountFavorite = scenario.selected === 'account-provider-favorite';
+        const picksGatewayPool = scenario.selected === 'gateway-pool-picked';
+        const poolService = { pluginId: 'happier.provider.openrouter', localId: 'openrouter-api-key' };
+        const poolServiceKey = `${poolService.pluginId}/${poolService.localId}`;
+        const poolName = 'OpenRouter review pool';
+        const poolTarget = { kind: 'group', service: poolService, groupId: 'review-pool' } as const;
+        const poolMembers = ['pool-primary', 'pool-backup'];
         const connectedAccounts = signInRecovery ? [{ id: 'work', name: 'Work' }, { id: 'studio', name: 'Studio' }]
             : [{ id: 'work', name: 'Work' }];
         const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: scenario.connected ? connectedAccounts.map(account => ({
@@ -1218,11 +1225,23 @@ describe('New Session selected credential launch gate', () => {
             status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
             // Three accounts of one service; only the first has a name of its own.
             ...(id === 'vercel-named' ? { displayName: 'Studio' } : {}), providerIdentity: {}, expiresAt: null,
-        })) : [] });
+        })) : picksGatewayPool ? poolMembers.map(accountId => ({
+            ref: { service: poolService, accountId }, revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`,
+            status: 'connected', kind: 'token', authenticationModeId: 'token', configurationReady: true, configurationRevision: null,
+            providerIdentity: {}, expiresAt: null,
+        })) : [], connectedAccountGroupsV4: picksGatewayPool ? [{
+            v: 1, ref: { service: poolService, groupId: poolTarget.groupId }, incarnation: 'review-pool:1', displayName: poolName,
+            policy: {}, activeConnectedAccountId: poolMembers[0], generation: 1, runtimeStateRevision: 1,
+            state: { status: 'ready' }, createdAt: 0, updatedAt: 0,
+            members: poolMembers.map(connectedAccountId => ({
+                v: 1, connectedAccountId, priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0,
+            })),
+        }] : [] });
         const machineRow = createPlainMachineRowFixture({ id: 'credential-devbox', accountId });
         const http = createHomeHubArtifactHttpBoundary(accountId, profile, { machines: [machineRow] });
         const features = buildServerFeaturesResponse();
         features.features.providers.enabled = true;
+        if (picksGatewayPool) features.features.connectedServices.accountGroups.enabled = true;
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
         const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' };
         const agentTargetKey = 'agent:happier.agent.claude/claude';
@@ -1235,6 +1254,13 @@ describe('New Session selected credential launch gate', () => {
             service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'vercel-work',
         } } } as const;
         const favoriteModel = { selection: { v: 2, updatedAt: 1, ref: accountModel }, connectedAccountBinding: accountBinding };
+        const poolModel = {
+            source: 'connected_account', agentTargetKey, modelId: 'anthropic/claude-sonnet-4.6',
+            purpose: { consumer: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, purpose: 'model-inference' },
+            endpointTemplateId: 'openrouter-anthropic',
+        } as const;
+        const poolBinding = { purpose: poolModel.purpose, target: poolTarget };
+        const poolConnectionId = 'connected-source:openrouter-review-pool';
         const purposeValue = { v: 1 as const, bindings: signInRecovery ? [{
             purpose: { consumer, purpose: declaration.purpose },
             target: { kind: 'account' as const, account: { service, accountId: 'work' } },
@@ -1365,11 +1391,31 @@ describe('New Session selected credential launch gate', () => {
                 } }],
                 descriptor: { id: nativeModelRef.modelId, name: 'Claude work model' } }],
         })] });
+        const poolGroup = createProviderModelProjectionGroupFixture({
+            ...providerGroup, connectionId: poolConnectionId, providerName: 'OpenRouter', connectionName: poolName,
+            connectedAccountTarget: poolTarget, connectionRole: 'named', connectionDisplayNameMode: 'custom',
+            rows: [{ ...providerGroup.rows[0]!, ref: poolModel, gatewaySlots: [poolBinding],
+                descriptor: { id: poolModel.modelId, name: 'Claude Sonnet from OpenRouter' } }],
+        });
+        const launches: unknown[] = [];
         let nativeStatus = scenario.native;
         const accountRead = createDeferred<void>();
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
+            if (picksGatewayPool && method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE) {
+                return createProviderConnectionsDescribeFixture({ connections: [] });
+            }
+            if (picksGatewayPool && method === RPC_METHODS.SESSION_SPAWN_NEW) {
+                launches.push(payload);
+                return { type: 'error', code: 'spawn_failed', retryable: false };
+            }
             if (method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION) {
+                if (picksGatewayPool) {
+                    const result = createProviderModelProjectionFixture({ agentTargetKey, groups: payload?.connectedServices ? [poolGroup] : [] });
+                    return payload?.includeSavedConnections === true ? { ...result, combinedProjection: {
+                        savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
+                    } } : result;
+                }
                 if (savedAccountFavorite && payload?.includeSavedConnections === true) {
                     const requested = payload.favoriteConnectedAccountModels as readonly { binding: unknown; ref: unknown }[] | undefined;
                     const requestedAccount = requested?.some(({ binding, ref }) => sameStrictJsonValue(binding, accountBinding)
@@ -1557,6 +1603,59 @@ describe('New Session selected credential launch gate', () => {
                     expect(current.wizardProps.agent.modelCatalogConnectedServices?.bindingsByServiceId).toMatchObject(exactAccountBinding);
                     expect(current.wizardProps.footer.canCreate).toBe(true);
                 });
+            } finally { await screen.unmount(); }
+            return;
+        }
+        if (picksGatewayPool) {
+            authoringRoute.prompt = undefined;
+            writeNewSessionDraftToRepository({ scope, draftId, draft: { ...connectedDraft,
+                agentTarget: { kind: 'agent', identity: consumer }, backendNewSessionOptionStateByTargetKey: {} } });
+            const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+            const { ActionListSection } = await import('@/components/ui/lists/ActionListSection');
+            function Composer() {
+                const model = useNewSessionScreenModel({ draftId });
+                if (model.variant !== 'simple') throw new Error('Expected the simple launcher');
+                return <NewSessionSimplePanel {...model.simpleProps} />;
+            }
+            const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}><Composer /></InjectedAuthProvider>);
+            try {
+                const menu = 'agent-input-action-menu-button';
+                await vi.waitFor(() => expect(screen.findByTestId(menu)).toBeTruthy());
+                await screen.pressByTestIdAsync(menu);
+                const runsThrough = await vi.waitFor(() => {
+                    const row = screen.findAllByType(ActionListSection).flatMap(section => section.props.actions as React.ComponentProps<typeof ActionListSection>['actions'])
+                        .find(action => action?.id === 'new-session-connected-services-auth');
+                    if (!row?.onPress) throw new Error('Expected Runs through in the composer menu');
+                    return row.onPress;
+                });
+                await act(async () => { runsThrough(); });
+
+                const poolRow = `new-session.connected-services.selection-list:new-session-connected-services-root:option:route-source:${poolConnectionId}`;
+                await vi.waitFor(() => expect(screen.findByTestId(poolRow), screen.getTextContent()).toBeTruthy());
+                expect(rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION)
+                    .map(([request]) => request.payload)).toContainEqual(expect.objectContaining({
+                    agentTargetKey, connectedServices: { v: 2, bindingsByServiceId: {} }, includeSavedConnections: true,
+                }));
+
+                await screen.pressByTestIdAsync(poolRow);
+                await vi.waitFor(() => expect(screen.findByTestId('model-picker-source-scope-back')).toBeTruthy());
+                const modelRow = await vi.waitFor(() => {
+                    const row = screen.findAll(node => typeof node.props.testID === 'string'
+                        && node.props.testID.startsWith('model-picker-overlay-option:')
+                        && node.props.testID.includes(poolModel.modelId))[0];
+                    if (!row) throw new Error('Expected a model in the selected OpenRouter pool');
+                    return row.props.testID;
+                });
+                await screen.pressByTestIdAsync(modelRow);
+                const send = 'new-session-composer-send';
+                await vi.waitFor(() => expect(screen.findHostByTestId(send)?.props.accessibilityState?.disabled).toBe(false));
+                await screen.pressByTestIdAsync(send);
+                await vi.waitFor(() => expect(launches).toEqual([expect.objectContaining({
+                    modelSelection: expect.objectContaining({ ref: poolModel }),
+                    connectedServices: { v: 2, bindingsByServiceId: expect.objectContaining({
+                        [poolServiceKey]: { source: 'connected', selection: 'group', groupId: poolTarget.groupId },
+                    }) },
+                })]));
             } finally { await screen.unmount(); }
             return;
         }
