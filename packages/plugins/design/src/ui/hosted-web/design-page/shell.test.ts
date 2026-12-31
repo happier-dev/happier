@@ -16,3 +16,12 @@ it('shows a readable busy status before Studio JavaScript runs', async () => {
     expect(getComputedStyle(document.body).backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
     expect(document.querySelector('[role="status"][aria-busy="true"]')?.textContent).toMatch(/\S/u);
 });
+
+it('keeps a notice above the bar for a drawing', () => {
+    const status = document.querySelector<HTMLElement>('#status')!;
+    const plain = parseFloat(getComputedStyle(status).bottom);
+    const bar = document.createElement('div');
+    bar.className = 'dce-markbar';
+    document.querySelector('#work')!.append(bar);
+    expect(parseFloat(getComputedStyle(status).bottom)).toBeGreaterThan(plain);
+});
