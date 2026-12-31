@@ -2162,7 +2162,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const serverId = appliedSnapshot().serverId;
         const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
         applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
-        const returns = Array.from({ length: count }, (_, index): DecryptedArtifact => {
+        const returns = Array.from({ length: count }, (_, index): Extract<DecryptedArtifact, { isDecrypted: true }> => {
             const id = `11111111-1111-4111-8111-${String(index + 1).padStart(12, '0')}`;
             const title = `Project result ${index}`;
             return { id, title, sourceServerId: serverId, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
