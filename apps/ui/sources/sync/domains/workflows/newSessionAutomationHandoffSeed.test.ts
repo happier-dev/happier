@@ -391,6 +391,41 @@ describe('New Session → Automation handoff', () => {
         })).toEqual({ kind: 'incomplete', reason: 'placement_required' });
     });
 
+    it('saves and reopens the Dev Container project folder on a controller-backed preset', () => {
+        const placement = { kind: 'preset' as const, homeId: 'home-a', presetId: 'dev-box' };
+        const record = createPlainManagedMachinePresetFixture({
+            id: 'dev-box', homeId: 'home-a', revision: 1, name: 'Dev Container',
+            owner: { kind: 'account', accountId: 'account-a' },
+            controller: { machineId: 'controller', installationId: 'installation' },
+            launch: { provider: { pluginId: 'happier.devcontainer', localId: 'devcontainer' },
+                schemaVersion: 1, name: 'Dev Container', choices: {} },
+        }).opened;
+        const seed = readySeed({
+            draftId: 'devcontainer-preset',
+            authoring: authoringDraft({
+                executionTarget: null,
+                directory: '',
+                directoryKind: 'devcontainerWorkspace',
+                sessionPlacement: placement,
+            }),
+            automation: automationDraft,
+            preset: { placement, record },
+        });
+        expect(seed.project).toMatchObject({ machineId: 'controller', directory: '~', sessionPlacement: placement });
+
+        const saved = validateWorkflowEditorDraft(seed.draft);
+        expect(saved.issues).toEqual([]);
+        const reopened = buildWorkflowEditorDraftFromDefinition({
+            draftId: 'reopened-devcontainer-preset',
+            name: seed.name,
+            definition: WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify(saved.normalizedDefinition))),
+        });
+        expect(reopened.defaults.conversation).toEqual({
+            kind: 'fresh',
+            directory: { kind: 'devcontainerWorkspace' },
+        });
+    });
+
     describe('on a saved cloud preset', () => {
         const placement = { kind: 'preset' as const, homeId: 'home-a', presetId: 'box' };
         const record = createPlainManagedMachinePresetFixture({ id: 'box', homeId: 'home-a', revision: 1, name: 'Box',

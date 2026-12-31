@@ -12,7 +12,11 @@ import {
     projectPortableAuthoringDocument,
     type AuthoringComposerSeed,
 } from '@/components/sessions/authoring/authoringComposerCustody';
-import { buildSessionServerStartSpawnDraftV1FromAuthoringDraft, buildWorkflowSelectionFromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
+import {
+    buildSessionServerStartSpawnDraftV1FromAuthoringDraft,
+    buildWorkflowSelectionFromAuthoringDraft,
+    resolveSessionAuthoringDirectoryIntent,
+} from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraft';
 import type { NewSessionAutomationDraft } from '@/sync/domains/automations/automationDraft';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -171,8 +175,18 @@ export function buildNewSessionAutomationHandoffSeed(params: Readonly<{
 
     if (params.preset) {
         try {
+            const directory = resolveSessionAuthoringDirectoryIntent({
+                ...params.authoring,
+                sessionPlacement: params.preset.placement,
+            });
             const draft = buildWorkflowEditorDraftFromDefinition({ draftId: params.draftId, name, definition: { version: 1, inputs: [],
-                defaults: { ...buildWorkflowSelectionFromAuthoringDraft(authored), conversation: { kind: 'fresh' } },
+                defaults: {
+                    ...buildWorkflowSelectionFromAuthoringDraft(authored),
+                    conversation: {
+                        kind: 'fresh',
+                        ...(directory.kind === 'devcontainerWorkspace' ? { directory } : {}),
+                    },
+                },
                 blocks: [{ kind: 'step', id: LEGACY_AUTOMATION_WORKFLOW_STEP_ID,
                     document: { text: prompt, references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } });
             return { kind: 'ready', ...base, ...withCapturedDocument(draft, params.composer), project: presetProject(params.preset) };
