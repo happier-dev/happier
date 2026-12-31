@@ -4,6 +4,8 @@ import {
 } from '@happier-dev/protocol/auth/accountSignIns';
 import { readOtherComputerSignIn } from '@happier-dev/protocol/auth/authToken';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
+import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import axios from '@/api/client/credentialAxios';
 import { readServerRefusalCode } from '@/api/client/httpStatusError';
@@ -39,7 +41,9 @@ export async function requestOtherComputerSignIn(token: string, target: TargetMa
   const made = response.status === 200 ? AccountSignInForOtherComputerOutputSchema.safeParse(response.data) : null;
   if (made?.success) return made.data.token;
   const errorCode = readServerRefusalCode(response.data) ?? 'requester_account_material_unavailable';
-  throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+  const failureCause = ActionFailureCauseV1Schema.safeParse(isRecord(response.data) ? response.data.failureCause : undefined).data
+    ?? { phase: 'dispatch.other_computer_sign_in', errorClass: 'HttpStatusError', errorCode, httpStatus: response.status } as const;
+  throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false, failureCause });
 }
 
 /** What a requester's work takes to a Machine. The person's own Machine gets the sign-in used here. */
