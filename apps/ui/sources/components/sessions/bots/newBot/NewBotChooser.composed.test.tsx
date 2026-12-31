@@ -10,6 +10,8 @@ import {
 } from '@happier-dev/protocol/marketplace';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
+import type { BotTemplateTryTarget } from '@/components/sessions/bots/templates/useBotTemplateTry';
+import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createRegistryNpmPackageFixture, createRegistryPluginCatalogFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
@@ -21,6 +23,25 @@ vi.mock('@/components/ui/popover/measure', () => ({
 vi.mock('@legendapp/list/react-native', async () =>
   (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock(),
 );
+/** A computer with an agent that is ready, and the Runs it answers. Both live outside the App. */
+const computer = vi.hoisted(() => ({ target: null as BotTemplateTryTarget | null, execute: null as ReturnType<typeof createUiActionExecutorBoundary>['execute'] | null }));
+// Which computer and agent are ready is read from a connected daemon; this test has none, so it names one.
+vi.mock('@/components/sessions/bots/templates/useBotTemplateTryTarget', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/components/sessions/bots/templates/useBotTemplateTryTarget')>();
+  return { ...original, useBotTemplateTryTarget: (...args: Parameters<typeof original.useBotTemplateTryTarget>) => {
+    const read = original.useBotTemplateTryTarget(...args);
+    return computer.target ?? read;
+  } };
+});
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+  return { ...original, createFrontDoorActionExecute: (...args: Parameters<typeof original.createFrontDoorActionExecute>) => {
+    const real = original.createFrontDoorActionExecute(...args);
+    const routed: typeof real = Object.assign((...call: Parameters<typeof real>) =>
+      computer.execute && call[0].startsWith('execution.run.') ? computer.execute(...call) : real(...call), real);
+    return routed;
+  } };
+});
 installPromptRegistriesCommonModuleMocks({
   router: async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
     pathname: '/session/nested-session',
@@ -418,6 +439,45 @@ it('creates the short-form Bot from the trimmed sentence when no template matche
   expect(reopened?.instructionsDraft?.markdown).toContain(sentence);
   expect(reopened?.instructionsDraft?.markdown).toContain('session.board.item.upsert');
   expect(reopened?.instructionsDraft?.markdown).toContain('session.needs_you.raise');
+});
+
+it('answers a question as the described Bot once it is asked, and keeps the words as the first message', async () => {
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, { onClose });
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const started = { runId: 'run', callId: 'call', sidechainId: 'call' };
+  const start = vi.fn<NonNullable<Parameters<typeof createUiActionExecutorBoundary>[0]['executionRunStart']>>(async () => started);
+  computer.target = { ...scope, machineId: 'computer', rootPath: '/shop', agentTargetKey: 'agent:happier.agent.claude/claude', agentName: 'Claude' };
+  computer.execute = createUiActionExecutorBoundary(createActionExecutorBoundaryFixture({
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'computer' }),
+    executionRunStart: start,
+    executionRunWait: async () => ({ ok: true, status: 'succeeded', result: { run: { ...started, intent: 'task', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 },
+      latestToolResult: 'The one by the harbour.' } }),
+  }), scope.accountId).execute;
+  onTestFinished(() => { computer.target = null; computer.execute = null; });
+  const words = 'Find a cinema in the city.';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', 'Find a cin'); });
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-try')).not.toBeNull());
+  // Nothing runs while the job is being described; whose agent answers stands there before the question.
+  expect(start).not.toHaveBeenCalled();
+  expect(screen.getTextContent(screen.findByTestId('new-bot.own-words.page')!)).toContain('botTemplates.tryRunsOnce');
+  await act(async () => { screen.changeTextByTestId('bot-template-try', 'Which one is open late?'); });
+  await screen.pressByTestIdAsync('bot-template-try-ask');
+  await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId('bot-template-try-exchange')!)).toContain('The one by the harbour.'));
+  expect(start).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({ instructions: expect.stringContaining(words),
+    intentInput: { taskId: 'bot_template_try', input: { question: 'Which one is open late?' } }, permissionMode: 'read_only' }), expect.anything());
+  expect(onClose).not.toHaveBeenCalled();
+  await screen.pressByTestIdAsync('new-bot.own-words.make');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the described Bot draft');
+  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ sessionName: 'Find a cinema', input: words, initialSessionFacts: { bot: { kind: 'bot' } } });
 });
 
 it('carries the search sentence into the Ask Happier draft', async () => {

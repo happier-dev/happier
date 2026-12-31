@@ -1,9 +1,13 @@
+import * as React from 'react';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 
 import type { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { openSessionAuthoringAction, type SessionAuthoringOpenOutcome } from '@/sync/ops/actions/sessionAuthoringActions';
 import { t } from '@/text';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
+
+import { useBotTemplateTry, type BotTemplateTryTarget } from './templates/useBotTemplateTry';
 
 /** A new Bot is an ordinary editable draft that is born a Bot; only the composer's Send creates it. */
 export const NEW_BOT_SEED = {
@@ -20,6 +24,8 @@ export async function openNewBotDraft(
   firstMessage?: string,
   /** The name it starts with; the person can change it on the draft. */
   name?: string,
+  /** The draft already previewed by Try, if this press comes from the own-words detail. */
+  draftId?: string,
 ): Promise<SessionAuthoringOpenOutcome> {
   // Bot authoring needs its mounted approval custodian; the authoring owner shows a refusal or a waiting approval.
   if (!executeAction) return { kind: 'unavailable', reason: 'client_unavailable' };
@@ -31,12 +37,36 @@ export async function openNewBotDraft(
   return openSessionAuthoringAction({ seed }, lifetime, {
     executeAction: firstMessage ? (actionId, input, operation) => executeAction(actionId, input, {
       ...operation,
-      executorOptions: { sessionAuthoringPresentation: { instructionsDraft: {
-        title: t('sessionInstructions.title'),
-        markdown: buildOwnWordsBotInstructions(firstMessage),
-      } } },
+      executorOptions: { sessionAuthoringPresentation: {
+        ...(draftId ? { createDraftId: () => draftId } : {}),
+        instructionsDraft: {
+          title: t('sessionInstructions.title'),
+          markdown: buildOwnWordsBotInstructions(firstMessage),
+        },
+      } },
     }) : executeAction,
   });
+}
+
+/** The proposed setup is the same setup Make opens. Only ask may run it. */
+export function useOwnWordsBotTry({ scope, words, target, getSignal }: Readonly<{
+  scope: ServerAccountScope | null;
+  words: string;
+  target: BotTemplateTryTarget | undefined;
+  getSignal?: () => AbortSignal;
+}>) {
+  const draftId = React.useMemo(() => scope && words ? randomUUID() : null, [words, scope]);
+  const draft = React.useMemo(() => scope && draftId ? {
+    scope, address: { kind: 'newSession' as const, draftId }, releaseKey: draftId,
+  } : null, [scope, draftId]);
+  const tryIt = useBotTemplateTry({
+    templateKey: draft?.releaseKey ?? null,
+    draft,
+    instructions: buildOwnWordsBotInstructions(words),
+    target,
+    getSignal,
+  });
+  return { draftId, tryIt: scope && tryIt ? { ...tryIt, payerAccountId: scope.accountId } : undefined };
 }
 
 const BOT_FIRST_LOOK_INSTRUCTIONS = `On the first task, start by reading the sources that are relevant and available to you. Name a source as read only after you have successfully read its contents. Say what you couldn't read. Use only items, counts and examples you observed.

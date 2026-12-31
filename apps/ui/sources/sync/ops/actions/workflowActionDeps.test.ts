@@ -3721,7 +3721,7 @@ describe('UI Workflow Action front door', () => {
         const { SENTRY_CONTRIBUTION_ID } = await import('@happier-dev/triage-protocol/v1');
         const { encodeSentryInstanceConfiguration } = await import('../../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
         const { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } = await import('../../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime');
-        const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+        const { buildSessionWorkSuggestionTargetV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
         const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
         const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
         const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
@@ -3790,8 +3790,10 @@ describe('UI Workflow Action front door', () => {
             }, binding: { purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE, account: sentry }, localInstanceKey: `${sentryOrigin}${SENTRY_SCOPE_SEPARATOR}7701`,
             configuration: { v: 1, token: encodeSentryInstanceConfiguration({ v: 1, organizationId: '7701',
                 projectScope: { kind: 'allAccessible' }, environmentScope: { kind: 'all' } }) } }, page: { kind: 'initial', limit: 3 } } as const;
-            const target = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition: createJoinedSessionWorkSuggestionWorkflowV1(sentryAction) },
-                inputs: { sessionId, itemId: 'repair', sourceRead: scan } } as const;
+            const { definition, inputs } = buildSessionWorkSuggestionTargetV1({
+                sessions: [{ sessionId, itemId: 'repair' }], sources: [{ actionId: sentryAction, sourceRead: scan }],
+            });
+            const target = { lifetimeSession: { sessionId }, target: { kind: 'inline', definition }, inputs } as const;
             const preview = await h.execute('workflow.trigger.list', { fixedReadReview: target }, h.context);
             expect(preview, JSON.stringify(preview)).toMatchObject({ ok: true });
             const review = WorkflowTriggerListResultV1Schema.parse((preview as { result: unknown }).result).fixedReadReview;

@@ -1,6 +1,6 @@
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import type { KeptWorkflowStartV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
-import { createJoinedSessionWorkSuggestionWorkflowV1, createSessionWorkSuggestionWorkflowV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
+import { buildSessionWorkSuggestionTargetV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import tweetnacl from 'tweetnacl';
 import { signExternalActionApprovalInputV1, verifyExternalActionApprovalInputV1 } from '../externalActionExecutionAuthorization.js';
@@ -7543,10 +7543,16 @@ describe('workflow trigger Automation composition', () => {
   });
   it('reviews the exact Connected Account owner and operand before writing a weekly schedule', async () => {
     const actionId = 'happier.sentry/actions/sentry/scan-issues';
-    const source = createJoinedSessionWorkSuggestionWorkflowV1(actionId);
-    const f = fixture(source);
     const account = { service: { pluginId: 'happier.sentry', localId: 'sentry' }, accountId: 'sentry-account' };
-    const sourceRead = { v: 1, instance: { binding: { account } }, page: { kind: 'initial', limit: 3 } };
+    const sourceRead = { v: 1, instance: { instance: { sourceInstanceId: account.accountId }, binding: { account } }, page: { kind: 'initial', limit: 3 } };
+    const otherAccount = { ...account, accountId: 'second-sentry-account' };
+    const otherRead = { ...sourceRead, instance: { instance: { sourceInstanceId: otherAccount.accountId },
+      binding: { account: otherAccount } } };
+    const { definition: source, inputs } = buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId: 'source-session', itemId: 'fix-reconciliation' }, { sessionId: 'bot-session', itemId: 'review' }],
+      sources: [{ actionId, sourceRead }, { actionId, sourceRead: otherRead }],
+    });
+    const f = fixture(source);
     const owner = 'owner';
     const connectedAccount = { account, ownerAccountId: owner };
     const requestedProject = { machineId: project.machineId, directory: project.directory };
@@ -7565,11 +7571,13 @@ describe('workflow trigger Automation composition', () => {
           resolveTargetAvailability: async () => true,
           readActionContract: async id => id === actionId ? { inputSchema: { type: 'object' }, outputSchema: {}, secretInputPaths: [] } : null,
           readFixedReadConnectedAccount: async requested => {
-            expect(requested).toEqual({ actionId, input: sourceRead });
+            expect(requested.actionId).toBe(actionId);
+            if (JSON.stringify(requested.input) === JSON.stringify(sourceRead)) return connectedAccount;
+            expect(requested.input).toEqual(otherRead);
             if (selectedOwner === null || selectedOwner !== caller?.runtimeAccountId) {
               throw Object.assign(new Error('selection withdrawn'), { code: 'plugin_host_access_resource_not_selected' });
             }
-            return connectedAccount;
+            return { account: otherAccount, ownerAccountId: owner };
           },
         } };
       },
@@ -7590,11 +7598,12 @@ describe('workflow trigger Automation composition', () => {
     });
     const lifetimeSession = { sessionId: 'bot-session' };
     const target = { kind: 'inline', definition: source } as const;
-    const inputs = { sessionId: 'source-session', itemId: 'fix-reconciliation', sourceRead };
     const request = { fixedReadReview: { lifetimeSession, target, inputs } };
     const result = await executor.execute('workflow.trigger.list', request, cli);
     const expected = { steps: [
+      { actionId: 'session.work_state.get', input: { sessionId: 'bot-session' }, connectedAccount: null },
       { actionId: 'session.work_state.get', input: { sessionId: 'source-session' }, connectedAccount: null },
+      { actionId, input: otherRead, connectedAccount: { account: otherAccount, ownerAccountId: owner } },
       { actionId, input: sourceRead, connectedAccount },
     ] };
     expect(result).toMatchObject({ ok: true, result: { sets: [], fixedReadReview: expected } });
@@ -7623,14 +7632,18 @@ describe('workflow trigger Automation composition', () => {
 
   it('refuses to arm a guest weekly schedule whose approved account requires their own computer', async () => {
     const actionId = 'test.source/actions/source/read';
-    const source = createJoinedSessionWorkSuggestionWorkflowV1(actionId);
-    const f = fixture(source);
     const account = { service: { pluginId: 'test.source', localId: 'source' }, accountId: 'requester-sign-in' };
     const requester = 'requester';
     const computer = { accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' };
     const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       runtimeAccountId: requester, serverId: 'home', actionRequestId: 'guest-weekly-schedule' } as const;
     const sessionId = 'requester-session';
+    const { definition: source, inputs } = buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId, itemId: 'review' }], sources: [{
+        actionId, sourceRead: { v: 1, instance: { instance: { sourceInstanceId: account.accountId }, binding: { account } }, page: { kind: 'initial' } },
+      }],
+    });
+    const f = fixture(source);
     const host = createAccountWorkflowTriggerActions({
       automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
       newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
@@ -7657,7 +7670,8 @@ describe('workflow trigger Automation composition', () => {
           throw new Error('Expected the shared computer to ask for the held schedule');
         }
         await options.readKeptWorkflow(computer, async start => {
-          const { fixedReadAccount } = readArmedWorkflowSignInNeedsV1(start);
+          const { fixedReadAccounts } = readArmedWorkflowSignInNeedsV1(start);
+          const [fixedReadAccount] = fixedReadAccounts ?? [];
           if (!fixedReadAccount) throw new Error('Expected the schedule to carry its approved account');
           expect(fixedReadAccount).toEqual(account);
           // The credential boundary reports the export owner's refusal and keeps the sign-in unopened.
@@ -7672,7 +7686,6 @@ describe('workflow trigger Automation composition', () => {
     const executor = f.executor(host);
     const lifetimeSession = { sessionId };
     const target = { kind: 'inline', definition: source } as const;
-    const inputs = { sessionId, itemId: 'review', sourceRead: { v: 1, instance: { binding: { account } }, page: { kind: 'initial' } } };
     const preview = await executor.execute('workflow.trigger.list', { fixedReadReview: { lifetimeSession, target, inputs } }, caller);
     expect(preview).toMatchObject({ ok: true, result: { fixedReadReview: { steps: [
       expect.anything(), { actionId, connectedAccount: { account, ownerAccountId: requester } },
@@ -7686,7 +7699,10 @@ describe('workflow trigger Automation composition', () => {
   });
 
   it('reviews only the exact Session read before saving and reopening a private weekly schedule', async () => {
-    const source = createSessionWorkSuggestionWorkflowV1();
+    const targetFor = (sessionId: string) => buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId, itemId: 'fix-reconciliation' }], sources: [],
+    });
+    const { definition: source, inputs } = targetFor('source-session');
     const f = fixture(source);
     const actions = createWorkflowTriggerActions({ ...f.deps,
       nativeAccount: { accountId: 'machine-custodian', serverId: 'home', isCurrent: async () => true },
@@ -7712,7 +7728,6 @@ describe('workflow trigger Automation composition', () => {
       runtimeAccountId: 'owner', serverId: 'home', actionRequestId: 'review-weekly-enrollment' } as const;
     const lifetimeSession = { sessionId: 'bot-session' };
     const target = { kind: 'inline', definition: source } as const;
-    const inputs = { sessionId: 'source-session', itemId: 'fix-reconciliation' };
     const requestedReview = { fixedReadReview: { lifetimeSession, target, inputs } };
     const review = await executor.execute('workflow.trigger.list', requestedReview, cli);
     if (!review.ok) throw new Error(JSON.stringify(review));
@@ -7722,7 +7737,7 @@ describe('workflow trigger Automation composition', () => {
     expect(await executor.execute('workflow.trigger.list', requestedReview, { ...cli, runtimeAccountId: 'another-person' }))
       .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     expect(await executor.execute('workflow.trigger.list', { fixedReadReview: {
-      ...requestedReview.fixedReadReview, inputs: { ...inputs, sessionId: 'foreign-session' },
+      ...requestedReview.fixedReadReview, inputs: targetFor('foreign-session').inputs,
     } }, cli)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
     const fixedReadReview = WorkflowTriggerListResultV1Schema.parse(review.result).fixedReadReview;
     expect(f.rows.size).toBe(0);
@@ -7733,7 +7748,7 @@ describe('workflow trigger Automation composition', () => {
     const approve = (caller: Omit<typeof cli, 'actionRequestId'> & { actionRequestId: string }) => executor.execute('approval.request.decide',
       { artifactId: 'weekly-approval', decision: 'approve' }, { ...caller, surface: 'ui' });
 
-    expect(await executor.execute('workflow.trigger.add', { ...add, inputs: { ...inputs, sessionId: 'other-session' } },
+    expect(await executor.execute('workflow.trigger.add', { ...add, inputs: targetFor('other-session').inputs },
       { ...cli, actionRequestId: 'review-mismatched' })).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
     await approve({ ...cli, actionRequestId: 'review-mismatched' });
     expect(ApprovalRequestV2Schema.parse(approval).execution).toMatchObject({ ok: false, errorCode: 'approval_required' });

@@ -132,16 +132,16 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
     return defaultsByAgentTargetKey;
 }
 
-type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'fixedReadAccount' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'fixedReadAccounts' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
     & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices, fixedReadAccount, defaultServiceIdsByAgentTargetKey, poolModelChoices }: Omit<SignInChoiceNeeds, 'providerConnectionIds'>,
+    { agentTargets, connectedServices, fixedReadAccounts, defaultServiceIdsByAgentTargetKey, poolModelChoices }: Omit<SignInChoiceNeeds, 'providerConnectionIds'>,
     machineId: string, signal?: AbortSignal,
     readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember'],
     preparedDefaults?: Record<string, ConnectedServiceBindingsV2>) {
-    if (agentTargets.size === 0 && connectedServices.length === 0 && !fixedReadAccount) return undefined;
+    if (agentTargets.size === 0 && connectedServices.length === 0 && !fixedReadAccounts?.length) return undefined;
     const defaultsByAgentTargetKey = preparedDefaults ?? (agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {});
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
@@ -151,7 +151,7 @@ export async function readSignInChoicesInContext(account: LazyActionAccountConte
         selectBorrowedPoolModel: (credential, agent, modelId) => poolReads.selectBorrowedPoolModel(credential,
             { agentTargetKey: agent.key, machineId, modelId, allowDirect: true }),
     });
-    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, personal, fixedReadAccount) };
+    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, personal, fixedReadAccounts) };
 }
 
 /** Another person's computer: which one, and whose. */

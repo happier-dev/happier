@@ -59,7 +59,7 @@ import {
 } from '../browser/sidecar/requestRulesOwner';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows';
-import { readJoinedSessionWorkSuggestionActionV1, WORK_SUGGESTION_SOURCE_READ_BLOCK_ID } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import { readSessionWorkSuggestionRecipeV1, workSuggestionSourceReadV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import type { WorkflowAuthoredInputV1, WorkflowAuthoredProducerRef, WorkflowBlock, WorkflowAcceptedAuthorizationV1, WorkflowCheckpointEnvelopeV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1, WorkflowFinalResultV1, WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowContainerProgressV1, WorkflowContainerResultSelectorV1, WorkflowInvocationFrameV1, WorkflowLoopSourceSelectionV1, WorkflowLoopOutcomeV1, WorkflowRunExecutionTargetV1, WorkflowProgressEnvelopeV1, WorkflowUsageV1, WorkflowStep, WorkflowWaitLeafV1, WorkflowActionLeafV1, WorkflowNestedLeafV1, WorkflowStepExecutionSelection, WorkflowValueReference, WorkflowWorkspaceDescriptorV1, WorkflowWorkspaceProgressV1, WorkflowWorkspaceResolutionV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflowStepResult, workflowBlockResultValuePath, workflowCodeDecisionOutput } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { readWorkflowStepSessionCreationKey } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
@@ -1757,7 +1757,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         const context = withAbortSignal({
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
-          seed, selectedTestScopes,
+          workSuggestionReadActions: readWorkSuggestionActionBindings(authoredDefinition), seed, selectedTestScopes,
           workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, startedBy, automationCause,
           workflowReviewDocument: readAdmittedReviewWorkflowDocumentV1({ inputs, origin }),
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
@@ -2037,6 +2037,11 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   };
 }
 
+function readWorkSuggestionActionBindings(definition: WorkflowDefinitionV1): ReadonlyMap<string, string> | undefined {
+  const sources = readSessionWorkSuggestionRecipeV1(definition)?.sourceActionIds;
+  return sources?.length ? new Map(sources.map((actionId, index) => [workSuggestionSourceReadV1(index).blockId, actionId])) : undefined;
+}
+
 type ExecutionContext = Readonly<{
   runId: string;
   selectedTestScopes?: ReadonlyMap<string, readonly WorkflowInvocationPath['scope'][] | null>;
@@ -2044,6 +2049,7 @@ type ExecutionContext = Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   definition: WorkflowDefinitionV1;
   authoredDefinition: WorkflowDefinitionV1;
+  workSuggestionReadActions?: ReadonlyMap<string, string>;
   suiteBrowserProfileId?: string;
   selectedDefinitionRevision?: WorkflowProgressEnvelopeV1['definitionRevision'];
   inputs: Readonly<Record<string, WorkflowJsonValue>>;
@@ -3059,6 +3065,7 @@ async function unwindCancelledWorkflow(frame: Frame, context: ExecutionContext):
             resultContext: frame.resultContext, blocks: workflowDefinitionInvocationBlocksV1(child),
             scope: [...frame.scope, { kind: 'workflow', blockId: block.id }], collectedFailures: false };
           const childContext: ExecutionContext = { ...context, definition: child, authoredDefinition: authoredChild, inputs: frameInputs,
+            workSuggestionReadActions: readWorkSuggestionActionBindings(authoredChild),
             sourceKey: childRef, rootOwnerKey: row.recordId, projectWorkspace: { descriptor: frameProjectWorkspace.descriptor,
               ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
           await visitWorkflow(childFrame, childContext);
@@ -4112,6 +4119,7 @@ async function resolveRecordedConversationBinding(
   const binding = createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs });
   const { leaf, producerBinding } = await resolveInvocationLeaf({
     ...context, definition: structure.definition, authoredDefinition: structure.definition,
+    workSuggestionReadActions: readWorkSuggestionActionBindings(structure.definition),
     sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs,
   }, structure.step, structure.frame, binding, execution);
   if (leaf.executionTarget.kind !== 'detached_run') return undefined;
@@ -5486,8 +5494,7 @@ async function executeActionBlock(
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const action = context.deps.action;
-    const requiresReadOnly = leaf.id === WORK_SUGGESTION_SOURCE_READ_BLOCK_ID
-      && actionId === readJoinedSessionWorkSuggestionActionV1(context.authoredDefinition);
+    const requiresReadOnly = !builtinActionId.success && context.workSuggestionReadActions?.get(leaf.id) === actionId;
     const prepared = builtinActionId.success && action.prepareStep
       ? await action.prepareStep(builtinActionId.data, input, actionContext, createWorkflowActionStepReview({
         context, scope, actionRecordId: actionIntent.recordId, readParent: () => persisted ? row : undefined,
@@ -6154,7 +6161,7 @@ async function executeWorkflowBlock(
     const childFrame: Frame = { scopeRunId: context.runId, structuralKey: key, conversationOwnerKey: row.recordId, resultContext: frame.resultContext,
       blocks: workflowDefinitionInvocationBlocksV1(child), scope: childScope, collectedFailures: false };
     const childContext: ExecutionContext = { ...context, definition: childPurpose === child.purpose ? child : { ...child, purpose: childPurpose }, authoredDefinition: child,
-      inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
+      workSuggestionReadActions: readWorkSuggestionActionBindings(child), inputs: childInputs, sourceKey: selected.childRef!, rootOwnerKey: row.recordId,
       suiteBrowserProfileId: context.definition.purpose === 'suite'
         ? context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId
         : context.suiteBrowserProfileId,

@@ -119,7 +119,7 @@ async function registerWeeklyLookHome(app: FastifyInstance,
   const { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } =
     await import('../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
-  const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+  const { buildSessionWorkSuggestionTargetV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
   const sentry = { service: { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_CONNECTED_ACCOUNT_ID }, accountId: 'guest-sentry' };
   const installedOwnerSentry = { ...sentry, accountId: 'owner-sentry' };
   const sentryAction = { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan };
@@ -191,7 +191,7 @@ async function registerWeeklyLookHome(app: FastifyInstance,
   });
 
   return { sentry, sentryAction, sentryActionId, sentryOrigin, scan, sentryCredentialsOpened,
-    createJoinedSessionWorkSuggestionWorkflowV1, withdraw: () => { guestLendingVisible = false; } };
+    buildSessionWorkSuggestionTargetV1, withdraw: () => { guestLendingVisible = false; } };
 }
 
 async function saveWeeklyLook(input: Readonly<{
@@ -203,7 +203,7 @@ async function saveWeeklyLook(input: Readonly<{
   requesterCustody: NonNullable<Parameters<typeof import('./workflowTriggers').createCliWorkflowTriggerActions>[0]['requesterCustody']>;
 }>) {
   const { guestCredentials, origin, homeId, machineId, requesterCustody,
-    fixture: { sentry, sentryActionId, scan, sentryCredentialsOpened, createJoinedSessionWorkSuggestionWorkflowV1 } } = input;
+    fixture: { sentry, sentryActionId, scan, sentryCredentialsOpened, buildSessionWorkSuggestionTargetV1 } } = input;
   const { createCredentialedWorkflowMaterializationHostV1 } = await import('./workflowMaterializationHost');
   const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
   const materialize = createCredentialedWorkflowMaterializationHostV1({
@@ -224,9 +224,10 @@ async function saveWeeklyLook(input: Readonly<{
   });
   const guestCaller = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
     runtimeAccountId: 'requester', serverId: 'home', actionRequestId: 'review-weekly-on-shared-machine' } as const;
-  const weekly = { lifetimeSession: { sessionId: 'own-session' }, target: {
-    kind: 'inline', definition: createJoinedSessionWorkSuggestionWorkflowV1(sentryActionId),
-  }, inputs: { sessionId: 'own-session', itemId: 'repair', sourceRead: scan } } as const;
+  const { definition: recipe, inputs } = buildSessionWorkSuggestionTargetV1({
+    sessions: [{ sessionId: 'own-session', itemId: 'repair' }], sources: [{ actionId: sentryActionId, sourceRead: scan }],
+  });
+  const weekly = { lifetimeSession: { sessionId: 'own-session' }, target: { kind: 'inline', definition: recipe }, inputs } as const;
   const review = (await weeklyActions.list({ fixedReadReview: weekly }, guestCaller)).fixedReadReview;
   expect(review?.steps[1]).toEqual({ actionId: sentryActionId, input: scan,
     connectedAccount: { ownerAccountId: 'requester', account: sentry } });

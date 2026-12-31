@@ -1,8 +1,8 @@
 import * as React from 'react';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { SENTRY_PLUGIN_ID } from '@happier-dev/triage-protocol/v1';
 import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
-import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -14,6 +14,8 @@ import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { useWayPluginName } from './useWayPluginName';
 import { useWaysScheduleRead } from './useWaysSchedule';
+import { useWaysSessionNames } from './useWaysSessions';
+import { readWaysSourceLabel } from './waysToHelpRun';
 import { isWaysScheduleOn, readWaysScheduleChoice } from './waysToHelpSchedule';
 import { WaysToHelpRow } from './WaysToHelpRow';
 import { showWaysToHelpSheet } from './WaysToHelpSheet';
@@ -25,14 +27,15 @@ export function WaysToHelpEntry({ sessionId, serverId }: Readonly<{ sessionId: s
     const homeId = resolvePortableServerIdentityForRoutingId(serverId);
     const attached = useWorkflowTriggerSets(React.useMemo((): WorkflowTriggerListRequestV1 | null => schedule && homeId
         ? { subject: { kind: 'session', serverId: homeId, sessionId } } : null, [homeId, schedule, sessionId])).attachedPage?.attached;
-    const title = useConversationName(serverId, sessionId) ?? '';
+    const choice = React.useMemo(() => schedule ? readWaysScheduleChoice(schedule) : undefined, [schedule]);
+    const names = useWaysSessionNames(serverId, React.useMemo(() => choice?.sessions.map(entry => entry.sessionId) ?? [sessionId], [choice, sessionId]));
     const sentryName = useWayPluginName(SENTRY_PLUGIN_ID);
     const [pending, setPending] = React.useState(false);
     const run = schedule ? attached?.find(row => row.automationId === schedule.set.automationId && row.triggerId === schedule.trigger.id)?.lastRun : null;
     const openWhen = () => showWaysToHelpSheet({ sessionId, serverId, schedule: true });
     return <WaysToHelpRow onChoose={() => showWaysToHelpSheet({ sessionId, serverId })} repeating={schedule ? {
         summary: formatTriggerSummary(schedule.trigger),
-        sources: joinList([title, ...(readWaysScheduleChoice(schedule).source ? [sentryName] : [])]),
+        sources: joinList([...names, ...(choice?.sources ?? []).map(({ sourceRead }, _, all) => joinHappierFacts(sentryName, all.length > 1 ? readWaysSourceLabel(sourceRead) : undefined))]),
         on: isWaysScheduleOn(schedule), pending,
         timeZone: schedule.trigger.schedule.kind === 'once' ? null : schedule.trigger.schedule.timezone,
         nextAt: isWaysScheduleOn(schedule) ? schedule.trigger.nextRunAt ?? null : null,

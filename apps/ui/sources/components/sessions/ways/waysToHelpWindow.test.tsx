@@ -1,14 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionWorkSuggestionWorkflowV1 as definition } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import { buildSessionWorkSuggestionTargetV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import { WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 type Call = Readonly<{ actionId: string; input: Record<string, unknown>; sessionId?: string }>;
@@ -19,6 +23,7 @@ vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testk
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/mocks/reactNativeSkia')).createReactNativeSkiaMock());
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/sync/domains/workflows/callWorkflowAction', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/domains/workflows/callWorkflowAction')>()),
@@ -42,7 +47,9 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { Modal, ModalProvider } = await import('@/modal');
 const { showWaysToHelpSheet } = await import('./WaysToHelpSheet');
+const { t } = await import('@/text');
 
+const HOME_ID = 'srv_shop';
 const SESSION = 'shop-session';
 const TRIGGER = '3b1c54b8-7f3c-4a5e-9d0e-6f0a1c2b3d4e';
 function sentrySource(id: string, label: string) {
@@ -52,6 +59,10 @@ function sentrySource(id: string, label: string) {
     return { v: 1, lifecycle: 'active', configured, sourceRead: { v: 1, instance: configured, page: { kind: 'initial', limit: 100 } } };
 }
 const SHOP = sentrySource('2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05', 'Shop');
+const OFFICE = sentrySource('2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e04', 'Office');
+const placeOf = (source: typeof SHOP) => `ways-to-help.place.${source.configured.instance.sourceInstanceId}`;
+const SCAN = 'happier.sentry/actions/sentry/scan-issues';
+const scanStep = (source: typeof SHOP, ownerAccountId = 'nora') => ({ actionId: SCAN, input: source.sourceRead, connectedAccount: { account: source.configured.binding.account, ownerAccountId } });
 const item = (id: string, title: string, status: string) => ({ id, kind: 'task', title, status, updatedAt: 40, origin: 'vendor' });
 
 let serverId = '';
@@ -66,9 +77,11 @@ const reads = () => home.calls.filter(call => call.actionId.startsWith('workflow
 
 const nativeRead = { actionId: 'session.work_state.get', input: { sessionId: SESSION }, connectedAccount: null };
 /** The stored weekly look of this conversation, as the Home answers it. */
+const savedTarget = buildSessionWorkSuggestionTargetV1({ sessions: [{ sessionId: SESSION, itemId: 'photos' }], sources: [] });
+
 function savedLook(trigger: Readonly<{ enabled?: boolean }> = {}): WorkflowTriggerSetV1 {
     return WorkflowTriggerSetV1Schema.parse({ automationId: 'weekly-look', revision: 3, enabled: true, health: 'available', scopeSessionId: SESSION,
-        target: { kind: 'inline', definition: definition() }, context: { executionTarget: { kind: 'session' }, inputs: { sessionId: SESSION, itemId: 'photos' } },
+        target: { kind: 'inline', definition: savedTarget.definition }, context: { executionTarget: { kind: 'session' }, inputs: savedTarget.inputs },
         triggers: [{ id: TRIGGER, kind: 'schedule', enabled: trigger.enabled ?? true, revision: 1, nextRunAt: Date.UTC(2040, 0, 5, 8), createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
             schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4', everyMs: null, timezone: 'Europe/Zurich' } }] });
 }
@@ -84,7 +97,7 @@ async function openWindow(schedule?: true) {
 beforeEach(async () => {
     previousState = getStorage().getState();
     await homes.reset();
-    serverId = await homes.addHome({ name: 'Shop', serverUrl: `https://ways-${crypto.randomUUID()}.test`, accountId: 'nora', currentAccount: true });
+    serverId = await homes.addHome({ name: 'Shop', serverUrl: `https://ways-${crypto.randomUUID()}.test`, accountId: 'nora', serverIdentityId: HOME_ID, currentAccount: true });
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     homes.answer(serverId, '/v1/auth/ping', { body: { ok: true } });
     homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -105,7 +118,7 @@ beforeEach(async () => {
     const run = (id: unknown) => createWorkflowRunSummaryFixture({ id: String(id), origin: { kind: 'direct', originSessionId: SESSION }, finishedAt: '2026-09-08T10:01:00.000Z', ...runState });
     home.answer = ({ actionId, input }) => {
         if (actionId === 'workflow.run.start') return { admission: 'created', run: run(input.runId) };
-        if (actionId === 'workflow.run.get') return { run: run(input.runId), authoredDefinition: definition(), definition: definition(), checkpoint: null, callerAccess: { canEdit: true },
+        if (actionId === 'workflow.run.get') return { run: run(input.runId), authoredDefinition: savedTarget.definition, definition: savedTarget.definition, checkpoint: null, callerAccess: { canEdit: true },
             acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1', executionTarget: { kind: 'session' },
                 workspaceTarget: { project: { machineId: 'machine-1', directory: '/shop', checkoutRootPath: '/shop' } }, origin: { kind: 'direct', originSessionId: SESSION },
                 materializedLeaves: [], frozenChildren: {} }, ...(runResult === undefined ? {} : { result: runResult }) };
@@ -129,8 +142,8 @@ describe('Where may I look?', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId(`ways-to-help.place.${SHOP.configured.instance.sourceInstanceId}`)).toBeTruthy());
         expect(reads()).toEqual([]);
         await screen.pressByTestIdAsync('ways-to-help.try');
-        expect(starts()).toMatchObject([{ sessionId: SESSION, input: { observationComparison: 'compare', inputs: { sessionId: SESSION, itemId: 'photos', sourceRead: SHOP.sourceRead },
-            source: { kind: 'inline', definition: { blocks: [{ kind: 'parallel', branches: [{ id: 'session' }, { blocks: [{ actionId: 'happier.sentry/actions/sentry/scan-issues' }] }] }] } } } }]);
+        expect(starts()).toMatchObject([{ sessionId: SESSION, input: { observationComparison: 'compare', inputs: { sessions: [{ sessionId: SESSION, itemId: 'photos' }], sourceReads: [SHOP.sourceRead] },
+            source: { kind: 'inline', definition: { blocks: [{ kind: 'parallel', branches: [{ id: 'session-0' }, { blocks: [{ actionId: 'happier.sentry/actions/sentry/scan-issues' }] }] }] } } } }]);
     });
 
     it('reads only the Session once Sentry is left out', async () => {
@@ -139,18 +152,69 @@ describe('Where may I look?', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId(place)).toBeTruthy());
         await screen.pressByTestIdAsync(place);
         await screen.pressByTestIdAsync('ways-to-help.try');
-        expect(starts()[0]!.input.inputs).toEqual({ sessionId: SESSION, itemId: 'photos' });
+        expect(starts()[0]!.input.inputs).toEqual(savedTarget.inputs);
     });
 
-    it('asks only the Sentry source the person picked of two', async () => {
-        const other = sentrySource('2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e04', 'Office');
-        home.sources = [SHOP, other];
+    it('asks every Sentry source the person picked, and only those', async () => {
+        home.sources = [SHOP, OFFICE];
         const screen = await openWindow();
-        const place = `ways-to-help.place.${other.configured.instance.sourceInstanceId}`;
-        await waitForHomeGovernance(() => expect(screen.findByTestId(place)).toBeTruthy());
-        await screen.pressByTestIdAsync(place);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(placeOf(OFFICE))).toBeTruthy());
+        await screen.pressByTestIdAsync(placeOf(OFFICE));
         await screen.pressByTestIdAsync('ways-to-help.try');
-        expect(starts()[0]!.input.inputs).toMatchObject({ sourceRead: other.sourceRead });
+        expect(starts()[0]!.input.inputs).toMatchObject({ sourceReads: [OFFICE.sourceRead, SHOP.sourceRead] });
+    });
+
+    it('looks into another Session the person chose, with the work picked in each', async () => {
+        const orders = createSessionFixture({ id: 'orders', serverId, metadata: { path: '/orders', host: 'laptop', name: 'Autumn orders', machineId: 'machine-1',
+            sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 40, items: [item('answer', 'Answer the wholesale question', 'active'), item('invoice', 'Send the invoice', 'active')] } as never } });
+        const own = getStorage().getState().sessions[SESSION]!;
+        const listed = [orders, own].map(session => ({ ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata: session.metadata }), viewer: createSessionOwnerViewerFixture(session) }));
+        const { serverUrl } = getActiveServerSnapshot();
+        getStorage().setState({ sessions: {}, sessionListIndexByServerId: {}, sessionListRowsByServerId: {} });
+        home.sources = [];
+        let choosing = false;
+        let opens = false;
+        const openOrders = createSessionReadBatchFetchBoundary(async url => new URL(String(url)).pathname !== '/v2/sessions/orders' ? null
+            : opens ? Response.json({ ...createPlainSessionByIdResponseFixture(orders), observationCursor: 1 }) : Response.json({ error: 'unavailable' }, { status: 503 }));
+        const connection = await restoreServerAccountForTest({
+            serverUrl, accountId: 'nora', serverIdentityId: HOME_ID, credentialsFromStorage: true, configureSocket: configureConnectedServerSocketBoundary,
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v1/account/profile') return Response.json({ id: 'nora' });
+                if (choosing && path === '/v2/sessions') return Response.json({ sessions: listed, observationCursor: 1, nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
+                const opened = path === '/v2/sessions/orders' || (choosing && path === '/v2/sessions/read-batch') ? await openOrders(url, init) : null;
+                if (opened) return opened;
+                const answer = await homes.request(url, init);
+                return answer.status === 404 ? createEmptyAccountBootstrapHttpResponse(path, init) : answer;
+            },
+        });
+        try {
+            serverId = connection.serverId;
+            const { sync } = await import('@/sync/syncEngine');
+            await sync.awaitBootstrapForegroundAcquisition();
+            await vi.waitFor(() => expect(sync.readOrdinarySessionListLifecycle().fetchInFlight).toBe(false));
+            await act(async () => { getStorage().setState({ sessions: { [SESSION]: { ...own, serverId } } }); });
+            const screen = await openWindow();
+            const option = 'ways-to-help.sessions-option-orders';
+            choosing = true;
+            await screen.pressByTestIdAsync('ways-to-help.place.more');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(option)).toBeTruthy());
+            expect(screen.findByTestId(`ways-to-help.sessions-option-${SESSION}`)).toBeNull();
+            await screen.pressByTestIdAsync(option);
+            await screen.pressByTestIdAsync('ways-to-help.sessions-selection-submit');
+            // The device didn't hold that Session, so its open work is read once it was chosen. A read that failed says so, and a press tries again.
+            const place = () => screen.getTextContent(screen.findByTestId('ways-to-help.place.session.orders')!);
+            await waitForHomeGovernance(() => expect(place()).toContain('Autumn orders'));
+            await waitForHomeGovernance(() => expect(place()).toContain(t('waysToHelp.workUnread')));
+            opens = true;
+            await screen.pressByTestIdAsync('ways-to-help.place.session.orders');
+            await waitForHomeGovernance(() => expect(place()).toContain('Answer the wholesale question'));
+            expect(starts()).toEqual([]);
+            await screen.pressByTestIdAsync('ways-to-help.try');
+            expect(starts()[0]!.input.inputs).toEqual({ sessions: [{ sessionId: 'orders', itemId: 'answer' }, { sessionId: SESSION, itemId: 'photos' }], sourceReads: [] });
+        } finally {
+            await connection.dispose();
+        }
     });
 
     it('says Nothing new when it is the same as last time, and runs again only when asked', async () => {
@@ -165,7 +229,8 @@ describe('Where may I look?', () => {
 
     it('names Sentry when it could not be read, beside a look that found nothing', async () => {
         runState = { state: 'succeeded' };
-        runResult = { sources: {}, sourceCoverage: { actionId: 'happier.sentry/actions/sentry/scan-issues', kind: 'refused', reason: 'account_unavailable' } };
+        runResult = { sourceCoverage: [{ sourceInstanceId: SHOP.configured.instance.sourceInstanceId,
+            actionId: 'happier.sentry/actions/sentry/scan-issues', kind: 'refused', reason: 'account_unavailable' }] };
         const screen = await openWindow();
         await waitForHomeGovernance(() => expect(screen.findByTestId(`ways-to-help.place.${SHOP.configured.instance.sourceInstanceId}`)).toBeTruthy());
         await screen.pressByTestIdAsync('ways-to-help.try');
@@ -174,16 +239,25 @@ describe('Where may I look?', () => {
 
     it('shows the one private card the look left, with its first message ready to change', async () => {
         runState = { state: 'succeeded' };
-        runResult = { sources: {}, workSuggestion: { artifactId: 'suggestion' } };
+        runResult = { workSuggestions: [{ sessionId: SESSION, itemId: 'photos', artifactId: 'suggestion' }],
+            sourceCoverage: [{ sourceInstanceId: SHOP.configured.instance.sourceInstanceId, kind: 'refused', reason: 'account_unavailable' },
+                { sourceInstanceId: OFFICE.configured.instance.sourceInstanceId, kind: 'complete' }] };
         getStorage().setState({ artifacts: { suggestion: createAccountNoticeArtifactFixture({ id: 'suggestion', ownerAccountId: 'nora', title: 'Upload the photos', header: { type: 'update', page: undefined,
             source: { kind: 'host', topic: 'work_suggestion', sourceInstanceId: SESSION, subject: 'photos', operation: { kind: 'new_session', target: { serverId } } },
             suggestion: { itemTitle: 'Upload the photos', sessionTitle: 'Spring catalogue', reason: { kind: 'item_blocked', sinceMs: 40, statusReason: null }, fingerprint: 'f',
                 observation: { runId: 'run-1', stepId: 'read-work-state' }, observedAtMs: 45 } } }) } });
+        home.sources = [SHOP, OFFICE];
         const screen = await openWindow();
+        await waitForHomeGovernance(() => expect(screen.findByTestId(placeOf(OFFICE))).toBeTruthy());
+        await screen.pressByTestIdAsync(placeOf(OFFICE));
         await screen.pressByTestIdAsync('ways-to-help.try');
         await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.card.message')).toBeTruthy());
+        const unread = (source: typeof SHOP) => screen.findByTestId(`ways-to-help.unread.${source.configured.instance.sourceInstanceId}`);
         expect(screen.findByTestId('ways-to-help.card.message')!.props.value).toContain('Upload the photos');
         expect(screen.findByTestId('ways-to-help.card.start')).toBeTruthy();
+        // Each place answers for itself: only the one that wasn't read is named, with why.
+        expect(screen.getTextContent(unread(SHOP)!)).toContain(t('plugins.triage.surface.failure.authentication'));
+        expect(unread(OFFICE)).toBeNull();
     });
 
     it('stays where it is and says why when the Home refuses to look', async () => {
@@ -198,8 +272,7 @@ describe('Where may I look?', () => {
 
 describe('When should I look?', () => {
     it('names the account it would read Sentry with, and saves nothing until it is turned on', async () => {
-        const account = { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: 'account-shop' };
-        reviewed = { steps: [nativeRead, { actionId: 'happier.sentry/actions/sentry/scan-issues', input: { v: 1 }, connectedAccount: { account, ownerAccountId: 'nora' } }] };
+        reviewed = { steps: [nativeRead, scanStep(SHOP)] };
         const screen = await openWindow(true);
         const place = `ways-to-help.place.${SHOP.configured.instance.sourceInstanceId}`;
         await waitForHomeGovernance(() => expect(screen.findByTestId(`${place}.account`)).toBeTruthy());
@@ -208,7 +281,7 @@ describe('When should I look?', () => {
         expect(starts()).toEqual([]);
         await screen.pressByTestIdAsync('ways-to-help.save');
         expect(writes()).toMatchObject([{ actionId: 'workflow.trigger.add', input: { lifetimeSession: { sessionId: SESSION }, fixedReadReview: reviewed, actionApproval: 'automatic',
-            inputs: { sessionId: SESSION, itemId: 'photos', sourceRead: SHOP.sourceRead }, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4' } } } }]);
+            inputs: { sessions: [{ sessionId: SESSION, itemId: 'photos' }], sourceReads: [SHOP.sourceRead] }, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 8 * * 4' } } } }]);
     });
 
     it('asks again what it may read once a place is left out', async () => {
@@ -219,7 +292,40 @@ describe('When should I look?', () => {
         await screen.pressByTestIdAsync(place);
         await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBeFalsy());
         await screen.pressByTestIdAsync('ways-to-help.save');
-        expect(writes()[0]!.input.inputs).toEqual({ sessionId: SESSION, itemId: 'photos' });
+        expect(writes()[0]!.input.inputs).toEqual(savedTarget.inputs);
+    });
+
+    it('names every source it would read, and leaves out only the one the Home refuses, with why', async () => {
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const answer = home.answer;
+        let officeOpen = false;
+        home.answer = call => {
+            const asked = call.input.fixedReadReview as Readonly<{ inputs: Readonly<{ sourceReads: readonly unknown[] }> }> | undefined;
+            if (!asked) return answer(call);
+            const read = [SHOP, OFFICE].filter(source => JSON.stringify(asked.inputs.sourceReads).includes(source.configured.instance.sourceInstanceId));
+            if (read.includes(OFFICE) && !officeOpen) throw new WorkflowActionError({ message: 'account_unavailable', rawCode: 'account_unavailable' });
+            return { sets, fixedReadReview: { steps: [nativeRead, ...read.map(source => scanStep(source))] } };
+        };
+        home.sources = [SHOP, OFFICE];
+        const screen = await openWindow(true);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(placeOf(OFFICE))).toBeTruthy());
+        await screen.pressByTestIdAsync(placeOf(OFFICE));
+        await waitForHomeGovernance(() => expect(screen.getTextContent(screen.findByTestId(`${placeOf(OFFICE)}.reason`)!)).toContain(t('plugins.triage.surface.failure.authentication')));
+        expect(screen.findByTestId(`${placeOf(SHOP)}.account`)).toBeTruthy();
+        expect(screen.findByTestId(`${placeOf(OFFICE)}.account`)).toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('ways-to-help.save')!.props.disabled).toBeFalsy());
+        await screen.pressByTestIdAsync('ways-to-help.save');
+        expect(writes()).toMatchObject([{ input: { inputs: { sourceReads: [SHOP.sourceRead] }, fixedReadReview: { steps: [nativeRead, { input: SHOP.sourceRead }] } } }]);
+
+        // Its account works again: a press on the place asks for it once more.
+        const again = await openWindow(true);
+        await waitForHomeGovernance(() => expect(again.findByTestId(placeOf(OFFICE))).toBeTruthy());
+        await again.pressByTestIdAsync(placeOf(OFFICE));
+        await waitForHomeGovernance(() => expect(again.findByTestId(`${placeOf(OFFICE)}.reason`)).toBeTruthy());
+        officeOpen = true;
+        await again.pressByTestIdAsync(placeOf(OFFICE));
+        await waitForHomeGovernance(() => expect(again.findByTestId(`${placeOf(OFFICE)}.account`)).toBeTruthy());
+        expect(again.findByTestId(`${placeOf(OFFICE)}.reason`)).toBeNull();
     });
 
     it('can not be turned on while the Home refuses the reads, and says so', async () => {

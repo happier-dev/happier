@@ -11,6 +11,7 @@ type Words = Readonly<{
     reason: string; start: string; openWork: string; notAgainDone: string; undoFailed: string; laterDone: string;
     goOn: string; questionDone: string; place: string; when: string; whenBody: string; yours: string;
     theirs: string; nextLook: string; foundOne: string; everyLook: string; inPlaces: string;
+    moreSessions: string; whichSessions: string; whichSessionsBody: string; workUnread: string;
 }>;
 
 /** "Find ways to help": its window, its card and its weekly look, in every language. */
@@ -34,6 +35,7 @@ const words = {
         when: 'When should I look?', whenBody: 'One look each time. You only hear from me when there’s something new.', yours: '{account}, your account',
         theirs: '{account}, {owner}’s account', nextLook: 'Next look', foundOne: 'Found one thing',
         everyLook: 'Look again by itself', inPlaces: 'In {sources}',
+        moreSessions: 'Choose Sessions…', whichSessions: 'Which Sessions?', whichSessionsBody: 'It looks at one open piece of work in each.', workUnread: 'Its work couldn’t be read. Press to try again',
     },
     fr: {
         find: 'Trouver comment aider', findBody: 'Il regarde là où tu dis, et t’apporte une seule chose.', choose: 'Choisir où…',
@@ -54,6 +56,7 @@ const words = {
         when: 'Quand dois-je regarder ?', whenBody: 'Un seul coup d’œil à chaque fois. Tu n’entends parler de moi que s’il y a du nouveau.', yours: '{account}, ton compte',
         theirs: '{account}, compte de {owner}', nextLook: 'Prochain passage', foundOne: 'Une chose trouvée',
         everyLook: 'Regarder à nouveau tout seul', inPlaces: 'Dans {sources}',
+        moreSessions: 'Choisir des sessions…', whichSessions: 'Quelles sessions ?', whichSessionsBody: 'Il regarde un travail en cours dans chacune.', workUnread: 'Son travail n’a pas pu être lu. Appuie pour réessayer',
     },
     de: {
         find: 'Finden, wo es helfen kann', findBody: 'Es schaut dort, wo du sagst, und bringt dir eine Sache.', choose: 'Auswählen, wo…',
@@ -74,6 +77,7 @@ const words = {
         when: 'Wann soll ich schauen?', whenBody: 'Jedes Mal ein Blick. Du hörst nur von mir, wenn es etwas Neues gibt.', yours: '{account}, dein Konto',
         theirs: '{account}, Konto von {owner}', nextLook: 'Nächster Blick', foundOne: 'Eine Sache gefunden',
         everyLook: 'Von selbst wieder schauen', inPlaces: 'In {sources}',
+        moreSessions: 'Sessions auswählen…', whichSessions: 'Welche Sessions?', whichSessionsBody: 'Es schaut in jeder auf eine offene Arbeit.', workUnread: 'Die Arbeit konnte nicht gelesen werden. Zum Wiederholen drücken',
     },
     es: {
         find: 'Buscar cómo ayudar', findBody: 'Mira donde tú digas y te trae una sola cosa.', choose: 'Elegir dónde…',
@@ -94,6 +98,7 @@ const words = {
         when: '¿Cuándo debo mirar?', whenBody: 'Una mirada cada vez. Solo sabrás de mí si hay algo nuevo.', yours: '{account}, tu cuenta',
         theirs: '{account}, cuenta de {owner}', nextLook: 'Próxima vez', foundOne: 'Encontró una cosa',
         everyLook: 'Volver a mirar por sí solo', inPlaces: 'En {sources}',
+        moreSessions: 'Elegir sesiones…', whichSessions: '¿Qué sesiones?', whichSessionsBody: 'Mira un trabajo abierto en cada una.', workUnread: 'No se pudo leer su trabajo. Pulsa para reintentar',
     },
     it: {
         find: 'Trova come aiutare', findBody: 'Guarda dove dici tu e ti porta una cosa sola.', choose: 'Scegli dove…',
@@ -114,6 +119,7 @@ const words = {
         when: 'Quando devo guardare?', whenBody: 'Uno sguardo ogni volta. Mi senti solo se c’è qualcosa di nuovo.', yours: '{account}, il tuo account',
         theirs: '{account}, account di {owner}', nextLook: 'Prossimo sguardo', foundOne: 'Trovata una cosa',
         everyLook: 'Guardare di nuovo da solo', inPlaces: 'In {sources}',
+        moreSessions: 'Scegli sessioni…', whichSessions: 'Quali sessioni?', whichSessionsBody: 'Guarda un lavoro aperto in ciascuna.', workUnread: 'Il suo lavoro non è stato letto. Premi per riprovare',
     },
     pt: {
         find: 'Encontrar como ajudar', findBody: 'Ele olha onde você disser e traz uma coisa só.', choose: 'Escolher onde…',
@@ -134,6 +140,7 @@ const words = {
         when: 'Quando devo olhar?', whenBody: 'Uma olhada de cada vez. Você só ouve de mim se houver algo novo.', yours: '{account}, sua conta',
         theirs: '{account}, conta de {owner}', nextLook: 'Próxima olhada', foundOne: 'Uma coisa encontrada',
         everyLook: 'Olhar de novo sozinho', inPlaces: 'Em {sources}',
+        moreSessions: 'Escolher sessões…', whichSessions: 'Quais sessões?', whichSessionsBody: 'Olha um trabalho aberto em cada uma.', workUnread: 'Não foi possível ler o trabalho. Prime para tentar de novo',
     },
     ca: {
         find: 'Trobar com ajudar', findBody: 'Mira on tu diguis i et porta una sola cosa.', choose: 'Tria on…',
@@ -154,6 +161,7 @@ const words = {
         when: 'Quan he de mirar?', whenBody: 'Una mirada cada vegada. Només sabràs de mi si hi ha res de nou.', yours: '{account}, el teu compte',
         theirs: '{account}, compte de {owner}', nextLook: 'Propera mirada', foundOne: 'Ha trobat una cosa',
         everyLook: 'Tornar a mirar tot sol', inPlaces: 'A {sources}',
+        moreSessions: 'Tria sessions…', whichSessions: 'Quines sessions?', whichSessionsBody: 'Mira una feina oberta a cadascuna.', workUnread: 'No s’ha pogut llegir la feina. Prem per tornar-ho a provar',
     },
     pl: {
         find: 'Znajdź, jak pomóc', findBody: 'Zagląda tam, gdzie wskażesz, i przynosi jedną rzecz.', choose: 'Wybierz gdzie…',
@@ -174,6 +182,7 @@ const words = {
         when: 'Kiedy mam zaglądać?', whenBody: 'Za każdym razem jedno sprawdzenie. Odezwę się tylko, gdy będzie coś nowego.', yours: '{account}, twoje konto',
         theirs: '{account}, konto: {owner}', nextLook: 'Następne sprawdzenie', foundOne: 'Znaleziono jedną rzecz',
         everyLook: 'Sprawdzaj ponownie samodzielnie', inPlaces: 'Gdzie: {sources}',
+        moreSessions: 'Wybierz sesje…', whichSessions: 'Które sesje?', whichSessionsBody: 'W każdej sprawdza jedną otwartą pracę.', workUnread: 'Nie udało się odczytać pracy. Naciśnij, aby spróbować ponownie',
     },
     ru: {
         find: 'Найти, чем помочь', findBody: 'Смотрит там, где вы скажете, и приносит одно дело.', choose: 'Выбрать где…',
@@ -194,6 +203,7 @@ const words = {
         when: 'Когда мне смотреть?', whenBody: 'Каждый раз один просмотр. Я напишу, только если появится что-то новое.', yours: '{account}, ваш аккаунт',
         theirs: '{account}, аккаунт: {owner}', nextLook: 'Следующий просмотр', foundOne: 'Найдено одно дело',
         everyLook: 'Смотреть снова автоматически', inPlaces: 'Где: {sources}',
+        moreSessions: 'Выбрать сессии…', whichSessions: 'Какие сессии?', whichSessionsBody: 'В каждой смотрится одна незавершённая работа.', workUnread: 'Не удалось прочитать работу. Нажмите, чтобы повторить',
     },
     ja: {
         find: '手伝えることを探す', findBody: '指定した場所を見て、ひとつだけ持ってきます。', choose: '場所を選ぶ…',
@@ -214,6 +224,7 @@ const words = {
         when: 'いつ見ればいいですか？', whenBody: '毎回一度だけ見ます。新しいことがあるときだけお知らせします。', yours: '{account}（あなたのアカウント）',
         theirs: '{account}（{owner}のアカウント）', nextLook: '次に見る日', foundOne: 'ひとつ見つけました',
         everyLook: '自動でまた見る', inPlaces: '{sources}',
+        moreSessions: 'セッションを選ぶ…', whichSessions: 'どのセッションですか？', whichSessionsBody: 'それぞれで未完了の作業をひとつ見ます。', workUnread: '作業を読めませんでした。押すともう一度試します',
     },
     'zh-Hans': {
         find: '寻找能帮上忙的事', findBody: '它只看你指定的地方，然后带回一件事。', choose: '选择位置…',
@@ -234,6 +245,7 @@ const words = {
         when: '我应该什么时候看？', whenBody: '每次只看一遍。有新内容时才会通知你。', yours: '{account}，你的账户',
         theirs: '{account}，{owner}的账户', nextLook: '下次查看', foundOne: '找到一件事',
         everyLook: '自动再次查看', inPlaces: '在{sources}中',
+        moreSessions: '选择会话…', whichSessions: '哪些会话？', whichSessionsBody: '它在每个会话中看一项未完成的工作。', workUnread: '无法读取它的工作。按一下重试',
     },
     'zh-Hant': {
         find: '尋找能幫上忙的事', findBody: '它只看你指定的地方，然後帶回一件事。', choose: '選擇位置…',
@@ -254,6 +266,7 @@ const words = {
         when: '我應該什麼時候看？', whenBody: '每次只看一遍。有新內容時才會通知你。', yours: '{account}，你的帳戶',
         theirs: '{account}，{owner}的帳戶', nextLook: '下次查看', foundOne: '找到一件事',
         everyLook: '自動再次查看', inPlaces: '在{sources}中',
+        moreSessions: '選擇工作階段…', whichSessions: '哪些工作階段？', whichSessionsBody: '它在每個工作階段中看一項未完成的工作。', workUnread: '無法讀取它的工作。按一下重試',
     },
 } satisfies Readonly<Record<SupportedLanguage, Words>>;
 
@@ -274,5 +287,6 @@ export function waysToHelpTranslations(language: SupportedLanguage) {
         notAgainDone: item(w.notAgainDone), undoFailed: w.undoFailed, laterDone: item(w.laterDone), goOn: w.goOn,
         when: w.when, whenBody: w.whenBody, yours: fillTranslation<{ account: string }>(w.yours), theirs: fillTranslation<{ account: string; owner: string }>(w.theirs),
         nextLook: w.nextLook, foundOne: w.foundOne, everyLook: w.everyLook, inPlaces: sources(w.inPlaces),
+        moreSessions: w.moreSessions, whichSessions: w.whichSessions, whichSessionsBody: w.whichSessionsBody, workUnread: w.workUnread,
     } };
 }

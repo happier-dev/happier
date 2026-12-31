@@ -228,3 +228,31 @@ it('keeps the Computer stopped reason from the accepted Run after reopening', as
     await vi.waitFor(() => expect(reopened.getCurrent()?.state).toEqual(interrupted));
     expect(start).toHaveBeenCalledTimes(1);
 });
+
+it('tries the current own-words draft only on request, with the payer and no outward action', async () => {
+    const { buildOwnWordsBotInstructions, useOwnWordsBotTry } = await import('../newBotDraft');
+    const start = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => started);
+    bindActionHost({ executionRunStart: start });
+    let words = 'Find something special.';
+    const scope = first.draft.scope;
+    const window = await renderHook(() => useOwnWordsBotTry({ scope, words, target }));
+    const firstDraftId = window.getCurrent().draftId;
+    words = 'Find a cinema in the city.';
+    await window.rerender();
+    const draft = window.getCurrent();
+    expect(draft.draftId).not.toBe(firstDraftId);
+    expect(draft.tryIt).toMatchObject({ payerAccountId: scope.accountId, agentName: target.agentName, state: { kind: 'idle' } });
+    expect(execute).not.toHaveBeenCalled();
+
+    await act(async () => { draft.tryIt?.ask(question); draft.tryIt?.ask(question); });
+    await vi.waitFor(() => expect(window.getCurrent().tryIt?.state).toEqual({ kind: 'answered', question, answer }));
+    expect(start).toHaveBeenCalledExactlyOnceWith(null, expect.objectContaining({
+        instructions: buildOwnWordsBotInstructions(words),
+        intentInput: { taskId: 'bot_template_try', input: { question } },
+        permissionMode: 'read_only', workspaceWrites: 'deny', retentionPolicy: 'ephemeral',
+    }), expect.objectContaining({ serverId: scope.serverId }));
+    expect(execute.mock.calls.map(([id]) => id)).toEqual(['execution.run.start']);
+    expect(execute.mock.calls[0]?.[2]).toMatchObject({ expectedAccountId: scope.accountId });
+    if (!draft.draftId) throw new Error('Expected the proposed draft');
+    expect(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId: draft.draftId })?.materialized).toBe(false);
+});

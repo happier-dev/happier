@@ -45,7 +45,7 @@ import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverl
 import { SessionSpawnEnvironmentVariablesV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { readWorkflowFullReplayRequestV1, readWorkflowStartRunsV1, readWorkflowRunMaterializationSourceV1, WorkflowRunSourceV1Schema, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { resolveBuiltinWorkflowDefinitionV1 } from './builtins/catalog.js';
-import { readJoinedSessionWorkSuggestionActionV1, readWorkflowFixedReadActionAccountRefV1 } from './builtins/sessionWorkSuggestion.js';
+import { readSessionWorkSuggestionRecipeV1, readWorkflowFixedReadActionAccountRefV1 } from './builtins/sessionWorkSuggestion.js';
 import { bindWorkflowLeafInputsV1 } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, type WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
@@ -595,14 +595,17 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   return needs;
 }
 
-/** The exact account from the saved schedule's joined read approval. */
-export function readArmedWorkflowFixedReadAccountV1(source: WorkflowDefinitionV1 | undefined,
+/** Accounts named by the saved schedule's approved fixed reads. */
+export function readArmedWorkflowFixedReadAccountsV1(source: WorkflowDefinitionV1 | undefined,
   actionApprovals: WorkflowTriggerContextV1['actionApprovals'], triggerId: string | undefined) {
-  const actionId = source && readJoinedSessionWorkSuggestionActionV1(source);
-  if (!actionId || !triggerId) return undefined;
+  const recipe = source && readSessionWorkSuggestionRecipeV1(source);
+  if (!recipe?.sourceActionIds.length || !triggerId) return [];
   const approved = actionApprovals?.find(approval => approval.triggerId === triggerId)?.operation;
-  const fixedRead = approved?.steps.find(step => step.actionId === actionId && step.binding === undefined);
-  return fixedRead && readWorkflowFixedReadActionAccountRefV1(fixedRead);
+  const actions = new Set<string>(recipe.sourceActionIds);
+  return approved?.steps.flatMap(step => {
+    const account = step.binding === undefined && actions.has(step.actionId) && readWorkflowFixedReadActionAccountRefV1(step);
+    return account ? [account] : [];
+  }) ?? [];
 }
 
 /** A saved start reads the same choices from its retained copy. */
@@ -619,8 +622,8 @@ export function readArmedWorkflowSignInNeedsV1({ definition, triggerId, workflow
     request: { source, inputs: definition.inputs, roleOverrides: definition.roleOverrides },
     savedSources: [], readChild: ref => workflowCopy?.children[ref]?.definition, roles, launchProfiles,
   });
-  const fixedReadAccount = readArmedWorkflowFixedReadAccountV1(source, definition.actionApprovals, triggerId);
-  return fixedReadAccount ? { ...needs, fixedReadAccount } : needs;
+  const fixedReadAccounts = readArmedWorkflowFixedReadAccountsV1(source, definition.actionApprovals, triggerId);
+  return fixedReadAccounts.length ? { ...needs, fixedReadAccounts } : needs;
 }
 
 type StartContentProbe = Parameters<typeof prepareRestrictedStartContentOmissionsV1>[0][number];

@@ -132,7 +132,7 @@ import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchP
 import { createWorkflowTriggerRenewalRequestV1, listArmedSavedWorkflowsV1, mayRenewArmedWorkflowV1, readArmedWorkflowHolderV1, readHeldStartRenewalV1, selectWorkflowActionChoicesV1, type ArmedWorkflowCopyV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
-import { isSessionWorkSuggestionWorkflowV1, readJoinedSessionWorkSuggestionActionV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
+import { readSessionWorkSuggestionRecipeV1 } from '../../workflows/builtins/sessionWorkSuggestion.js';
 import { readDeploymentBackupOccurrenceV1 } from '../../workflows/builtins/backupExamples.js';
 import { DeploymentEnvironmentGetInputV1Schema, readDeploymentEnvironmentOperandV1, readDeploymentPromotionSourceEnvironmentOperandV1 } from '../../deployments/deploymentActionsV1.js';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME, workflowTriggerDisplayNameV1 } from '../../workflows/workflowStepLabel.js';
@@ -1550,31 +1550,36 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     });
     return { ...consent, readFixedReadConnectedAccount: materializer?.effects?.readFixedReadConnectedAccount };
   };
-  const fixedReadSource = ({ target, definition }: Pick<ActionConsentSource, 'target' | 'definition'>) =>
-    target.kind === 'inline' ? readJoinedSessionWorkSuggestionActionV1(definition)
-      ?? (isSessionWorkSuggestionWorkflowV1(definition) ? SESSION_WORK_STATE_GET_ACTION_ID_V1 : undefined) : undefined;
+  const fixedReadSource = ({ target, definition }: Pick<ActionConsentSource, 'target' | 'definition'>) => {
+    const recipe = target.kind === 'inline' ? readSessionWorkSuggestionRecipeV1(definition) : undefined;
+    if (!recipe || recipe.sourceActionIds.some(action => action !== recipe.sourceActionIds[0])) return undefined;
+    return recipe;
+  };
   const reviewFixedRead = async (
     consent: Awaited<ReturnType<typeof readActionConsent>>, source: NonNullable<ReturnType<typeof fixedReadSource>>,
     lifetimeSessionId: string, caller: Caller,
   ) => {
     const { steps, readFixedReadConnectedAccount } = consent;
-    const step = steps.find(item => item.actionId === SESSION_WORK_STATE_GET_ACTION_ID_V1);
-    if (steps.length !== (source === SESSION_WORK_STATE_GET_ACTION_ID_V1 ? 1 : 2) || !step || step.binding) refuse('approval_required');
-    const native = parseWorkflowActionInput(WorkflowTriggerFixedReadReviewV1Schema, {
-      steps: [{ actionId: step.actionId, input: step.input, connectedAccount: null }],
-    });
-    const sourceSessionId = native.steps[0].input.sessionId;
-    if (sourceSessionId !== lifetimeSessionId) await session(sourceSessionId, caller);
-    if (source === SESSION_WORK_STATE_GET_ACTION_ID_V1) return native;
-    const contributed = steps.find(item => item.actionId === source);
-    if (!contributed || contributed.binding) refuse('approval_required');
-    if (!readFixedReadConnectedAccount) refuse('source_unavailable');
-    const operand = contributed.input;
-    const connectedAccount = await readFixedReadConnectedAccount({ actionId: source, input: operand });
-    if (connectedAccount.ownerAccountId !== caller.runtimeAccountId) refuse('plugin_host_access_resource_not_selected');
-    return parseWorkflowActionInput(WorkflowTriggerFixedReadReviewV1Schema, {
-      steps: [native.steps[0], { actionId: source, input: operand, connectedAccount }],
-    });
+    if (steps.length !== source.sessionCount + source.sourceActionIds.length) refuse('approval_required');
+    const reviewed = await Promise.all(steps.map(async (step, index) => {
+      if (step.binding) refuse('approval_required');
+      if (index < source.sessionCount) {
+        if (step.actionId !== SESSION_WORK_STATE_GET_ACTION_ID_V1) refuse('approval_required');
+        const native = parseWorkflowActionInput(WorkflowTriggerFixedReadReviewV1Schema, {
+          steps: [{ actionId: step.actionId, input: step.input, connectedAccount: null }],
+        }).steps[0];
+        if (native.connectedAccount !== null) refuse('approval_required');
+        if (native.input.sessionId !== lifetimeSessionId) await session(native.input.sessionId, caller);
+        return native;
+      }
+      const actionId = source.sourceActionIds[index - source.sessionCount];
+      if (!actionId || step.actionId !== actionId) refuse('approval_required');
+      if (!readFixedReadConnectedAccount) refuse('source_unavailable');
+      const connectedAccount = await readFixedReadConnectedAccount({ actionId, input: step.input });
+      if (connectedAccount.ownerAccountId !== caller.runtimeAccountId) refuse('plugin_host_access_resource_not_selected');
+      return { actionId, input: step.input, connectedAccount };
+    }));
+    return parseWorkflowActionInput(WorkflowTriggerFixedReadReviewV1Schema, { steps: reviewed });
   };
   const withoutTriggerAsk = (context: WorkflowTriggerContextV1, triggerId: string) => {
     const asks = context.actionAsks?.filter(id => id !== triggerId) ?? [];
@@ -1614,7 +1619,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     }
     const expected = input.parent.input.fixedReadReview;
     const source = expected === undefined ? undefined : fixedReadSource(input);
-    const consent = await readActionConsent(input, input.triggerId, input.triggerKind, input.caller, source);
+    const consent = await readActionConsent(input, input.triggerId, input.triggerKind, input.caller, source?.sourceActionIds[0]);
     const { steps, materializedLeaves } = consent;
     let mode: 'automatic' | 'ask' | undefined = input.mode;
     if (mode === undefined) {
@@ -3546,7 +3551,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           const { sessionId } = selection.lifetimeSession;
           const { project } = await session(sessionId, caller);
           const context = triggerContext(selection, target, project, caller);
-          const consent = await readActionConsent({ target, definition: target.definition, context, project }, undefined, 'schedule', caller, source);
+          const consent = await readActionConsent({ target, definition: target.definition, context, project }, undefined, 'schedule', caller, source.sourceActionIds[0]);
           return { sets: [], fixedReadReview: await reviewFixedRead(consent, source, sessionId, caller) };
         }
         const row = await readRetained(selection.automationId, caller);
@@ -3559,7 +3564,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (target.kind !== 'inline') refuse('source_unavailable');
         const source = fixedReadSource({ target, definition: target.definition }) ?? refuse('source_unavailable');
         const consent = await readActionConsent({ target, definition: target.definition, context, project },
-          selection.triggerId, 'schedule', caller, source);
+          selection.triggerId, 'schedule', caller, source.sourceActionIds[0]);
         return { sets: [], fixedReadReview: await reviewFixedRead(consent, source, sessionId, caller) };
       }
       if (!('lifetimeSession' in input)) return actions.list(input, caller);

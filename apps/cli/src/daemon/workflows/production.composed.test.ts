@@ -1,3 +1,4 @@
+import { configuration } from '@/configuration';
 import {
   DEPLOYMENT_VERSION_START_ACTION_ID_V1,
   DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
@@ -10,6 +11,7 @@ import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalPro
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
@@ -2420,27 +2422,30 @@ async function commandOutputAdmissionFixture(mode: 'plain' | 'e2ee', fault?: 're
 }
 
 describe('production workflow coordinator', () => {
-  it('retries private work suggestion publication from the retained Session read', async () => {
+  it.each([2, 20])('reads %i selected Sessions once and publishes separate private notices after a write refusal', async count => {
     const { default: Fastify } = await import('fastify');
     const { registerAccountHomeHttp, registerPlainArtifactRoutes } = await import('@/session/actions/widgetApproval.testkit');
     const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-    const { createSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
-    const definition = createSessionWorkSuggestionWorkflowV1();
+    const { buildSessionWorkSuggestionTargetV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
-    const sessionId = 'selected-session';
     const itemId = 'selected-task';
+    const sessions = Array.from({ length: count }, (_, index) => ({ sessionId: 'selected-session-' + index, itemId }));
+    const { definition, inputs } = buildSessionWorkSuggestionTargetV1({ sessions, sources: [] });
     const serverId = 'server-1';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
-    const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
-    const reservations: Array<{ key: string; scope: string }> = [];
+    let activeRunId = runId;
+    let storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, origin: { kind: 'direct' } });
+    const reservations: Array<{ key: string; scope: string; runId: string }> = [];
     let compareObservation = false;
     const home = {
       execute: async (operation: Parameters<typeof storage.execute>[0]) => {
         if (operation.operation === 'admit') compareObservation = operation.observationComparison === 'compare';
         if (operation.operation === 'observation.reserve') {
-          expect(operation).toMatchObject({ runId, key: expect.any(String), comparisonScope: expect.any(String) });
-          reservations.push({ key: String(operation.key), scope: String(operation.comparisonScope) });
-          return { reserved: true, runId };
+          expect(operation).toMatchObject({ runId: activeRunId, key: expect.any(String), comparisonScope: expect.any(String) });
+          const key = String(operation.key), scope = String(operation.comparisonScope);
+          const held = reservations.find(entry => entry.scope === scope && entry.key === key);
+          reservations.push({ key, scope, runId: activeRunId });
+          return { reserved: held === undefined || held.runId === activeRunId, runId: held?.runId ?? activeRunId };
         }
         const response = await storage.execute(operation);
         if (operation.operation === 'get' && compareObservation && response && typeof response === 'object'
@@ -2462,13 +2467,15 @@ describe('production workflow coordinator', () => {
     const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
       externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
     await expect(owner.execute({ actionId: 'workflow.run.start', context,
-      input: { runId, source: { kind: 'inline', definition }, inputs: { sessionId, itemId }, observationComparison: 'compare' } })).resolves.toMatchObject({ admission: 'created' });
+      input: { runId, source: { kind: 'inline', definition }, inputs, observationComparison: 'compare' } })).resolves.toMatchObject({ admission: 'created' });
     const acceptedEnvelope = storage.acceptedEnvelope();
     if (!acceptedEnvelope) throw new Error('missing accepted Run');
-    const sessionRead = vi.fn(async (_input: { sessionId: string }) => ({
+    let changed = false;
+    const sessionRead = vi.fn(async ({ sessionId }: { sessionId: string }) => ({
       sessionTitle: 'Incident response', workState: { v: 1, backendId: 'agent', updatedAt: 400,
-        items: [{ id: itemId, kind: 'task', origin: 'happier', status: 'blocked', statusReason: 'budgetLimited',
-          title: 'Review rollback', updatedAt: 400 }] },
+        items: [{ id: itemId, kind: 'task', origin: 'happier', status: 'blocked',
+          statusReason: changed && sessionId === sessions[0].sessionId ? 'usageLimited' : 'budgetLimited',
+          title: activeRunId === runId ? 'Review rollback' : 'Review the rollback', updatedAt: activeRunId === runId ? 400 : 800 }] },
     }));
     const executor = createActionExecutor({ sessionWorkStateGet: sessionRead });
     const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage: home,
@@ -2483,7 +2490,11 @@ describe('production workflow coordinator', () => {
     const app = Fastify();
     let failPublication = true;
     const publications: unknown[] = [];
+    const noticeUpdates: unknown[] = [];
+    let noticeHeaderPages = 0;
     app.addHook('preHandler', async (request, reply) => {
+      if (request.method === 'GET' && request.url.split('?')[0] === '/v1/artifacts') noticeHeaderPages++;
+      if (request.method === 'POST' && /^\/v1\/artifacts\/(?!read$)[^/]+$/.test(request.url)) noticeUpdates.push(request.body);
       if (request.method !== 'POST' || request.url !== '/v1/artifacts') return;
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       publications.push(request.body);
@@ -2504,17 +2515,16 @@ describe('production workflow coordinator', () => {
       await runWithServerHttpBaseUrl(url, async () => {
         const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness };
         await expect(coordinate(claim)).resolves.toMatchObject({ state: 'interrupted', reason: 'create_failed' });
-        expect(sessionRead).toHaveBeenCalledOnce();
-        expect(sessionRead.mock.calls[0]?.[0]).toMatchObject({ sessionId });
+        expect(sessionRead.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(sessions.map(session => session.sessionId).sort());
         expect(publications).toHaveLength(1);
         expect(reservations).toHaveLength(1);
         failPublication = false;
         await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
         const revision = storage.run().revision;
         await expect(coordinate({ ...claim, expectedRevision: revision, workflowResumeRequestedRevision: revision }))
-          .resolves.toMatchObject({ state: 'succeeded', finalResult: { result: { value: { workSuggestion: { artifactId: expect.any(String) } } } } });
-        expect(sessionRead).toHaveBeenCalledOnce();
-        expect(publications).toHaveLength(2);
+          .resolves.toMatchObject({ state: 'succeeded', finalResult: { result: { value: { workSuggestions: expect.arrayContaining(sessions.map(session => ({ ...session, artifactId: expect.any(String) }))) } } } });
+        expect(sessionRead).toHaveBeenCalledTimes(count);
+        expect(publications).toHaveLength(count + 1);
         const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
         const sent = publications[1] as { header: string };
         const notice = decodePlainArtifactStoredContent(sent.header);
@@ -2522,9 +2532,37 @@ describe('production workflow coordinator', () => {
           itemTitle: 'Review rollback', sessionTitle: 'Incident response',
           reason: { kind: 'item_blocked', statusReason: 'budgetLimited', sinceMs: 400 },
         } });
+        expect(new Set(publications.slice(1).map(body => {
+          const header = decodePlainArtifactStoredContent((body as { header: string }).header);
+          return header && 'source' in header && JSON.stringify(header.source);
+        })).size).toBe(count);
         expect(notice).not.toHaveProperty('suggestion.whyNow');
         expect(notice).not.toHaveProperty('suggestion.prompt');
         expect(reservations.every(item => item.key === reservations[0]?.key && item.scope === reservations[0]?.scope)).toBe(true);
+
+        const lookAgain = async () => {
+          activeRunId = randomUUID();
+          storage = createWorkflowRunStorageTestkit({ runId: activeRunId, accountId, machineId, origin: { kind: 'direct' } });
+          await expect(owner.execute({ actionId: 'workflow.run.start', context,
+            input: { runId: activeRunId, source: { kind: 'inline', definition }, inputs, observationComparison: 'compare' } }))
+            .resolves.toMatchObject({ admission: 'created' });
+          const acceptedEnvelope = storage.acceptedEnvelope();
+          if (!acceptedEnvelope) throw new Error('missing accepted Run');
+          return coordinate({ ...claim, runId: activeRunId, acceptedEnvelope, expectedRevision: storage.run().revision });
+        };
+        await expect(lookAgain()).resolves.toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+        expect(sessionRead).toHaveBeenCalledTimes(count * 2);
+        expect(publications).toHaveLength(count + 1);
+        expect(noticeUpdates).toHaveLength(0);
+
+        changed = true;
+        await expect(lookAgain()).resolves.toMatchObject({ state: 'succeeded', observedAgentTurns: 0 });
+        expect(sessionRead).toHaveBeenCalledTimes(count * 3);
+        expect(publications).toHaveLength(count + 1);
+        expect(noticeUpdates).toHaveLength(1);
+        expect(noticeHeaderPages).toBe(1);
+        const changedNotice = decodePlainArtifactStoredContent((noticeUpdates[0] as { header: string }).header);
+        expect(changedNotice).toMatchObject({ suggestion: { reason: { statusReason: 'usageLimited' } } });
       });
     } finally {
       vi.mocked(axios.get).mockImplementation(get);
@@ -2533,7 +2571,13 @@ describe('production workflow coordinator', () => {
     }
   });
 
-  it.each(['complete', 'partial', 'refused'] as const)('keeps the Session citation and named %s Sentry scan on a private work suggestion', async coverageKind => {
+  it.each([
+    { coverageKind: 'complete' }, { coverageKind: 'partial' }, { coverageKind: 'refused' },
+    { coverageKind: 'refused', custodianAccountId: 'other-person' },
+  ] as const)('keeps the Session citation and named Sentry scan on a private work suggestion ($coverageKind, custodian $custodianAccountId)', async scenario => {
+    const { coverageKind } = scenario;
+    const custodianAccountId = 'custodianAccountId' in scenario ? scenario.custodianAccountId : accountId;
+    const guest = custodianAccountId !== accountId;
     const { default: Fastify } = await import('fastify');
     const { registerAccountHomeHttp, registerPlainArtifactRoutes } = await import('@/session/actions/widgetApproval.testkit');
     const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
@@ -2552,7 +2596,7 @@ describe('production workflow coordinator', () => {
     const { encodeSentryInstanceConfiguration } =
       await import('../../../../../packages/plugins/sentry/src/instances/sentryInstanceConfiguration');
     const { default: recorded } = await import('../../../../../packages/plugins/sentry/src/fixtures/issuesListNoLinkHeader.json');
-    const { createJoinedSessionWorkSuggestionWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
+    const { buildSessionWorkSuggestionTargetV1 } = await import('@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion');
 
     const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
     const sessionId = 'selected-session';
@@ -2561,6 +2605,7 @@ describe('production workflow coordinator', () => {
     const organizationId = '7701';
     const providerOrigin = new URL(recorded.request.url).origin;
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const custodianToken = `header.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
     const action = { pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan };
     const actionId = formatQualifiedPluginActionId(action);
     const sourceCoverage = coverageKind === 'complete' ? undefined : {
@@ -2580,28 +2625,51 @@ describe('production workflow coordinator', () => {
     } as const);
     const selected = configured(providerAccount, '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e05', organizationId);
     const first = configured(otherAccount, '2f1c9c4e-8c1f-4a53-9c2a-4c9a7b1d3e04', '7700');
-    let sourceRead: ReturnType<typeof import('@happier-dev/triage-protocol/v1').TriageScanConnectedAccountInputV1Schema.parse> = {
-      v: 1, instance: selected, page: { kind: 'initial', limit: 3 },
-    };
-    const definition = createJoinedSessionWorkSuggestionWorkflowV1(actionId);
-
-    const request = vi.fn(async () => ({
-      status: coverageKind === 'refused' ? 403 : recorded.status,
-      headers: coverageKind === 'complete'
-        ? { ...recorded.headers, link: `<${providerOrigin}/api/0/organizations/${organizationId}/issues/>; rel="next"; results="false"` }
-        : recorded.headers,
-      body: new TextEncoder().encode(JSON.stringify(coverageKind === 'refused' ? {} : recorded.body)),
+    let sourceReads: Array<ReturnType<typeof import('@happier-dev/triage-protocol/v1').TriageScanConnectedAccountInputV1Schema.parse>> = [];
+    const request = vi.fn(async ({ url }: { url: string }) => {
+      const org = url.includes('/7700/') ? '7700' : organizationId;
+      const refused = org !== organizationId && coverageKind === 'refused';
+      const partial = org !== organizationId && coverageKind === 'partial';
+      return {
+        status: refused ? 403 : recorded.status,
+        headers: partial ? recorded.headers : { ...recorded.headers,
+          link: '<' + providerOrigin + '/api/0/organizations/' + org + '/issues/>; rel="next"; results="false"' },
+        body: new TextEncoder().encode(JSON.stringify(refused ? {} : recorded.body)),
+      };
+    });
+    // The Home credential fixture has the same provider account IDs under both people,
+    // with different material, so a substitution by Account or by service is observable.
+    const providerToken = (owner: string, account: typeof providerAccount) => `Bearer fixture-${owner}:${account.accountId}`;
+    const accountMaterials = [otherAccount, providerAccount].map(account => ({
+      account, requesterToken: token, providerToken: providerToken(accountId, account),
     }));
-    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate: SENTRY_PLUGIN.activate, activateAccount },
-      services: { http: createPluginHttpFixture({ request }), connectedAccounts: {
-        listAccounts: async () => ({ status: 'complete', accounts: [otherAccount, providerAccount].map(account => ({
+    if (guest) accountMaterials.push(...[otherAccount, providerAccount].map(account => ({
+      account, requesterToken: custodianToken, providerToken: providerToken(custodianAccountId, account),
+    })));
+    const unexpectedBindingAccess = () => { throw new Error('The scan must use the exact listed account'); };
+    const accountService = (requesterToken: string): import('@happier-dev/plugin-sdk/connected-accounts').ConnectedAccountsService => ({
+      getBinding: async () => null,
+      requestSelection: unexpectedBindingAccess,
+      materialize: unexpectedBindingAccess,
+      watch: unexpectedBindingAccess,
+      listAccounts: async () => ({ status: 'complete', accounts: accountMaterials
+        .filter(material => material.requesterToken === requesterToken)
+        .map(({ account }) => ({
           account, displayName: account.accountId, state: 'connected' as const,
           connectedAccountOrigins: [providerOrigin], connectedAccountBases: [providerOrigin],
         })) }),
-        materializeListedAccount: async ({ account }) => ({
-          kind: 'httpHeaders', headers: { authorization: `Bearer fixture-${account.accountId}` },
-        }),
-      } },
+      materializeListedAccount: async ({ account }) => {
+        const material = accountMaterials.find(candidate =>
+          candidate.requesterToken === requesterToken && candidate.account.accountId === account.accountId
+          && candidate.account.service.pluginId === account.service.pluginId
+          && candidate.account.service.localId === account.service.localId);
+        if (!material) throw new Error('No matching provider credential for this Home bearer');
+        return { kind: 'httpHeaders', headers: { authorization: material.providerToken } };
+      },
+    });
+    const http = createPluginHttpFixture({ request });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate: SENTRY_PLUGIN.activate, activateAccount },
+      services: { http, connectedAccounts: accountService(custodianToken) },
     });
     const nativeReading = { workState: { v: 1 as const, backendId: 'agent', updatedAt: 400,
       items: [{ id: itemId, kind: 'task' as const, origin: 'happier' as const, status: 'blocked' as const, title: 'Review', updatedAt: 400 }] } };
@@ -2617,9 +2685,21 @@ describe('production workflow coordinator', () => {
       // The Account-plugin transport ends at the SDK host fixture with the real Sentry registration.
       invokeContributedAction: async invocation => {
         expect(invocation.action).toEqual(action);
-        expect(invocation.input).toEqual(sourceRead);
+        expect(sourceReads).toContainEqual(invocation.input);
         expect(invocation.context).toMatchObject({ surface: 'agent', admittedReadOnlyContributedAction: true });
-        return { ok: true, result: await plugin.invokeAction(action.localId, invocation.input as import('@happier-dev/plugin-sdk').JsonValue, { surface: 'agent' }) };
+        const requester = invocation.context.requesterSessionBootstrap;
+        if (guest) {
+          expect(invocation.context).toMatchObject({
+            runtimeAccountId: accountId, executionRunWorkflowRunId: runId,
+            admittedHostWorkflowRequester: { actorAccountId: accountId, custodianAccountId, machineId, role: 'use' },
+          });
+          expect(requester).toMatchObject({ attribution: { accountId, machineId }, allowNativeAccountCredentials: false });
+        }
+        return { ok: true, result: await plugin.invokeAction(action.localId,
+          invocation.input as import('@happier-dev/plugin-sdk').JsonValue, {
+            surface: 'agent',
+            services: { http, connectedAccounts: accountService(requester?.credentials.token ?? custodianToken) },
+          }) };
       },
     });
 
@@ -2653,12 +2733,31 @@ describe('production workflow coordinator', () => {
     });
 
     const app = Fastify();
-    registerAccountHomeHttp(app, { accountId, serverId });
+    if (guest) {
+      const { SESSION_FOLLOW_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/sessions/follow/api');
+      const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
+      app.get(SESSION_FOLLOW_HTTP_PATHS_V1.otherSource, async () => ({ follows: [] }));
+      app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+      app.addHook('onRequest', async request => {
+        if (request.url.startsWith('/v1/account/') || request.url.startsWith('/v2/account/')) {
+          expect(request.headers.authorization).toBe(`Bearer ${token}`);
+        }
+      });
+      const connect = readinessSockets.connect.getMockImplementation()!;
+      readinessSockets.connect.mockImplementation(options => {
+        if (options.clientPurpose === 'scoped-rpc') return connect(options);
+        expect(options.token).toBe(token);
+        const socket = createApiSessionSocketStub();
+        return { socket, transport: createSocketTransportAdapter(socket) };
+      });
+    }
+    const features = registerAccountHomeHttp(app, { accountId, serverId });
+    if (guest) app.get('/v1/features', async () => features);
     const artifacts = registerPlainArtifactRoutes(app, accountId);
     const get = vi.mocked(axios.get).getMockImplementation()!;
     const post = vi.mocked(axios.post).getMockImplementation()!;
     try {
-      if (coverageKind === 'complete') {
+      {
         const { PLUGIN_MANIFEST: TRIAGE_MANIFEST, TRIAGE_PLUGIN } = await import('@happier-dev/plugins-triage/manifest');
         const { createResolvedContributionRegistry } = await import('@/plugins/projection/registry/createResolvedContributionRegistry');
         const { projectLoadedPluginContributes } = await import('@/plugins/projection/registry/fullProjection');
@@ -2733,12 +2832,12 @@ describe('production workflow coordinator', () => {
           expect(ordinary.instances.every(record => !('sourceRead' in record))).toBe(true);
           const initialScanPage = { kind: 'initial', limit: SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } as const;
           const withRead = await readConfigured({ v: 1, source, initialScanPage });
-          const picked = withRead.kind === 'read'
-            ? withRead.instances.find(record => record.configured.instance.sourceInstanceId === selected.instance.sourceInstanceId)
-            : undefined;
-          expect(picked?.sourceRead).toEqual({ v: 1, instance: selected, page: initialScanPage });
-          if (!picked?.sourceRead) throw new Error('Selected Sentry binding has no Workflow scan input');
-          sourceRead = picked.sourceRead;
+          if (withRead.kind !== 'read') throw new Error('Configured-source preview was refused');
+          sourceReads = withRead.instances.map(record => {
+            if (!record.sourceRead) throw new Error('Selected binding has no Workflow scan input');
+            return record.sourceRead;
+          });
+          expect(sourceReads).toEqual(expect.arrayContaining([first, selected].map(instance => ({ v: 1, instance, page: initialScanPage }))));
           expect(request).not.toHaveBeenCalled();
         } finally {
           catalogLifetime.abort();
@@ -2753,14 +2852,41 @@ describe('production workflow coordinator', () => {
       await runWithServerHttpBaseUrl(url, async () => {
         const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
           externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+        const { definition, inputs } = buildSessionWorkSuggestionTargetV1({
+          sessions: [{ sessionId, itemId }], sources: sourceReads.map(sourceRead => ({ actionId, sourceRead })),
+        });
         await expect(owner.execute({ actionId: 'workflow.run.start', context, input: { runId,
-          source: { kind: 'inline', definition }, inputs: { sessionId, itemId, sourceRead }, observationComparison: 'compare' } }))
+          source: { kind: 'inline', definition }, inputs, observationComparison: 'compare' } }))
           .resolves.toMatchObject({ admission: 'created' });
         const acceptedEnvelope = storage.acceptedEnvelope();
         if (!acceptedEnvelope) throw new Error('missing accepted Run');
+        const credentials = { token, encryption: null };
+        let buildContext: NonNullable<WorkflowProductionExecutionDeps['action']>['buildContext'] =
+          async execution => buildWorkflowActionContext(execution);
+        if (guest) {
+          const { createWorkflowRunMachineTransport } = await import('./workflowMachineTransport');
+          const { createWorkflowActionContextResolver } = await import('./workflowActionContext');
+          const { projectWorkflowMaterializationLaunchFacts } =
+            await import('@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1');
+          const requesterWorkAttributionV1 = { serverId, accountId, machineId, installationId: 'borrowed-installation' };
+          const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId,
+            installationId: requesterWorkAttributionV1.installationId, role: 'use', encryptionMode: 'plain' } as const;
+          const transport = createWorkflowRunMachineTransport({
+            runId, credentials, requesterWorkAttributionV1, machineAdmission, isCurrent: async () => true,
+            boundary: { serverId, serverHttpBaseUrl: url, happyHomeDir: configuration.happyHomeDir,
+              getObservedServerIdentityId: () => 'fixture-home' },
+            transport: { machineId, invoke: async () => { throw new Error('These reads execute on the Run host'); } },
+          });
+          onTestFinished(() => transport.dispose());
+          // Opened Account policy and the authenticated installation are the external inputs.
+          const policy = { agentStartPolicySnapshot: projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) };
+          buildContext = createWorkflowActionContextResolver(async () => policy as Awaited<
+            ReturnType<Parameters<typeof createWorkflowActionContextResolver>[0]>>,
+          requesterWorkAttributionV1, transport.resolveActionRequesterContext);
+        }
         const coordinate = createProductionWorkflowRunCoordinator({ token, accountId, machineId, storage: home,
-          execution: { ...productionExecution(), credentials: { token, encryption: null },
-            action: { executor, buildContext: async execution => buildWorkflowActionContext(execution),
+          execution: { ...productionExecution(), credentials,
+            action: { executor, buildContext,
               observeRun: async () => { throw new Error('fixed reads must not launch an Agent'); } } },
           resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
           resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
@@ -2769,19 +2895,22 @@ describe('production workflow coordinator', () => {
         });
         const outcome = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision, acceptedEnvelope, accountCurrentness });
         expect(sessionRead.mock.calls).toEqual([[expect.objectContaining({ sessionId })]]);
-        expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ method: 'GET',
-          headers: expect.objectContaining({ Authorization: `Bearer fixture-${providerAccount.accountId}` }),
-          url: expect.stringContaining(`${providerOrigin}/api/0/organizations/${organizationId}/issues/`),
-        }), expect.anything());
+        expect(request).toHaveBeenCalledTimes(2);
+        for (const [org, account] of [['7700', otherAccount], [organizationId, providerAccount]] as const) {
+          expect(request).toHaveBeenCalledWith(expect.objectContaining({ method: 'GET',
+            headers: expect.objectContaining({ Authorization: providerToken(accountId, account) }),
+            url: expect.stringContaining(providerOrigin + '/api/0/organizations/' + org + '/issues/'),
+          }), expect.anything());
+        }
         const readings = storage.rows().flatMap(row => {
           const opened = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope),
             binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: row.index.id,
               sequence: row.index.sequence, parentRecordId: row.index.parentRecordId, memberOrdinal: row.index.memberOrdinal, attempt: row.index.attempt } });
           return opened.kind === 'available' ? [{ id: row.index.id, ...opened.content }] : [];
         });
-        const sessionReading = readings.find(reading => reading.invocationPath.blockId === 'read-work-state');
+        const sessionReading = readings.find(reading => reading.invocationPath.blockId === 'read-work-state-0');
         expect(sessionReading?.result).toEqual(nativeReading);
-        expect(readings.find(reading => reading.invocationPath.blockId === 'read-connected-source')?.result).toMatchObject(
+        expect(readings.find(reading => reading.invocationPath.blockId === 'read-connected-source-0')?.result).toMatchObject(
           coverageKind === 'refused' ? { kind: 'failed', failure: { code: sourceCoverage?.reason } }
             : { kind: 'complete',
               evidence: coverageKind === 'complete' ? { kind: 'walkFinished' } : { kind: 'partial', reason: sourceCoverage?.reason },
@@ -2803,16 +2932,14 @@ describe('production workflow coordinator', () => {
           source: { kind: 'host', topic: 'work_suggestion', subject: itemId },
           suggestion: { observation: { runId, stepId: sessionReading?.id } },
         });
+        expect(header).not.toHaveProperty('suggestion.sourceCoverage');
         expect(outcome).toMatchObject({ state: 'succeeded', finalResult: { result: { value: {
-          workSuggestion: { artifactId: card!.id },
+          workSuggestions: [{ sessionId, itemId, artifactId: card!.id }],
+          sourceCoverage: [
+            { sourceInstanceId: first.instance.sourceInstanceId, ...(sourceCoverage ?? { actionId, kind: 'complete' }) },
+            { sourceInstanceId: selected.instance.sourceInstanceId, actionId, kind: 'complete' },
+          ],
         } } } });
-        if (sourceCoverage) {
-          expect(header).toHaveProperty('suggestion.sourceCoverage', sourceCoverage);
-          expect(outcome).toHaveProperty('finalResult.result.value.sourceCoverage', sourceCoverage);
-        } else {
-          expect(header).toHaveProperty('suggestion.sourceCoverage', { actionId, kind: 'complete' });
-          expect(outcome).toHaveProperty('finalResult.result.value.sourceCoverage', { actionId, kind: 'complete' });
-        }
       });
     } finally {
       vi.mocked(axios.get).mockImplementation(get);

@@ -11,13 +11,16 @@ import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, read
 
 import { WorkflowApprovedOperationV1Schema } from '../actions/approvedOperationV1.js';
 import { BrokeredWorkflowTeamModelSelectionV1Schema } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
-import { createJoinedSessionWorkSuggestionWorkflowV1 } from './builtins/sessionWorkSuggestion.js';
+import { buildSessionWorkSuggestionTargetV1 } from './builtins/sessionWorkSuggestion.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 
 it('lends only the source account bound to the approved schedule, including approval without a preview', () => {
   const actionId = 'happier.sentry/actions/sentry/scan-issues';
   const { valid, normalizedDefinition: inlineDefinition } =
-    validateWorkflowDefinition(createJoinedSessionWorkSuggestionWorkflowV1(actionId));
+    validateWorkflowDefinition(buildSessionWorkSuggestionTargetV1({
+      sessions: [{ sessionId: 'session', itemId: 'task' }],
+      sources: [{ actionId, sourceRead: { instance: { instance: { sourceInstanceId: 'guest-scope' } } } }],
+    }).definition);
   if (!valid || !inlineDefinition) throw new Error('Expected the saved weekly Workflow definition');
   const service = { pluginId: 'happier.sentry', localId: 'sentry-account' };
   const sibling = { service, accountId: 'another-selection' };
@@ -35,7 +38,7 @@ it('lends only the source account bound to the approved schedule, including appr
     { triggerId: 'weekly', operation: approved(guest) },
   ] };
   const needs = readArmedWorkflowSignInNeedsV1({ definition, triggerId: 'weekly' });
-  expect(listWorkflowRunLentAccountsV1(needs.connectedServices, undefined, needs.fixedReadAccount)).toEqual([guest]);
+  expect(listWorkflowRunLentAccountsV1(needs.connectedServices, undefined, needs.fixedReadAccounts)).toEqual([guest]);
 });
 
 const agent = (localId: string) => ({ kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId } });

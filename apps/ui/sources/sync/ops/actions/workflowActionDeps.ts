@@ -28,7 +28,7 @@ import type { ActionAutomationPortV1 } from '@happier-dev/protocol/actions/execu
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol/automations/automationTemplateStoredV1';
 import { WorkflowStepExecutionSelectionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowApprovalProfileSelectionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { readArmedWorkflowFixedReadAccountV1, readWorkflowDefinitionApprovalProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { readArmedWorkflowFixedReadAccountsV1, readWorkflowDefinitionApprovalProfileIdsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
@@ -392,12 +392,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         ]);
         account.assertCurrent();
         const computer = { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey };
-        const fixedReadAccount = explicitSave && start.signIns?.accounts.length
-            ? readArmedWorkflowFixedReadAccountV1(start.workflowCopy.target?.definition ?? start.content.inlineDefinition,
+        const fixedReadAccounts = explicitSave && start.signIns?.accounts.length
+            ? readArmedWorkflowFixedReadAccountsV1(start.workflowCopy.target?.definition ?? start.content.inlineDefinition,
                 start.content.actionApprovals, start.triggerId)
-            : undefined;
-        if (fixedReadAccount && start.signIns?.accounts.some(({ account, content }) =>
-            sameQualifiedConnectedAccountRef(account, fixedReadAccount) && !('refusal' in content))) {
+            : [];
+        for (const { account: fixedReadAccount, content } of start.signIns?.accounts ?? []) {
+            if ('refusal' in content || !fixedReadAccounts.some(fixedRead => sameQualifiedConnectedAccountRef(fixedRead, fixedReadAccount))) continue;
             const { tellRequesterMachineScheduleAccount } = await import('@/sync/ops/account/requesterMachineNotice');
             const told = await tellRequesterMachineScheduleAccount(account, homeId, machineId,
                 fixedReadAccount, account.invocationSignal).catch(() => false);

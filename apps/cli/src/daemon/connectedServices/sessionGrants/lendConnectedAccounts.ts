@@ -113,7 +113,7 @@ async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<Provi
 }
 
 type RunSignInNeeds = Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
-  'agentTargets' | 'connectedServices' | 'fixedReadAccount' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+  'agentTargets' | 'connectedServices' | 'fixedReadAccounts' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
   & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
 
 async function readSignInChoices(lender: RunLender, needs: RunSignInNeeds, machineId?: string,
@@ -151,12 +151,12 @@ async function readSignIns(lender: RunLender, needs: RunSignInNeeds, computer: R
   prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
   const lentProviders = await lendProviders(lender, needs.providerConnectionIds, computer);
-  if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0 && !needs.fixedReadAccount) return { accounts: versions,
+  if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0 && !needs.fixedReadAccounts?.length) return { accounts: versions,
     ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
   const { defaultsByAgentTargetKey, pools, personal, choices } = await readSignInChoices(lender, needs, computer.machineId, prepared);
   const ownMachine = computer.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
-  for (const account of listWorkflowRunLentAccountsV1(choices, personal, needs.fixedReadAccount)) {
+  for (const account of listWorkflowRunLentAccountsV1(choices, personal, needs.fixedReadAccounts)) {
     const lent = await lendConnectedAccount(lender, account, ownMachine);
     versions.push({ account, credentialRevision: lent.credentialRevision });
     accounts.push({ account, content: lent.ok ? lent.content

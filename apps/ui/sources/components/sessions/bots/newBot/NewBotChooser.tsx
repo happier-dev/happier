@@ -11,7 +11,7 @@ import { openNewBotDraft } from '@/components/sessions/bots/newBotDraft';
 import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOffer';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import { nameFromOwnWords, type OwnWordsMatch } from '@/components/sessions/bots/newBot/ownWordsBot';
-import { OwnWordsBotDetail } from '@/components/sessions/bots/newBot/OwnWordsBotDetail';
+import { OwnWordsBot } from '@/components/sessions/bots/newBot/OwnWordsBotDetail';
 import { BotTemplateFace } from '@/components/sessions/bots/templates/BotTemplateFace';
 import { BotTemplateRecipientContent } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { useBundledBotTemplates } from '@/components/store/BundledBotTemplateSection';
@@ -113,20 +113,20 @@ export function NewBotChooser(props: NewBotChooserProps) {
   const setQuery = React.useCallback((text: string) => { setQueryText(text); setChoice(null); }, []);
   // The same owners the roster's New bot and Ask Happier use, mounted here so they outlive the roster that opened
   // this card: Blank bot opens the ordinary Bot draft (the composer's Send creates it), Ask Happier its guide.
-  const { execute: executeAuthoring } = useMountedActionExecution(scope);
+  const { execute: executeAuthoring, getSignal } = useMountedActionExecution(scope);
   const openAskHappier = useAskHappierOpener();
-  const openDraft = React.useCallback((face?: SessionBotFaceV1, firstMessage?: string, name?: string) => {
+  const openDraft = React.useCallback((face?: SessionBotFaceV1, firstMessage?: string, name?: string, draftId?: string) => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) return;
     fireAndForget(
-      openNewBotDraft(lifetime, executeAuthoring, face, firstMessage, name).then((result) => {
+      openNewBotDraft(lifetime, executeAuthoring, face, firstMessage, name, draftId).then((result) => {
         if (result.kind === 'opened') onClose();
       }),
       { tag: 'NewBot.draft' },
     );
   }, [executeAuthoring, onClose]);
   const blank = React.useCallback(() => openDraft(), [openDraft]);
-  const makeFromWords = React.useCallback(() => openDraft(ownFace, words, nameFromOwnWords(words)), [openDraft, ownFace, words]);
+  const makeFromWords = React.useCallback((draftId: string | null) => openDraft(ownFace, words, nameFromOwnWords(words), draftId ?? undefined), [openDraft, ownFace, words]);
   const ask = React.useCallback(() => {
     fireAndForget(
       openAskHappier(words ? { kind: 'words', words } : undefined).then((result) => {
@@ -301,7 +301,7 @@ export function NewBotChooser(props: NewBotChooserProps) {
     </ChooserDetail>
   ) : words ? (
     <ChooserDetail onBack={backToList}>
-      <OwnWordsBotDetail words={words} name={nameFromOwnWords(words)} face={ownFace} onMake={makeFromWords} />
+      <OwnWordsBot scope={scope} getSignal={getSignal} words={words} name={nameFromOwnWords(words)} face={ownFace} onMake={makeFromWords} />
     </ChooserDetail>
   ) : null;
   const detail = choice?.kind === 'own' ? ownDetail : choice && scope ? (choice.kind === 'source' ? (

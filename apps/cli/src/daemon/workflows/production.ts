@@ -161,9 +161,9 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { isSessionWorkSuggestionWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import { readSessionWorkSuggestionRecipeV1, readSessionWorkSuggestionSelectionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import {
-  publishWorkSuggestion, readJoinedWorkSuggestionAction, readJoinedWorkSuggestionSessionInvocation, readWorkSuggestionEvidence,
+  publishWorkSuggestion, readConnectedWorkSuggestionActionId, readJoinedWorkSuggestionSessionInvocation, readWorkSuggestionEvidence,
 } from './sessionWorkSuggestion';
 import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -5769,9 +5769,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       : () => observationMaterial.type === 'contentRoot'
         ? observationMaterial.contentRoot.slice()
         : resolveAccountContentSecretKey(observationMaterial);
-    const maySuggestWork = !accepted.testSelection && !('executionSeed' in accepted && accepted.executionSeed)
-      && typeof inputs.sessionId === 'string' && typeof inputs.itemId === 'string';
-    const joinedSuggestionAction = maySuggestWork ? await readJoinedWorkSuggestionAction(accepted.authoredDefinition) : undefined;
+    const candidateRecipe = !accepted.testSelection && !('executionSeed' in accepted && accepted.executionSeed)
+      ? readSessionWorkSuggestionRecipeV1(accepted.authoredDefinition) : undefined;
+    const supportedSource = candidateRecipe?.sourceActionIds.length ? await readConnectedWorkSuggestionActionId() : undefined;
+    const suggestionRecipe = candidateRecipe?.sourceActionIds.every(source => source === supportedSource) ? candidateRecipe : undefined;
+    const workSuggestion = suggestionRecipe ? readSessionWorkSuggestionSelectionV1(suggestionRecipe, inputs) : undefined;
     const observationLocator = accepted.definition.observationFingerprint;
     const canReserveObservation = observationLocator !== undefined && (observationTriggerId !== undefined || compareManualObservation);
     if (canReserveObservation && accountWitness.mode === 'e2ee' && deriveObservationReservationKey === undefined) {
@@ -5800,7 +5802,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         : source.kind === 'inline' ? [source.kind, source.sourceArtifactId ?? null]
         : [source.kind, source.definitionId ?? null];
       comparisonScope = observationDigest(['happier:workflow-manual-comparison:v1', definitionSource, observationLocator,
-        reader?.kind === 'action' ? [reader.actionId, reader.actionInput ?? null] : joinedSuggestionAction ?? null,
+        reader?.kind === 'action' ? [reader.actionId, reader.actionInput ?? null] : suggestionRecipe?.sourceActionIds ?? null,
         accepted.subject ?? null, accepted.workspaceTarget.project, accepted.visibleTeamId ?? null, inputs,
         principal, requester, attribution?.persona ?? null, admittedPermissionCeiling, callerLimits ?? null, sourceAuthority ?? null,
         binding && !('authentication' in binding) ? binding.grant : null]);
@@ -5821,10 +5823,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }, claim.signal ? { signal: claim.signal } : {}));
       return reservation.reserved;
     };
-    const workSuggestion = maySuggestWork && typeof inputs.sessionId === 'string' && typeof inputs.itemId === 'string'
-      && (joinedSuggestionAction || isSessionWorkSuggestionWorkflowV1(accepted.authoredDefinition))
-      ? { sessionId: inputs.sessionId, itemId: inputs.itemId } : undefined;
-    const suggestionTriageSchema = joinedSuggestionAction
+    const suggestionTriageSchema = workSuggestion?.sources.length
       ? (await import('@happier-dev/triage-protocol/v1').catch(() => undefined))?.TriageScanResultV1Schema
       : undefined;
     let suggestionEvidence: ReturnType<typeof readWorkSuggestionEvidence> | undefined;
@@ -5869,7 +5868,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(reserveObservation ? { reserveObservation } : {}),
           ...(workflowRevision !== undefined ? { workflowRevision } : {}),
           ...(workSuggestion ? { projectObservationFingerprint: (reading: JsonValue) => {
-            suggestionEvidence = readWorkSuggestionEvidence(reading, workSuggestion.itemId, joinedSuggestionAction, suggestionTriageSchema);
+            suggestionEvidence = readWorkSuggestionEvidence(reading, workSuggestion, suggestionTriageSchema);
             return suggestionEvidence.fingerprint;
           } } : {}),
           ...(bypassObservationDedupe ? { bypassObservationDedupe: true } : {}),
@@ -5983,37 +5982,35 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       // before a transition retires its signed Usage authority.
       if (paidWorkSettlementFailure) throw paidWorkSettlementFailure;
       if (!workSuggestion || result.state !== 'succeeded') return result;
-      const { observation, sourceCoverage } = suggestionEvidence
-        ?? readWorkSuggestionEvidence(result.finalOutput, workSuggestion.itemId, joinedSuggestionAction, suggestionTriageSchema);
+      const { sessions, sourceCoverage } = suggestionEvidence
+        ?? readWorkSuggestionEvidence(result.finalOutput, workSuggestion, suggestionTriageSchema);
       const finalResult = result.finalResult;
-      const finalValue = finalResult?.result.kind === 'json' ? finalResult.result.value : undefined;
-      const value = sourceCoverage && Array.isArray(finalValue)
-        ? { sources: finalValue, sourceCoverage }
-        : finalValue !== undefined && isWorkflowJsonObject(finalValue) ? finalValue : undefined;
-      const joinedResult = sourceCoverage && finalResult && value
-        ? { ...result, finalResult: { ...finalResult, result: { kind: 'json' as const, value } } }
-        : result;
-      if (observation.kind === 'incomplete') return { ...joinedResult, state: 'failed', reason: 'content_unavailable' } as const;
-      const noWork = { state: 'skipped', reason: 'no_work', skippedReason: 'no_work', observedAgentTurns: 0 } as const;
-      const settlement = sourceCoverage && sourceCoverage.kind !== 'complete' ? { observedAgentTurns: 0 } : noWork;
-      if (observation.kind === 'empty') return { ...joinedResult, ...settlement };
-      if (!finalResult || !value) return { ...joinedResult, state: 'failed', reason: 'content_unavailable' } as const;
+      if (!finalResult) return { ...result, state: 'failed', reason: 'content_unavailable' } as const;
       const serverId = params.execution.serverIdentityId ?? params.execution.serverId;
       try {
-        claim.signal?.throwIfAborted();
-        const producer = finalResult.producerInvocation.recordId;
-        const sessionRead = joinedSuggestionAction
-          ? await readJoinedWorkSuggestionSessionInvocation(durableStore, claim.runId, producer) : undefined;
-        if (joinedSuggestionAction && sessionRead?.lifecycle !== 'completed') {
-          return { ...joinedResult, state: 'interrupted', reason: 'content_unavailable' } as const;
+        const workSuggestions: { sessionId: string; itemId: string; artifactId: string }[] = [];
+        for (const [index, { sessionId, itemId, observation }] of sessions.entries()) {
+          if (!('fingerprint' in observation)) continue;
+          claim.signal?.throwIfAborted();
+          const sessionRead = await readJoinedWorkSuggestionSessionInvocation(durableStore, claim.runId,
+            finalResult.producerInvocation.recordId, index);
+          if (sessionRead?.lifecycle !== 'completed') {
+            return { ...result, state: 'interrupted', reason: 'content_unavailable' } as const;
+          }
+          const receipt = await publishWorkSuggestion({ sessionId, itemId, observation, serverId,
+            credentials: params.execution.credentials, accountId: params.accountId, runId: claim.runId,
+            invocationId: sessionRead.recordId, signal: claim.signal });
+          if (receipt.revision && observation.kind === 'blocked') workSuggestions.push({ sessionId, itemId, artifactId: receipt.artifactId });
         }
-        const receipt = await publishWorkSuggestion({ ...workSuggestion, observation, serverId,
-          credentials: params.execution.credentials, accountId: params.accountId, runId: claim.runId,
-          invocationId: sessionRead?.recordId ?? producer, signal: claim.signal,
-          ...(sourceCoverage ? { sourceCoverage } : {}) });
-        return { ...joinedResult, ...(observation.kind === 'complete' ? settlement : { observedAgentTurns: 0 }),
-          ...(receipt.revision ? { finalResult: { ...finalResult, result: { kind: 'json' as const,
-            value: { ...value, workSuggestion: { artifactId: receipt.artifactId } } } } } : {}) };
+        const value = { workSuggestions, sourceCoverage,
+          sessionCoverage: sessions.map(({ sessionId, observation }) => ({ sessionId,
+            kind: observation.kind === 'incomplete' ? 'refused' : 'complete' })) };
+        const finished = { ...result, observedAgentTurns: 0,
+          finalResult: { ...finalResult, result: { kind: 'json' as const, value } } };
+        return workSuggestions.length === 0 && sessions.every(({ observation }) => observation.kind !== 'incomplete')
+          && sourceCoverage.every(source => source.kind === 'complete')
+          ? { ...finished, state: 'skipped', reason: 'no_work', skippedReason: 'no_work' } as const
+          : finished;
       } catch (error) {
         if (claim.signal?.aborted) throw error;
         // The frontier and source invocation have already been committed. Resume

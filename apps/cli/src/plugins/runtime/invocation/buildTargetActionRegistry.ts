@@ -807,8 +807,9 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const parent = readHostReviewedChildOperationV1(input.approvalContext, actionId, input.input)?.parent;
             const review = parent?.actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || parent?.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
                 ? WorkflowTriggerFixedReadReviewV1Schema.safeParse(parent.input.fixedReadReview) : undefined;
-            const expected = review?.success ? review.data.steps[1] : undefined;
-            if (expected && (expected.actionId !== actionId || input.requesterAccountId !== expected.connectedAccount.ownerAccountId)) {
+            const expected = review?.success ? review.data.steps.find(step =>
+                step.actionId === actionId && sameStrictJsonValue(step.input, input.input))?.connectedAccount : undefined;
+            if (review?.success && (!expected || input.requesterAccountId !== expected.ownerAccountId)) {
                 throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
             }
             const selectedPurposes = input.approvalContext?.invocationServices?.connectedAccountPurposeBindingSelection;
@@ -849,7 +850,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             });
             if (expected) {
                 const selected = requireReviewedFixedReadAccount(snapshot);
-                if (!sameStrictJsonValue(expected.connectedAccount, selected)) {
+                if (!sameStrictJsonValue(expected, selected)) {
                     throw new PluginError({ code: 'plugin_host_access_resource_not_selected' });
                 }
             }

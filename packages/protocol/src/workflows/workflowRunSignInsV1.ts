@@ -210,7 +210,7 @@ export type WorkflowSignInNeeds = Readonly<{
   /** A target absent from this map requests its whole default selection. */
   defaultServiceIdsByAgentTargetKey?: ReadonlyMap<string, ReadonlySet<string>>;
   connectedServices: readonly ConnectedServiceBindingsV2[];
-  fixedReadAccount?: QualifiedConnectedAccountRef;
+  fixedReadAccounts?: readonly QualifiedConnectedAccountRef[];
   providerConnectionIds: ReadonlySet<ProviderConnectionId>;
   roleIds: ReadonlySet<string>;
 }>;
@@ -539,9 +539,12 @@ export function readWorkflowStepAccountsV1(selection: Readonly<{ agentTarget?: A
 export function listWorkflowRunLentAccountsV1(
   choices: Iterable<ConnectedServiceBindingsV2>,
   pools?: WorkflowRunSignInsV1['pools'],
-  fixedReadAccount?: QualifiedConnectedAccountRef,
+  fixedReadAccounts?: readonly QualifiedConnectedAccountRef[],
 ): QualifiedConnectedAccountRef[] {
-  const accounts: QualifiedConnectedAccountRef[] = fixedReadAccount ? [fixedReadAccount] : [];
+  const accounts: QualifiedConnectedAccountRef[] = [];
+  for (const account of fixedReadAccounts ?? []) {
+    if (!accounts.some(known => sameQualifiedConnectedAccountRef(known, account))) accounts.push(account);
+  }
   for (const connectedServices of choices) {
     for (const credential of readChosenAccounts(replaceWorkflowRunPoolsV1(connectedServices, pools))) {
       if (!credential) continue;

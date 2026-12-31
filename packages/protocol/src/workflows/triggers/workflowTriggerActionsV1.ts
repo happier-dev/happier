@@ -261,14 +261,14 @@ const fixedNativeReadReview = () => z.strictObject({
 });
 /** The certified native read has no Connected Account or credential owner. */
 export const WorkflowTriggerFixedReadReviewV1Schema = lazyZodSchema(() => z.strictObject({
-  steps: z.union([
-    z.tuple([fixedNativeReadReview()]),
-    z.tuple([fixedNativeReadReview(), z.strictObject({
+  steps: z.array(z.union([
+    fixedNativeReadReview(),
+    z.strictObject({
       actionId: QualifiedPluginActionIdSchema,
       input: z.record(z.string(), StrictJsonValueSchema),
       connectedAccount: asProtocolZod(ReviewedConnectedAccountV1Schema),
-    })]),
-  ]),
+    }),
+  ])).check(z.minLength(1)),
 }));
 export type WorkflowTriggerFixedReadReviewV1 = z.output<typeof WorkflowTriggerFixedReadReviewV1Schema>;
 

@@ -1,6 +1,5 @@
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
-import { isSessionWorkSuggestionWorkflowV1, readJoinedSessionWorkSuggestionActionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
+import { readSessionWorkSuggestionRecipeV1, readSessionWorkSuggestionSelectionV1 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
 import {
     WorkflowTriggerAddRequestV1Schema,
     WorkflowTriggerUpdateRequestV1Schema,
@@ -12,7 +11,7 @@ import {
 
 import { buildTriggerDefinition, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { buildSimpleScheduleCron } from '@/components/workflows/triggers/triggerSchedule';
-import { buildWaysToHelpTarget, type WaysSource } from './waysToHelpRun';
+import { buildWaysToHelpTarget } from './waysToHelpRun';
 
 export type WaysWhen = Extract<TriggerWhenValue, { kind: 'schedule' }>;
 export type WaysSchedule = Readonly<{ set: WorkflowTriggerSetV1; trigger: Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }> }>;
@@ -24,7 +23,7 @@ export function findWaysSchedule(sets: readonly WorkflowTriggerSetV1[], sessionI
     for (const set of sets) {
         if (set.scopeSessionId !== sessionId || set.health !== 'available' || set.target?.kind !== 'inline') continue;
         const { definition } = set.target;
-        if (!isSessionWorkSuggestionWorkflowV1(definition) && !readJoinedSessionWorkSuggestionActionV1(definition)) continue;
+        if (!readSessionWorkSuggestionRecipeV1(definition)) continue;
         for (const trigger of set.triggers) if (trigger.kind === 'schedule') found.push({ set, trigger });
     }
     return found.find(isWaysScheduleOn) ?? found[0] ?? null;
@@ -34,13 +33,10 @@ export function isWaysScheduleOn({ set, trigger }: WaysSchedule): boolean {
     return set.enabled && trigger.enabled;
 }
 
-/** What a saved look reads: the work it was asked about, and the connected place beside it. */
-export function readWaysScheduleChoice({ set }: WaysSchedule): Readonly<{ itemId: string | null; source: WaysSource | null }> {
-    const inputs = set.context?.inputs;
-    const actionId = set.target?.kind === 'inline' ? readJoinedSessionWorkSuggestionActionV1(set.target.definition) : undefined;
-    const held = isJsonObject(inputs) ? inputs : null;
-    return { itemId: typeof held?.itemId === 'string' ? held.itemId : null,
-        source: actionId && held?.sourceRead !== undefined ? { actionId, sourceRead: held.sourceRead } : null };
+/** The Session items and connected places chosen for this look. */
+export function readWaysScheduleChoice({ set }: WaysSchedule) {
+    const recipe = set.target?.kind === 'inline' ? readSessionWorkSuggestionRecipeV1(set.target.definition) : undefined;
+    return recipe ? readSessionWorkSuggestionSelectionV1(recipe, set.context?.inputs) : undefined;
 }
 
 export function createWaysWhen(timezone: string): WaysWhen {

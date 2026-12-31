@@ -1,10 +1,8 @@
 import type { WorkSuggestionNoticeFactsV1, WorkSuggestionSourceCoverageV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { formatQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import {
-  isJoinedSessionWorkSuggestionWorkflowV1, WORK_SUGGESTION_JOIN_BLOCK_ID, WORK_SUGGESTION_SESSION_BRANCH_ID,
-  WORK_SUGGESTION_SESSION_READ_BLOCK_ID, WORK_SUGGESTION_SOURCE_BRANCH_ID, WORK_SUGGESTION_SOURCE_READ_BLOCK_ID,
+  readSessionWorkSuggestionSelectionV1, WORK_SUGGESTION_JOIN_BLOCK_ID, workSuggestionSessionReadV1, workSuggestionSourceReadV1,
 } from '@happier-dev/protocol/workflows/builtins/sessionWorkSuggestion';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import type { WorkflowCoordinatorStore } from './coordinator';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './input';
@@ -38,18 +36,12 @@ export function readWorkSuggestionObservation(value: unknown, itemId: string): W
     fingerprint: JSON.stringify([item.id, item.status, item.statusReason ?? null]) };
 }
 
-export async function readJoinedWorkSuggestionAction(definition: WorkflowDefinitionV1): Promise<QualifiedPluginActionId | undefined> {
-  if (definition.blocks[0]?.id !== WORK_SUGGESTION_JOIN_BLOCK_ID) return undefined;
-  const actionId = await readConnectedWorkSuggestionActionId();
-  return isJoinedSessionWorkSuggestionWorkflowV1(definition, actionId) ? actionId : undefined;
-}
-
 export async function readConnectedWorkSuggestionActionId(): Promise<QualifiedPluginActionId> {
   const { PLUGIN_MANIFEST, SENTRY_ACTION_IDS } = await import('@happier-dev/plugins-sentry/manifest');
   return formatQualifiedPluginActionId({ pluginId: PLUGIN_MANIFEST.id, localId: SENTRY_ACTION_IDS.scan });
 }
 
-function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId: QualifiedPluginActionId,
+function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, blockId: string, actionId: QualifiedPluginActionId,
   triageSchema?: typeof TriageScanResultV1Schema): Readonly<{
   coverage: WorkSuggestionSourceCoverageV1;
   fingerprint?: readonly string[];
@@ -58,7 +50,7 @@ function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId:
     return { coverage: { actionId, kind: 'refused', reason: outcome.reason } };
   }
   const value = outcome && isWorkflowJsonObject(outcome) && outcome.results && isWorkflowJsonObject(outcome.results)
-    ? outcome.results[WORK_SUGGESTION_SOURCE_READ_BLOCK_ID] : undefined;
+    ? outcome.results[blockId] : undefined;
   const parsed = triageSchema?.safeParse(value);
   if (!parsed) return { coverage: { actionId, kind: 'refused', reason: 'content_unavailable' } };
   if (!parsed.success) return { coverage: { actionId, kind: 'refused', reason: 'content_unavailable' } };
@@ -81,38 +73,44 @@ function readConnectedCoverage(outcome: WorkflowJsonValue | undefined, actionId:
   return { coverage: { actionId, kind: 'complete' }, fingerprint: facts.sort() };
 }
 
-export function readWorkSuggestionEvidence(value: WorkflowJsonValue | undefined, itemId: string, actionId?: QualifiedPluginActionId,
+export function readWorkSuggestionEvidence(value: WorkflowJsonValue | undefined,
+  selection: NonNullable<ReturnType<typeof readSessionWorkSuggestionSelectionV1>>,
   triageSchema?: typeof TriageScanResultV1Schema) {
-  if (!actionId) {
-    const observation = readWorkSuggestionObservation(value, itemId);
-    return { observation, fingerprint: 'fingerprint' in observation ? observation.fingerprint : null };
-  }
-  const branches = Array.isArray(value) ? value : [];
-  const find = (branchId: string) => branches.find(branch => isWorkflowJsonObject(branch) && branch.branchId === branchId);
-  const session = find(WORK_SUGGESTION_SESSION_BRANCH_ID);
-  const sessionRead = session && isWorkflowJsonObject(session) && session.results && isWorkflowJsonObject(session.results)
-    ? session.results[WORK_SUGGESTION_SESSION_READ_BLOCK_ID] : undefined;
-  const observation = readWorkSuggestionObservation(sessionRead, itemId);
-  const connected = readConnectedCoverage(find(WORK_SUGGESTION_SOURCE_BRANCH_ID), actionId, triageSchema);
-  return {
-    observation, sourceCoverage: connected.coverage,
-    fingerprint: connected.fingerprint !== undefined && 'fingerprint' in observation
-      ? [observation.fingerprint, [...connected.fingerprint]] : null,
-  };
+  const branches = new Map((Array.isArray(value) ? value : []).flatMap(branch =>
+    isWorkflowJsonObject(branch) && typeof branch.branchId === 'string' ? [[branch.branchId, branch] as const] : []));
+  const sessions = selection.sessions.map((session, index) => {
+    const { branchId, blockId } = workSuggestionSessionReadV1(index);
+    const outcome = branches.get(branchId);
+    return { ...session, observation: readWorkSuggestionObservation(
+      outcome?.results && isWorkflowJsonObject(outcome.results) ? outcome.results[blockId] : undefined, session.itemId) };
+  });
+  const connected = selection.sources.map(({ actionId, sourceInstanceId }, index) => {
+    const { branchId, blockId } = workSuggestionSourceReadV1(index);
+    return { sourceInstanceId, ...readConnectedCoverage(branches.get(branchId), blockId, actionId, triageSchema) };
+  });
+  // Unavailable evidence cannot resolve a source or suppress its next complete read.
+  const comparable = sessions.every(({ observation }) => observation.kind !== 'incomplete')
+    && connected.every(source => source.fingerprint !== undefined);
+  const fingerprint: WorkflowJsonValue = comparable ? [
+    sessions.map(({ sessionId, itemId, observation }) => [sessionId, itemId, 'fingerprint' in observation ? observation.fingerprint : null]),
+    connected.map(({ sourceInstanceId, coverage, fingerprint }) => [sourceInstanceId, coverage.actionId, fingerprint ? [...fingerprint] : null]),
+  ] : null;
+  return { sessions, sourceCoverage: connected.map(({ sourceInstanceId, coverage }) => ({ sourceInstanceId, ...coverage })), fingerprint };
 }
 
 export async function readJoinedWorkSuggestionSessionInvocation(
   store: Pick<WorkflowCoordinatorStore, 'readByLogicalInvocation' | 'readCurrent'>,
-  runId: string, joinedInvocationId: string,
+  runId: string, joinedInvocationId: string, index: number,
 ) {
   const joined = await store.readByLogicalInvocation(joinedInvocationId);
   if (!joined) return undefined;
+  const { branchId, blockId } = workSuggestionSessionReadV1(index);
   const scope: Parameters<WorkflowCoordinatorStore['readCurrent']>[0]['scope'] = [
-    { kind: 'branch', blockId: WORK_SUGGESTION_JOIN_BLOCK_ID, branchId: WORK_SUGGESTION_SESSION_BRANCH_ID },
+    { kind: 'branch', blockId: WORK_SUGGESTION_JOIN_BLOCK_ID, branchId },
   ];
-  const branch = await store.readCurrent({ runId, blockId: WORK_SUGGESTION_JOIN_BLOCK_ID, scope, parentKey: joined.key, memberOrdinal: '0' });
+  const branch = await store.readCurrent({ runId, blockId: WORK_SUGGESTION_JOIN_BLOCK_ID, scope, parentKey: joined.key, memberOrdinal: String(index) });
   if (!branch) return undefined;
-  return await store.readCurrent({ runId, blockId: WORK_SUGGESTION_SESSION_READ_BLOCK_ID, scope, parentKey: branch.key, memberOrdinal: '0' });
+  return await store.readCurrent({ runId, blockId, scope, parentKey: branch.key, memberOrdinal: '0' });
 }
 
 export async function publishWorkSuggestion(params: Readonly<{
@@ -124,7 +122,6 @@ export async function publishWorkSuggestion(params: Readonly<{
   runId: string;
   invocationId: string;
   observation: Extract<ReturnType<typeof readWorkSuggestionObservation>, { fingerprint: string }>;
-  sourceCoverage?: WorkSuggestionSourceCoverageV1;
   signal?: AbortSignal;
 }>) {
   const { accountId, credentials, serverId, sessionId, itemId, runId, invocationId, observation, signal } = params;
@@ -142,7 +139,6 @@ export async function publishWorkSuggestion(params: Readonly<{
       sessionTitle: observation.sessionTitle,
       reason: observation.reason,
       observedAtMs: observation.observedAtMs,
-      ...(params.sourceCoverage ? { sourceCoverage: params.sourceCoverage } : {}),
     },
     signal,
   });

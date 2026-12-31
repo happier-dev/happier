@@ -34,16 +34,18 @@ export type WaysToHelpStep =
         onSave: (() => void) | null; onTurnOff: (() => void) | null; onBack: (() => void) | null }>
     | Readonly<{ kind: 'failed'; message: string; retry: Readonly<{ title: string; onPress: () => void }> | null }>;
 
+export type WaysWork = Readonly<{ sessionId: string; title: string; items: readonly Readonly<{ id: string; title: string }>[]; selectedId: string; onSelect: (id: string) => void }>;
+
 export type WaysToHelpViewProps = Readonly<{
     step: WaysToHelpStep;
     /** Who looks: the Bot's name, or Happier for an ordinary Session. */
     name: string;
     face: React.ReactNode;
     places: readonly WaysPlace[];
-    /** The Session's open work; more than one asks which. */
-    work: readonly Readonly<{ id: string; title: string }>[];
-    workId: string | null;
-    onChangeWork: (id: string) => void;
+    /** Opens the choice of further Sessions. */
+    onMoreSessions: (() => void) | null;
+    /** The chosen Sessions with more than one open work: which it looks at in each. */
+    work: readonly WaysWork[];
     onTry: (() => void) | null;
     onSchedule: (() => void) | null;
     /** Why the last press didn't start. */
@@ -58,7 +60,7 @@ export function WaysToHelpView(props: WaysToHelpViewProps & CustomModalInjectedP
     const { theme } = useUnistyles();
     const phone = useViewportClass() === 'compact';
     const gutter = useFlowSheetGutterPx();
-    const looked = joinList(places.filter(place => place.chosen && place.read !== 'refused').map(place => place.name));
+    const looked = joinList(places.filter(place => place.chosen && place.read !== 'refused').map(place => place.said ?? place.name));
     const when = step.kind === 'when' ? step : null;
     // Its answers read the newest choice, so choosing a day doesn't draw the frame again.
     const latest = React.useRef(when);
@@ -100,24 +102,26 @@ export function WaysToHelpView(props: WaysToHelpViewProps & CustomModalInjectedP
         setChrome?.({ kind: 'card', header: 'question', screenKey: step.kind === 'looking' ? 'ask' : step.kind, title, subtitle, footer });
     }, [setChrome, step.kind, on, pending, canSave, canTurnOff, canGoBack, title, subtitle, problem, onTry, onSchedule, onClose, stop, again, retry]);
 
-    const unread = step.kind === 'nothing' ? places.filter(place => place.read === 'refused' || place.read === 'partial') : [];
+    const unread = step.kind === 'nothing' || step.kind === 'found' ? places.filter(place => place.read === 'refused' || place.read === 'partial') : [];
     return <View style={[styles.body, { paddingHorizontal: gutter }]}>
         {step.kind === 'found' ? <WayToHelpCard {...step.card} testID={`${TEST_ID}.card`} titled /> : <>
-            <WaysMap testID={`${TEST_ID}.place`} face={props.face} places={places} phone={phone} />
-            {when || step.kind === 'ask' && props.work.length > 1 ? <ListPresentationProvider value="page" pageInsets="contained"><PageRowDensityProvider value="compact">
+            <WaysMap testID={`${TEST_ID}.place`} face={props.face} places={places} phone={phone}
+                {...(props.onMoreSessions && (when || step.kind === 'ask') ? { more: { title: t('waysToHelp.moreSessions'), onPress: props.onMoreSessions } } : {})} />
+            {when || step.kind === 'ask' && props.work.length > 0 ? <ListPresentationProvider value="page" pageInsets="contained"><PageRowDensityProvider value="compact">
                 <ItemGroup surface="none" constrainToContentWidth={false}>
-                    {props.work.length > 1 ? <BesideSelect testID={`${TEST_ID}.work`} title={t('waysToHelp.work')} items={props.work} selectedId={props.workId} onSelect={props.onChangeWork} /> : null}
+                    {props.work.map(({ sessionId, title: label, items, selectedId, onSelect }) => <BesideSelect key={sessionId} testID={`${TEST_ID}.work.${sessionId}`} title={label} items={items} selectedId={selectedId} onSelect={onSelect} />)}
                     {when ? <ScheduleRows testID={`${TEST_ID}.when`} when={when.when} recurringOnly fieldsBeside preview={null}
                         onChange={(next) => { if (next.kind === 'schedule') when.onChangeWhen(next); }} /> : null}
                 </ItemGroup>
             </PageRowDensityProvider></ListPresentationProvider> : null}
             {when?.next != null ? <WaysLook testID={`${TEST_ID}.next`} atMs={when.next} timeZone={when.when.timezone} title={t('waysToHelp.nextLook')} coming
                 time={describeRepeatEdition(when.next, when.when.timezone ?? 'UTC', false).weekdayTime} /> : null}
-            {unread.map(place => <View key={place.id} testID={`${TEST_ID}.unread.${place.id}`} style={styles.unread}>
-                <Icon name="warning-circle" size={18} color={theme.colors.state.attention.foreground} />
-                <Text variant="body" style={styles.quiet}>{t(place.read === 'partial' ? 'waysToHelp.readPartly' : 'waysToHelp.notRead', { source: place.name })}</Text>
-            </View>)}
         </>}
+        {/* Each place that wasn't read says so for itself; whatever the others gave still counts. Why stands on its row while the rows are there. */}
+        {unread.map(place => <View key={place.id} testID={`${TEST_ID}.unread.${place.id}`} style={styles.unread}>
+            <Icon name="warning-circle" size={18} color={theme.colors.state.attention.foreground} />
+            <Text variant="body" style={[styles.quiet, styles.unreadWords]}>{[t(place.read === 'partial' ? 'waysToHelp.readPartly' : 'waysToHelp.notRead', { source: place.said ?? place.name }), step.kind === 'found' ? place.reason : null].filter(Boolean).join(' ')}</Text>
+        </View>)}
     </View>;
 }
 
@@ -134,5 +138,6 @@ const styles = StyleSheet.create((theme) => ({
     body: { paddingTop: theme.space.s4, paddingBottom: theme.space.s12, gap: theme.space.s12 },
     only: { flexDirection: 'row', alignItems: 'center', gap: 7 },
     unread: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    unreadWords: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },
 }));

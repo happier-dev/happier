@@ -114,7 +114,7 @@ it('refuses a shared Pool immediately for an encrypted restricted Workflow on an
   });
   onTestFinished(() => home.mockRestore());
   await expect(readRestrictedWorkflowRunSignIns(lender, { agentTargets: new Map(), connectedServices: [pooled],
-    fixedReadAccount: undefined, providerConnectionIds: new Set(), defaultServiceIdsByAgentTargetKey: new Map() },
+    providerConnectionIds: new Set(), defaultServiceIdsByAgentTargetKey: new Map() },
     'computer-of-friend', false)).rejects.toMatchObject({ errorCode: 'hosted_worker_use_not_allowed',
       error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
 });

@@ -33,7 +33,9 @@ const NEXT_THURSDAY = Date.UTC(2027, 0, 7, 7);
 const REPEAT_TIME_ZONE = 'Europe/Amsterdam';
 const WORK = [{ id: 'photos', title: WAY.itemTitle }, { id: 'prices', title: 'Write the prices for the tall vase' }];
 
-type Scene = Readonly<{ kind: WaysToHelpStep['kind']; sentry?: boolean; read?: WaysPlace['read']; session?: true; way?: WayToHelp; why?: 'unchanged' | 'no_work'; work?: number; problem?: string; on?: true; account?: () => string }>;
+type Scene = Readonly<{ kind: WaysToHelpStep['kind']; sentry?: boolean; read?: WaysPlace['read']; session?: true; way?: WayToHelp; why?: 'unchanged' | 'no_work'; work?: number; problem?: string; on?: true; account?: () => string;
+    /** Two more Sessions and a second Sentry source; `refusedOne`: that source can't be read. */
+    several?: true; refusedOne?: true }>;
 const SCENES: Readonly<Record<string, Scene>> = {
     ask: { kind: 'ask' },
     session: { kind: 'ask', session: true, sentry: false },
@@ -42,7 +44,13 @@ const SCENES: Readonly<Record<string, Scene>> = {
     refused: { kind: 'ask', problem: 'This computer is not connected. Turn it on and try again.' },
     looking: { kind: 'looking' },
     found: { kind: 'found' },
-    unread: { kind: 'found', way: UNREAD, read: 'refused' },
+    unread: { kind: 'found', read: 'refused' },
+    several: { kind: 'ask', several: true },
+    'several-looking': { kind: 'looking', several: true },
+    'several-found': { kind: 'found', several: true, refusedOne: true },
+    'several-nothing': { kind: 'nothing', why: 'unchanged', several: true, refusedOne: true },
+    'several-when': { kind: 'when', several: true },
+    'several-when-refused': { kind: 'when', several: true, refusedOne: true },
     nothing: { kind: 'nothing', why: 'unchanged' },
     quiet: { kind: 'nothing', why: 'no_work', read: 'refused' },
     failed: { kind: 'failed' },
@@ -53,6 +61,7 @@ const SCENES: Readonly<Record<string, Scene>> = {
 
 function SpecimenWindow({ scene, ...chrome }: Readonly<{ scene: Scene }> & CustomModalInjectedProps) {
     const [sentry, setSentry] = React.useState(scene.sentry ?? true);
+    const [others, setOthers] = React.useState<Readonly<Record<string, boolean>>>({ office: true, orders: true, reports: false });
     const [workId, setWorkId] = React.useState<string | null>(scene.work === 0 ? null : scene.why === 'no_work' ? 'prices' : 'photos');
     const [message, setMessage] = React.useState(() => formatWorkSuggestionCopy(WAY).prompt);
     const [kind, setKind] = React.useState(scene.kind);
@@ -60,19 +69,31 @@ function SpecimenWindow({ scene, ...chrome }: Readonly<{ scene: Scene }> & Custo
     const work = WORK.slice(0, scene.work ?? 2);
     const chosen = work.find(item => item.id === workId);
     const read = kind === 'ask' || kind === 'when' ? undefined : kind === 'looking' ? 'reading' as const : 'complete' as const;
+    const asking = kind === 'ask' || kind === 'when';
+    const pick = (id: string) => asking ? { onChange: (next: boolean) => setOthers(current => ({ ...current, [id]: next })) } : {};
+    const other = (id: string, name: string, detail: string): WaysPlace => ({ id: `session.${id}`, icon: <AgentMarkGlyph agentId="codex" size={20} />, name, detail, chosen: others[id] === true,
+        ...(others[id] ? { read } : {}), ...pick(id) });
+    const officeRefused = scene.refusedOne === true && others.office === true && kind !== 'ask' && kind !== 'looking';
     const places: WaysPlace[] = [
         { id: 'session', icon: <AgentMarkGlyph agentId="claude" size={20} />, name: SESSION, chosen: chosen !== undefined, read,
             detail: chosen ? t(chosen.id === 'photos' ? 'waysToHelp.workBlocked' : 'waysToHelp.workOpen', { item: chosen.title }) : t('waysToHelp.workNone') },
-        { id: 'sentry', icon: <HappierBrandMark brand={{ displayName: 'Sentry' }} externallyLabelled size="small" pixelSize={20} />, name: 'Sentry', detail: t('waysToHelp.sentryDetail'), chosen: sentry,
+        ...(scene.several ? [other('orders', 'Autumn orders', t('waysToHelp.workOpen', { item: 'Answer the wholesale question' })), other('reports', 'Monthly report', t('waysToHelp.workOpen', { item: 'Add the September numbers' }))] : []),
+        { id: 'sentry', icon: <HappierBrandMark brand={{ displayName: 'Sentry' }} externallyLabelled size="small" pixelSize={20} />, name: 'Sentry',
+            ...(scene.several ? { detail: 'Shop', said: 'Sentry · Shop' } : { detail: t('waysToHelp.sentryDetail') }), chosen: sentry,
             read: scene.read ?? read, ...(kind === 'ask' || kind === 'when' ? { onChange: setSentry } : {}),
             ...(kind === 'when' && sentry ? { account: scene.account?.() ?? t('waysToHelp.yours', { account: 'Pottery shop' }) } : {}) },
+        ...(scene.several ? [{ id: 'office', icon: <HappierBrandMark brand={{ displayName: 'Sentry' }} externallyLabelled size="small" pixelSize={20} />, name: 'Sentry', said: 'Sentry · Office', detail: 'Office',
+            chosen: others.office === true && !(kind === 'when' && officeRefused), ...(others.office ? { read } : {}), ...pick('office'),
+            ...(officeRefused ? { read: 'refused' as const, reason: t('plugins.triage.surface.failure.authentication') }
+                : kind === 'when' && others.office ? { account: t('waysToHelp.theirs', { account: 'Pottery office', owner: 'Sam' }) } : {}) }] : []),
     ];
     const step: WaysToHelpStep = kind === 'when' ? { kind, when, on: scene.on === true, next: NEXT_THURSDAY, pending: null, onChangeWhen: setWhen, onSave: noop, onTurnOff: noop, onBack: scene.on ? null : () => setKind('ask') }
         : kind === 'looking' ? { kind, onStop: () => setKind('ask') }
         : kind === 'found' ? { kind, card: { way: scene.way ?? WAY, message, onChangeMessage: setMessage, pending: null, onStart: noop, onLater: noop, onNotAgain: noop, onOpenWork: noop } }
             : kind === 'nothing' ? { kind, why: scene.why ?? 'unchanged', onAgain: () => setKind('looking') }
                 : kind === 'failed' ? { kind, message: t('waysToHelp.failedBody'), retry: { title: t('common.retry'), onPress: () => setKind('looking') } } : { kind: 'ask' };
-    return <WaysToHelpView {...chrome} step={step} name={scene.session ? 'Happier' : 'Shop helper'} places={places} work={work} workId={workId} onChangeWork={setWorkId}
+    return <WaysToHelpView {...chrome} step={step} name={scene.session ? 'Happier' : 'Shop helper'} places={places} onMoreSessions={noop}
+        work={work.length > 1 && workId ? [{ sessionId: 'session', title: scene.several ? SESSION : t('waysToHelp.work'), items: work, selectedId: workId, onSelect: setWorkId }] : []}
         face={scene.session ? <Icon name="sparkle" size={44} /> : <SessionBotFace facts={{ seed: 'shop-helper', face: null }} size={72} />}
         onTry={chosen ? () => setKind('looking') : null} onSchedule={() => setKind('when')} problem={scene.problem ?? null} />;
 }

@@ -27,7 +27,7 @@ const EXAMPLE_FACE_PX = 34;
 type Example = NonNullable<BotTemplateContentV1['workedExample']>;
 
 /** The quiet well a template's conversation stands on (lab agents-at-work story 5). */
-export function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNode }>) {
+function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNode }>) {
     return <View testID="bot-template-example" style={styles.well}>
         <View style={styles.texture}><SheetHeadBand /></View>
         {props.children}
@@ -35,7 +35,7 @@ export function BotTemplateExampleWell(props: Readonly<{ children: React.ReactNo
 }
 
 /** A request, under the words that say whose it is. */
-export function BotTemplateExampleRequest(props: Readonly<{ caption: string; request: string; requestLabel: string; hidden?: boolean }>) {
+function BotTemplateExampleRequest(props: Readonly<{ caption: string; request: string; requestLabel: string; hidden?: boolean }>) {
     return <>
         <Text variant="meta" style={styles.caption}>{props.caption}</Text>
         <View style={userMessageBubbleAlignerStyle}>
@@ -50,15 +50,18 @@ export function BotTemplateExampleRequest(props: Readonly<{ caption: string; req
  * The template at work: its own examples, one at a time, and a question of the person's own, answered once. Nothing
  * runs until it is asked.
  */
-export function BotTemplateExample({ content, tryIt, note }: Readonly<{ content: BotTemplateContentV1; tryIt?: BotTemplateTryModel;
+export function BotTemplateExample({ content, tryIt, note, ownWords }: Readonly<{
+    content: Pick<BotTemplateContentV1, 'identity' | 'pet' | 'workedExample' | 'moreExamples'>; tryIt?: BotTemplateTryModel;
     /** Beside the heading while an example stands there. */
-    note?: string }>) {
+    note?: string;
+    /** A Bot described in the person's own words has no example yet: those words stand there until it is asked something. */
+    ownWords?: string }>) {
     const { workedExample, moreExamples, identity, pet } = content;
     const examples: readonly Example[] = [...(workedExample ? [workedExample] : []), ...(moreExamples?.items ?? [])];
     // Until the person picks one, the first example shows, or the question they left without an answer.
     const [picked, setShown] = React.useState<number | 'tried' | null>(null);
     const [question, setQuestion] = React.useState('');
-    if (examples.length === 0 && !tryIt) return null;
+    if (examples.length === 0 && !tryIt && !ownWords) return null;
 
     const shown = picked ?? (tryIt?.state.kind === 'interrupted' ? 'tried' : 0);
     const tried = tryIt && shown === 'tried' && tryIt.state.kind !== 'idle' ? tryIt.state : undefined;
@@ -72,7 +75,7 @@ export function BotTemplateExample({ content, tryIt, note }: Readonly<{ content:
         setQuestion('');
     };
     const face = (working: boolean) => <BotTemplateFace identity={identity} pet={pet} size={EXAMPLE_FACE_PX} working={working} />;
-    const another = examples.length > 1 || (tried && examples.length > 0);
+    const another = examples.length > 1 || (tried && (examples.length > 0 || Boolean(ownWords)));
     return <ItemGroup surface="none"
         title={t(tried?.kind === 'answered' ? 'botTemplates.triedJustNow' : 'botTemplateRecipient.workedExample')}
         titleAccessory={tried?.kind === 'answered' && tryIt
@@ -82,6 +85,10 @@ export function BotTemplateExample({ content, tryIt, note }: Readonly<{ content:
             <BotTemplateExampleWell>
                 {/* Every example takes its place, so the next one, or an answer, moves nothing below it. */}
                 <View style={styles.stack}>
+                    {ownWords ? <View style={[styles.exchange, tried ? styles.waiting : null]} pointerEvents={tried ? 'none' : 'auto'} aria-hidden={Boolean(tried)}
+                        accessibilityElementsHidden={Boolean(tried)} importantForAccessibility={tried ? 'no-hide-descendants' : 'auto'}>
+                        <BotTemplateExampleRequest caption={t('botTemplates.whatYouWrote')} request={ownWords} requestLabel={t('botTemplates.whatYouWrote')} hidden={Boolean(tried)} />
+                    </View> : null}
                     {examples.map((example, at) => {
                         const current = !tried && at === index;
                         return <View key={at} style={[styles.exchange, current ? null : styles.waiting]}
@@ -124,7 +131,7 @@ export function BotTemplateExample({ content, tryIt, note }: Readonly<{ content:
                         {(foreground) => <Icon name="arrow-up" size={ICON_SIZE.sm} color={foreground} />}
                     </PrimaryCircleIconButton> : another ? <RoundButton testID="bot-template-try-another" size="small" display="inverted" disabled={asking}
                         title={moreExamples?.label ?? t('botTemplates.tryAnother')}
-                        onPress={() => setShown(tried ? 0 : (index + 1) % examples.length)} /> : null}
+                        onPress={() => setShown(tried || examples.length === 0 ? 0 : (index + 1) % examples.length)} /> : null}
                 </View> : null}
             </BotTemplateExampleWell>
             {tryIt ? <Text variant="meta" style={styles.quiet}>{t('botTemplates.tryRunsOnce', { agent: tryIt.agentName })}</Text> : null}
