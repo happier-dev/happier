@@ -337,7 +337,7 @@ it.runIf(process.platform === 'linux').each([false, true])(
     const started = ExecutionRunStartResponseSchema.parse(result.result);
     await accept(cli.execute('execution.run.stop', { sessionId: null, runId: started.runId }, scope), 'Stop Run');
     expect(started).toMatchObject({ quietReport: expected });
-    if (!locked) expect(started.quietReport?.value).toBeUndefined();
+    if (!locked) expect(started).not.toHaveProperty('quietReport.value');
   });
 
 it('lists only the encrypted requester’s current Session through its native Agent bridge', async () => {
