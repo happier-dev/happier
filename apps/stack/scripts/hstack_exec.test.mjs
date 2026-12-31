@@ -875,6 +875,9 @@ test('a named test that needs more memory than a small run gets a large place wi
   const place = (...options) => run('--worker', ...options, '--', 'sh', '-c', 'pwd', 'a.test.mjs').stdout.match(/runs\/(\w+)-/)?.[1];
   assert.equal(place(), 'small');
   assert.equal(place('--large'), 'large');
+  // The compiler leaves the programs beside it their share of the run's memory.
+  const compiler = (...options) => run('--worker', ...options, '--', 'sh', '-c', 'echo "$GOMEMLIMIT"', 'a.test.mjs').stdout.trim();
+  assert.deepEqual([compiler(), compiler('--large')], ['5GiB', '7GiB']);
   // What runs without systemd has no limit.
   const limit = (...options) => run('--worker', ...options, '--', 'sh', '-c',
     'systemctl --user show-environment >/dev/null 2>&1 || { echo none; exit; }; cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"').stdout.trim();

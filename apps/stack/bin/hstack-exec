@@ -246,8 +246,9 @@ run_scoped() { # memory-limit folders(newline separated) command...
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   [ -n "$large" ] || [ "$limit" = 20G ] && more='' || more=' With --large it may use more.'
   # esbuild and the TypeScript compiler let their memory grow far beyond what they need: a whole CLI build
-  # took 19.9 GB without this limit, 13.7 GB with it, in the same time.
-  export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
+  # took 19.9 GB without this limit, 13.7 GB with it, in the same time. In a small run the programs beside them need room
+  # too: with 7, every second build of the protocol package was killed at 8 GB; with 5 it stayed below 5.5.
+  export GOMEMLIMIT="${GOMEMLIMIT:-$([ "$limit" = 8G ] && echo 5 || echo 7)GiB}"
   # Vitest starts several thread pools of one thread per CPU core, and pnpm asks for huge pages.
   # On a large host both cost more system time than the test itself.
   export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-8}" TOKIO_WORKER_THREADS="${TOKIO_WORKER_THREADS:-4}"
