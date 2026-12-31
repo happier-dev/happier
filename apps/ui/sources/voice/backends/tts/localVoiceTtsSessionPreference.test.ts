@@ -38,13 +38,14 @@ const initialSettings = storage.getState().settings;
 const initialMachines = storage.getState().machines;
 const initialMachineLists = storage.getState().machineListByServerId;
 const initialSessions = storage.getState().sessions;
-const statusReply = DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [{
+const parsedStatusReply = DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: true, models: [{
   kind: 'tts_sherpa', packId: 'kokoro-82m-v1.0-onnx-q8-wasm', model: 'kokoro', version: '1',
   executionSupport: ['daemon'], runtimeFamily: 'sherpa_kokoro_offline', runtimeSupported: true,
   installState: 'installed', progress: null, lastError: null, updatedAtMs: 1,
   voices: [{ id: 'af_heart', title: 'Heart' }, { id: 'am_adam', title: 'Adam' }], defaultVoiceId: 'af_heart',
 }] });
-if (!statusReply.ok) throw new Error('Expected ok statusReply fixture');
+if (!parsedStatusReply.ok) throw new Error('Expected ok statusReply fixture');
+const statusReply = parsedStatusReply;
 const serverFeatures = FeaturesResponseSchema.parse({ features: {
   voice: { enabled: true }, execution: { runs: { enabled: true } },
   machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } },
