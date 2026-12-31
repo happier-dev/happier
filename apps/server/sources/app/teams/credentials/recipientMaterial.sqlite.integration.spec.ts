@@ -1,3 +1,16 @@
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { readCurrentContributionRegistry } from '../../../../../cli/src/agent/catalog/snapshot';
+import { normalizeActionExecuteResult } from '../../../../../cli/src/cli/commands/session/shared/normalizeActionExecuteResult';
+import { normalizeSessionTeamCredentialLaunch, readSessionTeamCredentialResourceCatalog, SessionTeamCredentialLaunchUnavailableError } from '../../../../../cli/src/session/services/sessionTeamCredentialLaunch';
+import { projectSessionRunnerLaunchAdmissionFailure } from '../../../../../cli/src/session/shared/spawnSessionContract';
+import { projectSessionSpawnFailure } from '../../../../../cli/src/session/creation/projectSessionSpawnFailure';
+import { registerTeamCredentialResourceRoutes } from './registerTeamCredentialResourceRoutes';
+
 import { createTeamDirectActionMaterialFixture } from './directActionMaterial.testkit';
 import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -107,6 +120,7 @@ describe("Team credential recipient material", () => {
             tempDirPrefix: "team-credential-recipient-material-",
             initEncrypt: true,
             env: {
+                HAPPIER_FEATURE_TEAMS__ENABLED: "1",
                 HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
                 HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed",
             },
@@ -217,6 +231,121 @@ describe("Team credential recipient material", () => {
                 allMembersAllowedRoutes: null, memberGrants: [], groupGrants: [], accountGrants: [] },
         }))).resolves.toMatchObject({ ok: true });
         await expect(open()).resolves.toEqual({ ok: false, outcome: "unavailable", reason: "access_removed" });
+    });
+
+    it.each([
+        ['friend', 'plain'],
+        ['friend', 'e2ee'],
+        ['Team', 'plain'],
+        ['Team', 'e2ee'],
+    ] as const)('starts with a %s share for a %s borrower only while the material is current', async (share, mode) => {
+        const personalShare = share === 'friend';
+        const agentId = personalShare ? 'claude' : 'codex';
+        const service = personalShare ? { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }
+            : { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        const homeId = await getOrCreateServerIdentityId();
+        const fixture = await createTeamDirectActionMaterialFixture({
+            homeServerIdentityId: homeId, personalShare, serviceId: service.localId, servicePluginId: service.pluginId,
+        });
+        const { custodian, recipient, resource, sourceMemberKey } = fixture;
+        const { teamId } = fixture.input;
+        const reseal = async (payload: typeof fixture.payload, recipientMode: typeof mode) => {
+            const preparation = await inTx(tx => prepareTeamCredentialRecipientMaterialInTx(tx, {
+                teamId, resourceId: resource.id, actorAccountId: custodian.id, sourceMemberKey, cursor: null,
+            }));
+            const prepared = preparation.ok && preparation.recipients.find(row => row.recipientAccountId === recipient.id);
+            if (!preparation.ok || !prepared) throw new Error('Expected the borrower in Home preparation');
+            expect(prepared.recipientMode).toBe(recipientMode);
+            const kem = recipientMode === 'e2ee' ? await loadXWingDraft11() : null;
+            const key = kem && await resolveVerifiedResourceRecipientV1({ ...prepared, homeId, accountId: recipient.id });
+            if (kem && !key) throw new Error('Expected the current borrower key');
+            const stored = kem && key
+                ? createTeamCredentialDirectMaterialOtherV1({ payload, recipientPublicKey: key.publicKey, kem, randomBytes: tweetnacl.randomBytes })
+                : createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' });
+            await expect(inTx(tx => upsertTeamCredentialRecipientMaterialInTx(tx, {
+                actorAccountId: custodian.id, resourceId: resource.id, recipientAccountId: recipient.id, sourceMemberKey,
+                sourceVersion: payload.sourceVersion, recipientMode, stored, expectedResourceRevision: preparation.resourceRevision,
+                recipientContentPublicKeyFingerprint: prepared.recipientContentPublicKeyFingerprint,
+                expectedStoredSourceVersion: prepared.expectedStoredSourceVersion,
+                expectedPublishedSourceVersion: preparation.publishedSourceVersion,
+            }))).resolves.toMatchObject({ ok: true, changed: true });
+        };
+
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async app => {
+            app.machineDaemonPresence = { in: () => ({ fetchSockets: async () => [] }) };
+            const readHome = async (input: unknown) => {
+                const response = await app.inject({ method: 'POST', url: TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+                    headers: { 'x-test-user-id': recipient.id, 'content-type': 'application/json' }, payload: JSON.stringify(input) });
+                expect(response.statusCode, response.body).toBe(200);
+                return TeamCredentialResourceDiscoveryPageV1Schema.parse(response.json());
+            };
+            const lookup = { teamIds: [], includeAccountShares: true, resourceIds: [resource.id] };
+            const readSelection = async () => {
+                const home = await readHome(lookup);
+                const selection = home.resources[0]?.connectedServiceSelections[0];
+                if (selection?.deliveryMode !== 'direct') throw new Error('Expected the original Home selection', { cause: home });
+                return selection;
+            };
+            let selection = await readSelection();
+            let currentPayload = fixture.payload;
+            if (mode === 'e2ee') {
+                await createRotatedE2eeAccount({ existingAccountId: recipient.id, beforeRotation: async () => {
+                    await reseal(fixture.payload, 'e2ee');
+                    selection = await readSelection();
+                } });
+            } else {
+                // A Plain borrower has no recipient key. A lender's source
+                // revision change leaves the same stale-material Home shape.
+                const renewed = await fixture.renewPrimary();
+                const sourceVersion = computeTeamCredentialConnectedAccountSourceVersionV1({
+                    sourceAccountId: fixture.sourceAccount.accountId,
+                    credentialIncarnation: renewed.incarnation, sourceMember: fixture.payload.sourceMember,
+                    credentialRevision: renewed.credentialRevision, configurationRevision: null,
+                    authenticationModeId: fixture.payload.material.authenticationModeId,
+                    contributionContractVersion: TEST_DIRECT_CONTRIBUTION_CONTRACT_VERSION,
+                });
+                currentPayload = { ...fixture.payload, sourceVersion, material: { ...fixture.payload.material,
+                    credential: { v: 1, values: { token: renewed.token } } } };
+            }
+            const contributions = readCurrentContributionRegistry();
+            const agent = contributions.agentDefinitionsById.get(agentId);
+            if (!agent) throw new Error('Expected the installed Agent declaration');
+            const start = () => normalizeSessionTeamCredentialLaunch({
+                agentId, agentTargetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agent.identity }),
+                contributions, applications: [],
+                options: { directory: '/tmp/shared-sign-in', connectedServices: { v: 2,
+                    bindingsByServiceId: { [buildQualifiedPluginContributionKey(service)]: selection } } },
+                readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: ({ input }) => readHome(input) }),
+            });
+            expect(await readHome(lookup)).toMatchObject({ failures: [], resources: [{
+                id: resource.id, teamId, readiness: { kind: 'available' }, mayReceiveDirect: true,
+                directMaterialState: 'stale', connectedServiceSelections: [],
+            }] });
+            const error: unknown = await start().catch(failure => failure);
+            const code = DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.preparing;
+            const message = 'This shared sign-in is waiting for the computer of the person who shared it. Try again once that computer is online, or choose another account.';
+            expect(error).toMatchObject({ code, message });
+            if (!(error instanceof SessionTeamCredentialLaunchUnavailableError)) throw error;
+            const failure = projectSessionRunnerLaunchAdmissionFailure({ kind: 'launch_error',
+                code: error.code, message: error.message, failureCause: error.failureCause });
+            if (!failure) throw new Error('Expected a typed launch refusal');
+            const action = projectSessionSpawnNewRefusalFailureV1(projectSessionSpawnFailure(failure));
+            expect(action.failureCause?.errorCode).toBe(code);
+            expect(normalizeActionExecuteResult(action)).toMatchObject({ ok: false, errorMessage: message });
+
+            await reseal(currentPayload, mode);
+            await expect(start()).resolves.toMatchObject({ options: {
+                teamCredentialBindings: [expect.objectContaining({ resourceId: resource.id, teamId, deliveryMode: 'direct' })],
+            } });
+
+            await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+                actorAccountId: custodian.id, authentication: fixture.input.authentication,
+                input: { resourceId: resource.id, expectedRevision: resource.revision,
+                    allMembersAllowedRoutes: null, memberGrants: [], groupGrants: [], accountGrants: [] },
+            }))).resolves.toMatchObject({ ok: true });
+            expect(await readHome(lookup)).toEqual({ failures: [], resources: [], nextCursor: null });
+            await expect(start()).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        });
     });
 
     it('admits another Account’s declared finite Action once and applies direct grant withdrawal at the next admission', async () => {

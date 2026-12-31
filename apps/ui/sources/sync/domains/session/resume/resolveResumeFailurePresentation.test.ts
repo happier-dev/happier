@@ -5,6 +5,7 @@ import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/s
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { t } from '@/text';
 
 describe('session resume failure presentation', () => {
@@ -99,6 +100,15 @@ describe('session resume failure presentation', () => {
             kind: 'launch_error', code: 'agent_signed_out', message: 'Select your own credential.', failureCause,
         } } }, 'Resume failed')).toMatchObject({ kind: 'agent_setup', errorCode: 'agent_signed_out', failureCause });
     });
+    it('keeps the recipient-key refusal in diagnostics and shows only the shared sign-in recovery on Send again', () => {
+        const code = DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.recipient_binding_changed;
+        expect(resolveResumeFailurePresentation({ errorCode: 'resume_failed', details: { errorDetail: {
+            kind: 'launch_error', code, message: 'Recipient binding changed',
+        } } }, 'Resume failed')).toEqual({ kind: 'alert', errorCode: code,
+            message: t('session.startFailure.teamCredentialBinding.sharedSignInWaiting'),
+        });
+    });
+
     it('reuses the existing Team credential copy for a stale selection', () => {
         const code = 'team_credential_provider_selection_not_current';
         const presentation = resolveResumeFailurePresentation({ errorCode: code,

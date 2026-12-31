@@ -188,7 +188,8 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   // A fresh brokered launch uses the current offer for the selected Team
   // model. Direct and native delivery still require the selected revision.
   if (model?.providerConnectionId == null && explicitModelBinding && explicitModelBinding.resourceId !== null) {
-    if (!fresh && explicitModelBinding.deliveryMode === 'direct' && isDirectCredentialResourceWithdrawn(explicitModelResource)) {
+    if (explicitModelBinding.deliveryMode === 'direct' && (!explicitModelResource
+      || (!fresh && isDirectCredentialResourceWithdrawn(explicitModelResource)))) {
       throw new SessionTeamCredentialBindingRejectedError('access_removed');
     }
     if (!explicitModelResource) {
@@ -205,7 +206,10 @@ export async function normalizeSessionTeamCredentialLaunch(input: Readonly<{
   const retainedDirectRoutes: SessionTeamCredentialBindingIntentV1[] = [];
   for (const { scope, selection } of selectedPurposes) {
     const resource = resources.find(candidate => candidate.id === selection.resourceId);
-    if (!resource) throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
+    if (!resource) {
+      if (selection.deliveryMode === 'direct') throw new SessionTeamCredentialBindingRejectedError('access_removed');
+      throw new SessionTeamCredentialLaunchUnavailableError('resource_unavailable', 'resource_selection');
+    }
     if (fresh) {
       purposeSelections.push({ purpose: scope.purpose, services: scope.serviceRefs, selection, teamId: resource.teamId });
     } else if (selection.deliveryMode === 'direct') {

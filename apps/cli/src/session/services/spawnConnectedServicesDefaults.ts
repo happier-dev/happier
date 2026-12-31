@@ -8,6 +8,7 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorDeps, AgentConnectedAccountPurposeDefault, QualifiedConnectedAccountPurposeV1, ConnectedServiceBindingSelectionV1, ConnectedServiceBindingSelectionV2, ConnectedServiceBindingsV2, ProviderBrokerApplicationBindingV1, TeamCredentialResourceCatalogEntryV1, TeamResourceConnectedServiceSelectionV2 } from '@happier-dev/protocol';
 import { readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentListV1, SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 
@@ -496,9 +497,8 @@ function normalizeBindingForSpawn(
 }
 
 /**
- * A durable Team default is a reference, not an entitlement: it resolves only
- * while the settings' own Home still offers that exact selection from the
- * named Team. The catalog is read from the same Home the settings came from.
+ * Match the durable default in its own Home catalog. A Home readiness
+ * refusal may explain why the exact selection is temporarily omitted.
  */
 function resolveCurrentTeamResourceDefault(params: Readonly<{
   serviceId: string | readonly string[];
@@ -508,6 +508,7 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
 }>): Readonly<{
   resource: TeamCredentialResourceCatalogEntryV1;
   selection: TeamResourceConnectedServiceSelectionV2;
+  refusal: ReturnType<typeof projectTeamCredentialLaunchReadinessRefusal>;
 }> | null {
   const { selection, catalog } = params;
   if (!catalog) return null;
@@ -515,8 +516,13 @@ function resolveCurrentTeamResourceDefault(params: Readonly<{
 
   const services = serviceIds.map(parseQualifiedPluginContributionKey).filter(service => service !== null);
   for (const resource of catalog.resources) {
-    const offeredSelection = resolveTeamResourceConnectedServiceSelectionV1({ resource, teamId: params.teamId, selection, services });
-    if (offeredSelection) return { resource, selection: offeredSelection };
+    if (resource.id !== selection.resourceId) continue;
+    const refusal = projectTeamCredentialLaunchReadinessRefusal(resource, selection.deliveryMode, 'purpose_binding');
+    const offeredSelection = resolveTeamResourceConnectedServiceSelectionV1({
+      resource, teamId: params.teamId, selection, services,
+      retainMissingDirectSelectionForRefusal: refusal?.code === DIRECT_SHARED_SIGN_IN_WAIT_CODES_V1.preparing,
+    });
+    if (offeredSelection) return { resource, selection: offeredSelection, refusal };
   }
   return null;
 }
@@ -558,7 +564,7 @@ export function resolvePurposeTeamCredentialBindingIntents(params: Readonly<{
         'connected_services_team_default_requires_current_resource',
       );
     }
-    const refusal = projectTeamCredentialLaunchReadinessRefusal(resolved.resource, resolved.selection.deliveryMode, 'purpose_binding');
+    const { refusal } = resolved;
     if (refusal) throw new ConnectedServicesDefaultUnavailableError(refusal.code, 'purpose_binding', undefined, refusal.failureCause);
     intents.push({
       v: 1,
@@ -698,7 +704,7 @@ export function resolveSpawnConnectedServicesDefaultDisposition(params: Readonly
           reason: 'connected_services_team_default_requires_current_resource',
         };
       }
-      const refusal = projectTeamCredentialLaunchReadinessRefusal(resolved.resource, resolved.selection.deliveryMode, 'purpose_binding');
+      const { refusal } = resolved;
       if (refusal) return { kind: 'unavailable', reason: refusal.code,
         ...(refusal.failureCause ? { failureCause: refusal.failureCause } : {}) };
       bindingsByServiceId[serviceId] = resolved.selection;

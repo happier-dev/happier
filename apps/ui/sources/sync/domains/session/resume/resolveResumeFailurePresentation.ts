@@ -1,3 +1,4 @@
+import { isDirectSharedSignInWaitCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SESSION_MANAGED_TARGET_BUSY_CODE, SPAWN_SESSION_ERROR_CODES, type SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
@@ -113,7 +114,8 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     if (ownerCode && sharedModel) return { kind: 'alert', errorCode: ownerCode, message: sharedModel };
     const causeMessage = presentSessionStartupFailureCause(ownerCode, undefined, runtimeCause);
     if (ownerCode && causeMessage) return { kind: 'alert', errorCode: ownerCode,
-        message: t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };
+        message: isDirectSharedSignInWaitCodeV1(ownerCode) ? causeMessage
+            : t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };
     if (detail?.kind === 'launch_error') {
         return { kind: 'alert', errorCode: ownerCode,
             message: redactBugReportSensitiveText(detail.message).trim() || fallbackMessage };

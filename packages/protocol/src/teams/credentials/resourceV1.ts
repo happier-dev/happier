@@ -866,6 +866,7 @@ export function resolveTeamResourceConnectedServiceSelectionV1(input: Readonly<{
   teamId: string | null;
   selection: TeamResourceConnectedServiceSelectionV2;
   services: readonly Readonly<{ pluginId: string; localId: string }>[];
+  retainMissingDirectSelectionForRefusal?: boolean;
 }>): TeamResourceConnectedServiceSelectionV2 | null {
   const source = input.resource.sourcePresentation;
   if (input.resource.teamId !== input.teamId || input.resource.id !== input.selection.resourceId
@@ -879,10 +880,12 @@ export function resolveTeamResourceConnectedServiceSelectionV1(input: Readonly<{
   if (input.resource.readiness.kind === 'available' && !source) return null;
   const offered = input.resource.connectedServiceSelections.find(selection =>
     areTeamResourceConnectedServiceSelectionsEqual(selection, input.selection));
-  // The entitled catalog deliberately omits choices for unavailable sources/corrupt resources.
-  // Absence preserves their diagnosis; an explicit changed choice never matches the old binding.
-  return offered ?? (input.resource.readiness.kind !== 'available' && input.resource.connectedServiceSelections.length === 0
-    ? input.selection : null);
+  // Home omits unusable choices. Retain the requested identity for a refusal only
+  // when Home has omitted the choice, and let an explicitly changed choice fail matching.
+  const unavailableSource = input.resource.readiness.kind !== 'available' && input.resource.connectedServiceSelections.length === 0;
+  const missingDirectSelection = input.retainMissingDirectSelectionForRefusal && input.selection.deliveryMode === 'direct'
+    && !input.resource.connectedServiceSelections.some(selection => selection.deliveryMode === 'direct');
+  return offered ?? (unavailableSource || missingDirectSelection ? input.selection : null);
 }
 export type TeamCredentialResourcePageV1 = z.infer<typeof TeamCredentialResourcePageV1Schema>;
 export type TeamCredentialResourceListFilterV1 = z.infer<typeof TeamCredentialResourceListFilterV1Schema>;

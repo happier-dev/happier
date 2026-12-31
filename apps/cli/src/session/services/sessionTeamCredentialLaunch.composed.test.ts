@@ -154,6 +154,39 @@ describe('Session Team launch composition', () => {
     })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
   });
 
+  it('reports a withdrawn direct share when a new Session starts without the account share', async () => {
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1, ref: {
+      source: 'team_resource', resourceId: resource.id, teamId: null, deliveryMode: 'direct',
+      agentTargetKey: target, modelId: 'gpt-6-luna', expectedResourceRevision: 7,
+    } });
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-launch', modelSelection: selection },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope,
+        homeDomainAction: async request => {
+          expect(TeamCredentialResourceDiscoverInputV1Schema.parse(request.input)).toMatchObject({
+            resourceIds: [resource.id], includeAccountShares: true,
+          });
+          return { resources: [], nextCursor: null, failures: [] };
+        },
+      }),
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  });
+
+  it('reports a withdrawn direct purpose share when a new Session starts without the account share', async () => {
+    const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'muse', sourceKind: 'built_in' });
+    const directSelection = { ...selection, deliveryMode: 'direct' as const, disclosedMember: {
+      service: { pluginId: 'happier.agent.muse', localId: 'muse-account' }, accountId: 'source-muse-account',
+    } };
+    await expect(normalizeSessionTeamCredentialLaunch({
+      options: { directory: '/tmp/team-muse', connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.muse/muse-account': directSelection,
+      } } },
+      agentId: 'muse', agentTargetKey, contributions: readCurrentContributionRegistry(), applications: [],
+      readCatalog: async () => [],
+    })).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+  });
+
   it.each(['pi', 'codex', 'opencode'])('refuses a completed empty broker catalog through %s spawn admission', async agentId => {
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.' + agentId, localId: agentId } });
     const empty = TeamCredentialResourceCatalogEntryV1Schema.parse({ ...resource, providerModels: [],
