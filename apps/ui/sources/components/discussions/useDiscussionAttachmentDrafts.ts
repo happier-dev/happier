@@ -4,7 +4,8 @@ import { useAttachmentDraftManager } from '@/components/sessions/attachments/use
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { DiscussionDraftAddress } from './useDiscussionDraft';
 import { prepareAttachmentPayloads, type PreparedAttachmentPayloads } from '@/sync/domains/attachments/prepareAttachmentPayloads';
-import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { assertAttachmentDraftSourcesAvailable, type AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { bindAttachmentDraftPersistence } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import type { DiscussionMutationStatus } from '@/sync/ops/discussions/discussionRepository';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
 import { discussionFailureLabel } from './discussionFailureLabel';
@@ -24,12 +25,16 @@ export type DiscussionAttachmentDraftOptions = Readonly<{
 /** The mounted Discussion document binds the existing shared intake owner. */
 export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraftOptions) {
     const key = serverAccountScopedResourceKey(options.scope, canonicalSessionDraftAddressV2(options.address));
+    // The draft's text keeps each file's chip, so the files have to outlive a reload too.
+    bindAttachmentDraftPersistence(key, options.scope);
     const mountedKey = React.useRef(key);
     const mounted = React.useRef(true);
     const manager = useAttachmentDraftManager({ enabled: options.enabled, maxFileBytes: options.maxFileBytes,
         memoryKey: key,
         onPickedDrafts: options.onPickedDrafts, onRemoveDraft: options.onRemoveDraft });
-    const { getDraftsSnapshot, applyDraftPatch, removeSubmittedDrafts } = manager;
+    const { getDraftsSnapshot, applyDraftPatch, removeSubmittedDrafts, retainDraftsForSubmit } = manager;
+    // A send may finish after the person left: its files stay in memory until then, so its success still removes them.
+    const sendHold = React.useMemo<{ release?: () => void }>(() => ({}), [key]);
     React.useLayoutEffect(() => {
         mounted.current = true;
         mountedKey.current = key;
@@ -38,7 +43,7 @@ export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraft
     const settleSubmission = React.useCallback((drafts: readonly AttachmentDraft[], status: DiscussionMutationStatus, errorCode?: string) => {
         // The captured manager settles its original memory address even after
         // navigation; it never consults a successor tray's mutable key.
-        if (status === 'observed_success') { removeSubmittedDrafts(drafts); return; }
+        if (status === 'observed_success') { removeSubmittedDrafts(drafts); sendHold.release?.(); sendHold.release = undefined; return; }
         const failed = (status === 'failed' || status === 'outcome_unknown') && errorCode !== 'canceled';
         // The tray says the reason a person can act on (the repository's refusal vocabulary), not the code.
         const error = failed ? discussionFailureLabel(status === 'outcome_unknown' ? 'outcome_unknown' : errorCode ?? 'outcome_unknown') : undefined;
@@ -47,12 +52,15 @@ export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraft
             error,
             uploadProgress: undefined,
         }, draft.source);
-    }, [applyDraftPatch, removeSubmittedDrafts]);
+    }, [applyDraftPatch, removeSubmittedDrafts, sendHold]);
     const prepareSubmission = React.useCallback(async (input: PreparationOptions = {}): Promise<DiscussionAttachmentSubmission> => {
         const isCurrent = () => mounted.current && mountedKey.current === key && input.isCurrent?.() !== false;
         if (!isCurrent() || input.signal?.aborted) throw Object.assign(new Error('Attachment preparation canceled'), { code: 'canceled' });
         if (!options.enabled) throw Object.assign(new Error('Attachment intake is unavailable'), { code: 'unsupported_action' });
         const drafts = getDraftsSnapshot();
+        // The row already asks to attach a missing file again; sending would turn it into an empty one.
+        assertAttachmentDraftSourcesAvailable(drafts);
+        sendHold.release ??= retainDraftsForSubmit();
         settleSubmission(drafts, 'sending');
         try {
             const prepared = await prepareAttachmentPayloads({ ...input, drafts, maxFileBytes: options.maxFileBytes, isCurrent });
@@ -63,7 +71,7 @@ export function useDiscussionAttachmentDrafts(options: DiscussionAttachmentDraft
             settleSubmission(drafts, 'failed', code);
             throw error;
         }
-    }, [getDraftsSnapshot, key, options.enabled, options.maxFileBytes, settleSubmission]);
+    }, [getDraftsSnapshot, key, options.enabled, options.maxFileBytes, retainDraftsForSubmit, sendHold, settleSubmission]);
     return { ...manager, prepareSubmission, settleSubmission };
 }
 

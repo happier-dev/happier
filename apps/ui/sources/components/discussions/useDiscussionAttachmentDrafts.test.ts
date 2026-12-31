@@ -27,14 +27,27 @@ describe('Discussion shared attachment intake', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('refuses to send a file whose source is gone and keeps what its row says', async () => {
+        const hook = await renderHook(() => useDiscussionAttachmentDrafts({
+            scope: { serverId: 'missing-home', accountId: 'missing-account' }, address: { kind: 'newDiscussion' }, enabled: true, maxFileBytes: 50,
+        }));
+        const missing = { id: 'gone', status: 'error' as const, errorCode: 'attachment_source_missing', error: 'Attach it again',
+            source: { kind: 'memory' as const, name: 'gone.txt', bytes: new Uint8Array() } };
+        act(() => hook.getCurrent().replaceDrafts([missing]));
+        await act(async () => { await expect(hook.getCurrent().prepareSubmission()).rejects.toMatchObject({ rpcErrorCode: 'attachment_source_missing' }); });
+        expect(hook.getCurrent().drafts).toMatchObject([{ id: 'gone', status: 'error', error: 'Attach it again' }]);
+        act(() => hook.getCurrent().clearDrafts());
+        await hook.unmount();
+    });
     it('settles and patches only the captured Home when a retained manager binds a new key with the same source', async () => {
         const initial = { scope: { serverId: 'old-home', accountId: 'key-account' },
             address: { kind: 'discussion' as const, discussionId: 'key-discussion' }, enabled: true, maxFileBytes: 50 };
         const hook = await renderHook((options: typeof initial) => useDiscussionAttachmentDrafts(options), { initialProps: initial });
         act(() => { hook.getCurrent().addWebFiles([], { sources: [{ kind: 'memory', name: 'same.txt', bytes: new Uint8Array([1]) }] }); });
-        const captured = hook.getCurrent().getDraftsSnapshot();
+        let captured: Awaited<ReturnType<ReturnType<typeof hook.getCurrent>['prepareSubmission']>>['drafts'] = [];
         const oldPatch = hook.getCurrent().applyDraftPatch;
         const oldSettle = hook.getCurrent().settleSubmission;
+        await act(async () => { captured = (await hook.getCurrent().prepareSubmission()).drafts; });
         await hook.rerender({ ...initial, scope: { ...initial.scope, serverId: 'new-home' } });
         act(() => hook.getCurrent().replaceDrafts(captured));
         act(() => { oldPatch(captured[0]!.id, { status: 'error' }, captured[0]!.source); oldSettle(captured, 'observed_success'); });
@@ -52,8 +65,9 @@ describe('Discussion shared attachment intake', () => {
             { kind: 'memory', name: 'replace-me.txt', bytes: new Uint8Array([1]) },
             { kind: 'memory', name: 'accepted.txt', bytes: new Uint8Array([2]) },
         ] }); });
-        const captured = first.getCurrent().getDraftsSnapshot();
+        let captured: Awaited<ReturnType<ReturnType<typeof first.getCurrent>['prepareSubmission']>>['drafts'] = [];
         const settle = first.getCurrent().settleSubmission;
+        await act(async () => { captured = (await first.getCurrent().prepareSubmission()).drafts; });
         await first.unmount();
         const reopened = await renderHook(() => useDiscussionAttachmentDrafts(options));
         act(() => {
