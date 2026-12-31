@@ -3023,7 +3023,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const { sessionPlacement } = projectFilesPlacement;
     const retainedCopySource = readSessionPlacementProjectFilesV1(sessionPlacement).projectFilesSource;
-    const retainedCopySourceWorkspace = retainedCopySource?.kind === 'managed'
+    const retainedCopySourceWorkspace = retainedCopySource && 'workspace' in retainedCopySource
         ? retainedCopySource.workspace : null;
     const retainedCopyLookup = useNewSessionRetainedCopyLookup({
         machineId: selectedMachineId,
