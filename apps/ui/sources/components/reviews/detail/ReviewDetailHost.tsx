@@ -1347,6 +1347,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const tryItAgain = React.useMemo(() => startTryItAgain && latestRound && scope ? { round: latestRound.ordinal + 1, starting: newRound.starting,
     code: readReviewNextCode(latestRound, scope.serverId, props.observedHead), start: startTryItAgain } : null,
   [latestRound, newRound.starting, props.observedHead, scope, startTryItAgain]);
+  const allImplementable = React.useMemo(() => findings.implement.eligible(), [findings.implement.eligible]);
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
     // route's "Artifacts" (G3b); the page header takes over once the record opens.
@@ -1383,7 +1384,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // One primary (lab `detail-findings`): Submit review when the Review asks it of you; otherwise "Fix N findings"
   // once a finding is accepted and not yet fixed. While findings still wait for a decision and none is accepted there
   // is no primary (the glance names the next step); New round leads only once the round is settled.
-  const allImplementable = React.useMemo(() => findings.implement.eligible(), [findings.implement.eligible]);
   const offerImplementation = (eligible: ImplementableFindings) => eligible.length > 0 ? {
     title: t('runPage.review.implementFixes', { count: eligible.length }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy,
