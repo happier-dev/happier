@@ -3,7 +3,7 @@ import { resolve } from 'node:path'
 
 import { describe, expect, it } from 'vitest'
 
-import { BUILT_FILES_READ_BY, PACKAGED_CLI_READ_BY, resolveIntegrationBuild } from './test-setup.integration'
+import { BUILT_FILES_READ_BY, resolveIntegrationBuild } from './test-setup.integration'
 
 describe('what an integration run builds first', () => {
   it('builds nothing for tests that read no built files', () => {
@@ -22,14 +22,11 @@ describe('what an integration run builds first', () => {
     expect(resolveIntegrationBuild(['scripts/buildOutputs.spawnHooks.integration.test.ts'])).toBe('full')
   })
 
-  it('only prepares the bundled CLI for a slow selection that consumes it', () => {
-    const source = ['src/mcp/servers/probeMcpStdioServerTools.slow.test.ts']
-    expect(resolveIntegrationBuild(source)).toEqual([])
-    expect(resolveIntegrationBuild([...source, 'src/cli/runtime/update/runtimeReexec.wiring.slow.test.ts'])).toBe('full')
-    expect(resolveIntegrationBuild(['src/daemon/daemon.spawnStop.stress.slow.test.ts'])).toBe('full')
+  it('builds nothing for slow tests, which start the command line from source', () => {
+    expect(resolveIntegrationBuild(['src/mcp/servers/probeMcpStdioServerTools.slow.test.ts', 'src/cli/runtime/update/runtimeReexec.wiring.slow.test.ts'])).toEqual([])
   })
 
   it('names only tests that exist', () => {
-    expect([...Object.keys(BUILT_FILES_READ_BY), ...PACKAGED_CLI_READ_BY].filter(file => !existsSync(resolve(file)))).toEqual([])
+    expect(Object.keys(BUILT_FILES_READ_BY).filter(file => !existsSync(resolve(file)))).toEqual([])
   })
 })
