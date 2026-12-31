@@ -30,6 +30,8 @@ import {
 } from '@/components/sessions/authoring/ContextualStartComposer';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { ExecutionRunProfileOptionFields } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
+import { ComparisonReviewFailure } from '@/components/sessions/runs/launcher/ComparisonReviewFields';
+import { ReviewStartFooterReason } from '@/components/sessions/runs/launcher/ReviewStartFooterReason';
 import { createReviewStartSheetChrome } from '@/components/sessions/runs/launcher/reviewStartSheetChrome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -45,7 +47,8 @@ import { t } from '@/text';
 
 /**
  * Dev-only specimen of the Reviews start sheet (Presets & Crews r16 `review-a`; Reviews lab rounds 8–12 `start-rounds`,
- * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec and its file count.
+ * `start-deep`): the real sheet chrome, subject, step, option and shared Who-list owners with fixture reviewers. `?scene=rounds` opens three steps, `?scene=deep` adds DeepSec and its file count,
+ * `?scene=unreachable` keeps Start waiting on reviewers the Home didn't answer for.
  * Fixture names are the lab's illustration, not product copy; nothing is started.
  */
 type Fixture = Readonly<{
@@ -215,6 +218,7 @@ const SCENES: Readonly<Record<string, readonly ReviewDraftStep[]>> = {
   ],
   'count-stopped': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   'count-error': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
+  unreachable: [{ kind: 'review', reviewers: pick('claude', 'codex'), instructions: '' }],
   'option-defaults': [{ kind: 'review', reviewers: pick('deepsec'), instructions: '' }],
   deep: [
     { kind: 'review', reviewers: pick('claude', 'deepsec'), instructions: '' },
@@ -356,13 +360,17 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
     SCENES[scene]!,
   );
   const offersTryIt = scene.startsWith('try-it') || scene === 'run-qa';
+  const unreachable = scene === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome') : null;
   const kind = steps.every(isReviewTryItStep) ? 'qa' : steps.some(isReviewTryItStep) ? 'reviewAndTry' : 'review';
   // The start's footer (lab r16): Cancel, Save as workflow and the one primary; nothing starts here.
   useModalCardChrome(props.setChrome, React.useMemo(() => ({ ...createReviewStartSheetChrome(undefined, { kind: scene === 'document' ? 'document' : kind, machine: 'MacBook Pro' }),
-    footer: <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
-      {scene === 'document' ? null : <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>}
-      <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} onPress={noop} />
-    </ModalCardFooterActions> }), [kind, props.onClose, scene]));
+    footer: <View style={styles.footer}>
+      {unreachable ? <ReviewStartFooterReason reason={unreachable} onRetry={noop} /> : null}
+      <ModalCardFooterActions cancel={{ onPress: props.onClose }}>
+        {scene === 'document' ? null : <View><TextLinkButton size="meta" label={t('workflows.run.saveAsWorkflow')} onPress={noop} /></View>}
+        <RoundButton title={kind === 'qa' ? t('reviewWalkthrough.start.tryIt.runQa') : t('runPage.launcher.start.review', { count: 1 })} disabled={unreachable !== null} onPress={noop} />
+      </ModalCardFooterActions>
+    </View> }), [kind, props.onClose, scene, unreachable]));
   const [then, setThen] = React.useState<ReviewStartThen>(scene.startsWith('improve') ? 'improve' : 'report');
   const [fixRounds, setFixRounds] = React.useState(scene === 'improve' ? '3' : scene === 'improve-invalid' ? '0' : '');
   const [subject, setSubject] = React.useState<ReviewStartSubjectValue>('uncommitted');
@@ -420,6 +428,7 @@ function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ scene: strin
 
   return (
       <View testID="review-start-specimen-body" style={[styles.body, { paddingHorizontal: gutterPx }]}>
+        <ComparisonReviewFailure error={unreachable} onRetry={noop} />
         {scene === 'document' ? <ReviewStartVersionField versions={SPECIMEN_VERSIONS} chosen={version} disabled={false} onChange={setVersion} /> : <ReviewStartSubject onlyTried={kind === 'qa'} options={['uncommitted', 'committed']} value={subject} onChange={setSubject}
           changes={SPECIMEN_SUBJECT_CHANGES} />}
         <ReviewStartSteps
@@ -463,6 +472,7 @@ const specimenCounts: Readonly<Record<string, NonNullable<React.ComponentProps<t
 
 const styles = StyleSheet.create((theme) => ({
   root: { padding: theme.space.s24, alignItems: 'flex-start' },
+  footer: { gap: theme.space.s8 },
   // The start form's own rhythm (SessionInteractiveExecutionRunDraftView `root`).
   body: { gap: theme.space.s12, paddingTop: theme.space.s8, paddingBottom: theme.space.s16 },
 }));

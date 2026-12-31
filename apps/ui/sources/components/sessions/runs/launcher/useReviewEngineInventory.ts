@@ -6,7 +6,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { listReviewEngines } from '@/sync/ops/reviews/reviewWalkthrough';
+import { isLostReviewEnginesRead, listReviewEngines, readAgainWhenHomeAnswers } from '@/sync/ops/reviews/reviewWalkthrough';
 import { captureMachineContributionRegistryProjectionScope } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readReviewLauncherSteps } from './reviewLauncherSelection';
@@ -75,14 +75,21 @@ export function useReviewEngineInventory(params: Readonly<{
             setState(previous => previous?.targetKey === targetKey && previous.authorityRevision === authorityRevision
                 ? retainDeep(previous, next) : next);
         };
-        void read(controller.signal).then(result => {
-            publish(result.ok ? { status: 'ready', inventory: result.inventory }
-                : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined });
-        }, cause => {
-            if (controller.signal.aborted) return;
+        const ask = (): Promise<InventoryState> => read(controller.signal).then(result => result.ok
+            ? { status: 'ready', inventory: result.inventory }
+            : { status: 'error', error: result.error, failure: readActionFailureEnvelope(result) ?? undefined }, cause => {
             const failure = { ok: false as const, ...normalizeActionExecutorThrownError(cause, 'review.engines.list') };
-            publish({ status: 'error', error: failure.error, failure });
+            return { status: 'error', error: failure.error, failure };
         });
+        void (async () => {
+            const first = await ask();
+            publish(first);
+            if (controller.signal.aborted || first.status !== 'error' || !isLostReviewEnginesRead(first.failure)) return;
+            // The reason and its Retry stay while the Home is away. One repeat: a Home that answers but keeps losing
+            // this read is the person's to retry.
+            const again = await readAgainWhenHomeAnswers(accountBinding.scope, controller.signal, ask).catch(() => null);
+            if (again) publish(again);
+        })();
         return () => {
             retirement?.dispose();
             controller.abort();

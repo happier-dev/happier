@@ -369,6 +369,29 @@ describe('comparison review controller — real readiness and admission lifetime
         await ready(controller);
         expect(reviewStarts).toHaveLength(0);
     });
+    it('reads the reviewers again by itself once the Home that dropped one request answers', async () => {
+        let reads = 0;
+        const { controller } = await setup({ inventoryRead: () => {
+            reads += 1;
+            if (reads === 1) throw new TypeError('Failed to fetch');
+        } });
+        await ready(controller);
+        expect(controller.getCurrent().inventory.status).toBe('ready');
+        expect(reads).toBe(2);
+    });
+    it('keeps the reason and its Retry when the reviewers stay out of reach although the Home answers', async () => {
+        let reads = 0;
+        const { controller } = await setup({ inventoryRead: () => {
+            reads += 1;
+            throw new TypeError('Failed to fetch');
+        } });
+        await vi.waitFor(() => expect(reads).toBe(2));
+        // Past the reachability owner's own pause between two checks: a second failure is not asked again.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 600)); });
+        expect(reads).toBe(2);
+        expect(controller.getCurrent().inventory).toMatchObject({ status: 'error', failure: { errorCode: 'server_unreachable' } });
+        expect(controller.getCurrent().comparison.fields.onRetry).toBeTypeOf('function');
+    });
     it('renews a mounted reviewer after Machine setup without reads for another Machine, idle renders or a retired Account', async () => {
         let installed = false;
         let reads = 0;

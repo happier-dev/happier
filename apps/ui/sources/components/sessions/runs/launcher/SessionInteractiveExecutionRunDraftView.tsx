@@ -133,6 +133,7 @@ import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { useIsBottomSheet } from '@/modal/components/card/sheetDragDismiss';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { ReviewStartFooterReason } from './ReviewStartFooterReason';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { KeyboardStickyFooter } from '@/components/ui/keyboardAvoidance/KeyboardStickyFooter';
@@ -672,16 +673,17 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewError = reviewProfileRefusal?.error ?? (needsReviewInventory ? comparisonReview.fields.error : null);
     const chooseWho = t(reviewKind === 'qa' ? 'reviewWalkthrough.start.tryIt.testerNeeded' : 'agentStart.chips.reviewerNeeded');
     const tryItBlock = reviewLauncherNeedsTryItApp(actionInput, shownTryItApp) ? t('reviewWalkthrough.start.tryIt.notReady') : null;
+    const reviewRefusalWords = (startsRun && reviewInventoryRefused && needsReviewInventory) || reviewProfileRefusal?.noneCanRun
+        ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed') : null;
+    const retryReviewInventory = reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
         : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
         : wakesDetachedMachine ? tryItBlock
         : startsRun && reviewInventory.status !== 'ready' && reviewInventory.status !== 'error'
             ? t('runPage.launcher.checking')
-            : (startsRun && reviewInventoryRefused && needsReviewInventory) || reviewProfileRefusal?.noneCanRun
-                ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed')
-                : tryItBlock ? tryItBlock
-                    : props.comparisonReview != null && !comparisonReview.plan.canStart ? chooseWho : null;
+            : reviewRefusalWords ?? tryItBlock
+                ?? (props.comparisonReview != null && !comparisonReview.plan.canStart ? chooseWho : null);
     const reviewStartBlocked = reviewStartBlock !== null;
     /**
      * A review, plan or delegated task: the first message is its instructions, started through the
@@ -1789,6 +1791,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         source: { enabled: contextualSource.enabled, busy: contextualSource.busy } }),
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
     const footerMachineOffline = machineOffline;
+    // A reason a new read can clear has its Retry beside it, the same one as on the notice above.
+    const footerRetry = reviewRefusalWords !== null && unavailableReason === reviewRefusalWords ? retryReviewInventory : undefined;
     const footerMachine = React.useMemo(() => machineInFooter ? <View style={styles.footerWhere}>
         <ContextualStartWhere model={footerWhereModel} presentation="chip" part={folderFixed ? undefined : 'machine'} />
         {footerMachineOffline ? <Text testID="review-start-footer-machine-offline" variant="meta" style={styles.footerState}>{t('status.offline')}</Text> : null}
@@ -1797,9 +1801,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         if (!sheetFooterChange || !sheetCancel) return;
         // A phone keeps the chip and Start on one row (lab `start-sheet` 390); Save as workflow waits in Advanced there.
         sheetFooterChange(<View style={styles.sheetFooter}>
-            {editable && footerStartDisabled ? <Text testID="review-start-footer-status" variant="meta" accessibilityLiveRegion="polite">
-                {unavailableReason ?? t('common.loading')}
-            </Text> : null}
+            {editable && footerStartDisabled ? <ReviewStartFooterReason reason={unavailableReason ?? t('common.loading')} onRetry={footerRetry} /> : null}
             <ModalCardFooterActions lead={footerMachine} leadBeside
                 cancel={phoneSheet ? undefined : { onPress: sheetCancel, testID: 'review-execution-run-launch-cancel' }}>
                 {/* The link holds its own start alignment; its wrapper takes the footer's centre line. */}
@@ -1812,7 +1814,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             </ModalCardFooterActions>
         </View>);
     }, [sheetFooterChange, sheetCancel, footerMachine, phoneSheet, selectingReviewInput, reviewsDocument, editable,
-        saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter, unavailableReason, styles.sheetFooter]);
+        saveMountedReviewAsWorkflow, footerStartDisabled, phase, submitLabel, startFromFooter, unavailableReason, footerRetry, styles.sheetFooter]);
     React.useEffect(() => () => sheetFooterChange?.(null), [sheetFooterChange]);
 
     const startQuestion = <View style={sheetHosted ? undefined : styles.composerHang}><SessionParticipantComposer
@@ -1970,7 +1972,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             {intent === 'review' && !offlineInventoryFailure ? <ComparisonReviewFailure
                 error={reviewError}
                 failure={reviewFailure}
-                onRetry={reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry} /> : null}
+                onRetry={retryReviewInventory} /> : null}
             {usesSessionSelection ? null : intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}

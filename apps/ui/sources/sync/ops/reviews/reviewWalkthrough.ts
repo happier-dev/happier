@@ -10,6 +10,7 @@ import { supportsReviewOriginRun } from '@/sync/api/reviews/originRun';
 import { createLazyDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
 import { readActionExecutionFailureRecord, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { captureScmComparisonForSession } from '@/sync/ops/scmDiffSummary/generate';
+import { SERVER_UNREACHABLE_ERROR_CODE, ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { scmComparisonSourceOf, scmReviewComparisonOfCaptured, type ScmReviewComparisonSelector } from '@/sync/domains/scm/diffSummary/selection';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -84,6 +85,30 @@ export async function listReviewEngines(params: Readonly<{
     if (!result.ok) return failure(result, 'review_engines_unavailable');
     // The shared Action adapter validates ReviewEngineInventorySchema at the transport boundary.
     return { ok: true, inventory: result.result as ReviewEngineInventory };
+}
+
+/** The request got lost on its way: neither the Home nor the Machine answered it. */
+export function isLostReviewEnginesRead(failure: ActionExecuteFailure | undefined): boolean {
+    return failure?.errorCode === SERVER_UNREACHABLE_ERROR_CODE && !failure.failureCause?.httpStatus;
+}
+
+/**
+ * Repeats a lost read once, when the reachability owner has a fresh answer from this Home. It rejects when the caller
+ * or the Account leaves first; the reason and Retry on screen then stay.
+ */
+export async function readAgainWhenHomeAnswers<T>(scope: ServerAccountScope, signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    let lost: Error | null = new ServerReachabilityOfflineError(SERVER_UNREACHABLE_ERROR_CODE);
+    try {
+        return await account.withReconnectableReadRequest(signal, async () => {
+            if (!lost) return await read();
+            // The read that brought us here is the interrupted one: the owner checks the Home before the next.
+            const interrupted = lost;
+            lost = null;
+            throw interrupted;
+        });
+    } finally { account.dispose(); }
 }
 
 /** The narration controls use the same engine row as the launcher. */

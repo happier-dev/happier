@@ -2581,6 +2581,33 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.getTextContent()).toContain(t('common.retry'));
     });
 
+    it('offers the same Retry beside Start when the reviewers could not be read', async () => {
+        let refused = true;
+        reviewInventoryBoundary = async request => Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+            v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+            execution: refused ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+                : { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+        }));
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        await waitFor(() => expect(screen.getTextContent()).toContain(t('common.retry')));
+        const footerScreen = await renderScreen(<>{footer}</>);
+        try {
+            expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(true);
+            refused = false;
+            await act(async () => { await footerScreen.findByTestId('review-start-footer-retry')!.props.onPress(); });
+            await vi.waitFor(async () => {
+                await footerScreen.update(<>{footer}</>);
+                expect(footerScreen.findByTestId('review-start-footer-start')?.props.disabled).toBe(false);
+            });
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
+    });
+
     it.each([
         { provider: 'named Provider on the engine', providerConnectionId: 'guest-provider', kind: 'engine' },
         { provider: 'named Provider from Add an agent', providerConnectionId: 'guest-provider', kind: 'model' },
