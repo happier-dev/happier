@@ -367,7 +367,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 : { width: container.clientWidth - 2 * paneSide, margin: 48 });
             opening.throwIfAborted();
             // Drawn for white like a sheet (office.css); a letter with a picture stays light.
-            container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('word/media/'));
+            const parts = new TextDecoder('latin1').decode(bytes);
+            container.toggleAttribute('data-pictures', parts.includes('word/media/'));
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
             standIn = wordStandIns(fonts, canRenderFont, () => { if (!disposed) updateLayers({ ...layers }); });
             // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
@@ -437,6 +438,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     mount.root.render(createElement<DocxEditorProps>(DocxEditor, {
                         file: page?.bytes ?? new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
                         showOutlineButton: false, downloadOnSave: false, onSaveRequest: () => false,
+                        // Tracked changes are marked in the text. The library's strip of boxes beside the paper is only for comments.
+                        ...!parts.includes('word/comments.xml') && { commentsSidebarOpen: false },
                         onReady(instance) {
                             if (opening.aborted) return;
                             void (async () => {

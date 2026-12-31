@@ -162,6 +162,38 @@ test('a phone shows the letter in its own size, opens it without pointing at any
     });
 }, 60_000);
 
+test('a copy with tracked changes shows them in the text, without boxes beside the paper, and a comment stays readable', async () => {
+    const revision = 'w:author="Nora" w:date="2026-03-05T09:00:00Z"';
+    const changed = `<w:p><w:del w:id="1" ${revision}><w:r><w:delText>No exceptions.</w:delText></w:r></w:del><w:ins w:id="2" ${revision}><w:r><w:t>Send us your order by Friday.</w:t></w:r></w:ins></w:p>`;
+    const tracked = await wordFixture(changed);
+    const remark = 'Is Friday early enough?';
+    const files = unzipSync(await wordFixture(changed.replace('<w:p>', '<w:p><w:commentRangeStart w:id="0"/>')
+        .replace('</w:p>', '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>')));
+    const extend = (name: string, end: string, part: string) => {
+        files[name] = new TextEncoder().encode(new TextDecoder().decode(files[name]).replace(end, part + end));
+    };
+    extend('[Content_Types].xml', '</Types>', '<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>');
+    extend('word/_rels/document.xml.rels', '</Relationships>', '<Relationship Id="rIdRemark" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/>');
+    files['word/comments.xml'] = new TextEncoder().encode(`<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:comment w:id="0" ${revision} w:initials="N"><w:p><w:r><w:t>${remark}</w:t></w:r></w:p></w:comment></w:comments>`);
+    await withWordBrowser({ 'tracked.docx': tracked, 'commented.docx': zipSync(files) }, async page => {
+        await page.setViewportSize({ width: 690, height: 900 });
+        const open = (name: string) => page.evaluate(async name => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch(name)).arrayBuffer()));
+        }, name);
+        const boxes = page.locator('.docx-unified-sidebar');
+        // The commented letter first: its strip also shows when the boxes have had time to appear.
+        await open('/commented.docx');
+        await expect.poll(() => boxes.innerText().catch(() => ''), { timeout: 20_000 }).toContain(remark);
+        await open('/tracked.docx');
+        const opened = await page.evaluate(() => window.word.adapter.paragraphs?.());
+        expect(opened![0]).toBe('Send us your order by Friday.');
+        await page.waitForTimeout(3_000);
+        expect(await boxes.count()).toBe(0);
+        const scroller = page.locator('.docx-editor__scroll-container').last();
+        expect(await scroller.evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    });
+}, 90_000);
+
 async function wordFixture(paragraphs: string, extraStyle = '') {
     const original = unzipSync(await readFile(new URL('./fixtures/word-section-marks.docx', import.meta.url)));
     const path = 'word/document.xml';
