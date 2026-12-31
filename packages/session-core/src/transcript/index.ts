@@ -6,7 +6,7 @@ export { readPublishedSessionTranscript } from './publishedTranscript.js';
 export type { PublishedSessionTranscript, PublishedSessionTranscriptMessage } from './publishedTranscript.js';
 export * from './agentActivity/deriveSubAgentSidechainSubagents.js';
 export * from './agentActivity/deriveAgentActivityEntries.js';
-export * from './agentActivity/isSessionOwnedActivityUnobserved.js';
+export * from './agentActivity/sessionOwnWorkEnd.js';
 export * from './agentActivity/subagentTypes.js';
 export * from './agentActivity/types.js';
 export * from './agentActivity/agentActivityEvidence.js';

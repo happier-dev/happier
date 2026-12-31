@@ -1,4 +1,5 @@
 import type { Message } from "@happier-dev/session-core/messages";
+import { readEndedOwnWorkStatus, type SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 
 import { deriveExecutionRunSubagents } from './executionRuns/deriveExecutionRunSubagents';
@@ -7,23 +8,21 @@ import { deriveSubAgentSidechainSubagents } from './subAgentSidechains/deriveSub
 import type { SessionSubagent, SessionSubagentActiveExecutionRunState } from './types';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
-import { readSessionRuntimeLostSinceMs, isSessionOwnedActivityUnobserved } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 
-/** Lost observation changes live claims to unknown, without inventing a terminal outcome. */
-function retireSubagentsAfterRuntimeLoss(
+/** What the Session's process ran ends with it; a Run has its own record. */
+function retireEndedOwnSubagents(
     subagents: readonly SessionSubagent[],
-    runtimeLostSinceMs: number | null,
+    ownWorkEnd: SessionOwnWorkEnd | null,
 ): readonly SessionSubagent[] {
-    if (runtimeLostSinceMs === null) return subagents;
+    if (ownWorkEnd === null) return subagents;
 
     return subagents.map((subagent) => {
         if (subagent.kind === 'execution_run') return subagent;
         if (subagent.status !== 'running') return subagent;
 
-        const observedAtMs = subagent.timestamps.updatedAtMs ?? subagent.timestamps.startedAtMs ?? null;
-        if (!isSessionOwnedActivityUnobserved(runtimeLostSinceMs, observedAtMs)) return subagent;
-
-        return { ...subagent, status: 'unknown' };
+        const status = readEndedOwnWorkStatus(ownWorkEnd, subagent.timestamps.updatedAtMs ?? subagent.timestamps.startedAtMs);
+        return status ? { ...subagent, status } : subagent;
     });
 }
 
@@ -46,12 +45,13 @@ export function deriveSessionSubagents(params: Readonly<{
     session: Pick<
         Session,
         'metadataLayoutVersion' | 'metadata' | 'ownerMetadataView' | 'active' | 'activeAt' | 'archivedAt' | 'presence'
+        | 'latestTurnStatus' | 'lastRuntimeIssue'
     >;
     messages: readonly Message[];
     activeExecutionRuns?: readonly SessionSubagentActiveExecutionRunState[];
     runListUnanswered?: boolean;
     nowMs?: number;
-    runtimeLostSinceMs?: number | null;
+    ownWorkEnd?: SessionOwnWorkEnd | null;
 }>): readonly SessionSubagent[] {
     const metadata = readSessionOwnerMetadataView(params.session);
     const rawFlavor = metadata?.flavor;
@@ -84,16 +84,16 @@ export function deriveSessionSubagents(params: Readonly<{
         excludedSidechainIds,
     });
 
-    const runtimeLostSinceMs = params.runtimeLostSinceMs !== undefined ? params.runtimeLostSinceMs : readSessionRuntimeLostSinceMs(
+    const ownWorkEnd = params.ownWorkEnd !== undefined ? params.ownWorkEnd : readSessionOwnWorkEnd(
         params.session,
         typeof params.nowMs === 'number' && Number.isFinite(params.nowMs) ? params.nowMs : Date.now(),
     );
 
     // Retire before sorting: retirement moves a row out of the running group, and sorting a status
     // we are about to change would order the roster by a claim we no longer make.
-    return sortSubagents(retireSubagentsAfterRuntimeLoss([
+    return sortSubagents(retireEndedOwnSubagents([
         ...executionRuns,
         ...providerSubagents,
         ...genericSubagentSidechains,
-    ], runtimeLostSinceMs));
+    ], ownWorkEnd));
 }

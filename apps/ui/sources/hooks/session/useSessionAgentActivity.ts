@@ -1,4 +1,5 @@
-import { readSessionRuntimeLostSinceMs, readSessionRuntimePresentationFreshnessExpirations, type SessionRuntimePresentationInput } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionRuntimePresentationFreshnessExpirations, type SessionRuntimePresentationInput } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { useSessionListRuntimeNowMs, useSessionListRuntimeWake } from './sessionListRuntimeClock';
 import * as React from 'react';
 
@@ -269,7 +270,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
     session: Session | null;
     /** The Home the activity is read from, when the host named one. */
     serverId?: string;
-    runtimeSource?: SessionRuntimePresentationInput | null;
+    runtimeSource?: SessionRuntimePresentationInput & Parameters<typeof readSessionOwnWorkEnd>[0] | null;
     /** A Home-qualified concurrent-list headline when the raw live cache is another Home. */
     headline?: SessionAgentActivityHeadlineV1 | null;
     roster: ReturnType<typeof useSessionSubagents>;
@@ -279,8 +280,8 @@ function useMergedSessionAgentActivity(params: Readonly<{
     const { participantTargets, subagents } = params.roster;
     const runtimeNowMs = useSessionListRuntimeNowMs(session === null && params.runtimeSource != null);
     const fallbackNowMs = Math.max(runtimeNowMs, Date.now());
-    const runtimeLostSinceMs = session !== null ? params.roster.runtimeLostSinceMs
-        : params.runtimeSource ? readSessionRuntimeLostSinceMs(params.runtimeSource, fallbackNowMs) : null;
+    const ownWorkEnd = session !== null ? params.roster.ownWorkEnd
+        : params.runtimeSource ? readSessionOwnWorkEnd(params.runtimeSource, fallbackNowMs) : null;
     const expirations = session === null && params.runtimeSource ? readSessionRuntimePresentationFreshnessExpirations(params.runtimeSource, fallbackNowMs) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -314,8 +315,8 @@ function useMergedSessionAgentActivity(params: Readonly<{
             if (asksThisPerson) kinds.add('user_action');
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
-        return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs, runListAnswered });
-    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs, runListAnswered]);
+        return deriveAgentActivityEntries({ headline, local, ownWorkEnd, runListAnswered });
+    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, ownWorkEnd, runListAnswered]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

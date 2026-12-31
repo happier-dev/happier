@@ -94,7 +94,7 @@ import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRow
 import { SessionRowAgentsChip, SessionRowProgressChip, SessionRowReportsDisclosure, describeSessionRowProgress, hasSessionRowProgressChip } from './row/SessionRowReportsChip';
 import { SessionRowLineText } from './row/SessionRowLineText';
 import { countHeadlineLiveAgents } from '@/sync/domains/session/agentActivity/deriveAgentActivityCounts';
-import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionRowChangesStat, SessionRowPullRequestChip, describeSessionRowScm } from './row/SessionRowScmDetails';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
@@ -1396,7 +1396,7 @@ const SessionItemContent = React.memo(
         const workingAgentCount = !rowLayout || rowLayout.hidden.includes('agents') || workflowOccurrence ? 0
             : countHeadlineLiveAgents('agentState' in resolvedSession
                 ? readSessionAgentActivityHeadlineFromMetadata(resolvedSessionMetadata) : resolvedSession.agentActivityHeadline,
-            () => readSessionRuntimeLostSinceMs(resolvedSession, Date.now()));
+            () => readSessionOwnWorkEnd(resolvedSession, Date.now()));
         const rowPresentation = resolveSessionRowPresentation({
             status: workStatus,
             endReason: endReasonKey ? t(endReasonKey) : null,

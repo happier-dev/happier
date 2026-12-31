@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { MessageMeta } from "@happier-dev/session-core/messages";
 import { deriveSessionSubagents } from './deriveSessionSubagents';
@@ -595,10 +596,11 @@ describe('deriveSessionSubagents: sidechain rows after the owning session runtim
         return subagents.find((subagent) => subagent.kind === 'subagent_sidechain')?.status;
     }
 
-    it('preserves sidechain evidence newer than an old loss witness', () => {
+    it('keeps a subagent working whose Session runs outside Happier, while its own evidence is newer than ours', () => {
+        const externalSessionV1 = { v: 1, agentId: 'codex', machineId: 'machine-1', remoteSessionId: 'remote-1', source: { kind: 'codexHome', home: 'user' } };
         const message = createToolMessage({ id: 'launch', name: 'SubAgent', state: 'running', createdAt: NOW_MS - 30 * MINUTE_MS, toolExtras: { id: 'child' } });
         message.children = [{ kind: 'agent-text', id: 'child-activity', localId: null, createdAt: NOW_MS - MINUTE_MS, text: 'Still working' }];
-        const result = deriveSubagents({ session: { metadata: { flavor: 'codex' }, active: false, activeAt: NOW_MS - 20 * MINUTE_MS, presence: NOW_MS - 20 * MINUTE_MS }, messages: [message], nowMs: NOW_MS });
+        const result = deriveSubagents({ session: { metadata: { flavor: 'codex', externalSessionV1 }, active: false, activeAt: NOW_MS - 20 * MINUTE_MS, presence: NOW_MS - 20 * MINUTE_MS }, messages: [message], nowMs: NOW_MS });
         expect(result[0]?.status).toBe('running');
     });
 
@@ -613,16 +615,28 @@ describe('deriveSessionSubagents: sidechain rows after the owning session runtim
         })).toBe('unknown');
     });
 
-    it('retires an archived session\'s sidechain even though its final report said running', () => {
+    // The subagent's last row is newer than the last time its computer reported: it was at work when the process ended.
+    const ended = { metadata: { flavor: 'codex' }, active: false, activeAt: NOW_MS - 20_000, presence: NOW_MS - 20_000 };
+    const explicitStop = { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: NOW_MS - 15_000 };
+    it.each([
+        ['somebody stopped the Session', { ...ended, metadata: { flavor: 'codex', sessionExplicitStopV1: explicitStop } }],
+        ['the Session is archived', { ...ended, archivedAt: NOW_MS - 10_000 }],
+        ['its computer reported the process as lost', { ...ended, latestTurnStatus: 'failed',
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: SESSION_HOST_LOST_TURN_ISSUE_CODE, source: 'stream_error', occurredAt: NOW_MS - 10_000 } }],
+    ])('stops the subagents at once when %s', (_reason, session) => {
+        expect(deriveSidechainStatus({ session, toolCreatedAt: NOW_MS - 12_000 })).toBe('cancelled');
+    });
+
+    it('leaves the subagent running while a stopped Session is started again', () => {
+        expect(deriveSidechainStatus({ session: { ...ended, active: true, presence: 'online',
+            metadata: { flavor: 'codex', sessionExplicitStopV1: explicitStop } } })).toBe('running');
+    });
+
+    it('keeps the subagent of a quiet Session working however old the last sign of either is', () => {
         expect(deriveSidechainStatus({
-            session: {
-                metadata: { flavor: 'codex' },
-                active: false,
-                activeAt: NOW_MS - 20 * MINUTE_MS,
-                presence: NOW_MS - 20 * MINUTE_MS,
-                archivedAt: NOW_MS - 10 * MINUTE_MS,
-            },
-        })).toBe('unknown');
+            session: { metadata: { flavor: 'codex' }, active: true, activeAt: NOW_MS - 50 * MINUTE_MS, presence: 'online' },
+            toolCreatedAt: NOW_MS - 45 * MINUTE_MS,
+        })).toBe('running');
     });
 
     it('leaves the sidechain running while the owning session runtime is still attached', () => {
@@ -647,16 +661,11 @@ describe('deriveSessionSubagents: sidechain rows after the owning session runtim
         })).toBe('running');
     });
 
-    it('leaves the sidechain running when its own evidence is newer than the last time the runtime was seen', () => {
-        expect(deriveSidechainStatus({
-            session: {
-                metadata: { flavor: 'codex' },
-                active: false,
-                activeAt: NOW_MS - 20 * MINUTE_MS,
-                presence: NOW_MS - 20 * MINUTE_MS,
-            },
-            toolCreatedAt: NOW_MS - MINUTE_MS,
-        })).toBe('running');
+    it('no longer says working once its computer is out of reach, and says it again when the computer is back', () => {
+        const away = { metadata: { flavor: 'codex' }, active: false, activeAt: NOW_MS - 20 * MINUTE_MS, presence: NOW_MS - 20 * MINUTE_MS };
+        const toolCreatedAt = NOW_MS - 19 * MINUTE_MS;
+        expect(deriveSidechainStatus({ session: away, toolCreatedAt })).toBe('unknown');
+        expect(deriveSidechainStatus({ session: { ...away, active: true, presence: 'online' }, toolCreatedAt })).toBe('running');
     });
 
     /**

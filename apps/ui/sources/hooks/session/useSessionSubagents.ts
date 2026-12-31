@@ -12,7 +12,8 @@ import { applyExecutionRunControlCapabilities } from '@/sync/domains/session/sub
 import { deriveSessionSubagentSidechainIds } from '@/sync/domains/session/subagents/sidechains/deriveSessionSubagentSidechainIds';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
+import type { SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
@@ -51,7 +52,7 @@ export function useSessionSubagents(params: Readonly<{
     externalSessionRuntime?: UseExternalSessionRuntimeResult;
 }>): Readonly<{
     subagents: readonly SessionSubagent[];
-    runtimeLostSinceMs: number | null;
+    ownWorkEnd: SessionOwnWorkEnd | null;
     runListAnswered: boolean;
     participantTargets: ReturnType<typeof deriveSessionSubagentRecipients>;
     sidechainIds: readonly string[];
@@ -106,15 +107,14 @@ export function useSessionSubagents(params: Readonly<{
     });
     const externalSessionRuntime = params.externalSessionRuntime ?? internalExternalSessionRuntime;
 
-    // The roster's only use of session liveness is "has the runtime that owns these rows gone, and
-    // since when" — so that instant, not the raw fields, is what the derivation depends on. Keying
-    // the memo on it keeps the roster off the heartbeat: `activeAt` advances continuously while the
-    // session is attached and this stays `null` the whole time, then changes exactly once when the
-    // runtime is judged gone.
+    // The roster's only use of session liveness is "have these rows ended with their session" — so
+    // that answer, not the raw fields, is what the derivation depends on. Keying the memo on it keeps
+    // the roster off the heartbeat: it stays `null` while the session is attached.
     const runtimeNowMs = useSessionListRuntimeNowMs(params.session !== null);
-    const sessionRuntimeLostSinceMs = params.session
-        ? readSessionRuntimeLostSinceMs(params.session, Math.max(runtimeNowMs, Date.now()))
+    const currentOwnWorkEnd = params.session
+        ? readSessionOwnWorkEnd(params.session, Math.max(runtimeNowMs, Date.now()))
         : null;
+    const ownWorkEnd = useStableValueBySignature(currentOwnWorkEnd, buildStableJsonSignature(currentOwnWorkEnd));
     const expirations = params.session ? readSessionRuntimePresentationFreshnessExpirations(params.session, Math.max(runtimeNowMs, Date.now())) : [];
     useSessionListRuntimeWake(expirations.length > 0 ? Math.min(...expirations) : null);
 
@@ -131,7 +131,7 @@ export function useSessionSubagents(params: Readonly<{
                 presence: params.session.presence,
             },
             messages: subagentMessages,
-            runtimeLostSinceMs: sessionRuntimeLostSinceMs,
+            ownWorkEnd,
             activeExecutionRuns: finishedExecutionRuns.length > 0 ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
             runListUnanswered,
         });
@@ -145,7 +145,7 @@ export function useSessionSubagents(params: Readonly<{
         finishedExecutionRuns,
         runListUnanswered,
         runningExecutionRuns,
-        sessionRuntimeLostSinceMs,
+        ownWorkEnd,
         stableSessionMetadata,
         subagentMessages,
     ]);
@@ -170,5 +170,5 @@ export function useSessionSubagents(params: Readonly<{
     const sidechainIdsSignature = derivedSidechainIds.join('\0');
     const sidechainIds = useStableValueBySignature(derivedSidechainIds, sidechainIdsSignature);
 
-    return { subagents, runtimeLostSinceMs: sessionRuntimeLostSinceMs, runListAnswered, participantTargets, sidechainIds };
+    return { subagents, ownWorkEnd, runListAnswered, participantTargets, sidechainIds };
 }

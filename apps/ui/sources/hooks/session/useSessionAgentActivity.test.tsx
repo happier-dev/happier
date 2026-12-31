@@ -170,6 +170,30 @@ describe('a Run that waits for an answer about the setup steps', () => {
 });
 
 describe('useSessionAgentActivity — the narrow width', () => {
+    it('counts nothing for a Session out of reach, keeps its Run, and counts again when the computer is back', async () => {
+        const seenAt = Date.now() - 20 * 60_000;
+        // The subagent spoke after its computer's last sign of life.
+        const session = { ...sessionWithHeadline(seenAt + 5_000), serverId: 'home', active: false, activeAt: seenAt, presence: seenAt };
+        sourceMessagesState.current = [toolCallMessage({ id: 'm1', toolId: 'toolu_1', state: 'running', createdAt: seenAt + 5_000 })];
+        sessionState.current = session;
+        const hook = await renderHook(() => useSessionAgentActivity({ sessionId: 's1', serverId: 'home' }));
+        expect(hook.getCurrent().counts.live).toBe(0);
+
+        runningRunsState.current = [{ runId: 'run_own', status: 'running', runClass: 'bounded', intent: 'delegate' }];
+        await hook.rerender();
+        expect(hook.getCurrent().counts.live).toBe(1);
+
+        runningRunsState.current = [];
+        sessionState.current = { ...session, active: true, activeAt: Date.now(), presence: 'online' };
+        await hook.rerender();
+        expect(hook.getCurrent().counts.live).toBe(1);
+        expect(hook.getCurrent().entries[0]?.status).toBe('running');
+
+        sessionState.current = { ...session, archivedAt: Date.now() };
+        await hook.rerender();
+        expect(hook.getCurrent().entries.map((entry) => entry.status)).toEqual(['cancelled']);
+    });
+
     it('keeps two same-id Homes independently usable through the scoped list projection', async () => {
         // Multi-Home list rows intentionally permit equal raw Session ids.  The
         // raw transcript cache is active-Home scoped, while the concurrent list

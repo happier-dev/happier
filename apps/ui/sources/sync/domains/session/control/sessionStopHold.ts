@@ -1,6 +1,9 @@
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import type { SessionOwnWorkEnd } from '@happier-dev/session-core/transcript';
 
+import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 type SessionStopHoldView = Parameters<typeof readSessionOwnerMetadataView>[0] & Readonly<{ archivedAt?: unknown }>;
@@ -45,4 +48,26 @@ export function isSessionProcessLost(session: SessionStopHoldPresentation & Read
   return session.active !== true && session.latestTurnStatus === 'failed'
     && session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE
     && !isSessionStoppedOrArchived(session);
+}
+
+const OWN_WORK_STOPPED: SessionOwnWorkEnd = { status: 'cancelled' };
+const OWN_WORK_OUT_OF_REACH: SessionOwnWorkEnd = { status: 'unknown' };
+
+/**
+ * Whether the work inside this Session's own process, its Agent's subagents, has ended with it; `null` while it may go on.
+ * Nobody but that process could report their end, so a stopped, archived or lost Session ends them at once, and one out
+ * of reach says nothing about them until its computer is back.
+ */
+export function readSessionOwnWorkEnd(
+  session: Parameters<typeof isSessionProcessLost>[0] & Parameters<typeof readSessionRuntimeLostSinceMs>[0],
+  nowMs: number,
+): SessionOwnWorkEnd | null {
+  const lostSinceMs = readSessionRuntimeLostSinceMs(session, nowMs);
+  // Happier doesn't run this one: its transcript can go on while we last saw it long ago.
+  if (isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))) {
+    return lostSinceMs === null ? null : { status: 'unknown', unlessObservedAfterMs: lostSinceMs };
+  }
+  if (session.archivedAt != null || (session.active !== true && isSessionStoppedOrArchived(session))
+    || isSessionProcessLost(session)) return OWN_WORK_STOPPED;
+  return lostSinceMs === null ? null : OWN_WORK_OUT_OF_REACH;
 }
