@@ -18,7 +18,7 @@ import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1,
     deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestRuleV1,
     deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionReadingReachedV1,
     DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
-    type DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+    type DeploymentVersionCountedResultV1, type DeploymentVersionReadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { AnalyticsBoundVersionComparisonV1Schema, type AnalyticsEventV1, type VersionComparisonInputV1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
@@ -816,8 +816,8 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
         const steps = input.includeSteps && published && row.steps !== null
             ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published) : undefined;
-        return {
-            ...address, mayChange: true as const, revision: row.revision,
+        const item: DeploymentVersionReadableItemV1 = {
+            ...address, mayChange: true, revision: row.revision,
             serving: published ? { ...published, test: visibleTest ?? null } : null,
             content: contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null
                 ? { artifactId: contentArtifactId, headerVersion: contentHeaderVersion, bodyVersion: contentBodyVersion } : null,
@@ -834,6 +834,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             keptOnPurpose: row.keptOnPurpose,
             ...(serving.success ? projectDeploymentVersionAudiencesV1(serving.data, groupNames.get(environment.id) ?? new Map()) : {}),
         };
+        return item;
     });
     const closedIds = environments.filter(environment => !admittedById.has(environment.id)).map(environment => environment.id);
     const askable = input.includeAskable

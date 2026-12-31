@@ -815,7 +815,10 @@ describe('Deployment wording versions through the Home', () => {
             revision = await changed(audience(revision, off));
             expect(await reopen()).toMatchObject({ serving: { rules: [off], test: { state: 'stopped' } } });
 
-            for (const action of [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1]) {
+            const endActions = [
+                DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+            ] satisfies readonly DeploymentVersionWriteActionIdV1[];
+            for (const action of endActions) {
                 revision = await changed(audience(revision, rule(10), steps));
                 revision = await changed(start(revision));
                 await held(revision);

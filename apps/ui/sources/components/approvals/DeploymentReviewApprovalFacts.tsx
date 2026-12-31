@@ -338,8 +338,8 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
   ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[]; namesDisclosure?: boolean }>>;
 }
 
-const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}) =>
-  value ? [{ kind: 'value' as const, path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
+const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}): ApprovalFieldsPresentation['rows'] =>
+  value ? [{ kind: 'value', path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
     ...(extras.namesDisclosure ? { namesDisclosure: true } : {}),
     ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}),
     ...(extras.lead ? { lead: true } : {}) }] : [];
