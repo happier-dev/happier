@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/ja';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/ja';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/ja';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/ja';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/ja';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/ja';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/ja';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2205,6 +2207,7 @@ export const ja: TranslationStructure = {
     quoteError: "引用を追加できませんでした。保留中のメッセージを編集中の場合は、編集を終えてから再試行してください。",
   },
     fileReviewNote: fileReviewNoteTranslations['ja'],
+    channelAnswer: channelAnswerTranslations['ja'],
     composerReferences: composerReferenceTranslations['ja'],
     screenCapture: screenCaptureCopy.ja,
     hunkReview: hunkReviewTranslations['ja'],

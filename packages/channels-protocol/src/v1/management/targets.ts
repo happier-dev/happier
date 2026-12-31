@@ -99,11 +99,15 @@ const conversationSessionNewSessionPolicyV1 = defineProtocolUnion([
     }, { policy: 'closed' }),
 ]);
 
+/** Omitting the reply choice keeps automatic delivery. */
+export const ConversationSessionReplyModeV1ProtocolSchema = defineProtocolLiteral('ask_first');
+
 const conversationSessionBindingPolicyV1 = defineProtocolObject({
     deliveryMode: defineProtocolUnion([
         defineProtocolLiteral('repliesOnly'),
         defineProtocolLiteral('mirrorSession'),
     ]),
+    replyMode: ConversationSessionReplyModeV1ProtocolSchema.optional(),
     permissionCeiling: agentPermissionIntentV1,
     approvals: conversationSessionApprovalPolicyV1,
     newSession: conversationSessionNewSessionPolicyV1,

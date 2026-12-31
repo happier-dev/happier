@@ -23,6 +23,8 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 import { useLayoutMaxWidthStyle } from "@/components/ui/layout/layout";
 import { ToolView } from '@/components/tools/shell/views/ToolView';
 import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow';
+import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
+import { ChannelAnswerAtItsCall } from '@/components/sessions/channelAnswers/ChannelAnswerAtItsCall';
 import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsForMessages } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 import { presentsDeliveredApprovalReceipt } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
@@ -2316,25 +2318,29 @@ function ToolCallBlock(props: {
   // when it renders. A turn-changes or Ask record has no chrome to own it,
   // so the row container carries the same treatment — one highlight store, one
   // timing owner, one ring per landed row.
-  if (!shouldRenderToolChrome) {
-    return (
-      <TranscriptJumpAttention
-        sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
-        routeMessageId={toolRouteMessageId ?? null}
-        seq={toolSeq}
-        radius={TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS}
-        viewProps={structuredPinHost.hoverProps}
-        style={containerStyle}
-      >
-        {containerContent}
-      </TranscriptJumpAttention>
-    );
-  }
-  return (
+  const renderOwnRow = (content: React.ReactNode) => (
+    <TranscriptJumpAttention
+      sessionAddress={transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null}
+      routeMessageId={toolRouteMessageId ?? null}
+      seq={toolSeq}
+      radius={TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS}
+      viewProps={structuredPinHost.hoverProps}
+      style={containerStyle}
+    >
+      {content}
+    </TranscriptJumpAttention>
+  );
+  if (!shouldRenderToolChrome) return renderOwnRow(containerContent);
+  const toolRow = (
     <View {...structuredPinHost.hoverProps} style={containerStyle}>
       {containerContent}
     </View>
   );
+  return isChannelAnswerCall(message.tool) ? (
+    <ChannelAnswerAtItsCall tool={message.tool} sessionId={props.sessionId} serverId={props.toolChromeCommon.serverId ?? undefined} place={renderOwnRow}>
+      {toolRow}
+    </ChannelAnswerAtItsCall>
+  ) : toolRow;
 }
 
 const styles = StyleSheet.create((theme) => ({

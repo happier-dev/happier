@@ -9,8 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import type { Message } from '@happier-dev/session-core/messages';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 
-import { createToolCallMessageFixture, renderHook, renderScreen } from '@/dev/testkit';
+import { createToolCallMessageFixture, makeToolCall, renderHook, renderScreen } from '@/dev/testkit';
 import { createCapturingLegendListMock } from '@/dev/testkit/mocks/legendList';
 import { buildChatListItems, buildChatListItemsCached } from '@/components/sessions/chatListItems';
 import { buildTranscriptTurnsCached } from '../turnGrouping/buildTranscriptTurns';
@@ -124,6 +125,28 @@ describe('useTranscriptItemsPipeline identity stability', () => {
         await hook.rerender({ ...next, targetWindowState: { ...inactiveWindowState, isWindowMode: true,
             windowId: 'history', targetSeq: 2, windowMinSeq: 2, windowMaxSeq: 3 } });
         expect(hook.getCurrent().decomposedItems).toEqual(expect.arrayContaining([expect.objectContaining({ messageId: 'm2' })]));
+        await hook.unmount();
+    });
+
+    it.each(['linear', 'turns'] as const)('puts consecutive answers to people outside into one row, and starts a new one after other words (%s)', async (mode) => {
+        const answer = (id: string, seq: number): Message => createToolCallMessageFixture({ id, createdAt: seq, seq, tool: makeToolCall({
+            name: 'mcp__happier__action_execute', state: 'completed', input: { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text: id } }, result: null }) });
+        const messages: Message[] = [
+            { kind: 'user-text', id: 'asks', localId: null, createdAt: 1, seq: 1, text: 'Answer them' },
+            answer('lena', 2), answer('paul', 3),
+            { kind: 'agent-text', id: 'says', localId: null, createdAt: 4, seq: 4, text: 'One more' },
+            answer('mira', 5),
+        ];
+        const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
+        const ids = messages.map((message) => message.id);
+        const items = mode === 'linear'
+            ? buildChatListItems({ messageIdsOldestFirst: ids, messagesById, pendingMessages: [], groupConsecutiveToolCalls: true })
+            : buildTranscriptTurnsCached({ cache: null, messageIdsOldestFirst: ids, messagesById, groupToolCalls: true, toolCallsGroupStrategy: 'consecutive_tools' })
+                .turns.map((turn) => ({ kind: 'turn' as const, id: turn.id, turn }));
+        const hook = await renderHook(useTranscriptItemsPipeline, { wrapper: Source, initialProps: {
+            ...buildDeps(createStableMembers()), items, messagesById, groupingMode: mode, getMessageById: (id: string) => messagesById[id] ?? null } });
+        expect(hook.getCurrent().decomposedItems.map((item) => 'messageId' in item ? item.thinkingGroupMessageIds ?? [item.messageId] : []))
+            .toEqual([['asks'], ['lena', 'paul'], ['says'], ['mira']]);
         await hook.unmount();
     });
 

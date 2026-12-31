@@ -15,7 +15,7 @@ import { QualifiedConnectedAccountRefSchema, type QualifiedConnectedAccountRef }
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
 import { readSessionPullRequestBindingRows, readSessionPullRequestLinks } from './sessionPullRequestBindings.js';
-import { persistConversationBindingCreation } from './bindingCreation.js';
+import { persistConversationBindingCreation, resolveNewSessionBindingPolicy } from './bindingCreation.js';
 import { selectSessionPullRequestRelations } from './sessionPullRequestRelations.js';
 import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequestUnlink,
   readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
@@ -1146,6 +1146,7 @@ function sameConversationBindingTarget(
   if (left.sessionId !== right.sessionId
     || !pluginJsonValuesEqual(left.pullRequestLink ?? null, right.pullRequestLink ?? null)
     || left.policy.deliveryMode !== right.policy.deliveryMode
+    || left.policy.replyMode !== right.policy.replyMode
     || left.policy.permissionCeiling !== right.policy.permissionCeiling
     || left.policy.approvals.kind !== right.policy.approvals.kind
     || left.policy.newSession.kind !== right.policy.newSession.kind) {
@@ -4248,7 +4249,27 @@ async function createConversationBindingWithAudience(
   } else {
     const target = resolvedTarget ?? await resolveBindingTargetForPersistence(createInput.target, context, allowedPrincipalIds);
     if (target.kind === 'notVerified') return target;
-    candidate = createCandidate(target);
+    const bindingTarget = target.kind !== 'session' || target.pullRequestLink !== undefined ? target : {
+      ...target,
+      policy: await resolveNewSessionBindingPolicy({
+        policy: target.policy,
+        externalAudience: endpoint.audience === 'shared',
+        readVerifiedBot: async () => {
+          const status = await context.services.actions.execute('session.status.get', { sessionId: target.sessionId }, { signal: context.signal });
+          if (isPluginActionApprovalRequestCreated(status)) {
+            throw pluginError('approval_request_created', 'The Session status could not be established before linking it.');
+          }
+          if (!('session' in status)) {
+            throw pluginError('code' in status ? status.code : 'channels_binding_session_not_verified', 'The Session status could not be established before linking it.');
+          }
+          if (status.session.id !== target.sessionId) {
+            throw pluginError('channels_binding_session_not_verified', 'The status read did not return the Session being linked.');
+          }
+          return status.session.bot !== undefined;
+        },
+      }),
+    };
+    candidate = createCandidate(bindingTarget);
     projectionFrontier = await createSessionProjectionFrontierForBinding({
       bindingId: candidate.binding.id,
       target: candidate.binding.target,

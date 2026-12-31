@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/zh-Hans';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/zh-Hans';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/zh-Hans';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/zh-Hans';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/zh-Hans';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/zh-Hans';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/zh-Hans';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2221,6 +2223,7 @@ export const zhHans: TranslationStructure = {
     quoteError: "无法添加引用。如果你正在编辑待发送的消息，请先完成编辑再重试。",
   },
     fileReviewNote: fileReviewNoteTranslations['zh-Hans'],
+    channelAnswer: channelAnswerTranslations['zh-Hans'],
     composerReferences: composerReferenceTranslations['zh-Hans'],
     screenCapture: screenCaptureCopy['zh-Hans'],
     hunkReview: hunkReviewTranslations['zh-Hans'],

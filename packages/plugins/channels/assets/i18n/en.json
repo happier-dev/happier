@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Channel connections changed",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Content-free hint to reread the authoritative provider connection census.",
   "plugins.channels.text.alertDestination": "Alert destination",
+  "plugins.channels.text.sendConversationAnswer": "Send conversation answer",
+  "plugins.channels.text.conversationAnswerText": "Answer",
   "plugins.channels.text.startConversation": "Start conversation",
   "plugins.channels.text.startThisConversationQuestion": "Start this conversation?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "This sends to the configured audience and routes replies to the selected Session.",

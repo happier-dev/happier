@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Połączenia kanału uległy zmianie",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Wskazówka bez treści, aby ponownie odczytać wiarygodny spis połączeń dostawcy.",
   "plugins.channels.text.alertDestination": "Miejsce wysyłki alertu",
+  "plugins.channels.text.sendConversationAnswer": "Wyślij odpowiedź w rozmowie",
+  "plugins.channels.text.conversationAnswerText": "Odpowiedź",
   "plugins.channels.text.startConversation": "Rozpocznij rozmowę",
   "plugins.channels.text.startThisConversationQuestion": "Rozpocząć tę rozmowę?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "Wiadomość trafi do skonfigurowanych odbiorców, a odpowiedzi zostaną skierowane do wybranej Sesji.",

@@ -327,6 +327,48 @@ describe('Conversation Session mirror projection', () => {
     expect(result).toEqual({ kind: 'advanced', hasMore: false, deliveredItemCount: 3 });
   });
 
+
+  it('delivers automatic Session text and annotates only person-authored text', async () => {
+    const store = new MemoryProjectionStore(binding(), frontier());
+    const actionService = actions({
+      ok: true,
+      projection: 'externalShareableV1',
+      sessionId: 'session-1',
+      scannedThroughSeq: 5,
+      nextCursor: '5',
+      hasMore: false,
+      items: [
+        {
+          kind: 'userText', sessionId: 'session-1', seq: 4, itemId: 'session-action', localId: 'session-action-local',
+          text: 'Automation wrote into the Session',
+          origin: { v: 1, producer: 'sessionAction', actor: 'owner' },
+        },
+        {
+          kind: 'userText', sessionId: 'session-1', seq: 5, itemId: 'happier-app', localId: 'happier-app-local',
+          text: 'A person typed this',
+          origin: { v: 1, producer: 'happierApp', actor: 'owner' },
+        },
+      ],
+    });
+    const sources: unknown[] = [];
+
+    await expect(projectConversationSessionTranscriptPage({
+      actions: actionService,
+      store,
+      bindingId: 'binding-1',
+      signal: new AbortController().signal,
+      deliver: async ({ source }) => {
+        sources.push(source);
+        return delivered();
+      },
+    })).resolves.toEqual({ kind: 'advanced', hasMore: false, deliveredItemCount: 2 });
+
+    expect(sources).toEqual([
+      { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: 'session-action' },
+      { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: 'happier-app', author: 'person' },
+    ]);
+  });
+
   it('does not advance across a delivery that is not durably terminal', async () => {
     const store = new MemoryProjectionStore(binding(), frontier());
     const actionService = actions({

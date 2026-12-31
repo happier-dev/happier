@@ -1884,7 +1884,8 @@ export class RpcHandlerManager {
         rpcContext?: Pick<RpcHandlerContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent' | 'callerInputAuthorization'
             | 'callerAuthority' | 'callerInputConstraints' | 'sessionActionOrigin' | 'originalActionEnvelope'
             | 'followHostResource' | 'requesterSessionBootstrap' | 'localActionContext' | 'workspaceSyncSourceWriterTargetRouting'
-            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'>;
+            | 'retainedCheckoutTeardown' | 'sessionProjectOpenRows' | 'verifiedLocalPeer' | 'reviewedChildActionContext'
+            | 'readAnswerConsentProposal'>;
     }>): Promise<unknown> {
         return await this.invokeLocalHandler(method, params, this.handlers.get(this.getPrefixedMethod(method)), options);
     }
@@ -1989,6 +1990,7 @@ export class RpcHandlerManager {
                         verifyMachineAdmissionCurrent: options.rpcContext.verifyMachineAdmissionCurrent,
                         callerInputAuthorization: options.rpcContext.callerInputAuthorization,
                         sessionActionOrigin: options.rpcContext.sessionActionOrigin,
+                        readAnswerConsentProposal: options.rpcContext.readAnswerConsentProposal,
                         originalActionEnvelope: options.rpcContext.originalActionEnvelope,
                         followHostResource: options.rpcContext.followHostResource,
                         requesterSessionBootstrap: options.rpcContext.requesterSessionBootstrap,

@@ -1163,15 +1163,19 @@ describe('Channels target-persisting binding management', () => {
     const collection = createCollection([connectionRow({
       sharedEndpointInputModes: ['directMentionsOnly', 'addressedMessages'],
     })]);
-    const execute = vi.fn(async () => ({
-      ok: true,
-      projection: 'externalShareableV1',
-      sessionId: 'session-1',
-      scannedThroughSeq: 12,
-      nextCursor: 'cursor-12',
-      hasMore: false,
-      items: [],
-    }));
+    const execute = vi.fn(async (action: string) => {
+      if (action === 'session.status.get') return { session: { id: 'session-1' } };
+      expect(action).toBe('session.transcript.get');
+      return {
+        ok: true,
+        projection: 'externalShareableV1',
+        sessionId: 'session-1',
+        scannedThroughSeq: 12,
+        nextCursor: 'cursor-12',
+        hasMore: false,
+        items: [],
+      };
+    });
     const resolveShared = vi.fn(async (action: unknown) => ({
       result: action === endpointResolveAction
         ? { kind: 'resolved' as const, candidates: [sharedEndpoint] }
@@ -1582,6 +1586,28 @@ describe('Channels target-persisting binding management', () => {
     expect(collection.rows.get('binding-1')?.value.payload).toMatchObject({
       target: approvalEnabledSessionTarget,
     });
+  });
+
+  it('changes only the reply choice on a retained Session binding and reads it back', async () => {
+    const collection = createCollection([connectionRow(), bindingRow(sessionTarget)]);
+    const invocation = context(collection, vi.fn());
+    const askFirstTarget = {
+      ...sessionTarget,
+      policy: { ...sessionTarget.policy, replyMode: 'ask_first' },
+    } as const;
+
+    await expect(management.updateConversationBindingForInvocation({
+      bindingId: 'binding-1', expectedRevision: 5, target: askFirstTarget,
+    }, invocation)).resolves.toMatchObject({ kind: 'updated' });
+    await expect(management.readConversationBindingManagementRows({
+      collection, signal: invocation.signal,
+    })).resolves.toMatchObject({ bindings: [{ bindingId: 'binding-1', replyMode: 'ask_first', revision: 6 }] });
+
+    await expect(management.updateConversationBindingForInvocation({
+      bindingId: 'binding-1', expectedRevision: 6, target: sessionTarget,
+    }, invocation)).resolves.toMatchObject({ kind: 'updated' });
+    const current = await management.readConversationBindingManagementRows({ collection, signal: invocation.signal });
+    expect(current.bindings[0]).not.toHaveProperty('replyMode');
   });
 
   it('carries a retained enabled approval policy unchanged through an unrelated binding update', async () => {

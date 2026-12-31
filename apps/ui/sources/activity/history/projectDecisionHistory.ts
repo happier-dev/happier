@@ -70,7 +70,7 @@ export function projectDecisionHistory(
             const kind = resolveAgentRequestKind(identity);
             if (kind === 'user_action' && !isStructuredAgentQuestion(identity)) continue;
             const isQuestion = kind === 'user_action';
-            const { questionInput, values, details, described } = readCompletedQuestionAnswer(completion, isQuestion);
+            const { questionInput, values, details, described, answerConsentOutcome } = readCompletedQuestionAnswer(completion, isQuestion);
             if (completion.status === 'canceled' && !completion.answeredBy && !values && details == null) continue;
             const actor = completion.answeredBy?.kind === 'automation'
                 ? SessionPermissionDecisionActorV1Schema.safeParse(completion.permissionDecisionActorV1).data : undefined;
@@ -98,7 +98,8 @@ export function projectDecisionHistory(
                 ...(isQuestion && completion.questionV1 != null ? { questionV1: completion.questionV1 } : {}),
                 ...(isQuestion && completion.questionKind != null ? { questionKind: completion.questionKind } : {}),
                 ...(questionInput ? { questions: questionInput.questions } : {}),
-                ...(isQuestion && (values || details != null) ? { answer: { ...(values ? { values } : {}),
+                ...(isQuestion && (values || details != null || answerConsentOutcome !== undefined) ? { answer: { ...(values ? { values } : {}),
+                    ...(answerConsentOutcome !== undefined ? { answerConsentOutcome } : {}),
                     ...(details != null ? { details } : {}), ...(described ? { described } : {}) } } : {}),
                 ...(currentCorrection ? { currentCorrection } : {}),
                 ...(typeof completion.completedAt === 'number' ? { completedAt: completion.completedAt } : {}),

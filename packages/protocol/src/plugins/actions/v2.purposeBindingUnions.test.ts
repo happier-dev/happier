@@ -204,6 +204,45 @@ describe('Connected Account purpose bindings across union-shaped Action inputs',
     expect(PluginActionContributionV2Schema.safeParse(action({ anyOf: [teamCapableAccountRef, { type: 'null' }] })).success).toBe(false);
   });
 
+  it('keeps every declared connected-account selector immutable during approval', () => {
+    const native = qualifiedAccountRef.properties?.service;
+    if (!native) throw new Error('expected qualified service schema');
+    const arm = (path: string, leaf: PluginJsonSchemaV2): PluginJsonSchemaV2 => ({
+      type: 'object', properties: { [path]: leaf }, required: [path], additionalProperties: false,
+    });
+    const action = {
+      ...scanAction({ anyOf: [arm('account', qualifiedAccountRef), arm('alternativeAccount', qualifiedAccountRef), arm('native', native)] }),
+      connectedAccountPurposeBindings: [{ path: 'account', alternativePaths: ['alternativeAccount'], nativeServicePath: 'native', purpose: 'account-use' }],
+    };
+    expect(PluginActionContributionV2Schema.safeParse(action).success).toBe(true);
+    expect(Object.fromEntries(['account', 'alternativeAccount', 'native'].map(path => [path,
+      PluginActionContributionV2Schema.safeParse({
+        ...action, confirmation: { title: localized, inputFields: [{ path, title: localized, editable: true }] },
+      }).success,
+    ]))).toEqual({ account: false, alternativeAccount: false, native: false });
+  });
+
+  it('keeps the root list of finite Action account selectors immutable during approval', () => {
+    const action = {
+      ...scanAction({
+        type: 'object', additionalProperties: false, required: ['targets'], properties: {
+          account: nullableQualifiedAccountRef,
+          targets: { type: 'array', items: {
+            type: 'object', properties: { account: qualifiedAccountRef }, required: ['account'], additionalProperties: false,
+          } },
+        },
+      }),
+      connectedAccountPurposeBindings: [{ path: 'account', manyPath: 'targets.[].account', purpose: 'account-use' }],
+    };
+    const review = { path: 'targets', title: localized };
+    expect(PluginActionContributionV2Schema.safeParse({
+      ...action, confirmation: { title: localized, inputFields: [review] },
+    }).success).toBe(true);
+    expect(PluginActionContributionV2Schema.safeParse({
+      ...action, confirmation: { title: localized, inputFields: [{ ...review, editable: true }] },
+    }).success).toBe(false);
+  });
+
   it('admits only own-or-Team selections in retained Event source declarations', () => {
     const parse = (credentialRef: PluginJsonSchemaV2) => PluginEventAutomationDeclarationV1Schema.safeParse({
       v: 1,

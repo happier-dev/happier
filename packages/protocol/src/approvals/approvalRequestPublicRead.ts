@@ -99,7 +99,7 @@ type HistoricalPublishPublicRequestV2Shape = Omit<typeof ApprovalPublicRequestV2
   executionOriginV1: typeof HistoricalPublishPublicExecutionOriginV1Schema;
 };
 type ApprovalPublicTargetRequestV1Shape = Omit<typeof TargetActionApprovalRequestV1Schema.shape,
-  'executionOriginV1' | 'decision' | 'execution' | 'automaticChecks'> & {
+  'executionOriginV1' | 'decision' | 'execution' | 'automaticChecks' | 'approvalPreparation'> & {
   executionOriginV1: z.ZodMiniOptional<typeof ApprovalPublicExecutionOriginV1Schema>;
   decision: z.ZodMiniOptional<z.ZodMiniObject<typeof ApprovalPublicDecisionV1Schema.shape & {
     decidedVia: typeof ApprovalDecisionV2Schema.shape.decidedVia;
@@ -107,6 +107,10 @@ type ApprovalPublicTargetRequestV1Shape = Omit<typeof TargetActionApprovalReques
   execution: z.ZodMiniOptional<typeof ApprovalPublicTargetExecutionV1Schema>;
   automaticChecks: z.ZodMiniOptional<typeof ApprovalPublicAutomaticChecksV1Schema>;
 };
+function omitTargetActionApprovalPreparation() {
+  const { approvalPreparation: _preparation, ...publicShape } = TargetActionApprovalRequestV1Schema.shape;
+  return publicShape;
+}
 export type ApprovalRequestPublicReadSchemaType = z.ZodMiniUnion<[
   z.ZodMiniObject<ApprovalPublicRequestV1Shape, z.core.$strict>,
   typeof ApprovalPublicRequestV2Schema,
@@ -135,7 +139,7 @@ export const ApprovalRequestPublicReadSchema: ApprovalRequestPublicReadSchemaTyp
     executionOriginV1: HistoricalPublishPublicExecutionOriginV1Schema,
   }),
   z.strictObject({
-    ...TargetActionApprovalRequestV1Schema.shape,
+    ...omitTargetActionApprovalPreparation(),
     automaticChecks: z.optional(ApprovalPublicAutomaticChecksV1Schema),
     executionOriginV1: z.optional(ApprovalPublicExecutionOriginV1Schema),
     decision: z.optional(z.strictObject({ ...ApprovalPublicDecisionV1Schema.shape,

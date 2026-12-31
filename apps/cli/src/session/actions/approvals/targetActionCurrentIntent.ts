@@ -85,6 +85,7 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.artifactApprovalScope ? { artifactApprovalScope: action.artifactApprovalScope } : {}),
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
+    ...(currentIntent.approvalPreparation === undefined ? {} : { approvalPreparation: currentIntent.approvalPreparation }),
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
     ...(action.targetAsksEveryTime ? { targetAsksEveryTime: true } : {}),
     ...(action.askedForSavedData ? { askedForSavedData: true } : {}),
@@ -221,6 +222,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       || !sameStrictJsonValue(decidedRequest.data.environmentApprovalScope, request.environmentApprovalScope)
       || !sameStrictJsonValue(decidedRequest.data.artifactApprovalScope, request.artifactApprovalScope)
       || !sameStrictJsonValue(decidedRequest.data.messageActionReference, request.messageActionReference)
+      || !sameStrictJsonValue(decidedRequest.data.approvalPreparation, request.approvalPreparation)
       || decidedRequest.data.accountId !== request.accountId
       || decidedRequest.data.executionOriginV1?.accountId !== request.executionOriginV1?.accountId
       || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,

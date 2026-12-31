@@ -407,7 +407,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             continue;
                         }
                         if (currentPermission && (currentPermission.questionAnswer !== undefined
-                            || completed.structuredAnswersV1 != null || completed.answers != null)) {
+                            || completed.structuredAnswersV1 != null || completed.answers != null || completed.answerConsentOutcome !== undefined)) {
                             const storedPermission = getStoredPermission();
                             if (!sameStrictJsonValue(currentPermission.questionAnswer ?? null, storedPermission.questionAnswer ?? null)) {
                                 const questionAnswer = storedPermission.questionAnswer;

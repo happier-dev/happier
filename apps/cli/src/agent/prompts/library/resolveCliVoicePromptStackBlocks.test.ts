@@ -86,6 +86,15 @@ describe('resolveCliVoicePromptStackBlocks', () => {
     expect(JSON.stringify(logs.mock.calls)).not.toMatch(/private|authorization|bearer/);
   });
 
+  it('uses the owner’s accepted answer sentence in Voice Instructions until withdrawn', async () => {
+    const answerConsentSentence = 'Send accepted answers into the support conversation.';
+    const sources = { accountEntries: [], profileEntries: [], projectEntries: [] };
+    const accepted = await resolveCliVoicePromptPreparation({ ...sources, sessionMetadata: { work: { answerConsentSentence } } });
+    const withdrawn = await resolveCliVoicePromptPreparation({ ...sources, sessionMetadata: { work: {} } });
+    expect(accepted.systemAppendBlocks).toContain(answerConsentSentence);
+    expect(withdrawn.systemAppendBlocks).not.toContain(answerConsentSentence);
+  });
+
   it.each(['Instructions', ''])('receipts only the admitted reserved Session instruction entry (%j)', async markdown => {
     await installExactHomeIdentity('home', 'srv_receipt_home');
     const args = { sessionId: 'target', serverId: 'home', accountEntries: [], profileEntries: [], projectEntries: [],

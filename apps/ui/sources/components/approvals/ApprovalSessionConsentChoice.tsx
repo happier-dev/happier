@@ -14,6 +14,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useSessionApprovalConsents } from '@/hooks/approvals/useSessionApprovalConsents';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { readChannelAnswerApproval } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { t } from '@/text';
 
 import { readApprovalAutomaticChecksForRequest } from './ApprovalAutomaticChecks';
@@ -101,6 +102,8 @@ export function useApprovalRequestSessionConsentChoice(input: Readonly<{
     && !(builtInV2 && isRequesterAppSessionAccessV1(builtInV2))
     // A Task's result is read before each Post, so "Always" would promise what the Home refuses.
     && !(builtInV2 && isDiscussionTaskReturnApproval(builtInV2))
+    // Which answers may go out by themselves is a sentence the person allows on its own question.
+    && readChannelAnswerApproval(request) === null
     && (request.createdBy.surface === 'agent' || request.createdBy.surface === 'session_agent')
     ? readSessionApprovalConsentActionIdV1(request) : null, [builtInV2, request]);
   const checks = readApprovalAutomaticChecksForRequest(request && 'kind' in request ? request : builtInV2);

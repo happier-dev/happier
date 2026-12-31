@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "频道连接已更改",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "提示重新读取权威提供方连接清单的通知（不含内容）。",
   "plugins.channels.text.alertDestination": "告警发送目标",
+  "plugins.channels.text.sendConversationAnswer": "向对话发送回复",
+  "plugins.channels.text.conversationAnswerText": "回复",
   "plugins.channels.text.startConversation": "开始对话",
   "plugins.channels.text.startThisConversationQuestion": "开始此对话？",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "这会发送给已配置的受众，并将回复转到所选会话。",

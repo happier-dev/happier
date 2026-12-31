@@ -11137,13 +11137,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
         }
 
-        if (!delegatedHostDecision && data.narrowedInput === undefined && targetActionApprovalReplay) {
+        if (!delegatedHostDecision && targetActionApprovalReplay) {
           const replay = await targetActionApprovalReplay({
             artifactId,
             decision,
             ...(cancelIfOpen ? { cancelIfOpen: true } : {}),
             ...(triggerConsent ? { triggerConsent } : {}),
             ...(bySettings ? { bySettings } : {}),
+            ...(data.narrowedInput === undefined ? {} : { narrowedInput: projectNativeJsonValueForTransport(data.narrowedInput) }),
             ...(requesterPreviewWasRead ? { initialRead: { request: requesterPreviewRead } } : {}),
             context: ctx, publishResult: publishTargetApprovalResult(ctx),
             ...(ctx.externalActionCredential?.grant ? { callerGrant: ctx.externalActionCredential.grant } : {}),

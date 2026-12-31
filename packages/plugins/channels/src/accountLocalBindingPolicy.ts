@@ -26,6 +26,7 @@ import {
   type ConversationBindingTargetV1,
   type ConversationBindingV1,
   type ConversationRecommendedRecoveryV1,
+  type ConversationSessionBindingTargetV1,
 } from '@happier-dev/channels-protocol/v1';
 import { createProtocolStoredReadSchema, pluginJsonValuesEqual, type ProtocolCollectionContractRefV1 } from '@happier-dev/plugin-sdk/protocol';
 
@@ -122,6 +123,7 @@ export type ConversationBindingManagementRow = Readonly<{
   }>;
   inputMode: 'directMentionsOnly' | 'addressedMessages' | 'allAllowedMessages';
   deliveryMode: 'repliesOnly' | 'mirrorSession' | 'finalResult' | 'none';
+  replyMode?: ConversationSessionBindingTargetV1['policy']['replyMode'];
   /**
    * The owner-configured chat-approval policy. `enabled` is the only control:
    * an enabled binding admits `/allow` and `/deny` from its admitted approver
@@ -164,6 +166,7 @@ export type ConversationConnectionManagementRow = Readonly<{
   webhookEndpointId?: string;
   cloudEmail?: ConversationCloudEmailConnectionV1;
   integrationPrincipalLabel?: string;
+  integrationPrincipalId?: string;
   /**
    * The input modes this connection's provider proved it can deliver on a
    * shared endpoint. Absent means the provider declared no restriction.
@@ -603,13 +606,17 @@ export function projectConversationConnectionManagementRow(
   const integrationPrincipalLabel = isChannelStateJsonRecord(integrationPrincipal)
     ? ownChannelStateValue(integrationPrincipal, 'label')
     : undefined;
+  const integrationPrincipalId = isChannelStateJsonRecord(integrationPrincipal)
+    ? ownChannelStateValue(integrationPrincipal, 'id')
+    : undefined;
   if ((selectedTransport !== 'checkpointedPull'
       && selectedTransport !== 'socket'
       && selectedTransport !== 'durablePush')
     || (replayContinuity !== 'checkpointed'
       && replayContinuity !== 'sessionBound'
       && replayContinuity !== 'none')
-    || (integrationPrincipalLabel !== undefined && typeof integrationPrincipalLabel !== 'string')) {
+    || (integrationPrincipalLabel !== undefined && typeof integrationPrincipalLabel !== 'string')
+    || (integrationPrincipalId !== undefined && typeof integrationPrincipalId !== 'string')) {
     throw policyError(
       'channels_connection_management_row_invalid',
       'The Channels connection index received an invalid management projection.',
@@ -639,6 +646,7 @@ export function projectConversationConnectionManagementRow(
     ...(typeof webhookEndpointId === 'string' ? { webhookEndpointId } : {}),
     ...(includeEmailConsentEndpoint ? projectConversationCloudEmail(current.payload) : {}),
     ...(integrationPrincipalLabel === undefined ? {} : { integrationPrincipalLabel }),
+    ...(integrationPrincipalId === undefined ? {} : { integrationPrincipalId }),
     ...(sharedEndpointInputModes === undefined ? {} : { sharedEndpointInputModes }),
     // The provider's own link into a private chat carries the code; its webhook admits only that chat.
     ...(ownChannelStateValue(current.payload, 'pairingDeepLinkTemplate') === undefined
@@ -1002,6 +1010,8 @@ export function projectConversationBindingManagementRow(
     },
     inputMode: binding.inputMode,
     deliveryMode,
+    ...(binding.target.kind === 'session' && binding.target.policy.replyMode !== undefined
+      ? { replyMode: binding.target.policy.replyMode } : {}),
     approval,
     enabled: binding.enabled,
     deletionState: binding.deletionState,

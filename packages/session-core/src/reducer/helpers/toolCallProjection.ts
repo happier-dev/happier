@@ -117,6 +117,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
     permissionDecisionClaimV1?: unknown;
     answeredBy?: unknown;
     structuredAnswersV1?: unknown;
+    answerConsentOutcome?: NonNullable<ReducerStoredPermission['questionAnswer']>['answerConsentOutcome'];
     answerDetails?: unknown;
     answers?: unknown;
     secretAnsweredQuestionIds?: readonly string[];
@@ -162,9 +163,10 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         ...(mcpTool?.success ? { mcpTool: mcpTool.data } : {}),
         ...(decisionActor ? { decisionActor } : {}),
         ...(answeredBy?.success ? { answeredBy: answeredBy.data } : {}),
-        ...(completed.status === 'approved' && answers != null ? {
+        ...(completed.status === 'approved' && (answers != null || completed.answerConsentOutcome !== undefined) ? {
             questionAnswer: {
-                answers,
+                answers: answers ?? {},
+                ...(completed.answerConsentOutcome !== undefined ? { answerConsentOutcome: completed.answerConsentOutcome } : {}),
                 ...(completed.answerDetails === undefined ? {} : { answerDetails: completed.answerDetails }),
                 ...(completed.secretAnsweredQuestionIds?.length ? { secretAnsweredQuestionIds: completed.secretAnsweredQuestionIds } : {}),
             },

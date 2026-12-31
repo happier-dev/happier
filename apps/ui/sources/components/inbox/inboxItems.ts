@@ -345,9 +345,11 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             const pending = readInboxSessionTopRequest(item.entry);
             const { type, view, onceDelivery } = classifyInboxSessionCandidate(candidate, pending?.questionV1?.type);
             if (type === null || view === null) continue;
-            const questions = pending?.questionV1 ? buildAgentRequestSemanticSummary({
+            const semantic = pending?.questionV1 ? buildAgentRequestSemanticSummary({
                 kind: 'user_action', toolName: pending.tool, toolInput: pending.arguments, questionV1: pending.questionV1,
-            }).questions : [];
+            }) : null;
+            const questions = semantic?.questions ?? [];
+            const proposalHeadline = semantic && semantic.questions.length === 0 ? semantic.firstQuestionText : null;
             const captions = questions.flatMap(({ question, pictureDescription, pageDescription, choices }) => {
                 const descriptions = [
                     pictureDescription,
@@ -360,7 +362,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
-                context: [candidate.subtitle, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
+                context: [candidate.subtitle, proposalHeadline, ...captions].filter(Boolean).join('\n') || null, read: false, focus,
                 createdAt: pending?.createdAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
                 ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,

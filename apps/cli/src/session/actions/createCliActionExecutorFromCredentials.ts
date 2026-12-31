@@ -1170,7 +1170,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.targetActionApprovalReplay
         ? { targetActionApprovalReplay: params.targetActionApprovalReplay }
         : !machineAdmissionTransport && params.pluginActionExecutionOwner !== 'current_process'
-          ? { targetActionApprovalReplay: (async ({ artifactId, decision, cancelIfOpen, bySettings, initialRead, context, callerGrant, signal, publishResult }) => {
+          ? { targetActionApprovalReplay: (async ({ artifactId, decision, narrowedInput, cancelIfOpen, bySettings, initialRead, context, callerGrant, signal, publishResult }) => {
             // Only the App reads the settings and sends the saved data along.
             if (bySettings) return actionFailure('present_user_required');
             // Account live-only decisions use the same Artifact decision owner;
@@ -1205,6 +1205,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             // Origin may include a contextual Machine; only replay placement selects an
             // exact remote owner. Account operands stay in the live invocation.
             if (localLiveDecision) {
+              if (narrowedInput !== undefined) return actionFailure('approval_invalid');
               // Settled receipts and active claims are read by the decision owner;
               // their original process may already have closed its live endpoint.
               const live = request.status === 'open' || request.status === 'approved'
@@ -1237,6 +1238,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             if (!invocation) return actionFailure('admission_unavailable');
             const result = await dispatchOriginalAccountAction({ actionId: 'approval.request.decide',
               input: { artifactId, decision, ...(cancelIfOpen ? { cancelIfOpen } : {}),
+                ...(narrowedInput === undefined ? {} : { narrowedInput }),
                 serverIdentityId: origin.serverIdentityId, originServerId: origin.serverId },
               target: { kind: 'machine', machineId }, requestId: context?.actionRequestId ?? randomUUID(), credentials,
               serverHttpBaseUrl: approvalServerApiUrl, serverIdentityId: origin.serverIdentityId,

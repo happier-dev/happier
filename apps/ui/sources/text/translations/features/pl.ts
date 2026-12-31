@@ -216,6 +216,7 @@ import * as Shared_fileSelectionAskTranslations from '../fileSelectionAskTransla
 import * as Shared_fileTrackTranslations from '../fileTrackTranslations.shared';
 import * as Shared_actionPresentationTranslations from '../actionPresentationTranslations';
 import * as Shared_fileReviewNoteTranslations from '../fileReviewNoteTranslations.shared';
+import * as Shared_channelAnswerTranslations from '../channelAnswerTranslations.shared';
 import * as Shared_composerReferenceTranslations from '../composerReferenceTranslations.shared';
 import * as Shared_hunkReviewTranslations from '../hunkReviewTranslations.shared';
 import * as Shared_storeInstalledTranslations from '../storeInstalledTranslations.shared';
@@ -1866,6 +1867,57 @@ const fileReviewNoteTranslations = {
 } as const satisfies Pick<Record<string, Shared_fileReviewNoteTranslations.Labels>, "pl">;
 
 return { fileReviewNoteTranslations };
+})();
+
+const Domain_channelAnswerTranslations = (() => {
+const channelAnswerTranslations = {
+  "pl": {
+        to: ({ name }) => `Odpowiedź dla: ${name}`,
+        ready: "Odpowiedź jest gotowa",
+        from: ({ account }) => `Od: ${account}`,
+        text: "Treść odpowiedzi",
+        waits: "Czeka na ciebie",
+        waitsWhy: "Wyjdzie, gdy naciśniesz Wyślij.",
+        change: "Zmień",
+        done: "Gotowe",
+        send: "Wyślij",
+        keep: "Nie wysyłaj",
+        sending: "Wysyłanie",
+        sent: "Wysłano",
+        sentAt: ({ time }) => `Wysłano o ${time}`,
+        byYou: "Wysłana przez ciebie",
+        byYouWhy: "Czekała, aż naciśniesz Wyślij.",
+        byItself: "Wysłana samodzielnie",
+        byItselfWhy: "Pozwalasz wysyłać takie odpowiedzi bez pytania.",
+        askFirst: "Najpierw pytaj mnie",
+        takenBack: "Zgoda cofnięta. Znowu najpierw pytam.",
+        askFirstFailed: "Nie udało się tego zmienić. Odpowiedzi mogą nadal wychodzić samodzielnie.",
+        sentenceStays: "Znowu najpierw padnie pytanie, ale zdanie nadal jest w sekcji „Co robi”. Spróbuj ponownie, aby je usunąć.",
+        notSent: "Nie wysłano",
+        kept: "Odpowiedź została tutaj.",
+        conversationChanged: "Rozmowa w międzyczasie się zmieniła, więc odpowiedź nie wyszła. Poproś o nową.",
+        why: "Będę wtedy wysyłać bez pytania i decydować, których pytań to dotyczy. Pozostałe nadal najpierw ci pokażę.",
+        reach: ({ account, people }) => `Tylko od: ${account}, do: ${people}. Rozmowa połączona później znowu zapyta.`,
+        thisAccount: "to konto",
+        thisConversation: "ta rozmowa",
+        questionOpen: "Zapisano, ale nie udało się jeszcze zamknąć pytania. Spróbuj ponownie.",
+        allow: "Zezwól",
+        keepAsking: "Pytaj dalej",
+        allowed: "Pozwalasz, by te wychodziły samodzielnie:",
+        keptAsking: "Nadal pytam, zanim coś wyślę",
+        failed: "Nie udało się tego zapisać, więc nic się nie zmieniło. Spróbuj ponownie.",
+        sentenceMissing: "Odpowiedzi mogą już wychodzić samodzielnie, ale zdania nie ma jeszcze w sekcji „Co robi”. Spróbuj ponownie.",
+        ownerOnly: "Może na to zezwolić tylko właściciel tego Bota.",
+        whatItDoes: "Co robi",
+        howItWorks: "Jak działa",
+        asksAll: "Pyta cię, zanim wyśle komuś odpowiedź.",
+        asksExcept: ({ name }) => `Pyta cię, zanim wyśle komuś odpowiedź, z wyjątkiem odpowiedzi, na które pozwalasz. ${name} decyduje, które to są.`,
+        summaryAsks: "Pyta cię",
+        summaryExcept: "Pyta cię, z wyjątkami",
+    },
+} as const satisfies Pick<Record<string, Shared_channelAnswerTranslations.Labels>, "pl">;
+
+return { channelAnswerTranslations };
 })();
 
 const Domain_composerReferenceTranslations = (() => {
@@ -28502,6 +28554,7 @@ export {
     Domain_fileTrackTranslations as fileTrackTranslations,
     Domain_actionPresentationTranslations as actionPresentationTranslations,
     Domain_fileReviewNoteTranslations as fileReviewNoteTranslations,
+    Domain_channelAnswerTranslations as channelAnswerTranslations,
     Domain_composerReferenceTranslations as composerReferenceTranslations,
     Domain_hunkReviewTranslations as hunkReviewTranslations,
     Domain_storeInstalledTranslations as storeInstalledTranslations,

@@ -1,6 +1,6 @@
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ConversationProvidersContributionProtocolV1 } from '@happier-dev/channels-protocol/v1';
+import { ConversationProvidersContributionProtocolV1, SEND_CHANNEL_ANSWER_ACTION_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { ConversationDeliveryContentV1Schema, ConversationDeliveryInputV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { ConversationDeliveryInputV1, ConversationDeliveryResultV1, ConversationEndpointIdentityV1 } from '@happier-dev/channels-protocol/v1';
 import type {
@@ -60,6 +60,7 @@ import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { withChannelStateDeleteFinalizationDueAt, withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { activate } from './activate.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
+import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 
 const endpoint = {
   kind: 'direct' as const,
@@ -118,6 +119,7 @@ function targetedProviderDeliveryContributions(sessionStatus = false): TargetedC
                 sourceCustody: { kind: 'managed', immutableGenerationId: 'delivery-test-generation', installSource: 'npm' },
               },
               protocol: { id: 'happier.channels/providers', version: 1 },
+              descriptor: { displayName: 'Telegram' },
               operations: {
                 messageDeliver: providerDeliveryAction,
                 deliveryReconcile: providerDeliveryReconcileAction,
@@ -736,6 +738,205 @@ function permissionWaitOutwardObligation(): ConversationOutwardDeliveryObligatio
 }
 
 describe('Channels outward-delivery supervisor', () => {
+  it('holds automatic Session text only for ask-first bindings', async () => {
+    const runScenario = async (replyMode?: 'ask_first') => {
+      const state = new MemoryCollection();
+      const deliveries = new MemoryCollection();
+      await seedProjectionState(state);
+      if (replyMode !== undefined) {
+        const binding = bindingRow();
+        await state.put({ ...binding, payload: { ...binding.payload,
+          target: { ...sessionTarget, policy: { ...sessionTarget.policy, replyMode } },
+        } }, { expectedRevision: 1 });
+      }
+      const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+        ? emptyPendingPermissionPage()
+        : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+          scannedThroughSeq: 2, nextCursor: '2', hasMore: false, items: [
+            { kind: 'userText', sessionId: 'session-1', seq: 1, itemId: 'session-action', localId: 'session-action-local',
+              text: 'Automation wrote into the Session', origin: { v: 1, producer: 'sessionAction', actor: 'owner' } },
+            { kind: 'userText', sessionId: 'session-1', seq: 2, itemId: 'happier-app', localId: 'happier-app-local',
+              text: 'A person typed this', origin: { v: 1, producer: 'happierApp', actor: 'owner' } },
+          ] });
+      const effects: ConversationDeliveryInputV1[] = [];
+      const deliver = vi.fn(async (_operation: unknown, input: ConversationDeliveryInputV1) => {
+        effects.push(ConversationDeliveryInputV1Schema.parse(input));
+        return { result: { kind: 'delivered', providerMessageIds: ['sent'] }, executionOrigin: providerTransportOrigin };
+      });
+      await runConversationOutwardDeliveryCycle({
+        context: backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver }),
+        now: () => 100,
+      });
+      return { effects, deliver };
+    };
+    const askFirst = await runScenario('ask_first');
+    expect(askFirst.deliver).toHaveBeenCalledTimes(1);
+    expect(askFirst.effects.map(effect => effect.content.text)).toEqual(['A person typed this']);
+    const automatic = await runScenario();
+    expect(automatic.deliver).toHaveBeenCalledTimes(2);
+    expect(automatic.effects.map(effect => effect.content.text)).toEqual([
+      'Automation wrote into the Session', 'A person typed this',
+    ]);
+  });
+
+  it.each([
+    { kind: 'after a person reviewed it', sentence: undefined },
+    { kind: 'under the Session’s Allow', sentence: 'Answers about delivery can go out without asking.' },
+  ])('sends only the final Session answer once $kind and refuses a changed binding', async ({ sentence }) => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const binding = bindingRow();
+    const namedEndpoint = { ...endpoint, label: 'Customer conversation' };
+    await state.put({ ...binding, payload: { ...binding.payload, endpoint: namedEndpoint,
+      target: { ...sessionTarget, policy: { ...sessionTarget.policy, replyMode: 'ask_first' as const } },
+    } }, { expectedRevision: 1 });
+    const connection = connectionRow();
+    await state.put({ ...connection, payload: { ...connection.payload,
+      integrationPrincipal: { ...connection.payload.integrationPrincipal, label: 'Support sending account' },
+    } }, { expectedRevision: 1 });
+    const execute = vi.fn(async (action: string) => action === 'session.permission.remote.pending.list'
+      ? emptyPendingPermissionPage() : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: 0, nextCursor: '0', hasMore: false, items: [] });
+    const effects: ConversationDeliveryInputV1[] = [];
+    const deliver = vi.fn(async (_operation: unknown, input: ConversationDeliveryInputV1) => {
+      effects.push(ConversationDeliveryInputV1Schema.parse(input));
+      return { result: { kind: 'delivered', providerMessageIds: ['sent-answer'] },
+        executionOrigin: providerTransportOrigin };
+    });
+    const options = { state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver };
+    const background = backgroundContext(options);
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: background.services });
+    try {
+      const run = kit.registration('actions', SEND_CHANNEL_ANSWER_ACTION_ID);
+      expect(run).toBeDefined();
+      if (!run) throw new Error('Expected the registered Session answer Action');
+      const { prepareSessionAnswerForInvocation } = await import('./sessionAnswer.js');
+      const context = { ...background, contribution: { id: SEND_CHANNEL_ANSWER_ACTION_ID, qualifiedId: SEND_CHANNEL_ANSWER_ACTION_REF },
+        surface: 'agent', agentCaller: true, requesterAccount: { accountId: 'requester', displayName: 'Nora' },
+        session: { id: 'session-1' }, requesterSessionId: 'session-1',
+        invocationId: 'retained-approval-1' } satisfies PluginInvocationContext;
+      const draft = { text: 'Original draft' };
+      await expect(prepareSessionAnswerForInvocation({ ...draft, destination: 'elsewhere' }, context)).rejects.toThrow();
+      await expect(prepareSessionAnswerForInvocation({ ...draft, files: [] }, context)).rejects.toThrow();
+      const prepared = await prepareSessionAnswerForInvocation(draft, context);
+      expect(prepared.preview).toEqual({ from: { accountName: 'Support sending account', ownerName: 'Nora' },
+        to: { conversationName: 'Customer conversation' }, question: null, channel: 'example.channel.provider', text: draft.text });
+      const approved = { ...context, actionPreparation: prepared.retained, sessionAnswerConsentSentence: sentence };
+      const answer = { text: 'Edited answer' };
+
+      const accepted = await run(answer, approved);
+      expect(accepted).toMatchObject({ kind: 'accepted' });
+      if (sentence === undefined) expect(accepted).not.toHaveProperty('answer.consentSentence');
+      else expect(accepted).toMatchObject({ answer: { consentSentence: sentence } });
+      expect(await run(answer, approved)).toEqual(accepted);
+      expect(deliveries.rows.size).toBe(1);
+      expect(effects).toHaveLength(0);
+
+      await runConversationOutwardDeliveryCycle({ context: background, now: () => Date.now() });
+      expect(await run(answer, { ...approved, signal: new AbortController().signal })).toEqual(accepted);
+
+      await state.put({ ...binding, payload: { ...binding.payload, endpoint: { ...endpoint, id: 'other-chat' } } },
+        { expectedRevision: 2 });
+      await expect(run(answer, { ...approved, invocationId: 'another-pending-approval' }))
+        .rejects.toMatchObject({ code: 'channels_session_answer_binding_changed' });
+      await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => Date.now() });
+      expect(deliveries.rows.size).toBe(1);
+      expect(effects).toHaveLength(1);
+      expect(effects[0]).toMatchObject({ endpoint, content: { text: 'Edited answer' } });
+    } finally {
+      await kit.dispose();
+    }
+  });
+
+  it('uses the channel name when the sending account has neither a label nor an id', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const connection = connectionRow();
+    const { integrationPrincipal: _principal, ...payload } = connection.payload;
+    await state.put({ ...connection, payload }, { expectedRevision: 1 });
+    const background = backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+    const { prepareSessionAnswerForInvocation } = await import('./sessionAnswer.js');
+    const context = { ...background, surface: 'agent', requesterSessionId: 'session-1',
+      requesterAccount: { accountId: 'requester', displayName: 'Nora' }, session: { id: 'session-1' } } satisfies PluginInvocationContext;
+    await expect(prepareSessionAnswerForInvocation({ text: 'Reply' }, context)).resolves.toMatchObject({
+      preview: { from: { accountName: 'Telegram', ownerName: 'Nora' } },
+    });
+  });
+
+  it('requires an authenticated calling Session before preparing an answer to a binding', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const background = backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn() });
+    const { prepareSessionAnswerForInvocation } = await import('./sessionAnswer.js');
+    const context = { ...background, surface: 'agent', agentCaller: true,
+      requesterAccount: { accountId: 'requester' }, session: { id: 'session-1' } } satisfies PluginInvocationContext;
+    const answer = { text: 'Cannot send', bindingId: 'binding-1' };
+    await expect(prepareSessionAnswerForInvocation(answer, context))
+      .rejects.toMatchObject({ code: 'channels_session_answer_binding_unavailable' });
+    await expect(prepareSessionAnswerForInvocation(answer, { ...context, requesterSessionId: 'another-session' }))
+      .rejects.toMatchObject({ code: 'channels_session_answer_binding_unavailable' });
+    await expect(prepareSessionAnswerForInvocation(answer, { ...context, session: { id: 'another-session' }, requesterSessionId: 'another-session' }))
+      .rejects.toMatchObject({ code: 'channels_session_answer_binding_unavailable' });
+    expect(deliveries.rows.size).toBe(0);
+  });
+
+  it('suppresses waiting text, a kept start result, and later final replies at custody across restart', async () => {
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['sent'] }, executionOrigin: providerTransportOrigin,
+    }));
+    const published = [
+      { kind: 'assistantText', sessionId: 'session-1', seq: 1, itemId: 'kept-start-result', turnId: 'first-turn',
+        final: 'completed', text: 'First result of the kept Bot start', consumedInputs: [] },
+      { kind: 'assistantText', sessionId: 'session-1', seq: 2, itemId: 'fresh-answer', turnId: 'fresh-turn',
+        final: 'completed', text: 'New unapproved body', consumedInputs: [] },
+    ];
+    const execute = vi.fn(async (action: string, input: { cursor?: string }) => action === 'session.permission.remote.pending.list'
+      ? emptyPendingPermissionPage()
+      : { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: 2, nextCursor: '2', hasMore: false,
+        items: published.filter(item => item.seq > Number(input.cursor ?? 0)) },
+    );
+    const options = { state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin: deliver };
+    const previousContext = backgroundContext(options);
+    const account = requireChannelsAccountStorage(previousContext);
+    const store = createConversationOutwardDeliveryCollectionStore({
+      stateCollection: account.collection(CHANNEL_STATE_COLLECTION),
+      deliveriesCollection: account.collection(CHANNEL_DELIVERIES_COLLECTION),
+      signal: previousContext.signal,
+    });
+    const waiting = await store.ensure(outwardObligation());
+    if (waiting.kind !== 'created') throw new Error('Expected waiting assistant reply custody');
+
+    const binding = bindingRow();
+    await state.put({ ...binding, payload: { ...binding.payload,
+      target: { ...sessionTarget, policy: { ...sessionTarget.policy, replyMode: 'ask_first' as const } },
+    } }, { expectedRevision: 1 });
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => Date.now() });
+
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliveries.rows.get(waiting.record.custodyId)?.value.payload)
+      .toMatchObject({ state: 'notSent', reason: 'policySuppressed' });
+    expect([...deliveries.rows.values()].map(({ value }) => value.payload))
+      .toEqual(expect.arrayContaining(published.map(item => expect.objectContaining({
+        state: 'notSent', reason: 'policySuppressed', source: expect.objectContaining({ semanticItemId: item.itemId }),
+      }))));
+    expect([...state.rows.values()].find((row) => row.value['record-kind'] === 'projection-frontier')?.value.payload)
+      .toMatchObject({ lastScannedSeq: 2 });
+
+    await state.put(binding, { expectedRevision: 2 });
+    await runConversationOutwardDeliveryCycle({ context: backgroundContext(options), now: () => Date.now() });
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliveries.rows.size).toBe(3);
+  });
+
   it('only drives computer-owned custody after restarting with retained encrypted deliveries', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();

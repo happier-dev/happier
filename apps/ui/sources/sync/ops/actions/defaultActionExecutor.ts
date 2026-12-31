@@ -133,7 +133,7 @@ import type { SettingsDeclarationOperationInputV1 } from '@happier-dev/protocol/
 import { readAccountEncryptionConversionTargetV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { recoverHistoricalAutomationTemplates } from '@/sync/ops/account/recoverHistoricalAutomationTemplates';
 import { startAgentSignInRpc, checkAgentSignInRpc } from '@/agents/machineAgents/signIn/api';
-import { buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap, buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { buildSessionAnswerConsentResponseRpcParamsV1, buildSessionPermissionRespondRpcParamsV1, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerMap, buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildMachineAgentInventoryKey, buildMachineAgentsDetectRequest, projectMachineAgentsDetectResponse, projectAcpCatalogForMachineInventory, MachineAgentInventoryUnavailableError } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { agentRoutingIdAddressesContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -803,7 +803,7 @@ function isRetainableNativeAnswer(actionId: ActionId, input: unknown): boolean {
   if (actionId === SESSION_PERMISSION_RESPOND_ACTION_ID_V1) {
     return input.decision !== 'abort' && TurnIdSchema.safeParse(input.turnId).success;
   }
-  return actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && input.disposition !== 'pass_up'
+  return actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 && input.disposition !== 'pass_up' && input.answerConsentOutcome === undefined
     && TurnIdSchema.safeParse(input.turnId).success;
 }
 
@@ -6468,20 +6468,22 @@ function deferActionPort<T>(create: () => T): () => T {
         throw error;
       }
     },
-    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answers, disposition, handover, handoverLocalId, decision, reason, updatedPermissions, serverId, signal, context }) => {
+    sessionUserActionAnswer: async ({ sessionId, requestId, turnId, requestCreatedAt, answerConsentOutcome, answers, disposition, handover, handoverLocalId, decision, reason, updatedPermissions, serverId, signal, context }) => {
       const reqId = String(requestId ?? '').trim();
       if (!reqId) {
         return { ok: false, errorCode: 'permission_request_not_found', errorMessage: 'permission_request_not_found', sessionId };
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
       const answerDetails = buildSessionUserActionAnswerDetails(answers);
-      if (!disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
+      if (!answerConsentOutcome && !disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId };
       }
       const approved = decision ? decision === 'approve' : true;
       try {
         const answered = await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition ? buildSessionUserActionDispositionRpcParamsV1({
           id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId,
+        }) : answerConsentOutcome ? buildSessionAnswerConsentResponseRpcParamsV1({
+          id: reqId, turnId, requestCreatedAt, answerConsentOutcome,
         }) : {
           id: reqId,
           ...(handoverLocalId ? { handoverLocalId } : {}),

@@ -178,7 +178,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
       : projectTargetActionApprovalInput(input, target.data.secretInputPaths)?.input ?? null;
     // Public readers check a closed schema. The approval review reads the stored request.
     const { answeringApp: _answeringApp, messageActionReference: _message, askedForSavedData: _askedForSavedData,
-      ...disclosed } = target.data;
+      approvalPreparation: _preparation, ...disclosed } = target.data;
     return {
       ...disclosed,
       input: projectInput(target.data.input),

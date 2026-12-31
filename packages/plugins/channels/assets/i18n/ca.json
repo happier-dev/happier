@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Connexions del canal modificades",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Avís sense contingut per tornar a llegir el cens autoritatiu de connexions del proveïdor.",
   "plugins.channels.text.alertDestination": "Destinació de l’alerta",
+  "plugins.channels.text.sendConversationAnswer": "Envia la resposta a la conversa",
+  "plugins.channels.text.conversationAnswerText": "Resposta",
   "plugins.channels.text.startConversation": "Inicia la conversa",
   "plugins.channels.text.startThisConversationQuestion": "Vols iniciar aquesta conversa?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "S’envia a l’audiència configurada i les respostes es dirigeixen a la sessió seleccionada.",

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 
 import { AgentInput } from '@/components/sessions/agentInput/AgentInput';
@@ -8,7 +9,8 @@ import { KeptAnswerPage, specimenCall } from '@/components/dev/keptAnswer/KeptAn
 import { AgentInputPermissionRequests } from '@/components/sessions/agentInput/components/AgentInputPermissionRequests';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
 
@@ -20,7 +22,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'ownWords', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays', 'answerConsent'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -120,6 +122,14 @@ const SCENES: Record<
   asleepStays: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
+  answerConsent: {
+    'dev-question-answers': question(
+      'dev-turn-1',
+      { lasting: true, proposal: { actionRef: SEND_CHANNEL_ANSWER_ACTION_REF, sentence: 'Answers about delivery can go out without asking.',
+        accountName: '@littlekiln', ownerName: 'Nora', people: 'Lena Berger', scope: { kind: 'plugin_target', targetKey: 'dev-conversation' } } },
+      [],
+    ),
+  },
   set: {
     'dev-question-install': question(
       'dev-turn-1',
@@ -162,7 +172,7 @@ type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscr
  * choice the agent recommends, `ownWords` also takes the person's own answer, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
  * with one Send, `loading` a kept answer that can't be read yet, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
  * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
- * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
+ * computer sleeps and is or isn't woken by the answer, `answerConsent` an agent asking to send some answers by itself. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
  */
 export function QuestionTraySpecimen(
@@ -184,8 +194,13 @@ export function QuestionTraySpecimen(
   const recordedDeviceAnswer = props.scene === 'freeText' ? deviceAnswer : null;
   const requests: (typeof SCENES)[QuestionTrayScene] = recordedDeviceAnswer ? NO_REQUESTS : SCENES[props.scene];
   const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
-  const serverId = props.serverId ?? activeServerId;
+  // The proposal is kept with its Session's Home, so its scene has one signed out too.
+  const serverId = props.serverId ?? activeServerId ?? (props.scene === 'answerConsent' ? 'dev-home' : null);
   const { answerUserAction } = props;
+  React.useEffect(() => {
+    // Only the Session's owner is offered the Allow.
+    if (props.scene === 'answerConsent' && serverId) storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId })]);
+  }, [props.scene, serverId, sessionId]);
   const calls = React.useMemo(() => {
     if (recordedDeviceAnswer) {
       const { id, turnId, answers } = recordedDeviceAnswer;

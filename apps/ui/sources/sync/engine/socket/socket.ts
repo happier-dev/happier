@@ -220,7 +220,7 @@ function describeAgentRequests(
             requestId, turnId: sourceTurnId, requestKind,
             ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
             ...(sameTurn && (requestCreatedAt === undefined || request.createdAt === requestCreatedAt)
-                ? { toolName: request.tool, toolArgs: request.arguments } : {}),
+                ? { toolName: request.tool, toolArgs: request.arguments, questionV1: request.questionV1 } : {}),
         };
     });
 }

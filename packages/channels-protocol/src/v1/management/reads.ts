@@ -10,6 +10,7 @@ import { ConversationProviderDiagnosticV1Schema } from '../diagnostics.js';
 import { CONVERSATION_NON_ADMISSION_REASONS_V1, CONVERSATION_PROVIDER_FAILURE_REASONS_V1, CONVERSATION_PROVIDER_READINESS_ATTENTION_CODES_V1 } from '../bounds.js';
 import { ConversationSessionLastDeliveryOutcomeV1Schema } from './sessionConversations.js';
 import { ConversationJsonValueV1ProtocolSchema } from '../json.js';
+import { ConversationSessionReplyModeV1ProtocolSchema } from './targets.js';
 
 function values<const T extends readonly [string, string, ...string[]]>(entries: T) {
     const literal = (entry: T[number]) => defineProtocolLiteral(entry);
@@ -90,6 +91,7 @@ export const ConversationBindingManagementRowV1Schema = defineProtocolObject({
         sessionId: text.optional(), discussionId: text.optional() }, closed),
     inputMode: values(['directMentionsOnly', 'addressedMessages', 'allAllowedMessages']),
     deliveryMode: values(['repliesOnly', 'mirrorSession', 'finalResult', 'none']),
+    replyMode: ConversationSessionReplyModeV1ProtocolSchema.optional(),
     approval: defineProtocolUnion([
         defineProtocolObject({ kind: defineProtocolLiteral('notApplicable') }, closed),
         defineProtocolObject({ kind: defineProtocolLiteral('off') }, closed),

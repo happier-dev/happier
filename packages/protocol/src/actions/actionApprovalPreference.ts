@@ -29,7 +29,7 @@ export function readExplicitActionApprovalPreferenceFromSettingsV1(
   }
   const required = settings.actions?.[actionId]?.approvalRequiredSurfaces ?? [];
   if (typeof rawSurface === 'string' && required.some(requiredSurface => requiredSurface === rawSurface)) return true;
-  if (ignoreGlobalWaiver) return undefined;
+  if (ignoreGlobalWaiver || approvalScope?.kind === 'plugin_target') return undefined;
   const waived = settings.approvalWaivedSurfaces?.[actionId] ?? [];
   if (surface.kind !== 'ambiguous' && waived.includes(surface.surface)) return false;
   return undefined;

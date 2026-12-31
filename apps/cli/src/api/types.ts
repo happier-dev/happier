@@ -1009,6 +1009,7 @@ export type AgentState = {
         currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         answeredBy?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1,
         structuredAnswersV1?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswersV1,
+        answerConsentOutcome?: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentOutcomeV1,
         answerDetails?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswerDetailsV1,
         status: 'canceled' | 'denied' | 'approved',
       reason?: string,

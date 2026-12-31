@@ -154,6 +154,7 @@ import type { WorkflowWebhookInputV1Schema, WorkflowWebhookOutputV1Schema,
   WorkflowMachineCommandInputV1Schema } from '../../workflows/stepActionsV1.js';
 import type { WorkflowMachineCommandRunnerOutputV1 } from '../../workflows/commandOutputV1.js';
 import type { ApiTokenGrantV1, CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
+import type { SessionAnswerConsentOutcomeV1 } from '../../sessions/permissions/questionV1.js';
 import type { SessionPermissionRespondActionDecisionV1, SessionPermissionRespondRpcParamsV1, SessionQuestionHandoverChangeV1 } from '../../sessions/permissions/respondRpcParamsV1.js';
 import type { AgentsBackendsListOutput } from '../agentBackendInventory.js';
 import type { MachineAcpInventoryDefinition, MachineAgentExecutionStateV1, MachinesAgentsListInput, MachinesAgentsListOutput } from '../../capabilities/machineAgentInventory.js';
@@ -1684,6 +1685,8 @@ export type ActionExecutorContext = Readonly<{
   workflowApprovalProfileSource?: import('../approvalProfileIdV1.js').WorkflowApprovalProfileSourceV1;
   /** Creation provenance of the inherited profile; private host context, never authored Action input. */
   approvalProfileTeamOrGroupDerived?: boolean;
+  /** Wording from the calling Session metadata for the sent answer receipt. */
+  sessionAnswerConsentSentence?: string | null;
   /**
    * The calling Session's own "allow for this Session" rows, bound once by the executor at
    * admission from `readSessionApprovalConsents`. Any caller-supplied value is replaced.
@@ -2169,6 +2172,7 @@ export type ActionExecutorDeps = Readonly<{
   readActionApprovalProfileId?: (context: ActionExecutorContext) => Promise<undefined | Readonly<{
     approvalProfileId: string | null;
     approvalProfileTeamOrGroupDerived: boolean;
+    sessionAnswerConsentSentence?: string | null;
   }> | ActionExecuteFailure>;
   /**
    * The caller Session's consent rows: only for a host-stamped Session caller that is this host's
@@ -3042,6 +3046,7 @@ export type ActionExecutorDeps = Readonly<{
     ) => Promise<unknown>;
     artifactId: string;
     decision: 'approve' | 'reject' | 'cancel';
+    narrowedInput?: z.infer<typeof ApprovalRequestDecideInputSchema>['narrowedInput'];
     cancelIfOpen?: true;
     triggerConsent?: z.infer<typeof ApprovalRequestDecideInputSchema>['triggerConsent'];
     /** Their App answers from this person's settings; it never counts as their own yes. */
@@ -3764,6 +3769,7 @@ export type ActionExecutorDeps = Readonly<{
     turnId?: string;
     requestCreatedAt?: number;
     disposition?: import('../../sessions/permissions/respondRpcParamsV1.js').SessionUserActionDispositionV1;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     handover?: SessionQuestionHandoverChangeV1;
     handoverLocalId?: string;
     answers: readonly Readonly<{ question: string; values: readonly string[]; freeText?: string; note?: string }>[];

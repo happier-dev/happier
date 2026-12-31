@@ -49,7 +49,7 @@ import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessio
 import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, type SessionUserActionLaterRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
-import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionAnswerConsentOutcomeV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { NATIVE_TOOL_APPROVAL_REQUEST_SOURCE, NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionResponseV1Schema, type StructuredQuestionAnswerDetailsV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
@@ -72,6 +72,7 @@ import { admitPermissionResponseMode, nativePermissionResult, projectNativePermi
 import { AgentStateRequestStore, FOREGROUND_TURN_STOPPED_REASON, isQuestionClosedForKeptAnswer } from './agentStateRequestStore';
 import { markPermissionRefusalByPerson } from './markPermissionRefusalByPerson';
 import type {
+    AgentStateRequestCompletion,
     AgentStateRequestResponseTarget,
     PermissionResponseClaim,
     PermissionResponseClaimSettlement,
@@ -119,6 +120,9 @@ type AgentStateRequestStoreBindableSession = Readonly<{
 
 export type PermissionRequestPushSender = PermissionRequestPushSenderFromSettings;
 
+type QuestionResponseCompletion = Pick<AgentStateRequestCompletion,
+    'structuredAnswersV1' | 'answerDetails' | 'secretAnsweredQuestionIds' | 'answerConsentOutcome'>;
+
 const ApprovalReviewerAnswerSchema = z.strictObject({
     decision: z.enum(['allow_once', 'escalate']),
     reason: z.optional(z.string()),
@@ -151,6 +155,7 @@ export interface PermissionResponse {
      * When present, the agent can complete the request without requiring an additional free-form user message.
      */
     answers?: StructuredQuestionAnswersV1 | Readonly<Record<string, string>>;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
     reason?: string;
     execPolicyAmendment?: {
@@ -1877,9 +1882,12 @@ export abstract class BasePermissionHandler {
             const ownerAccountId = data.task && (data.task.ownerAccountId
                 ?? await Promise.resolve(this.session.getAuthenticatedAccountId?.()).catch(() => null));
             if (data.task && !ownerAccountId) return { ok: false, errorCode: 'question_task_owner_unavailable' } as const;
+            const proposal = data.proposal && await context?.readAnswerConsentProposal?.(data.proposal, context.signal);
+            if (data.proposal && !proposal) return { ok: false, errorCode: 'question_proposal_unavailable' } as const;
             const questionV1: SessionQuestionContextV1 = { mode: data.mode, type: data.type,
-                lasting: data.lasting ?? false, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
+                lasting: data.proposal !== undefined || data.lasting === true, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
                 ...(data.recommendation === undefined ? {} : { recommendation: data.recommendation }),
+                ...(proposal ? { proposal } : {}),
                 ...(data.reason === undefined ? {} : { reason: data.reason }) };
             return this.withPendingRequestPreparation({ requestId, toolName: 'AskUserQuestion', input: data,
                 signal: context?.signal }, async (assertCurrent) => {
@@ -4405,8 +4413,15 @@ export abstract class BasePermissionHandler {
             return { status: 'invalid' };
         }
 
-        let questionCompletion: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'] | undefined;
-        if (response.approved && isAgentStructuredQuestionRequest(context)) {
+        let questionCompletion: QuestionResponseCompletion | undefined;
+        if (response.answerConsentOutcome !== undefined) {
+            const actor = options?.permissionDecisionActorV1;
+            if (actor?.kind !== 'accountUser' || actor.relationship !== 'owner'
+                || !response.approved || !context.questionV1?.proposal) {
+                return { status: 'invalid' };
+            }
+            questionCompletion = { answerConsentOutcome: response.answerConsentOutcome };
+        } else if (response.approved && isAgentStructuredQuestionRequest(context)) {
             const answered = normalizeStructuredQuestionPermissionAnswers({
                 toolName: context.toolName, toolInput: context.toolInput, questionV1: context.questionV1, answers: response.answers ?? {},
                 ...(response.answerDetails === undefined ? {} : { answerDetails: response.answerDetails }),
@@ -4449,7 +4464,7 @@ export abstract class BasePermissionHandler {
         response: PermissionResponse;
         context: PermissionRequestCoordinatorContext;
         legacyPending: PendingRequest | undefined;
-        questionCompletion?: NonNullable<ReturnType<typeof normalizeStructuredQuestionPermissionAnswers>>['completion'];
+        questionCompletion?: QuestionResponseCompletion;
         permissionDecisionActorV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionPermissionDecisionActorV1;
         answeredBy?: SessionQuestionHandlerV1;
         answeredByWorkflow?: SessionMessageProvenanceV2;

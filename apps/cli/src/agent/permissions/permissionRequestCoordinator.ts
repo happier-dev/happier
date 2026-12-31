@@ -97,7 +97,7 @@ export type PermissionRequestCoordinatorCompletedRequest = Readonly<{
     extraCompletedFields?: Readonly<Record<string, unknown>> | null;
     /** Evaluated by the incumbent AgentState writer immediately before terminal persistence. */
     isCurrent?: () => boolean;
-}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer' | 'nativePlanAnswerFeedback'>;
+}> & Pick<AgentStateRequestCompletion, 'expectedQuestionOccurrence' | 'directResponse' | 'secretAnsweredQuestionIds' | 'liveQuestionAnswer' | 'nativePlanAnswerFeedback' | 'answerConsentOutcome'>;
 
 export type PermissionRequestCoordinatorCompletion<TResult> = Readonly<{
     result: TResult;
@@ -136,6 +136,7 @@ export type PermissionRequestCoordinatorStore = Readonly<{
     recoverAppliedCompletions?(): Promise<void>;
     completeRequest(params: Readonly<{
         answeredBy?: SessionQuestionHandlerV1;
+        answerConsentOutcome?: AgentStateRequestCompletion['answerConsentOutcome'];
         structuredAnswersV1?: StructuredQuestionAnswersV1;
         answerDetails?: StructuredQuestionAnswerDetailsV1;
         requestId: string;

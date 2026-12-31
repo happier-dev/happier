@@ -15,6 +15,7 @@ import {
   resolveDiscoveredPluginActionAvailability,
 } from './actionToolCatalog';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { EXECUTION_RUN_WAIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
@@ -102,11 +103,16 @@ function normalizeActionExecutorFailure(result: Extract<ActionExecutorResult, { 
   return failure;
 }
 
-function normalizeActionExecutorResult(result: ActionExecutorResult): ActionToolBridgeResult {
-  return result.ok ? { ok: true, result: result.result,
-    ...(result.allowedInSession ? { allowedInSession: true as const } : {}),
-    ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) }
-    : normalizeActionExecutorFailure(result);
+function normalizeActionExecutorSuccess(
+  result: Extract<ActionExecutorResult, { ok: true }>,
+  output: unknown,
+): ActionToolBridgeResult {
+  return {
+    ok: true,
+    result: output,
+    ...(result.allowedInSession ? { allowedInSession: result.allowedInSession } : {}),
+    ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}),
+  };
 }
 
 function normalizeActionToolResult(
@@ -114,27 +120,25 @@ function normalizeActionToolResult(
   result: ActionExecutorResult,
   input: unknown,
 ): ActionToolBridgeResult {
-  if (result.ok && isInputRecord(result.result) && result.result.kind === 'approval_request_created') {
-    return normalizeActionExecutorResult(result);
+  if (!result.ok) return normalizeActionExecutorFailure(result);
+  if (isInputRecord(result.result) && result.result.kind === 'approval_request_created') {
+    return normalizeActionExecutorSuccess(result, result.result);
   }
-  if (result.ok && isProviderActionIdV1(actionId)) {
+  if (isProviderActionIdV1(actionId)) {
     const refusal = readProviderOutputRefusalV1(result.result);
     if (refusal) return { ...refusal, ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) };
   }
   if (!actionId.startsWith('execution.run.')) {
-    return normalizeActionExecutorResult(result);
-  }
-
-  if (!result.ok) {
-    return normalizeActionExecutorResult(result);
+    return normalizeActionExecutorSuccess(result, result.result);
   }
 
   const normalized = normalizeExecutionRunToolResult(
     result.result,
-    actionId === 'execution.run.wait'
+    actionId === EXECUTION_RUN_WAIT_ACTION_ID_V1
       ? { runId: readTrimmedStringField(isInputRecord(input) ? input : {}, 'runId') }
       : undefined,
   );
+  if (normalized.ok) return normalizeActionExecutorSuccess(result, normalized.result);
   return result.automationNotices ? { ...normalized, automationNotices: result.automationNotices } : normalized;
 }
 
@@ -516,7 +520,7 @@ export function createActionToolExecutorBridge(params: Readonly<{
             }), authoredInput);
           }
           const discovery = await params.executor.execute('action.spec.get', { id: actionId }, executorContext);
-          if (!discovery.ok) return normalizeActionExecutorResult(discovery);
+          if (!discovery.ok) return normalizeActionExecutorFailure(discovery);
           const parsed = ActionDefinitionV1Schema.safeParse(isInputRecord(discovery.result) ? discovery.result.actionSpec : null);
           if (!parsed.success) return { ok: false, errorCode: 'action_disabled', error: 'Action is unavailable' };
           const prepared = prepareContributedToolInput(parsed.data);

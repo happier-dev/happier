@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/ru';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/ru';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/ru';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/ru';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/ru';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/ru';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/ru';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2240,6 +2242,7 @@ export const ru: TranslationStructure = {
     quoteError: "Не удалось добавить цитату. Если вы редактируете ожидающее сообщение, сначала завершите это, затем повторите попытку.",
   },
     fileReviewNote: fileReviewNoteTranslations['ru'],
+    channelAnswer: channelAnswerTranslations['ru'],
     composerReferences: composerReferenceTranslations['ru'],
     screenCapture: screenCaptureCopy.ru,
     hunkReview: hunkReviewTranslations['ru'],

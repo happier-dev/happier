@@ -11,6 +11,7 @@ import type { Message, ToolCallMessage } from "@happier-dev/session-core/message
 import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { selectToolApprovalRequestsForMessages, useToolApprovalRequestsIndex } from '@/components/tools/shell/views/toolApprovalPromptMatching';
 import type { ChatListInternalProps, ChatTranscriptListItem } from '@/components/sessions/transcript/chatListTypes';
+import { AnswerLettersRow } from '@/components/sessions/channelAnswers/AnswerLettersRow';
 import { ChatListMessageRow, TranscriptRowShell } from '@/components/sessions/transcript/ChatListRows';
 import { runRowTrailingGapStyle } from './transcriptRowRhythm';
 import { resolveNewerNeighborRenderedIndex, resolveTranscriptListPresentation } from '@/components/sessions/transcript/listOrientation';
@@ -813,6 +814,33 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         if (item.kind === 'message') {
             const rowActiveThinkingMessageId = resolveTranscriptItemActiveThinkingMessageId(item, activeThinkingMessageId);
             const toolStepsTurnId = item.toolStepsTurnId;
+            const renderMessage = (messageId: string) => (
+                <ChatListMessageRow
+                    sessionId={sessionId}
+                    messageId={messageId}
+                    messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
+                        ? (messagesById[messageId] ?? null) : undefined}
+                    originSessionId={item.originSessionId}
+                    isReadOnlyContext={item.isReadOnlyContext}
+                    getMessageRevisionById={getMessageRevisionById}
+                    metadata={metadata}
+                    activeThinkingMessageId={rowActiveThinkingMessageId}
+                    thinkingGroupMessageIds={item.answerLetter ? undefined : item.thinkingGroupMessageIds}
+                    resolveThinkingExpanded={resolveThinkingExpanded}
+                    setThinkingExpanded={setThinkingExpanded}
+                    interaction={transcriptInteraction}
+                    eventEmphasisByMessageId={eventEmphasisByMessageId}
+                    hostWakeCount={hostWakeCountByMessageId?.[messageId]}
+                    rollbackAction={rollbackActionsByMessageId[messageId] ?? null}
+                    approvalRequests={approvalRequests}
+                    messagePins={messagePins}
+                    onToggleMessagePin={onToggleMessagePin}
+                    forkCommon={forkCommon}
+                    messageDisplayCommon={messageDisplayCommon}
+                    toolChromeCommon={toolChromeCommon}
+                    toolRouteCommon={toolRouteCommon}
+                />
+            );
             return wrapTranscriptItemForAnchor(item, (
                 <TranscriptEnterWrapper
                     id={item.id}
@@ -820,31 +848,9 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                     paintedIds={resolveTranscriptRowPaintedIdentities(item, getMessageById)}
                 >
                     <ShowTurnStepsContext.Provider value={toolStepsTurnId && showToolSteps ? () => showToolSteps(toolStepsTurnId) : null}>
-                    <ChatListMessageRow
-                        sessionId={sessionId}
-                        messageId={item.messageId}
-                        messageOverride={item.originSessionId && (item.originSessionId !== sessionId || item.isReadOnlyContext === true)
-                            ? (messagesById[item.messageId] ?? null) : undefined}
-                        originSessionId={item.originSessionId}
-                        isReadOnlyContext={item.isReadOnlyContext}
-                        getMessageRevisionById={getMessageRevisionById}
-                        metadata={metadata}
-                        activeThinkingMessageId={rowActiveThinkingMessageId}
-                        thinkingGroupMessageIds={item.thinkingGroupMessageIds}
-                        resolveThinkingExpanded={resolveThinkingExpanded}
-                        setThinkingExpanded={setThinkingExpanded}
-                        interaction={transcriptInteraction}
-                        eventEmphasisByMessageId={eventEmphasisByMessageId}
-                        hostWakeCount={hostWakeCountByMessageId?.[item.messageId]}
-                        rollbackAction={rollbackActionsByMessageId[item.messageId] ?? null}
-                        approvalRequests={approvalRequests}
-                        messagePins={messagePins}
-                        onToggleMessagePin={onToggleMessagePin}
-                        forkCommon={forkCommon}
-                        messageDisplayCommon={messageDisplayCommon}
-                        toolChromeCommon={toolChromeCommon}
-                        toolRouteCommon={toolRouteCommon}
-                    />
+                    {item.answerLetter && item.thinkingGroupMessageIds
+                        ? <AnswerLettersRow messageIds={item.thinkingGroupMessageIds} renderLetter={renderMessage} />
+                        : renderMessage(item.messageId)}
                     </ShowTurnStepsContext.Provider>
                 </TranscriptEnterWrapper>
             ));

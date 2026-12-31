@@ -348,9 +348,9 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.user_action.answer' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const disposition = parsed.data as Pick<AdmittedActionInputById['session.user_action.answer'], 'disposition' | 'handover' | 'handoverLocalId'>;
+          const disposition = parsed.data as Pick<AdmittedActionInputById['session.user_action.answer'], 'disposition' | 'handover' | 'handoverLocalId' | 'answerConsentOutcome'>;
           const requestCreatedAt = data.disposition === 'pass_up' ? undefined
-            : (disposition.disposition ? undefined : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action'))
+            : ((disposition.disposition || disposition.answerConsentOutcome) ? undefined : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action'))
               ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           // Only the stored replay may waive automatic question policy, for
           // the exact Session and occurrence bound into the reviewed input.
@@ -379,6 +379,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
                     : [],
               };
             }) : [],
+            ...(disposition.answerConsentOutcome ? { answerConsentOutcome: disposition.answerConsentOutcome } : {}),
             ...(disposition.disposition ? { disposition: disposition.disposition } : {}),
             ...(disposition.handover ? { handover: disposition.handover } : {}),
             ...(disposition.handoverLocalId ? { handoverLocalId: disposition.handoverLocalId } : {}),

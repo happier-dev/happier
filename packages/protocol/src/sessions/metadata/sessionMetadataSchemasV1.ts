@@ -1,3 +1,4 @@
+import { SessionAnswerConsentSentenceV1Schema } from '../context/sessionInstructionsV1.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
@@ -1412,6 +1413,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   templateDraftRef: z.optional(BotTemplateDraftRefV1Schema),
   templateInstance: z.optional(BotTemplateInstanceSchema),
   promptStack: z.optional(SessionPromptStackV1Schema),
+  answerConsentSentence: z.optional(SessionAnswerConsentSentenceV1Schema),
   disabledInheritedEntryIds: z.optional(SessionDisabledInheritedEntryIdsV1Schema),
   viewPreferences: z.optional(TranscriptViewPreferencesSchema),
   sessionRolesV1: z.optional(SessionRolesV1Schema),

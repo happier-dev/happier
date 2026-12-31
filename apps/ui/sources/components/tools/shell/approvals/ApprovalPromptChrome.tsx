@@ -19,6 +19,13 @@ const renderText: HappierApprovalPromptTextRender = (input) => (
   <Text style={input.style as StyleProp<TextStyle>} numberOfLines={input.numberOfLines}>{input.text}</Text>
 );
 
+/** The title with a quieter detail on the same line. */
+const renderTextWithTitleDetail = (detail: string, color: string): HappierApprovalPromptTextRender => (input) => input.role !== 'title' ? renderText(input) : (
+  <Text style={input.style as StyleProp<TextStyle>} numberOfLines={input.numberOfLines}>
+    {input.text}<Text variant="body" style={{ color }}>{`  ${detail}`}</Text>
+  </Text>
+);
+
 /**
  * A room several approval cards share (the composer's attention tray). Each card reports the height it would
  * take; `boundFor` gives it its part of the room. Bounded, a card's facts scroll and its decision stays
@@ -105,6 +112,10 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
   props: Readonly<{
     testID: string;
     title: string;
+    /** Quiet words after the title, on its line (what a customer asked). */
+    titleDetail?: string | null;
+    /** Drawn in place of `icon`: a mark that isn't one of the App's glyphs. */
+    mark?: React.ReactElement;
     /** One quiet line under the title (the request summary, who asked). */
     subtitle?: string | null;
     /**
@@ -140,6 +151,8 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
   React.useEffect(() => () => focusFacts?.(cardId, null), [cardId, focusFacts]);
   // Facts hidden by the card's bound fade into the card's own fill, or, for an inline prompt (only the composer's
   // attention tray bounds one), into the tray it sits on; never a hard cut, as deep as the shared chrome says.
+  const detailColor = theme.colors.text.secondary;
+  const titleText = React.useMemo(() => props.titleDetail ? renderTextWithTitleDetail(props.titleDetail, detailColor) : renderText, [detailColor, props.titleDetail]);
   const traySurface = theme.colors.surface.tray;
   const renderFactsEdgeFade = React.useCallback((edges: Readonly<{ top: boolean; bottom: boolean }>, fill: string | null, depth: number) => (
     <ScrollEdgeFades color={fill ?? traySurface} size={depth} edges={edges} />
@@ -154,7 +167,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
       cardRadius={theme.parts.approvalCard.radius}
       spacing={{ small: theme.space.s8, medium: theme.space.s12 }}
       typography={readPluginUiHostTypography()}
-      renderText={renderText}
+      renderText={titleText}
       colors={{
         border: theme.colors.border.default,
         surface: theme.colors.surface.elevated,
@@ -162,7 +175,7 @@ export const ApprovalPromptChrome = React.memo(function ApprovalPromptChrome(
         subtitle: theme.colors.text.secondary,
         status,
       }}
-      icon={<Icon name={props.icon ?? 'shield-check'} size={16}
+      icon={props.mark ?? <Icon name={props.icon ?? 'shield-check'} size={16}
         color={props.tone === 'attention' || props.tone === 'danger'
           ? resolveHappierWorkStatusGlyphColor(props.tone, status)
           : theme.colors.state.neutral.foreground} />}

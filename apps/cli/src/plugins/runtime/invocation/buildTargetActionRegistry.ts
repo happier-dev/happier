@@ -72,7 +72,7 @@ import type {
 import type { ActionHandler, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError, isPluginError } from '@happier-dev/plugin-sdk';
 import { createAccountInvocationContext } from './createAccountInvocationContext';
-import { readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
+import { readPluginActionApprovalPreparer, readPluginActionInputParser, readPluginActionReadObserver, readPluginActionResultParser } from '@happier-dev/cli-common/plugins/registration/actionInputParser';
 import type { DeploymentTargetRoleAdmissionHost } from '@/deployments/targets/admitDeploymentTargetRoleForHost';
 import { admitDeploymentTargetCredentialPrincipalForHost } from '@/deployments/targets/admitDeploymentTargetCredentialPrincipalForHost';
 import {
@@ -204,6 +204,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     resolveHostBinding: ResolveTargetActionHostBinding;
     resolveHostPolicy: ResolveTargetActionHostPolicy;
     createServices: CreatePluginInvocationServices;
+    readLocalObservationAccount?: Parameters<typeof createTargetActionInvocationRegistry>[0]['readLocalObservationAccount'];
     readCurrentTargetedDeclarations?(pluginId: string, signal?: AbortSignal,
         resolveMachine?: PluginInvocationServicesSeed['resolveAccountSourceMachine']): Promise<import('@happier-dev/cli-common/plugins/registration').TargetedContributionManifestSnapshot>;
     createAccountSourceMachineResolver?(seed: PluginInvocationServicesSeed): PluginInvocationServicesSeed['resolveAccountSourceMachine'];
@@ -315,6 +316,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             const inputParser = readPluginActionInputParser(capturedHandler);
             const resultParser = readPluginActionResultParser(capturedHandler);
             const observeRead = readPluginActionReadObserver(capturedHandler);
+            const prepareApproval = readPluginActionApprovalPreparer(capturedHandler);
             const occurrenceId = params.readCurrentPluginOccurrenceId?.(entry.pluginId);
             const sourceCustody = params.readCurrentPluginSourceCustody?.(entry.pluginId);
             const secretInputs = readTargetActionSecretInputs(actionDefinition,
@@ -348,6 +350,8 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     ...readAdmittedTargetDefinition(admittedTarget),
                     ...secretInputs,
                 },
+                ...(prepareApproval === undefined ? {} : { prepareApproval: (input: JsonValue, context: PluginInvocationContext): unknown =>
+                    Reflect.apply(prepareApproval, undefined, [input, context]) }),
                 ...(inputParser === undefined ? {} : { inputParser }),
                 ...(resultParser === undefined ? {} : { resultParser }),
                 ...(observeRead === undefined ? {} : { observeRead: (async (input, invalidate, context) =>
@@ -441,6 +445,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             : {}),
         resolveAuthorizationFacts: params.resolveAuthorizationFacts,
         resolveHostBinding: params.resolveHostBinding,
+        readLocalObservationAccount: params.readLocalObservationAccount,
         createServices: (seed, ...args) => {
             const resolveAccountSourceMachine = params.createAccountSourceMachineResolver?.(seed);
             return params.createServices({ ...seed,

@@ -111,13 +111,16 @@ describe('an encrypted Account deciding its own Ask on another person\u2019s Mac
                 update: async () => { throw new Error('The deciding Machine owns this Ask\u2019s transition'); },
                 hasLocalInvocation: () => false });
 
+            const narrowedInput = carries ? { text: 'Final answer' } : undefined;
             const result = await replay({ artifactId, decision: 'approve',
+                ...(narrowedInput !== undefined ? { narrowedInput } : {}),
                 context: { surface: 'ui', authority: 'present_user', actionRequestId: 'decide-1' } });
 
             expect(result).toMatchObject({ ok: true });
             expect(delivered).toHaveLength(1);
             const decided = delivered[0] as Record<string, unknown>;
             expect(decided).toMatchObject({ artifactId, decision: 'approve' });
+            if (narrowedInput !== undefined) expect(decided.narrowedInput).toEqual(narrowedInput);
             if (carries) {
                 // Exactly this stored row: its own wrapped key, revision and body hash, and nothing of the Account root.
                 expect(decided.openedAsk).toEqual({ dataKey: expect.any(String), dataEncryptionKey: row.dataEncryptionKey,

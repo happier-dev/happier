@@ -7,6 +7,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { Message, ToolCall } from "@happier-dev/session-core/messages";
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 
@@ -299,9 +300,11 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         (toolViewExpandedDetailLevelByToolName as any)?.[normalizedToolName] ?? resolvedExpandedDetailLevelDefault;
 
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
+    const channelAnswerApproval = matchingApprovalRequests.some(({ approval }) => approval.actionId === SEND_CHANNEL_ANSWER_ACTION_REF)
+        ? SEND_CHANNEL_ANSWER_ACTION_REF : undefined;
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
+        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name, channelAnswerApproval);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     // Whoever answers a plan reads all of it, whatever the row shows of other calls.
     const planWaits = normalizedToolName === 'ExitPlanMode' && toolForRendering.permission?.status === 'pending'

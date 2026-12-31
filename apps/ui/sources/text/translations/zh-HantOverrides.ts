@@ -404,6 +404,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/zh-Hant';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/zh-Hant';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/zh-Hant';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/zh-Hant';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/zh-Hant';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/zh-Hant';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/zh-Hant';
@@ -437,6 +438,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -19448,5 +19450,5 @@ settingsSession: {
 
 export function createZhHant(base: TranslationStructure): TranslationStructure {
     return deepMerge(base, { ...zhHantOverrides, botTemplates: botTemplateTranslations['zh-Hant'],
-  botTemplateRecipient: botTemplateRecipientTranslations['zh-Hant'], petShare: petShareTranslations['zh-Hant'], fileReviewNote: fileReviewNoteTranslations['zh-Hant'], hunkReview: hunkReviewTranslations['zh-Hant'], storeInstalled: storeInstalledTranslations['zh-Hant'], newApp: newAppTranslations['zh-Hant'], deploymentTelemetry: deploymentTelemetryTranslations['zh-Hant'], composerReferences: composerReferenceTranslations['zh-Hant'], screenCapture: screenCaptureCopy['zh-Hant'] });
+  botTemplateRecipient: botTemplateRecipientTranslations['zh-Hant'], petShare: petShareTranslations['zh-Hant'], fileReviewNote: fileReviewNoteTranslations['zh-Hant'], channelAnswer: channelAnswerTranslations['zh-Hant'], hunkReview: hunkReviewTranslations['zh-Hant'], storeInstalled: storeInstalledTranslations['zh-Hant'], newApp: newAppTranslations['zh-Hant'], deploymentTelemetry: deploymentTelemetryTranslations['zh-Hant'], composerReferences: composerReferenceTranslations['zh-Hant'], screenCapture: screenCaptureCopy['zh-Hant'] });
 }

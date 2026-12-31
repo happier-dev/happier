@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/fr';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/fr';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/fr';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/fr';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/fr';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/fr';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/fr';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2166,6 +2168,7 @@ export const fr: TranslationStructure = {
     quoteError: "Impossible d’ajouter la citation. Si vous modifiez un message en attente, terminez d’abord, puis réessayez.",
   },
     fileReviewNote: fileReviewNoteTranslations['fr'],
+    channelAnswer: channelAnswerTranslations['fr'],
     composerReferences: composerReferenceTranslations['fr'],
     screenCapture: screenCaptureCopy.fr,
     hunkReview: hunkReviewTranslations['fr'],

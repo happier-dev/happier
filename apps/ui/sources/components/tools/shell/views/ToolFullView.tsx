@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { ToolCall, Message } from "@happier-dev/session-core/messages";
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { Metadata } from '@happier-dev/session-core/state';
@@ -27,6 +28,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
+import { readHappierActionExecuteActionId } from '@/components/sessions/transcript/references/happierActionToolResult';
 import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
@@ -230,10 +232,12 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         normalizedSessionId !== null &&
         isSubAgentTranscriptTool &&
         (sidechainId !== null || messages.length > 0);
+    const channelAnswerActionId = readHappierActionExecuteActionId(toolForRendering.name, toolForRendering.input,
+        id => id === SEND_CHANNEL_ANSWER_ACTION_REF) ?? undefined;
     const resolvedPermissionPromptSurface =
         forcePermissionFooterInTranscript
             ? 'transcript'
-            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
+            : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name, channelAnswerActionId);
 
     const transcriptInteraction = interaction;
     const loadOlderSidechain = React.useMemo(

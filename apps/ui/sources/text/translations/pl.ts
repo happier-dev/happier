@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/pl';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/pl';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/pl';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/pl';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/pl';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/pl';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/pl';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2239,6 +2241,7 @@ export const pl: TranslationStructure = {
     quoteError: "Nie udało się dodać cytatu. Jeśli edytujesz oczekującą wiadomość, najpierw ją zakończ, a potem spróbuj ponownie.",
   },
     fileReviewNote: fileReviewNoteTranslations['pl'],
+    channelAnswer: channelAnswerTranslations['pl'],
     composerReferences: composerReferenceTranslations['pl'],
     screenCapture: screenCaptureCopy.pl,
     hunkReview: hunkReviewTranslations['pl'],

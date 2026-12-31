@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Kanalverbindungen geändert",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Hinweis ohne Inhalt, dass die maßgebliche Liste der Anbieterverbindungen neu gelesen werden sollte.",
   "plugins.channels.text.alertDestination": "Benachrichtigungsziel",
+  "plugins.channels.text.sendConversationAnswer": "Antwort im Gespräch senden",
+  "plugins.channels.text.conversationAnswerText": "Antwort",
   "plugins.channels.text.startConversation": "Unterhaltung starten",
   "plugins.channels.text.startThisConversationQuestion": "Diese Unterhaltung starten?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "Die Nachricht wird an die eingerichteten Empfänger gesendet, und Antworten gehen an die ausgewählte Session.",

@@ -5,6 +5,7 @@ import { SCM_HOSTING_ACCOUNT_CHOICE_PURPOSE_ID, SCM_HOSTING_CONNECTED_ACCOUNT_PU
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readInputOptionValue } from '@happier-dev/protocol/inputs/inputFields';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
+import { readConnectedAccountPurposeBindingSelectors } from '@happier-dev/protocol/plugins/actions/connectedAccountPurposeBindingV2';
 import { isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { ConnectedAccountActionFormSharedSelectionV1Schema, type ConnectedAccountActionFormSharedSelectionV1, type ConnectedAccountActionFormOwnOrTeamSelectionV1, QualifiedConnectedAccountPurposeBindingsV1Schema, qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -131,12 +132,13 @@ export function readDeclaredConnectedAccountActionSelection(
 ): Readonly<{ kind: 'invalid' }> | Readonly<{ kind: 'inherit' }> | Readonly<{ kind: 'native' }>
   | Readonly<{ kind: 'account'; account: QualifiedConnectedAccountRef }>
   | Readonly<{ kind: 'team_resource' } & ConnectedAccountActionFormSharedSelectionV1> {
-  const accounts = [mapping.path, ...(mapping.alternativePaths ?? [])].map(path => readInputPath(value, path))
+  const { accountPaths, nativeServicePath, manyPath } = readConnectedAccountPurposeBindingSelectors(mapping);
+  const accounts = accountPaths.map(path => readInputPath(value, path))
     .filter(account => account !== undefined && account !== null);
   if (accounts.length > 1) return { kind: 'invalid' };
   const hasAccount = accounts.length === 1;
-  if (mapping.nativeServicePath) {
-    const rawNative = readInputPath(value, mapping.nativeServicePath);
+  if (nativeServicePath) {
+    const rawNative = readInputPath(value, nativeServicePath);
     const hasNative = rawNative !== undefined && rawNative !== null;
     if (hasAccount === hasNative) return { kind: 'invalid' };
     if (hasNative) {
@@ -144,8 +146,8 @@ export function readDeclaredConnectedAccountActionSelection(
       return native.success && serviceRefs.some(ref => sameService(ref, native.data)) ? { kind: 'native' } : { kind: 'invalid' };
     }
   }
-  if (!hasAccount && mapping.manyPath && expectedAccount) {
-    const [listPath, itemPath] = mapping.manyPath.split('.[].');
+  if (!hasAccount && manyPath && expectedAccount) {
+    const [listPath, itemPath] = manyPath.split('.[].');
     const items = listPath && itemPath ? readInputPath(value, listPath) : undefined;
     if (Array.isArray(items)) {
       return items.some(item => {
@@ -154,7 +156,7 @@ export function readDeclaredConnectedAccountActionSelection(
       }) ? { kind: 'account', account: expectedAccount } : { kind: 'invalid' };
     }
   }
-  if (!hasAccount) return { kind: mapping.alternativePaths?.length ? 'invalid' : 'inherit' };
+  if (!hasAccount) return { kind: accountPaths.length > 1 ? 'invalid' : 'inherit' };
   const selected = readInputOptionValue(accounts[0]);
   const shared = ConnectedAccountActionFormSharedSelectionV1Schema.safeParse(selected);
   if (shared.success) return { kind: 'team_resource', ...shared.data };

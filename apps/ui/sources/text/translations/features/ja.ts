@@ -216,6 +216,7 @@ import * as Shared_fileSelectionAskTranslations from '../fileSelectionAskTransla
 import * as Shared_fileTrackTranslations from '../fileTrackTranslations.shared';
 import * as Shared_actionPresentationTranslations from '../actionPresentationTranslations';
 import * as Shared_fileReviewNoteTranslations from '../fileReviewNoteTranslations.shared';
+import * as Shared_channelAnswerTranslations from '../channelAnswerTranslations.shared';
 import * as Shared_composerReferenceTranslations from '../composerReferenceTranslations.shared';
 import * as Shared_hunkReviewTranslations from '../hunkReviewTranslations.shared';
 import * as Shared_storeInstalledTranslations from '../storeInstalledTranslations.shared';
@@ -1859,6 +1860,57 @@ const fileReviewNoteTranslations = {
 } as const satisfies Pick<Record<string, Shared_fileReviewNoteTranslations.Labels>, "ja">;
 
 return { fileReviewNoteTranslations };
+})();
+
+const Domain_channelAnswerTranslations = (() => {
+const channelAnswerTranslations = {
+  "ja": {
+        to: ({ name }) => `${name}への返信`,
+        ready: "返信の準備ができました",
+        from: ({ account }) => `送信元: ${account}`,
+        text: "返信の本文",
+        waits: "あなたの確認待ち",
+        waitsWhy: "「送信」を押すと送られます。",
+        change: "変更",
+        done: "完了",
+        send: "送信",
+        keep: "送信しない",
+        sending: "送信中",
+        sent: "送信済み",
+        sentAt: ({ time }) => `${time}に送信`,
+        byYou: "あなたが送信",
+        byYouWhy: "「送信」を押すまで待っていました。",
+        byItself: "自動で送信",
+        byItselfWhy: "このような返信は確認なしで送ることを許可しています。",
+        askFirst: "先に確認する",
+        takenBack: "許可を取り消しました。これからはまた先に確認します。",
+        askFirstFailed: "変更できませんでした。返信がまだ自動で送られることがあります。",
+        sentenceStays: "また先に確認するようになりましたが、「すること」に文が残っています。もう一度試して削除してください。",
+        notSent: "未送信",
+        kept: "ここに残しました。",
+        conversationChanged: "その間に会話が変わったため、送信されませんでした。新しい返信を依頼してください。",
+        why: "許可すると確認なしで送り、どの質問が対象かは私が判断します。それ以外はこれまでどおり先にお見せします。",
+        reach: ({ account, people }) => `${account}から${people}への返信だけが対象です。後からつないだ会話では、もう一度確認します。`,
+        thisAccount: "このアカウント",
+        thisConversation: "この会話",
+        questionOpen: "保存しましたが、質問をまだ閉じられませんでした。もう一度お試しください。",
+        allow: "許可する",
+        keepAsking: "確認を続ける",
+        allowed: "自動で送ることを許可:",
+        keptAsking: "送る前にこれまでどおり確認します",
+        failed: "保存できなかったため、何も変わっていません。もう一度お試しください。",
+        sentenceMissing: "返信は自動で送れるようになりましたが、「すること」にまだ文がありません。もう一度お試しください。",
+        ownerOnly: "許可できるのは、このBotの所有者だけです。",
+        whatItDoes: "すること",
+        howItWorks: "動き方",
+        asksAll: "誰かに返信を送る前に確認します。",
+        asksExcept: ({ name }) => `誰かに返信を送る前に確認します。ただし、許可した返信は除きます。どれが対象かは${name}が判断します。`,
+        summaryAsks: "確認する",
+        summaryExcept: "確認する（例外あり）",
+    },
+} as const satisfies Pick<Record<string, Shared_channelAnswerTranslations.Labels>, "ja">;
+
+return { channelAnswerTranslations };
 })();
 
 const Domain_composerReferenceTranslations = (() => {
@@ -28389,6 +28441,7 @@ export {
     Domain_fileTrackTranslations as fileTrackTranslations,
     Domain_actionPresentationTranslations as actionPresentationTranslations,
     Domain_fileReviewNoteTranslations as fileReviewNoteTranslations,
+    Domain_channelAnswerTranslations as channelAnswerTranslations,
     Domain_composerReferenceTranslations as composerReferenceTranslations,
     Domain_hunkReviewTranslations as hunkReviewTranslations,
     Domain_storeInstalledTranslations as storeInstalledTranslations,

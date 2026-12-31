@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Подключения канала изменились",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Подсказка без содержимого: заново прочитать достоверный список подключений провайдера.",
   "plugins.channels.text.alertDestination": "Куда отправлять оповещения",
+  "plugins.channels.text.sendConversationAnswer": "Отправить ответ в беседу",
+  "plugins.channels.text.conversationAnswerText": "Ответ",
   "plugins.channels.text.startConversation": "Начать беседу",
   "plugins.channels.text.startThisConversationQuestion": "Начать эту беседу?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "Сообщение уйдёт настроенной аудитории, а ответы будут направлены в выбранную сессию.",

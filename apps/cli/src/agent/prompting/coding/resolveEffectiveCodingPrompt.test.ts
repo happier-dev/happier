@@ -323,6 +323,14 @@ describe('resolveEffectiveCodingPromptText', () => {
     expect(text).not.toContain('change_title');
     expect(text).not.toMatch(/rename the session/i);
   });
+  it('uses the accepted answer sentence from the Session’s Instructions', async () => {
+    const answerConsentSentence = 'Send the final answer in this conversation once the customer question is resolved.';
+    const base = { toolDelivery: 'native_mcp' as const, settings: {}, profileId: null, memoryRecallGuidanceEnabled: false };
+    const allowed = await resolveEffectiveCodingPromptPlan({ ...base, sessionMetadata: { work: { answerConsentSentence } } });
+    const askFirst = await resolveEffectiveCodingPromptPlan({ ...base, sessionMetadata: { work: {} } });
+    expect(allowed.text).toContain(answerConsentSentence);
+    expect(askFirst.text).not.toContain(answerConsentSentence);
+  });
   it('places the Session stack before Role and Notes and retains caller startup content', async () => {
     const instructions = 'CURRENT_BUILDER_INSTRUCTIONS';
     const roleContext = { role: { ...BUILT_IN_ROLES_V1.builder, roleId: 'builder',

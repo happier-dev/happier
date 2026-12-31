@@ -401,6 +401,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/pt';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/pt';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/pt';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/pt';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/pt';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/pt';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/pt';
@@ -434,6 +435,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -2256,6 +2258,7 @@ export const pt: TranslationStructure = {
     quoteError: "Não foi possível adicionar a citação. Se você estiver editando uma mensagem pendente, termine primeiro e tente novamente.",
   },
     fileReviewNote: fileReviewNoteTranslations['pt'],
+    channelAnswer: channelAnswerTranslations['pt'],
     composerReferences: composerReferenceTranslations['pt'],
     screenCapture: screenCaptureCopy.pt,
     hunkReview: hunkReviewTranslations['pt'],

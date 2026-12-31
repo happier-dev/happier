@@ -11,6 +11,7 @@ import {
   buildSessionPermissionRespondRpcParamsV1,
   buildSessionUserActionAnswerMap,
   buildSessionUserActionAnswerDetails,
+  buildSessionAnswerConsentResponseRpcParamsV1,
   buildSessionUserActionDispositionRpcParamsV1,
   type SessionPermissionAutomationAttributionV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
@@ -539,6 +540,7 @@ export function createCliPermissionActionDeps(
       requestId,
       turnId,
       requestCreatedAt,
+      answerConsentOutcome,
       disposition,
       handover,
       handoverLocalId,
@@ -598,7 +600,7 @@ export function createCliPermissionActionDeps(
       }
       const normalizedAnswers = buildSessionUserActionAnswerMap(answers);
       const answerDetails = buildSessionUserActionAnswerDetails(answers);
-      if (!disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
+      if (!answerConsentOutcome && !disposition && !decision && Object.keys(normalizedAnswers).length === 0) {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId: transport.sessionId };
       }
 
@@ -612,6 +614,9 @@ export function createCliPermissionActionDeps(
         const automationAttribution = readAutomationPermissionAttribution(context);
         const request = disposition
           ? buildSessionUserActionDispositionRpcParamsV1({ id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId })
+          : answerConsentOutcome ? buildSessionAnswerConsentResponseRpcParamsV1({
+              id: reqId, turnId, requestCreatedAt, answerConsentOutcome,
+            })
           : { ...buildSessionPermissionRespondRpcParamsV1({
               id: reqId,
               decision: legacyDecision,

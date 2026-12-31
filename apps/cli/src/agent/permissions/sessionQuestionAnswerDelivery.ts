@@ -4,7 +4,7 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { SessionMessageProvenanceV2Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
-import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { SessionAnswerConsentOutcomeV1Schema, SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { WorkerDirectionOccurrenceV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
@@ -89,7 +89,8 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         if (row.status === 'canceled' || row.status === 'denied') return true;
         if (row.status !== 'approved' || input.signal.aborted) return false;
         const question = SessionQuestionContextV1Schema.safeParse(row.questionV1 ?? { mode: 'wait', lasting: false });
-        const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers);
+        const consentOutcome = SessionAnswerConsentOutcomeV1Schema.safeParse(row.answerConsentOutcome);
+        const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers ?? (consentOutcome.success ? {} : undefined));
         const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
         const actor = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
         const workflow = actor?.success && actor.data.kind === 'automation'
@@ -105,6 +106,7 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             ...route,
             message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                 context: question.data, answers: answers.data,
+                ...(consentOutcome.success ? { answerConsentOutcome: consentOutcome.data } : {}),
                 ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
                 ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
             ...(displayText ? { displayText } : {}),

@@ -1307,7 +1307,9 @@ export async function sessionRespondToUserAction(
                 options.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId,
                 'disposition' in params ? undefined : params, activeAccount ?? undefined,
             ) } : {}),
-        payload: 'disposition' in params ? params : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
+        payload: 'disposition' in params ? params
+            : 'answerConsentOutcome' in params ? { ...params, answeringClientCategory: readAnsweringClientCategory() }
+            : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
     };
     const result = options?.scope
         ? await sessionRpcWithServerAccountScope<unknown, SessionUserActionAnswerRpcParamsV1>({

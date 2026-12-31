@@ -68,6 +68,7 @@ import { fileSelectionAskTranslations } from './fileSelectionAskTranslations.sha
 import { fileTrackTranslations } from './fileTrackTranslations.shared';
 import { actionPresentationTranslations } from './actionPresentationTranslations';
 import { fileReviewNoteTranslations } from './fileReviewNoteTranslations.shared';
+import { channelAnswerTranslations } from './channelAnswerTranslations.shared';
 import { composerReferenceTranslations } from './composerReferenceTranslations.shared';
 import { hunkReviewTranslations } from './hunkReviewTranslations.shared';
 import { storeInstalledTranslations } from './storeInstalledTranslations.shared';
@@ -28079,6 +28080,7 @@ export const en: TranslationStructure = {
     quoteError: "Couldn’t add the quote. If you’re editing a queued message, finish that first, then try again.",
   },
     fileReviewNote: fileReviewNoteTranslations.en,
+    channelAnswer: channelAnswerTranslations.en,
     composerReferences: composerReferenceTranslations.en,
     screenCapture: screenCaptureCopy.en,
     hunkReview: hunkReviewTranslations['en'],
@@ -29389,7 +29391,7 @@ export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   stepIn: typeof stepInTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;
   localModels: typeof enLocalModels;
-}> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }> & Readonly<{ keptPages: typeof feature_keptPagesTranslations.keptPagesTranslations.en }> & typeof taskDeletion;
+}> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; channelAnswer: typeof channelAnswerTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }> & Readonly<{ keptPages: typeof feature_keptPagesTranslations.keptPagesTranslations.en }> & typeof taskDeletion;
 
 // Shape contract for all locales: enforce identical key structure without requiring English literal
 // string values. Keep function parameters and widen string results for localization.

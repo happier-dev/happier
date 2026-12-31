@@ -127,6 +127,7 @@ export type TargetActionCurrentIntentRequest = Readonly<{
   approvalInputCustody?: 'live_only';
   /** Public description of operands retained by the live target admission. */
   preparedInputDetail?: string;
+  approvalPreparation?: TargetActionApprovalRequestV1['approvalPreparation'];
   action: ResolvedTargetAction;
   /** The person's App this effect runs in, chosen before they are asked. */
   answeringApp?: TargetActionApprovalRequestV1['answeringApp'];
@@ -351,16 +352,18 @@ export function resolvePresentUserGatePolicy(
 export function createTargetActionExecutor(deps: Readonly<{
   resolve: (args: Readonly<{ pluginId: string; localId: string; input: unknown }>) => ResolvedTargetAction | null;
   resolveAuthorizationFacts: (action: ResolvedTargetAction) => TargetActionAuthorizationFacts;
+  resolveBoundActionApproval?: (action: ResolvedTargetAction, binding: PluginInvocationServiceBinding) => Promise<ResolvedTargetAction>;
   resolveHostBinding: (action: ResolvedTargetAction) => Promise<Readonly<{
     action: ResolvedTargetAction;
     serviceBinding: PluginInvocationServiceBinding;
   }> | null>;
-  requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+  requestCurrentIntent?: (request: TargetActionCurrentIntentRequest, binding: PluginInvocationServiceBinding) => Promise<TargetActionCurrentIntentResult>;
   invoke: (action: ResolvedTargetAction, args: Readonly<{ surface: string; sessionId?: string; signal?: AbortSignal;
     recordOperationCredentialUse?: (use: ActionOperationCredentialUseV1) => void;
     /** The gate admitted these exact operands as a host-reviewed child. */
     reviewedChild?: true;
     currentIntentAdmitted?: AdmittedTargetActionIntent;
+    allowedInSession?: true;
   }>, serviceBinding: PluginInvocationServiceBinding) => Promise<TargetActionExecutionResult>;
   /** Projects failures and, with `purpose: 'result'`, successful values. */
   redactFailureText?: (action: ResolvedTargetAction, value: string, purpose?: 'result') => string;
@@ -393,7 +396,7 @@ export function createTargetActionExecutor(deps: Readonly<{
     requireCurrentIntent?: true | 'ifUnreviewed';
     askedForSavedData?: true;
     approvalContext?: ActionExecutorContext;
-    requestCurrentIntent?: (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult>;
+    requestCurrentIntent?: (request: TargetActionCurrentIntentRequest, binding: PluginInvocationServiceBinding) => Promise<TargetActionCurrentIntentResult>;
   }>;
 
   const prepare = async (args: ExecuteArgs): Promise<Readonly<
@@ -522,14 +525,20 @@ export function createTargetActionExecutor(deps: Readonly<{
               code: 'plugin_action_selection_unavailable',
             });
           }
-          const boundAction = binding.action;
-          action = boundAction;
-          if (!isCurrentServiceBinding(boundAction, binding.serviceBinding)) {
+          action = binding.action;
+          if (!isCurrentServiceBinding(action, binding.serviceBinding)) {
             return Object.freeze({
               status: 'unavailable' as const,
               code: 'plugin_action_generation_retired',
             });
           }
+          let boundAction: ResolvedTargetAction;
+          try {
+            boundAction = await deps.resolveBoundActionApproval?.(action, binding.serviceBinding) ?? action;
+          } catch (error) {
+            return failed('plugin_action_current_intent_unavailable', error);
+          }
+          action = boundAction;
           return Object.freeze({
             status: 'resolved' as const,
             action: Object.freeze({ action: boundAction, serviceBinding: binding.serviceBinding }),
@@ -562,7 +571,7 @@ export function createTargetActionExecutor(deps: Readonly<{
                   ? {}
                   : { replayPlacement: args.replayPlacement }),
                 ...(request.signal === undefined ? {} : { signal: request.signal }),
-              });
+              }, request.action.serviceBinding);
               automationNotices = intent.automationNotices;
               if (intent.status === 'approved' && intent.fingerprint === request.fingerprint) {
                 // Automatic checks alone never stand in for the person's approval.
@@ -615,6 +624,7 @@ export function createTargetActionExecutor(deps: Readonly<{
         if (runPromise) return runPromise;
         runPromise = (async () => {
           if (args.signal?.aborted) return await finish(unavailable('plugin_action_aborted'));
+          const allowedInSession = admittedAction.allowedInSession && !admission.reviewedChild && !requestedCurrentIntent;
           let result: TargetActionExecutionResult;
           try {
             result = await deps.invoke(admittedAction, {
@@ -624,13 +634,13 @@ export function createTargetActionExecutor(deps: Readonly<{
               ...(settleExecution ? { recordOperationCredentialUse } : {}),
               ...(admission.reviewedChild ? { reviewedChild: true as const } : {}),
               ...(currentIntentAdmitted ? { currentIntentAdmitted } : {}),
+              ...(allowedInSession ? { allowedInSession: true as const } : {}),
             }, serviceBinding);
           } catch (error) {
             result = failed('plugin_action_execution_failed', error);
           }
           const settled = await finish(result);
-          return settled.status === 'executed' && admittedAction.allowedInSession
-            && !admission.reviewedChild && !requestedCurrentIntent ? { ...settled, allowedInSession: true } : settled;
+          return settled.status === 'executed' && allowedInSession ? { ...settled, allowedInSession: true } : settled;
         })();
         return runPromise;
       };

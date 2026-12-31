@@ -1,6 +1,10 @@
+import type { SessionAnswerConsentOutcomeV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+
 import { describeRecordedAnswers, isRecord, normalizeAskUserQuestionInput, readAskUserQuestionResult } from './askUserQuestionContent.js';
 
 type Completion = Readonly<{
+    status?: string;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     arguments?: unknown;
     result?: unknown;
     structuredAnswersV1?: unknown;
@@ -26,5 +30,6 @@ export function readCompletedQuestionAnswer(completion: Completion, isQuestion =
     const recordedQuestions = questionInput?.questions.filter(question =>
         (values && Object.hasOwn(values, question.answerKey)) || (isRecord(details) && Object.hasOwn(details, question.answerKey)));
     const described = recordedQuestions?.length ? describeRecordedAnswers(recordedQuestions, { answers: values ?? {}, answerDetails: details }) : null;
-    return { questionInput, values, details, described };
+    const answerConsentOutcome = isQuestion && completion.status === 'approved' ? completion.answerConsentOutcome : undefined;
+    return { questionInput, values, details, described, answerConsentOutcome };
 }

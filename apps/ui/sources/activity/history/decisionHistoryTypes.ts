@@ -41,6 +41,7 @@ type DecisionHistoryRowFields = Readonly<{
     answer?: Readonly<{
         values?: Readonly<Record<string, unknown>>;
         details?: unknown;
+        answerConsentOutcome?: CompletedRequest['answerConsentOutcome'];
         described?: Readonly<Record<string, string>>;
     }>;
     currentCorrection?: QuestionCorrection;

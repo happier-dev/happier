@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "Connexions des canaux modifiées",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "Signal sans contenu indiquant de relire la liste de référence des connexions des fournisseurs.",
   "plugins.channels.text.alertDestination": "Destination de l’alerte",
+  "plugins.channels.text.sendConversationAnswer": "Envoyer la réponse à la conversation",
+  "plugins.channels.text.conversationAnswerText": "Réponse",
   "plugins.channels.text.startConversation": "Démarrer une conversation",
   "plugins.channels.text.startThisConversationQuestion": "Démarrer cette conversation ?",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "Le message est envoyé aux destinataires configurés et les réponses sont dirigées vers la session sélectionnée.",

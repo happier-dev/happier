@@ -1751,12 +1751,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         setConfidentialTray(current => current?.scope === confidentialTrayScope ? current : null);
     }, [confidentialTrayScope]);
     const composerApprovalRequests = React.useMemo(() => {
-        const shown = selectComposerApprovalRequestsForSurface(pendingApprovalRequests, resolvedPermissionPromptSurface);
+        const shown = selectComposerApprovalRequestsForSurface(pendingApprovalRequests, permissionPromptSurface);
         if (!heldConfidentialRequests?.size) return shown;
         const rows = new Map(shown.map(request => [request.artifact.id, request]));
         for (const [id, { request }] of heldConfidentialRequests) rows.set(id, request);
         return [...rows.values()];
-    }, [pendingApprovalRequests, resolvedPermissionPromptSurface, heldConfidentialRequests]);
+    }, [pendingApprovalRequests, permissionPromptSurface, heldConfidentialRequests]);
     const confidentialSendInProgress = heldConfidentialRequests ? [...heldConfidentialRequests.values()].some(entry => entry.sending) : false;
     // With prompts in the transcript its row answers them, so the tray never repeats them, even when a question or approval opens it.
     const composerPermissionRequests = React.useMemo(

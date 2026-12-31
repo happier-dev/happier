@@ -11,7 +11,7 @@ import { mapDiscordMessageToSocketIngress } from '../../channel-discord/src/disc
 import { activate as activateSlack, PLUGIN_MANIFEST as slackManifest } from '../../channel-slack/src/index.js';
 import { mapSlackMessageCallbackToIngress, readSlackMessageCallback } from '../../channel-slack/src/slackObservation.js';
 import { ChannelFileValueV1Schema } from './channelAttachment.js';
-import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
 type Provider = 'Telegram' | 'Discord' | 'Slack';
@@ -114,6 +114,7 @@ async function attachmentJourney(kind: Provider, options: { failure?: Failure; t
       return { path: `/managed/attachments/${request.name}` };
     } };
   } } as unknown as PluginServices['sessions'];
+  sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
   const actions = { async execute() { throw new Error('Attachment admission must not spawn or write through an alternate host Action'); } } as unknown as PluginServices['actions'];
   const binding = { id: 'attachment-binding', 'record-kind': 'binding', v: 1, 'connection-id': connectionId,
     'binding-id': 'attachment-binding', 'created-at': 1, 'updated-at': 1, payload: {

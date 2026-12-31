@@ -17,7 +17,7 @@ import { isChannelStateJsonRecord } from './accountLocalBindingPolicy.js';
 import { CHANNEL_DELIVERIES_COLLECTION, CHANNEL_STATE_COLLECTION } from './collections.js';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import { createConversationSessionProjectionFrontierRow } from './sessionProjection.js';
-import { createChannelsJourneyFixture } from './testkit/channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './testkit/channelsJourney.js';
 import { createCurrentConversationConnectionFixture } from './testkit/currentConnectionFixture.js';
 
 const pluginId = 'happier.channel.slack';
@@ -138,6 +138,7 @@ async function slackJourney(options: Readonly<{ rateLimited?: boolean; disableAf
         return { status: 'accepted', localId: 'slack-input-1' };
       },
     } : null } as unknown as PluginServices['sessions'];
+    sessions.forChannelIngress = boundSessionIngressFixture(sessions.get);
     const actions = { async execute(action: string, input: JsonValue) {
       if (action === 'session.permission.remote.pending.list') return { requests: [], truncated: false, nextCursor: null };
       if (action !== 'session.transcript.get') throw new Error(`Unexpected host Action ${action}`);

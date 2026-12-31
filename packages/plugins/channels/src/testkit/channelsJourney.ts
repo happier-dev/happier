@@ -13,6 +13,20 @@ import { MemoryCollection } from './memoryCollection.js';
 import type { ComposerAttachmentResolveRequestV1 } from '@happier-dev/plugin-sdk';
 import { getPluginMachineExecutionRouting, PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1 } from '@happier-dev/plugin-sdk/actions';
 
+type ChannelIngressScope = NonNullable<PluginServices['sessions']['forChannelIngress']>;
+
+// These provider journeys start at the host port with an existing Session.
+export function boundSessionIngressFixture(get: PluginServices['sessions']['get']): ChannelIngressScope {
+  const unexpected = async () => { throw new Error('Expected to use the existing Session'); };
+  return async (_row, id) => ({
+    get: (options, target) => id !== undefined && target !== 'spawned' ? get(id, options) : Promise.resolve(null),
+    readLatestTurn: async () => null,
+    spawn: unexpected,
+    unarchive: unexpected,
+    readSpawnedTranscript: unexpected,
+  });
+}
+
 /**
  * Public-SDK composition of the actual Channels activation and cycle owners.
  * Account persistence is the existing Collection boundary. Sessions and host
@@ -27,6 +41,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
   binding: Record<string, unknown>;
   sessions: PluginServices['sessions'];
   actions: PluginServices['actions'];
+  notifications?: PluginServices['notifications'];
   settings?: PluginServices['settings'];
   resolveCurrentPluginMaterializationRef?: Parameters<typeof createPluginTestkit>[0]['resolveCurrentPluginMaterializationRef'];
   /** Current provider identity supplied by the host fixture, independently of saved connection state. */
@@ -162,6 +177,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
         },
       }),
     services: { storage, sessions: input.sessions, actions: input.actions,
+      ...(input.notifications ? { notifications: input.notifications } : {}),
       ...(input.settings ? { settings: input.settings } : {}),
       logger: input.logger ?? { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } },
   });
@@ -196,7 +212,7 @@ export async function createChannelsJourneyFixture(input: Readonly<{
       contribution: { id: action.localId, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${action.localId}` },
       services: { ...context.services, storage } });
   }
-  return { kit, state, deliveries, invoke, executeProviderCoreAction,
+  return { kit, state, deliveries, storage, invoke, executeProviderCoreAction,
     poll: async () => { await invoke('journey/poll', {}); return pollResults.at(-1); },
     pollResults, outward: () => invoke('journey/outward', {}),
     due: () => invoke('journey/due', {}),

@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import Ajv from 'ajv';
+import Ajv2020 from 'ajv/dist/2020.js';
+import { zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '../../plugins/interactions/transientV1.js';
 import { SessionNeedsYouRaiseInputV1Schema, SessionQuestionContextV1Schema, SessionQuestionDelegationFactsV1Schema } from './questionV1.js';
 
@@ -102,7 +105,22 @@ describe('Session needs-you question input', () => {
         });
     });
 
+    it.each(['draft-7', 'draft-2020-12'] as const)('advertises proposal-only raises in the %s Action contract', (target) => {
+        const schema = zodSchemaToJsonSchemaObject(SessionNeedsYouRaiseInputV1Schema, { target });
+        const ajv = target === 'draft-7' ? new Ajv({ strict: false }) : new Ajv2020({ strict: false });
+        const validate = ajv.compile(schema);
+        const withoutQuestions = { mode: 'wait', type: 'decision' };
+        expect(validate({ ...withoutQuestions, proposal: {
+            sentence: 'Send accepted answers into the support conversation.',
+            actionRef: 'happier.channels/actions/conversation/send-answer-v1',
+        } })).toBe(true);
+        expect(validate(withoutQuestions)).toBe(false);
+        expect(validate(create)).toBe(true);
+    });
+
     it('reuses the canonical question identifier and form bounds', () => {
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ mode: 'wait', type: 'decision' }).success).toBe(false);
+        expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: [] }).success).toBe(false);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 32 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(true);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 33 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(false);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: [create.questions[0], create.questions[0]] }).success).toBe(false);

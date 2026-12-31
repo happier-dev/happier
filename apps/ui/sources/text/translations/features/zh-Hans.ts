@@ -216,6 +216,7 @@ import * as Shared_fileSelectionAskTranslations from '../fileSelectionAskTransla
 import * as Shared_fileTrackTranslations from '../fileTrackTranslations.shared';
 import * as Shared_actionPresentationTranslations from '../actionPresentationTranslations';
 import * as Shared_fileReviewNoteTranslations from '../fileReviewNoteTranslations.shared';
+import * as Shared_channelAnswerTranslations from '../channelAnswerTranslations.shared';
 import * as Shared_composerReferenceTranslations from '../composerReferenceTranslations.shared';
 import * as Shared_hunkReviewTranslations from '../hunkReviewTranslations.shared';
 import * as Shared_storeInstalledTranslations from '../storeInstalledTranslations.shared';
@@ -1846,6 +1847,57 @@ const fileReviewNoteTranslations = {
 } as const satisfies Pick<Record<string, Shared_fileReviewNoteTranslations.Labels>, "zh-Hans">;
 
 return { fileReviewNoteTranslations };
+})();
+
+const Domain_channelAnswerTranslations = (() => {
+const channelAnswerTranslations = {
+  "zh-Hans": {
+        to: ({ name }) => `给${name}的回复`,
+        ready: "回复已准备好",
+        from: ({ account }) => `来自 ${account}`,
+        text: "回复内容",
+        waits: "等待你处理",
+        waitsWhy: "按下“发送”后才会发出。",
+        change: "修改",
+        done: "完成",
+        send: "发送",
+        keep: "不发送",
+        sending: "正在发送",
+        sent: "已发送",
+        sentAt: ({ time }) => `${time} 已发送`,
+        byYou: "由你发送",
+        byYouWhy: "它一直等到你按下“发送”。",
+        byItself: "自动发送",
+        byItselfWhy: "你允许这类回复不经询问直接发出。",
+        askFirst: "先问我",
+        takenBack: "你已收回许可。我会重新先问你。",
+        askFirstFailed: "未能更改。回复可能仍会自动发出。",
+        sentenceStays: "现在会重新先问你，但这句话仍在“它做什么”中。请重试以将其移除。",
+        notSent: "未发送",
+        kept: "你把它留在了这里。",
+        conversationChanged: "对话在此期间有变化，因此没有发出。请让它重新写一条回复。",
+        why: "之后我可以不经询问直接发送，并由我判断哪些问题适用。其余的我仍会先给你看。",
+        reach: ({ account, people }) => `仅限从 ${account} 发给 ${people}。之后连接的对话会重新询问。`,
+        thisAccount: "此账户",
+        thisConversation: "此对话",
+        questionOpen: "已保存，但问题暂时无法关闭。请重试。",
+        allow: "允许",
+        keepAsking: "继续询问",
+        allowed: "你允许这些自动发出：",
+        keptAsking: "发送任何内容前，我会继续先问你",
+        failed: "未能保存，因此没有任何变化。请重试。",
+        sentenceMissing: "回复现在可以自动发出，但这句话还没有写入“它做什么”。请重试。",
+        ownerOnly: "只有此 Bot 的所有者可以允许。",
+        whatItDoes: "它做什么",
+        howItWorks: "它如何工作",
+        asksAll: "向别人发送回复前会先问你。",
+        asksExcept: ({ name }) => `向别人发送回复前会先问你，你已允许的回复除外。哪些属于此类由${name}判断。`,
+        summaryAsks: "先问你",
+        summaryExcept: "先问你，有例外",
+    },
+} as const satisfies Pick<Record<string, Shared_channelAnswerTranslations.Labels>, "zh-Hans">;
+
+return { channelAnswerTranslations };
 })();
 
 const Domain_composerReferenceTranslations = (() => {
@@ -28292,6 +28344,7 @@ export {
     Domain_fileTrackTranslations as fileTrackTranslations,
     Domain_actionPresentationTranslations as actionPresentationTranslations,
     Domain_fileReviewNoteTranslations as fileReviewNoteTranslations,
+    Domain_channelAnswerTranslations as channelAnswerTranslations,
     Domain_composerReferenceTranslations as composerReferenceTranslations,
     Domain_hunkReviewTranslations as hunkReviewTranslations,
     Domain_storeInstalledTranslations as storeInstalledTranslations,

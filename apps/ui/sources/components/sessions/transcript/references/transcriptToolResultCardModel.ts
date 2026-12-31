@@ -14,6 +14,7 @@ import { isRecord, readHappierActionCallId, readHappierActionCallInput, readHapp
 import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionReference';
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
+import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggestionReference';
 import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
 import { isDesignBuildSaveCall, readDesignBuildActionResultReference } from './designBuildActionResultModel';
@@ -35,6 +36,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
         case WORKFLOW_TRIGGER_ADD_ACTION_ID: return 'automation-draft';
     }
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
+    if (isChannelAnswerCall(tool)) return 'channel-answer';
     if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
     if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
     if (isDesignBuildSaveCall(tool)) return 'design-build';

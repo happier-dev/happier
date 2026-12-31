@@ -1,5 +1,6 @@
 import type { DiscardedPendingMessage, PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { Message } from "@happier-dev/session-core/messages";
+import { isChannelAnswerMessage } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import { isToolCallMessageGroupableInTranscript } from '@/components/sessions/transcript/toolCalls/isToolCallMessageGroupableInTranscript';
 import { isThinkingTranscriptMessage } from '@/components/sessions/transcript/thinking/isThinkingTranscriptMessage';
 import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript/events/contextCompactionLifecycleProjection';
@@ -45,6 +46,8 @@ export type ChatListItem =
         thinkingGroupMessageIds?: readonly string[];
         /** Sidechain rows read their content from one list snapshot instead of the session message store. */
         thinkingGroupMessageBodies?: readonly string[];
+        /** An answer to somebody outside. Consecutive ones share a row, `thinkingGroupMessageIds` names them all. */
+        answerLetter?: true;
         /**
          * When rendering a forked transcript, committed messages can originate from ancestor sessions.
          * These rows should be treated as read-only context in the child session.
@@ -286,6 +289,7 @@ function appendCommittedTranscriptMessage(
         kind: 'message',
         id: resolveTranscriptMessageItemId(message),
         messageId: message.id,
+        ...(isChannelAnswerMessage(message) ? { answerLetter: true as const } : {}),
         ...(forkMetadata ? { originSessionId: forkMetadata.originSessionId, isReadOnlyContext: forkMetadata.isReadOnlyContext } : {}),
         createdAt: message.createdAt,
         seq: normalizeSeq(message.seq),

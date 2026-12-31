@@ -51,6 +51,7 @@ import { t } from '@/text';
 import { SessionHooksSection } from './hooks/SessionHooksSection';
 import { SessionContextSection } from './context/SessionContextSection';
 import { SessionContextLayersScope } from './context/SessionContextLayersScope';
+import { BotAnswersSection } from '@/components/sessions/channelAnswers/BotAnswersSection';
 import { SessionInstructionsSection } from './instructions/SessionInstructionsSection';
 import { SessionMemorySection } from './memory/SessionMemorySection';
 import { SessionNotesSection } from './roles/SessionNotesSection';
@@ -135,6 +136,7 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
       <SessionCrewSetupRow session={session} serverId={serverId} />
       <SessionApprovalProfileSection session={session} serverId={serverId} />
       <SessionInstructionsSection session={session} serverId={serverId} />
+      {isBot ? <BotAnswersSection session={session} serverId={serverId} /> : null}
       <SessionMemorySection session={session} serverId={serverId} />
       <SessionSkillsRow sessionId={session.id} serverId={serverId} />
       <SessionHooksSection session={session} serverId={serverId} />

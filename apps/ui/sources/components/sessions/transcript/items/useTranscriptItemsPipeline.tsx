@@ -1,4 +1,4 @@
-import { groupAdjacentThinkingRows } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
+import { groupAdjacentAnswerLetters, groupAdjacentThinkingRows } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
@@ -259,7 +259,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         };
     }, [deps.hasPendingToolApproval, getTurnMessageById, hasPendingToolApproval, newDividerAfterSeq, newDividerThroughSeq, planSteps, resolvePlanStepDisclosure, runningTurnId]);
     // History windows address individual sequences. Group the tail only after markers are placed.
-    const groupThinking = deps.groupThinking === true && !findActive && !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
+    const groupRows = !findActive && !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
+    const groupThinking = deps.groupThinking === true && groupRows;
     // Turn units are rebuilt on each list change; an unchanged unit keeps its identity, so the list and its
     // cells see only the rows that actually changed.
     const previousDecomposedItemsRef = React.useRef<readonly ChatTranscriptListItem[] | null>(null);
@@ -290,15 +291,17 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             isSeqRangeLoaded,
         });
         const withResults = placeAnswerResults({ items, rows: marked, getMessageById: getTurnMessageById });
+        const withLetters = groupRows ? groupAdjacentAnswerLetters(withResults) : withResults;
         const grouped = groupThinking ? groupAdjacentThinkingRows({
-            items: withResults,
+            items: withLetters,
             getMessageById: getTurnMessageById,
             rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
-        }) : withResults;
+        }) : withLetters;
         const retained = retainKeyedRows(previousDecomposedItemsRef.current, grouped, (item) => item.id, { freeze: false });
         previousDecomposedItemsRef.current = retained;
         return retained as ChatTranscriptListItem[];
     }, [
+        groupRows,
         groupThinking,
         deps.rollbackActionsByMessageId,
         deps.toolCalls,

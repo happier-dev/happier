@@ -20,6 +20,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { migrateRetainedSessionWorkContextV1, SessionPromptStackV1Schema,
   SessionDisabledInheritedEntryIdsV1Schema, readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { isActionEnabledWithSessionMemory } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { readSessionInstructionsV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import { MEMORY_WRITE_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { renderSessionRoleBlockV1, type SessionRolePromptContextV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { readSessionProjectPromptContext, type SessionProjectPromptStackInput } from '@/agent/prompting/coding/sessionProjectPromptStack';
@@ -300,14 +301,16 @@ async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
   }
   const args = preparedInput;
   const admittedRoleEntries = args?.roleContext?.role ? projectRoleInstructionStackV1(args.roleContext.role.instructions) : undefined;
-  const withRole = (result: Awaited<ReturnType<typeof resolveCliPromptStackSystemAppendBlocks>>) => {
+  const withSessionContext = (result: Awaited<ReturnType<typeof resolveCliPromptStackSystemAppendBlocks>>) => {
     const role = args?.roleContext ? renderSessionRoleBlockV1({ ...args.roleContext, modality: 'voice' }) : '';
-    return { ...result, blocks: role ? [...result.blocks, role] : result.blocks };
+    const sessionBlocks = readSessionInstructionsV1(args?.sessionMetadata).map(block => block.text);
+    if (role) sessionBlocks.push(role);
+    return sessionBlocks.length ? { ...result, blocks: [...result.blocks, ...sessionBlocks] } : result;
   };
   const explicitSources = args?.accountEntries !== undefined || args?.profileEntries !== undefined
     || args?.promptStacksV1 !== undefined;
   // An unbound global Voice call has no Account authority to demand.
-  if (explicitSources || !args?.credentials) return withRole((await resolveCliPromptStackSystemAppendBlocks({
+  if (explicitSources || !args?.credentials) return withSessionContext((await resolveCliPromptStackSystemAppendBlocks({
     ...args, settings: undefined, surface: 'voice', profileId: args?.profileId ?? null,
     profileEntries: admittedRoleEntries ?? args?.profileEntries,
   })));
@@ -366,7 +369,7 @@ async function resolveBlocks(input?: PreparedCliVoicePromptStackInput) {
     const result = await resolveCliPromptStackSystemAppendBlocks({ ...args, settings: undefined, profileId,
       surface: 'voice', accountEntries: source.accountEntries, profileEntries: admittedRoleEntries ?? source.profileEntries });
     readCurrentAccount();
-    return withRole(result);
+    return withSessionContext(result);
   } catch (error) {
     recordPromptPreparationFailure(step, error);
     readCurrentAccount();

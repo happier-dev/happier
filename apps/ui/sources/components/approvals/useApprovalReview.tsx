@@ -59,6 +59,7 @@ import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSes
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
 import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
+import { useHeldChannelAnswer } from '@/components/sessions/channelAnswers/useHeldChannelAnswer';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails, demoteAskingSessionTarget } from './ActionApprovalFieldsCard';
 import { ApprovalReviewFacts } from './ApprovalReviewFacts';
 import { readDeploymentReviewApproval, useDeploymentReviewDecision } from './DeploymentReviewApprovalFacts';
@@ -650,6 +651,11 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const holdsNetworkChoice = publicLink !== null;
   const decidedFields = React.useMemo(() => holdsNetworkChoice && shownActionFields
     ? withoutPublicLinkNetworkFact(shownActionFields) : shownActionFields, [holdsNetworkChoice, shownActionFields]);
+  // An answer to somebody outside is read, changed and sent as the letter it is.
+  const heldAnswer = useHeldChannelAnswer(parsed?.kind === 'target' ? parsed.request : null,
+    isDeciding || !viewerMayDecide || approvalRouteUnavailable || computerDeleted);
+  const answerNarrowedInput = heldAnswer?.narrowedInput;
+  const answerUnsendable = heldAnswer?.sendable === false;
   const decide = React.useCallback<ApprovalReviewDecision>(
     async (decision, choice) => {
       const cancelingChecks = decision === 'cancel' && choice?.cancelingChecks === true;
@@ -661,7 +667,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
       // Answering a shared check's consent is not approving the Action (D15), so the Action's withholding never gates it.
       const triggerConsent = decision === 'approve' ? choice?.triggerConsent : undefined;
       // Fails closed for a programmatic press too, not only for the dimmed control.
-      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || editorApprovalUnavailable || publicLinkWithheld || secretPrompt || proposal?.approveWithheld || taskReturnWithheld))) return;
+      if (decision === 'approve' && (computerDeleted || !triggerConsent && (approvalWithheld || answerUnsendable || editorApprovalUnavailable || publicLinkWithheld || secretPrompt || proposal?.approveWithheld || taskReturnWithheld))) return;
 
       // Only an answer the Home accepted is recorded. A decision that ends without one (its public link was not
       // confirmed) leaves the request open to answer again.
@@ -683,7 +689,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         } else if (parsed.kind === 'target' || runningApproved || withdrawingApproved) {
           // The Action owner carries the deciding Account's signed authority to
           // the exact executor, including on another Account's Machine.
-          if (!await decideActionApproval(decision, runningApproved ? undefined : { onExecution: recordAnswer })) return;
+          if (!await decideActionApproval(decision, runningApproved ? undefined : {
+            ...(decision === 'approve' && answerNarrowedInput ? { narrowedInput: answerNarrowedInput } : {}), onExecution: recordAnswer })) return;
           await consentSave;
         } else {
           // An agent's window choice is approved with the exact window the person picked.
@@ -752,7 +759,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         }
       }
     },
-    [approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, editorApprovalUnavailable, experimentChoice, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
+    [answerNarrowedInput, answerUnsendable, approvalRouteUnavailable, approvalWithheld, approvedRun, bindingChoice, computerDeleted, continuingInApp, secretPrompt, computerChoice, decideActionApproval, editorApprovalUnavailable, experimentChoice, parsed, proposal, publicLink, publicLinkWithheld, props.artifactId, question, refreshArtifact, replayRoute, requestedServerId, sessionConsentChoice, sessionId, setRecordedDecision, taskReturn, taskReturnWithheld, viewerMayDecide],
   );
   answerWithComputerChoice.current = options => { void decide('approve', { computer: options }); };
 
@@ -984,7 +991,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
     </ItemGroup>
   );
 
-  const approveDisabled = isDeciding || editorApprovalUnavailable || approvalWithheld || publicLinkWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld) || taskReturnWithheld;
+  const approveDisabled = isDeciding || answerUnsendable || editorApprovalUnavailable || approvalWithheld || publicLinkWithheld || approvalRouteUnavailable || Boolean(proposal?.approveWithheld) || taskReturnWithheld;
   // Why Approve is off, in the words its hint uses; a host that shows no button says the same thing.
   const approveWithheldReason = approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable')
     : editorApprovalUnavailable ? t(editorReview?.mounted ? 'files.editing.approval.changedSince' : 'files.editing.approval.notOpenHere')
@@ -1027,7 +1034,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         onPress: () => { void checks.answerConsent('allow'); },
       } : undefined) : !confidentialAction ? {
         testID: 'approvals.approve', label: override ? t('workflows.triggers.checks.approveAnyway')
-          : handoffTargetPresentation?.decisionLabel ?? projectCommandDecisions?.approve ?? deploymentDecision?.approve ?? proposalLabels?.approve
+          : heldAnswer?.sendLabel ?? handoffTargetPresentation?.decisionLabel ?? projectCommandDecisions?.approve ?? deploymentDecision?.approve ?? proposalLabels?.approve
           ?? discussionDraftDecisions?.approve ?? targetPresentation.decision?.confirmLabel ?? review?.approveVerb ?? undefined,
         disabled: approveDisabled,
         accessibilityHint: approveWithheldReason
@@ -1043,7 +1050,7 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
         onPress: () => { void checks.answerConsent('skip'); } } : { testID: 'approvals.reject',
         label: override ? viewerDecision.label
-          : projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject
+          : heldAnswer?.keepLabel ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraftDecisions?.reject
             ?? (viewerDecision.decision === 'reject' ? viewerDecision.label : undefined),
         disabled: isDeciding || approvalRouteUnavailable,
         accessibilityHint: approvalRouteUnavailable ? t('actionConfirmations.homeUnavailable') : undefined,
@@ -1103,7 +1110,9 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
             homeAccountSubject: requestTitle.homeAccountSubject,
             anatomy: 'page', serverId: approvalServerId, homeIdentity: approvalHomeKnown ? undefined : approvalOriginHomeId || undefined,
             failureTechnicalDetails: failureCodeInDetails ? failureTechnicalDetails : undefined } : null}
-        /> : decidedFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={decidedFields} databaseTarget={databaseTarget} anatomy="page"
+        /> : heldAnswer ? <ItemGroup surface="none" header="none"><SectionContentRow testID="approvals.channel-answer">
+          {heldAnswer.letter({ head: true })}
+        </SectionContentRow></ItemGroup> : decidedFields && !statedByPrivateEntry ? <ActionApprovalFieldsCard presentation={decidedFields} databaseTarget={databaseTarget} anatomy="page"
           serverId={approvalServerId} homeIdentity={approvalHomeKnown ? undefined : approvalOriginHomeId || undefined}
           homeUnavailable={homeUnavailable} messageActionReference={parsed.kind === 'target' ? parsed.request.messageActionReference : undefined}
           failureTechnicalDetails={failureCodeInDetails ? failureTechnicalDetails : undefined} /> : null}

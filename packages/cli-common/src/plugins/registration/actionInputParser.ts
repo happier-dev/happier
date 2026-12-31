@@ -3,6 +3,7 @@ import type { PluginActionReadObserver } from './contracts.js';
 
 const ACTION_INPUT_PARSER_PROPERTY = 'happierProtocolActionInputParser' as const;
 const ACTION_RESULT_PARSER_PROPERTY = 'happierProtocolActionResultParser' as const;
+const ACTION_APPROVAL_PREPARER_PROPERTY = 'happierActionApprovalPreparer' as const;
 const ACTION_READ_OBSERVER_PROPERTY = 'happierActionReadObserver' as const;
 
 /** Captures an observer on the same immutable Action registration as its handler and parsers. */
@@ -11,7 +12,7 @@ export function withPluginActionReadObserver<I extends JsonValue, O extends Json
     observer: PluginActionReadObserver<I, TContext>,
 ): (input: I, context: TContext) => O | Promise<O> {
     const captured = (input: I, context: TContext) => handler(input, context);
-    for (const key of [ACTION_INPUT_PARSER_PROPERTY, ACTION_RESULT_PARSER_PROPERTY]) {
+    for (const key of [ACTION_INPUT_PARSER_PROPERTY, ACTION_RESULT_PARSER_PROPERTY, ACTION_APPROVAL_PREPARER_PROPERTY]) {
         const descriptor = Object.getOwnPropertyDescriptor(handler, key);
         if (descriptor) Object.defineProperty(captured, key, descriptor);
     }
@@ -23,6 +24,26 @@ export function readPluginActionReadObserver(value: unknown): PluginActionReadOb
     if (typeof value !== 'function') return undefined;
     const observer: unknown = Reflect.get(value, ACTION_READ_OBSERVER_PROPERTY);
     return typeof observer === 'function' ? observer as PluginActionReadObserver : undefined;
+}
+
+/** Retains the preparer on the same captured callable as its executable parsers. */
+export function attachPluginActionApprovalPreparer<I extends JsonValue, O extends JsonValue | void, TContext>(
+    handler: (input: I, context: TContext) => O | Promise<O>,
+    prepare: (input: I, context: TContext) => unknown,
+): (input: I, context: TContext) => O | Promise<O> {
+    const captured = (input: I, context: TContext) => handler(input, context);
+    for (const key of [ACTION_INPUT_PARSER_PROPERTY, ACTION_RESULT_PARSER_PROPERTY]) {
+        const descriptor = Object.getOwnPropertyDescriptor(handler, key);
+        if (descriptor) Object.defineProperty(captured, key, descriptor);
+    }
+    Object.defineProperty(captured, ACTION_APPROVAL_PREPARER_PROPERTY, { value: prepare });
+    return Object.freeze(captured);
+}
+
+export function readPluginActionApprovalPreparer(value: unknown): ((...args: never[]) => unknown) | undefined {
+    if (typeof value !== 'function') return undefined;
+    const prepare: unknown = Reflect.get(value, ACTION_APPROVAL_PREPARER_PROPERTY);
+    return typeof prepare === 'function' ? prepare as (...args: never[]) => unknown : undefined;
 }
 
 type PluginActionInputParserIssue = Readonly<{

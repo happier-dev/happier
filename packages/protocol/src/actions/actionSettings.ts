@@ -70,6 +70,10 @@ export const ActionArtifactApprovalScopeV1Schema = lazyZodSchema(() =>
   z.strictObject({ kind: z.literal('artifact'), artifactId: z.string().check(z.minLength(1)) }));
 export type ActionArtifactApprovalScopeV1 = z.infer<typeof ActionArtifactApprovalScopeV1Schema>;
 
+export const ActionPluginTargetApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('plugin_target'), targetKey: z.string().check(z.minLength(1)) }));
+export type ActionPluginTargetApprovalScopeV1 = z.infer<typeof ActionPluginTargetApprovalScopeV1Schema>;
+
 const ActionMachineApprovalScopeV1Schema = lazyZodSchema(() =>
   z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }));
 export const AccountActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -80,6 +84,7 @@ export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUn
   ActionMachineApprovalScopeV1Schema,
   ActionEnvironmentApprovalScopeV1Schema,
   ActionArtifactApprovalScopeV1Schema,
+  ActionPluginTargetApprovalScopeV1Schema,
 ]));
 export type ActionApprovalScopeV1 = z.infer<typeof ActionApprovalScopeV1Schema>;
 export const ActionScopedApprovalPreferenceV1Schema = lazyZodSchema(() => z.strictObject({
@@ -98,6 +103,7 @@ export function actionScopedApprovalPreferenceKey(actionId: string, scope: Actio
     case 'machine': return JSON.stringify([actionId, scope.kind, scope.machineId]);
     case 'environment': return JSON.stringify([actionId, scope.kind, scope.environmentId]);
     case 'artifact': return JSON.stringify([actionId, scope.kind, scope.artifactId]);
+    case 'plugin_target': return JSON.stringify([actionId, scope.kind, scope.targetKey]);
   }
 }
 

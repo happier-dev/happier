@@ -31,7 +31,7 @@ import { DeviceLabelSchema } from '../auth/deviceLabel.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { ActionArtifactApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { ActionArtifactApprovalScopeV1Schema, ActionPluginTargetApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
 import { MessageActionReferenceV1Schema } from '../sessions/messages/messageActionReferenceV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
@@ -61,6 +61,17 @@ export type TargetActionApprovalReplayPlacementV1 = z.infer<
   typeof TargetActionApprovalReplayPlacementV1Schema
 >;
 
+/** The retained review can narrow only the explicit public operands shown to the person. */
+export function isTargetActionApprovalInputEdit(
+  request: Pick<TargetActionApprovalRequestV1, 'inputFields'>,
+  input: import('../json/strictJsonValue.js').JsonValue,
+): input is import('../json/strictJsonValue.js').JsonObject {
+  if (!isJsonObject(input)) return false;
+  const keys = Object.keys(input);
+  return keys.length > 0 && keys.every(key => request.inputFields?.some(field =>
+    !key.includes('.') && !key.includes('[') && field.path === key && field.editable === true));
+}
+
 export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), kind: z.literal('plugin_target_action'), status: ApprovalRequestV2StatusSchema,
   createdAtMs: z.number().check(z.int(), z.minimum(0)), updatedAtMs: z.number().check(z.int(), z.minimum(0)),
@@ -68,6 +79,11 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   requestedSurface: z.string().check(z.minLength(1), maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.surfaceUtf16Units)),
   qualifiedActionId: z.string().check(maxCodeUnits(TARGET_ACTION_APPROVAL_LIMITS_V1.idUtf16Units), z.regex(/^[a-z0-9][a-z0-9._-]*\/actions\/[a-z0-9][a-z0-9/-]*$/)),
   input: AgentRuntimeJsonValueV1Schema, accountId: z.optional(boundedId), resourceId: z.optional(boundedId),
+  approvalPreparation: z.optional(z.strictObject({
+    preview: AgentRuntimeJsonValueV1Schema,
+    retained: AgentRuntimeJsonValueV1Schema,
+    sessionConsentScope: z.optional(ActionPluginTargetApprovalScopeV1Schema),
+  })),
   /** The App this effect runs in: its live connection and the device name it gave Home. Absent when the Action runs in no App. */
   answeringApp: z.optional(z.strictObject({ id: boundedId, deviceLabel: DeviceLabelSchema })),
   /** The exact committed Message selected for an App Action. */
@@ -104,6 +120,17 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   /** Receipt for returning the result to its asking Session. */
   delivery: z.optional(SessionInputAdmissionResultV1Schema),
 }).check(z.superRefine((value, ctx) => {
+  const checkEditedDecision = (decision: typeof value.decision, path: string[]) => {
+    if (decision?.narrowedInput === undefined) return;
+    if (decision.kind !== 'approve' || decision.authority !== 'present_user'
+      || !value.executionOriginV1?.accountId || decision.decidingAccountId !== value.executionOriginV1.accountId
+      || !value.replayPlacement || value.approvalInputCustody === 'live_only' || value.requesterConfirmation
+      || !isTargetActionApprovalInputEdit(value, decision.narrowedInput)) {
+      ctx.addIssue({ code: 'custom', path: [...path, 'narrowedInput'], message: 'Only the owning person may edit a retained Action’s declared approval operands' });
+    }
+  };
+  checkEditedDecision(value.decision, ['decision']);
+  checkEditedDecision(value.automaticChecks?.humanDecision, ['automaticChecks', 'humanDecision']);
   if (value.requesterConfirmation) {
     const invocation = projectTargetActionApprovalInvocationV1(value);
     const settledLiveInput = readSettledApprovalInputCustodyV1(value) === 'live_only' && value.input === null;

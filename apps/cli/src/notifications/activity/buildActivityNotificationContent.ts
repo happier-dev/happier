@@ -468,6 +468,7 @@ export function buildActivityNotificationContent(
       requestCreatedAt: event.liveActivityRequest && 'sinceMs' in event.liveActivityRequest ? event.liveActivityRequest.sinceMs : undefined,
       toolName: event.toolName,
       toolInput: event.toolInput,
+      questionV1: event.questionV1,
       toolLabel: resolveRequestToolLabel(event.toolName, event.toolInput),
       includeMessageText: includePreview && options.requestIncludeMessageText !== false,
       toolDetails: event.toolDetails,

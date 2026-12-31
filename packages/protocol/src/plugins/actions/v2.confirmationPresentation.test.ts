@@ -43,6 +43,28 @@ describe('PluginActionConfirmationV2Schema', () => {
     }).success).toBe(false);
   });
 
+  it('rejects declaring a Session destination or a credential editable at approval', () => {
+    const action = {
+      id: 'send', title: 'Send', execution: { target: 'daemon' },
+      scopes: ['session'], surfaces: ['agent'], dangerLevel: 'writesRemote',
+      sessionTarget: { field: 'sessionId', cardinality: 'one' },
+      inputSchema: { type: 'object', additionalProperties: false, properties: {
+        sessionId: { type: 'string' }, token: { type: 'string' }, text: { type: 'string' },
+      } },
+      inputHints: { fields: [{ path: 'token', title: 'Credential', widget: 'secret' }] },
+    };
+    const withEditable = (path: string) => ({
+      ...action, confirmation: { title: 'Send?', inputFields: [{ path, title: 'Input', editable: true }] },
+    });
+    expect(PluginActionContributionV2Schema.safeParse(withEditable('text')).success).toBe(true);
+    for (const path of ['sessionId', 'token']) {
+      const result = PluginActionContributionV2Schema.safeParse(withEditable(path));
+      expect(result.error?.issues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: ['confirmation', 'inputFields', 0, 'editable'] }),
+      ]));
+    }
+  });
+
   it('combines an input-sensitive default with a present-person UI exemption', () => {
     const action = PluginActionContributionV2Schema.parse({
       id: 'manage-links', title: 'Manage links', execution: { target: 'daemon' },

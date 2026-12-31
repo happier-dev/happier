@@ -7,6 +7,7 @@ import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity
 import type { SessionFollowUpdateNotificationV1, RunFollowUpdateNotificationV1, DiscussionFollowUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { AccountNoticeArtifactHeaderV1, ServiceHealthNoticeNotificationV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 
 export type LiveActivityRequestFacts = Readonly<{
@@ -66,6 +67,7 @@ export type ActivityNotificationEvent =
     turnId?: string;
     toolName: string;
     toolInput?: unknown;
+    questionV1?: SessionQuestionContextV1;
     toolDetails?: string | null;
     liveActivityRequest?: LiveActivityRequestFacts;
   }>

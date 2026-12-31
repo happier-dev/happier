@@ -16,7 +16,7 @@ import { isApprovalPersonReviewedV1, readApprovingPersonV1 } from '@happier-dev/
 import { createTargetActionApprovalDecision, buildTargetActionApprovalDecisionResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ActionOperationCredentialUseV1Schema, projectActionFailureCauseV1, type ActionOperationCredentialUseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -207,6 +207,16 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
     hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval,
     isRequesterSourceCurrent,
+    prepareApprovalEdit: async (request, edit, signal) => {
+      const action = parseQualifiedPluginActionId(request.qualifiedActionId);
+      if (!action) return null;
+      const lease = await acquireRuntimeRegistryLease({ happyHomeDir: configuration.happyHomeDir, ...(signal ? { signal } : {}) });
+      try {
+        return lease.registry.targetActionInvocations.prepareApprovalEdit({ ...action, input: request.input, edit, ...(signal ? { signal } : {}) });
+      } finally {
+        await lease.release().catch(() => logger.warnLocalFile('[ExternalAction] Approval edit registry lease release failed'));
+      }
+    },
     executeApproved: async ({ artifactId, request, context, signal, persist, nextTimestamp }) => {
       let approved = request;
       const requestedSurface = approved.requestedSurface;
@@ -558,8 +568,10 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             const replayInvocation = {
               actionId: buildQualifiedPluginContributionKey(action),
               input: approved.input,
+              ...(isJsonObject(approved.decision?.narrowedInput) ? { approvedInputEdit: approved.decision.narrowedInput } : {}),
               expectedApprovalReplayPlacement: replayPlacement,
               approvedEnvironmentScope: approved.environmentApprovalScope,
+              ...(approved.approvalPreparation ? { approvedActionPreparation: approved.approvalPreparation } : {}),
               ...(installationIdentity ? { approvalReplayInstallationId: installationIdentity.installationId } : {}),
               // The decision owner already claimed this Ask. The gate binds
               // its stored fingerprint to the operands about to execute.

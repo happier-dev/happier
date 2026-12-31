@@ -134,6 +134,11 @@ export type RpcHandlerContext = Readonly<{
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
     /** Native executor bound to the retained Session sign-in by authenticated Home ingress. */
     requesterApprovalExecutor?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor;
+    /** The bound Session Action host opens the exact Channels route for an answer consent proposal. */
+    readAnswerConsentProposal?: (
+        proposal: import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentProposalInputV1,
+        signal: AbortSignal,
+    ) => Promise<import('@happier-dev/protocol/sessions/permissions/questionV1').SessionAnswerConsentProposalV1 | null>;
     signal: AbortSignal;
     /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
     settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)

@@ -1,12 +1,15 @@
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { randomBytes } from 'node:crypto';
 import axios, { type AxiosRequestConfig } from 'axios';
 import { expect, vi } from 'vitest';
-import { definePlugin } from '@happier-dev/plugin-sdk';
+import { definePlugin, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createNativeAgentSessionOperations } from '@happier-dev/agent-session-host/nativeSessionOperations';
 import { publishAgentSessionInputCustody, type AgentSessionRuntimeEvent, type AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   AccountEncryptionCurrentnessResponseSchema, V2SessionByIdResponseSchema, SessionOwnerMetadataV1Schema,
-  createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema, accountSettingsParse,
+  createPlainSessionOwnerMetadataEnvelopeV1, FeaturesResponseSchema, accountSettingsParse, admitAccountWritePolicy,
+  sealSessionOwnerMetadataEnvelopeV1, StrictSessionStoredMessageContentEnvelopeSchema,
   SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema, settleSessionInputRequestV1,
   settleSessionMessageProvenanceV1, withSessionInputAuthorityV1,
   type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2,
@@ -21,6 +24,7 @@ import { compilePluginJsonSchema, isValidPluginJsonSchemaValue, parsePluginManif
 import { createCliActionExecutorHarness } from '../actions/createCliActionExecutorHarness';
 import { executePluginSessionMessageAction } from './executePluginSessionMessageAction';
 import { createPluginSessionsInventory, type PluginSessionsInventoryParams } from './pluginSessionsInventory';
+import { createChannelIngressSessions } from '@/plugins/runtime/channelIngressSessions';
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import { selectPendingProviderInvocation } from '../../../../server/sources/app/session/pending/selectPendingProviderInvocation';
 import { createChannelsJourneyFixture } from '../../../../../packages/plugins/channels/src/testkit/channelsJourney';
@@ -45,13 +49,14 @@ import { SessionExternalShareableMessagesPageV1Schema } from '@happier-dev/proto
 import { createStablePluginSettingsHost, type StablePluginSettingsRecordStore } from '@/plugins/runtime/invocation/services/settings';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { materializeSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 const pluginId = 'test.channel.journey';
 const policy = { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } } as const;
 const endpoint = { kind: 'direct', audience: 'direct', id: 'mailbox' } as const;
-const currentness = AccountEncryptionCurrentnessResponseSchema.parse({ mode: 'plain', version: 1,
-  signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
 
 function record(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected an object');
@@ -61,7 +66,10 @@ function record(value: unknown): Record<string, unknown> {
 export async function createCliChannelsJourney(input: {
   beforeSessionDetailResponse?: (signal: AxiosRequestConfig['signal']) => Promise<void>;
   machineId?: string;
+  accountMode?: 'plain' | 'e2ee';
+  replyMode?: 'ask_first';
   sessionId?: string;
+  markInitialSessionAsBot?: boolean;
   loseAdmissionResponseFor?: string;
   machineAdmissionTransport?: Parameters<typeof createCliActionExecutorHarness>[0]['machineAdmissionTransport'];
   settingsRecordStore?: StablePluginSettingsRecordStore;
@@ -73,6 +81,20 @@ export async function createCliChannelsJourney(input: {
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 } = {}) {
   const machineId = input.machineId ?? 'machine-1';
+  const token = 'journey-token';
+  const serverHttpBaseUrl = 'https://channels-home.example.test';
+  const mode = input.accountMode ?? 'plain';
+  const secret = randomBytes(32);
+  const credentials = { token, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+  const crypto: SessionStoredContentCryptoContext = mode === 'e2ee'
+    ? { mode, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' } }
+    : { mode, ctx: null };
+  const currentness = AccountEncryptionCurrentnessResponseSchema.parse((await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data);
+  const sealMessage = (payload: unknown) => {
+    const envelope = StrictSessionStoredMessageContentEnvelopeSchema.parse({ t: 'plain', v: payload });
+    if (envelope.t !== 'plain') throw new Error('Expected the committed Session payload');
+    return sealSessionStoredContent({ ...crypto, payload: envelope.v });
+  };
   const sessionId = input.sessionId ?? 'session-journey-1';
   const providerMaterialization = { pluginId, machineId, materializationId: 'journey-provider' };
   const channelMaterialization = { pluginId: 'happier.channels', machineId, materializationId: 'journey-core' };
@@ -96,6 +118,18 @@ export async function createCliChannelsJourney(input: {
           : { kind: 'batch', observations: batch.map(observed => ({ observation: { kind: 'fullText', observation: observed }, eventCandidate: null })),
             checkpointAfterBatch: { cursor: Date.now() } });
       } },
+    'endpoint-resolve': { title: 'Resolve fixture endpoint', surfaces: roles.endpointResolve.declaration.surfaces,
+      dangerLevel: roles.endpointResolve.declaration.dangerLevel, inputSchema: roles.endpointResolve.declaration.input.schema.jsonSchema,
+      resultSchema: roles.endpointResolve.declaration.resultSchema.jsonSchema, run: async request => ({ kind: 'resolved',
+        candidates: [record(request).query === 'Customer room'
+          ? { kind: 'shared', audience: 'shared', id: 'public-customer-room', label: 'Customer room' }
+          : { kind: 'direct', audience: 'direct', id: 'owner-inbox', label: 'Owner inbox' }] }) },
+    'principal-resolve': { title: 'Resolve fixture sender', surfaces: roles.principalResolve.declaration.surfaces,
+      dangerLevel: roles.principalResolve.declaration.dangerLevel, inputSchema: roles.principalResolve.declaration.input.schema.jsonSchema,
+      resultSchema: roles.principalResolve.declaration.resultSchema.jsonSchema, run: async request => ({ kind: 'resolved',
+        candidates: [record(request).query === 'Ada'
+          ? { id: 'sender-1', label: 'Ada', kind: 'human' }
+          : { id: 'fixture-owner', label: 'Owner', kind: 'human' }] }) },
     deliver: { title: 'Deliver fixture provider', surfaces: roles.messageDeliver.declaration.surfaces,
       dangerLevel: roles.messageDeliver.declaration.dangerLevel, inputSchema: roles.messageDeliver.declaration.input.schema.jsonSchema,
       resultSchema: roles.messageDeliver.declaration.resultSchema.jsonSchema,
@@ -112,6 +146,7 @@ export async function createCliChannelsJourney(input: {
       repositoryConnectionKeyPrefix: 'github:repository:', publicationInstructions: 'Confirm the exact pull request with its source.' } }, operations: {
     setup: roles.setup.bind('setup'), connectionTest: roles.connectionTest.bind('inspect'), observationsPoll: roles.observationsPoll.bind('poll'),
     messageDeliver: roles.messageDeliver.bind('deliver'),
+    endpointResolve: roles.endpointResolve.bind('endpoint-resolve'), principalResolve: roles.principalResolve.bind('principal-resolve'),
   } }) } } } });
   const provider = await createPluginTestkit({ manifest: definition.manifest, module: definition,
     resolveCurrentPluginMaterializationRef: () => providerMaterialization });
@@ -123,13 +158,19 @@ export async function createCliChannelsJourney(input: {
   const creations = new Map<string, string>();
   let refusedCreation = false;
   function addSession(id: string, attestedContext?: { externalPrincipalId: string; sourceMessageId: string }) {
+    const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1,
+      workspace: { path: '/repo/channels', host: 'fixture', machineId },
+      system: attestedContext ? { attestedContext } : {},
+      ...(id === sessionId && input.markInitialSessionAsBot ? { work: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
+      ...(id === sessionId && input.sessionApprovalProfileId !== undefined ? { runtime: { approvalProfileId: input.sessionApprovalProfileId } } : {}),
+    });
     const session = V2SessionByIdResponseSchema.parse({ session: { id, seq: 0, createdAt: 1, updatedAt: 2,
-      active: true, activeAt: 2, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }), metadataVersion: 1, metadataLayoutVersion: 1,
-      ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({ v: 1,
-        workspace: { path: '/repo/channels', host: 'fixture', machineId: machineId },
-        system: attestedContext ? { attestedContext } : {},
-        ...(id === sessionId && input.sessionApprovalProfileId !== undefined ? { runtime: { approvalProfileId: input.sessionApprovalProfileId } } : {}),
-      })),
+      active: true, activeAt: 2, encryptionMode: mode,
+      metadata: encryptStoredSessionPayload({ ...crypto, payload: { v: 1 } }), metadataVersion: 1, metadataLayoutVersion: 1,
+      ownerMetadata: mode === 'e2ee' ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata,
+        writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        material: { type: 'legacy', secret }, randomBytes,
+      }) : createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata),
       dataEncryptionKey: null, share: null, agentState: null, agentStateVersion: 1 } }).session;
     sessions.set(id, session);
     return session;
@@ -184,6 +225,7 @@ export async function createCliChannelsJourney(input: {
     const messages = new URL(String(url));
     const messageSessionId = decodeURIComponent(messages.pathname.split('/')[3] ?? '');
     const sessionRows = rows.filter(row => rowSessions.get(row.id) === messageSessionId);
+    if (messages.pathname.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
     if (messages.pathname.endsWith('/pending')) return { status: 200, data: { pending: [] } };
     if (messages.pathname.includes('/messages/by-local-id/')) {
       const localId = decodeURIComponent(messages.pathname.split('/').at(-1)!);
@@ -262,8 +304,8 @@ export async function createCliChannelsJourney(input: {
     }),
   });
   let attachments: ReturnType<typeof createTargetComposerAttachmentRegistry> | undefined;
-  const { executor, deps } = createCliActionExecutorHarness({ token: 'journey-token', credentials: { token: 'journey-token', encryption: null },
-    sessionId: sessionId, mode: 'plain', ctx: null, rawSession: {}, serverId: 'server-1', serverHttpBaseUrl: 'https://channels-home.example.test',
+  const { executor, deps } = createCliActionExecutorHarness({ token, credentials,
+    sessionId, ...crypto, rawSession: {}, serverId: 'server-1', serverHttpBaseUrl,
     actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}) }),
     resolveComposerAttachmentSendPreparation: () => attachments ?? null,
     sessionSpawnDirectTargetTransport: { machineId: machineId,
@@ -287,8 +329,7 @@ export async function createCliChannelsJourney(input: {
       }
       admissions.push(request);
       if (input.machineAdmissionTransport) return await input.machineAdmissionTransport(request);
-      if (request.content.t !== 'plain') throw new Error('Expected a plain fixture Account');
-      const body = record(request.content.v);
+      const body = record(openSessionStoredContent({ ...crypto, content: request.content }));
       const meta = record(body.meta);
       const protectedRequest = SessionInputRequestV1Schema.parse(meta.happierInputRequestV1);
       const receipt = { v: 1, issuer: 'authenticatedMachine' };
@@ -297,7 +338,7 @@ export async function createCliChannelsJourney(input: {
         requestedProvenance: SessionMessageProvenanceV1Schema.parse(meta.happierProvenanceV1), inputAdmissionReceipt: receipt });
       rows.push({ id: `user-${rows.length + 1}`, seq: rows.length + 1, localId: request.localId, createdAt: Date.now(),
         messageRole: 'user', sidechainId: null, externalShareableActor: 'machine',
-        content: { t: 'plain', v: { ...body, meta: { ...withSessionInputAuthorityV1(meta, authority), happierProvenanceV1: provenance } } } });
+        content: sealMessage({ ...body, meta: { ...withSessionInputAuthorityV1(meta, authority), happierProvenanceV1: provenance } }) });
       rowSessions.set(rows.at(-1)!.id, request.sessionId);
       if (input.loseAdmissionResponseFor !== undefined && record(body.content).text === input.loseAdmissionResponseFor) {
         return { status: 'outcomeUnknown', localId: request.localId, code: 'session_input_action_execution_failed' };
@@ -322,8 +363,10 @@ export async function createCliChannelsJourney(input: {
     get occurrenceId() { return currentCore().occurrenceId; }, get sourceCustody() { return currentCore().sourceCustody; },
     correlationId: 'journey-settings', surface: 'background', signal: new AbortController().signal, isOccurrenceCurrent: isCoreCurrent,
   }) : null;
-  const inventory = createPluginSessionsInventory({ credentials: { token: 'journey-token', encryption: null }, signal: new AbortController().signal,
-    currentSessionId: null, sessionScopes: [{ access: ['read', 'write'] }], isCurrent: isCoreCurrent,
+  const createInventory = (channelIngressSessionId?: string) => createPluginSessionsInventory({ credentials, signal: new AbortController().signal,
+    currentSessionId: null, sessionScopes: [{ access: ['read', 'write'],
+      ...(channelIngressSessionId === undefined ? {} : { sessionIds: [channelIngressSessionId] }) }], isCurrent: isCoreCurrent,
+    ...(channelIngressSessionId === undefined ? {} : { channelIngressSessionId }),
     readStoragePolicy: async () => 'optional', readAccountEncryptionCurrentness: async () => currentness,
     ...(input.beforeSessionDetailResponse ? {} : { fetchById: async ({ sessionId }) => sessions.get(sessionId) ?? null }),
     external: { capabilities: unavailable, list: unavailable, closeList: unavailable, attach: unavailable,
@@ -348,14 +391,25 @@ export async function createCliChannelsJourney(input: {
     if (action === 'session.transcript.get') transcriptPages.push(result.ok ? result.result : result);
     return result;
   } }, invokeContributedAction: unavailable });
+  const inventory = createInventory();
+  const forChannelIngress: PluginServices['sessions']['forChannelIngress'] = async (_row, targetId) => {
+    // This starts at the scoped host port. The production registry owns Account admission.
+    return createChannelIngressSessions({
+      homeUrl: serverHttpBaseUrl,
+      boundSessionId: targetId,
+      createExactInventory: id => createInventory(id),
+      runAtHome: runWithServerHttpBaseUrl,
+      executeAction: actions.execute,
+    });
+  };
   const connection = createCurrentConversationConnectionFixture({ connectionId: 'connection-1',
     ...(input.socket ? { transport: { kind: 'socket' as const }, replayContinuity: 'sessionBound' as const } : {}), authority: {
     providerPluginId: pluginId, providerContributionSelection: { contributionId: 'fixture' }, providerSetupInput: {}, credentialRef: null,
     transportOrigin: { serverIdentityId: 'srv_plugin_testkit', materializationRef: providerMaterialization },
-    providerConnectionKey: 'fixture:provider', providerConfig: {}, integrationPrincipal: { id: 'fixture:integration' },
+    providerConnectionKey: 'fixture:provider', providerConfig: {}, integrationPrincipal: { id: 'fixture:integration', label: 'Parcel support' },
     routingIdentityKey: 'r'.repeat(43), authorityEpoch: 1 } });
   const binding = { id: 'binding-1', 'record-kind': 'binding', v: 1, 'connection-id': connection.id, 'binding-id': 'binding-1',
-    'created-at': 1, 'updated-at': 1, payload: { endpoint, authorityEpoch: 1, enabled: true, deletionState: 'none',
+    'created-at': 1, 'updated-at': 1, ...(!input.router ? { 'session-id': sessionId } : {}), payload: { endpoint, authorityEpoch: 1, enabled: true, deletionState: 'none',
       target: ConversationBindingTargetV1Schema.parse(input.router ? { kind: 'threadRouter', principalGroups: [{ id: 'brief', principalIds: ['sender-1'] }], routes: [{ id: 'intake',
         when: { group: 'brief', forwarded: 'any' }, policy, recipe: { executionTarget: { serverId: 'server-1', machineId: machineId },
           directory: { kind: 'path', path: '/repo/channels' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -363,10 +417,12 @@ export async function createCliChannelsJourney(input: {
           ...(input.failedBirth ? { permissionMode: 'read-only', allowedTools: [], unlistedTools: 'deny',
             configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'recipe-model', updatedAtMs: 1 },
               permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } } : {}) } }] }
-        : { kind: 'session', sessionId: sessionId, policy }), allowedPrincipalIds: input.allowedPrincipalIds ?? ['sender-1'], allowBotSenders: false,
+        : { kind: 'session', sessionId, policy: { ...policy, ...(input.replyMode ? { replyMode: input.replyMode } : {}) } }), allowedPrincipalIds: input.allowedPrincipalIds ?? ['sender-1'], allowBotSenders: false,
       inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
       ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }) } };
-  const core = await createChannelsJourneyFixture({ provider, providerManifest: definition.manifest, connection, binding, sessions: inventory, actions,
+  const core = await createChannelsJourneyFixture({ provider, providerManifest: definition.manifest, connection, binding,
+    sessions: { ...inventory, forChannelIngress }, actions,
+    notifications: { send: async () => ({ deliveries: [], replayed: false }) },
     ...(settings ? { settings } : {}),
     logger: { debug() {}, info: (_message, fields) => { diagnostics.push(fields); },
       warn: (_message, fields) => { diagnostics.push(fields); }, error() {}, diagnostic() {} },
@@ -398,7 +454,7 @@ export async function createCliChannelsJourney(input: {
     if (!user || users.some(row => !row)) throw new Error('Answer requires admitted inputs');
     const seq = rows.length + 1;
     rows.push({ id: `answer-${seq}`, seq, localId: null, createdAt: Date.now(), messageRole: 'agent', sidechainId: null,
-      content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text } } } });
+      content: sealMessage({ role: 'agent', content: { type: 'text', text } }) });
     rowSessions.set(rows.at(-1)!.id, rowSessions.get(user.id)!);
     turns.push(SessionTurnV1Schema.parse({ turnId: `turn-${seq}`, status: 'completed', startedAt: 1, updatedAt: 2,
       transcriptAnchors: { startSeqInclusive: Number(user.seq), endSeqInclusive: seq, userMessageSeqs: users.map(row => Number(row!.seq)), finalAssistantMessageSeq: seq } }));
@@ -507,9 +563,7 @@ export async function createCliChannelsJourney(input: {
   }
   async function readReceivingActionContext() {
     const user = [...rows].reverse().find(row => row.messageRole === 'user');
-    const content = record(user?.content);
-    if (content.t !== 'plain') throw new Error('Expected the receiving Session input');
-    const { meta } = record(content.v);
+    const { meta } = record(openSessionStoredContent({ ...crypto, content: user?.content }));
     const context = {
       surface: 'agent' as const,
       authority: 'account_automation' as const,

@@ -336,6 +336,8 @@ export type ProfiledActionsSettingsOptionsV1 = Readonly<{
   credentialSurface?: 'api' | 'mcp';
   /** True when the Action spec declares a mutating, external, or dangerous effect that the built-in External / Restricted profile must tighten. */
   restrictActionBySpec?: boolean;
+  /** The exact preference whose Session Allow provenance the router needs. */
+  sessionAllowInterest?: Readonly<{ actionId: ActionSettingsActionId; scope?: ActionApprovalPolicyScopeV1; ignoreGlobalWaiver: boolean }>;
   /** Approval routing reads only the explicit rows; enablement resolves the unlisted default separately. */
   approvalOnly?: true;
 }>;
@@ -373,7 +375,7 @@ function applyAdmittedTargetApproval(account: ActionsSettingsV1, profiled: Actio
 /** The settings an invocation with this profile reference is decided on, and the visible resolution. */
 export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, approvalProfileId: string | null | undefined,
   options: ProfiledActionsSettingsOptionsV1 = {}):
-  Readonly<{ settings: ActionsSettingsV1; profile?: ApprovalProfileResolutionV1; credentialRequiresApproval?: true }> {
+  Readonly<{ settings: ActionsSettingsV1; profile?: ApprovalProfileResolutionV1; credentialRequiresApproval?: true; preferenceBeforeSessionAllow?: Readonly<{ required?: boolean }> }> {
   const builtInProfile = options.boundProfile === undefined ? getBuiltInApprovalProfileV1(approvalProfileId) : null;
   const selected = options.boundProfile !== undefined ? options.boundProfile
     : builtInProfile && approvalProfileId
@@ -404,13 +406,31 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
     : selected?.profile ?? null;
   const isReadOnly = effectiveProfile?.id === READ_ONLY_APPROVAL_PROFILE_ID;
   const applyProfile = options.approvalOnly ? applyApprovalProfileActionRowsV1 : applyApprovalProfileOverlayV1;
-  const inherited = !effectiveProfile ? applySessionApprovalConsentsV1(settings, sessionConsents)
-    : options.approvalProfileTeamOrGroupDerived === true || isExternalRestricted || isReadOnly
-      ? applyProfile(applySessionApprovalConsentsV1(settings, sessionConsents), effectiveProfile, 'tighten-only')
-      : applySessionApprovalConsentsV1(applyProfile(settings, effectiveProfile, 'full'), sessionConsents);
+  const tightens = options.approvalProfileTeamOrGroupDerived === true || isExternalRestricted || isReadOnly;
+  const beforeSession = effectiveProfile && !tightens ? applyProfile(settings, effectiveProfile, 'full') : settings;
+  const withSession = applySessionApprovalConsentsV1(beforeSession, sessionConsents);
+  const inherited = effectiveProfile && tightens ? applyProfile(withSession, effectiveProfile, 'tighten-only') : withSession;
   const profiled = isReadOnly && sessionConsents?.rows.length ? tightenActionsSettingsV1(settings, inherited) : inherited;
   // The Session row answers the person's own Account Ask here too; only the target's Ask stands above it.
-  const effective = applyAdmittedTargetApproval(applySessionApprovalConsentsV1(settings, sessionConsents), profiled, options);
+  const effective = options.targetApproval
+    ? applyAdmittedTargetApproval(beforeSession === settings ? withSession : applySessionApprovalConsentsV1(settings, sessionConsents), profiled, options)
+    : profiled;
+  const interest = options.sessionAllowInterest;
+  const surfaceRows = interest && sessionConsents?.rows.filter(row =>
+    row.actionId === interest.actionId && row.audience === options.context?.surface);
+  // Capture the preference the Session Allow can replace, below the tightening layers.
+  // Those layers can still hold the effective request. They never supply a Session Allow.
+  let preferenceBeforeSessionAllow: { required?: boolean } | undefined;
+  if (interest && surfaceRows?.some(row => row.mode === 'allowed')) {
+    const asks = surfaceRows.filter(row => row.mode === 'ask_first');
+    const beforeAllow = asks.length && sessionConsents
+      ? applySessionApprovalConsentsV1(beforeSession, { ...sessionConsents, rows: asks }) : beforeSession;
+    const beforeTarget = options.targetApproval
+      ? applyAdmittedTargetApproval(settings, beforeAllow, options)
+      : beforeAllow;
+    preferenceBeforeSessionAllow = { required: readExplicitActionApprovalPreferenceFromSettingsV1(
+      interest.actionId, beforeTarget, options.context, interest.scope, interest.ignoreGlobalWaiver) };
+  }
   const context = options.context;
   const surface = context?.surface;
   const credentialSurface = options.credentialSurface ?? surface;
@@ -425,7 +445,8 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
     ? applyApprovalProfileActionRowsV1(settingsForAction, { actions: { [actionId]: { approvalRequiredSurfaces: credentialAskOnInvocation } } }, 'tighten-only')
     : settingsForAction,
     ...(selected ? { profile: selected.resolution } : {}),
-    ...(credentialRequiresApproval ? { credentialRequiresApproval: true } : {}) };
+    ...(credentialRequiresApproval ? { credentialRequiresApproval: true } : {}),
+    ...(preferenceBeforeSessionAllow ? { preferenceBeforeSessionAllow } : {}) };
 }
 
 /**

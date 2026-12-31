@@ -5,7 +5,7 @@ import type { SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/m
 import type { TranscriptObservationMetadata } from "./transcriptObservationProvenance.js";
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { SessionAnswerConsentOutcomeV1, SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { TranscriptQuestionFormV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 
@@ -73,6 +73,7 @@ export type ToolCall = {
         questionAnswer?: Readonly<{
             answers: unknown;
             answerDetails?: unknown;
+            answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
             secretAnsweredQuestionIds?: readonly string[];
         }>;
         date?: number;

@@ -211,6 +211,8 @@ export type ActionExecutionOptions = PluginCancellationOptions & Readonly<{
    * Inherited by nested Actions. Omission retains ordinary connection settlement.
    * This is a latency hint, never authority or an execution target. */
   machineAvailability?: 'current';
+  /** For an optional safe read, return approval_required instead of creating a waiting approval. */
+  refuseOnApprovalRequired?: true;
 }>;
 
 export type CloudSocialScheduleSlot = Readonly<{

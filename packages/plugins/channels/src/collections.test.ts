@@ -498,8 +498,8 @@ describe('Channels collection declarations', () => {
     const before = JSON.stringify(retained);
     const migration = CHANNEL_ACCOUNT_COLLECTION_MIGRATIONS['channel-deliveries']?.find((edge) => edge.fromSchemaVersion === 2);
     expect(migration).toMatchObject({ toSchemaVersion: 3 });
-    expect(CHANNEL_DELIVERIES_COLLECTION.schemaVersion).toBe(8);
-    expect(CHANNEL_DELIVERIES_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    expect(CHANNEL_DELIVERIES_COLLECTION.schemaVersion).toBe(9);
+    expect(CHANNEL_DELIVERIES_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     const migrated = await migration?.migrate(retained, { currentRevision: 1 });
     expect(migrated).toEqual({ ...retained, payload: {
       ...(retained.payload as Readonly<Record<string, JsonValue>>), content: fixture.targetContent,
@@ -524,7 +524,7 @@ describe('Channels collection declarations', () => {
     expect(retentionIndex).toMatchObject({ toSchemaVersion: 6 });
     if (!retentionIndex) throw new Error('Missing delivery retention index migration');
     const declared = CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS.find(collection => collection.id === 'channel-deliveries');
-    expect(declared).toMatchObject({ schemaVersion: 8, readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7] });
+    expect(declared).toMatchObject({ schemaVersion: 9, readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8] });
     const validate = compilePluginJsonSchema(CHANNEL_DELIVERIES_COLLECTION.schema);
     const base = { attemptCount: 1, providerMessageIds: [] };
     const custodies = {
@@ -838,8 +838,8 @@ describe('Channels collection declarations', () => {
       },
     } as const;
 
-    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(39);
-    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38]);
+    expect(CHANNEL_STATE_COLLECTION.schemaVersion).toBe(40);
+    expect(CHANNEL_STATE_COLLECTION.readableSchemaVersions).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39]);
     expect(JSON.parse(JSON.stringify(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS)))
       .toEqual(CHANNEL_ACCOUNT_COLLECTION_DECLARATIONS);
     expect(staticDeclaration?.migrations).toEqual([{
@@ -930,6 +930,8 @@ describe('Channels collection declarations', () => {
       id: 'channel-state-v37-to-v38', fromSchemaVersion: 37, toSchemaVersion: 38,
     }, {
       id: 'channel-state-v38-to-v39', fromSchemaVersion: 38, toSchemaVersion: 39,
+    }, {
+      id: 'channel-state-v39-to-v40', fromSchemaVersion: 39, toSchemaVersion: 40,
     }]);
     expect(staticDeclaration).not.toHaveProperty('migrations.0.migrate');
     expect(censusPayload?.required).toContain('conflict');

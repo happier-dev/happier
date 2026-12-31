@@ -130,7 +130,13 @@ export function setSessionApprovalConsentRowV1(
   change: SessionApprovalConsentModeChangeV1,
 ): readonly SessionApprovalConsentRowV1[] {
   const key = rowKey(change);
-  const others = rows.filter((row) => rowKey(row) !== key);
+  const replacesPluginTarget = (change.mode === 'allowed' && change.scope?.kind === 'plugin_target')
+    || (change.mode === 'ask_first' && !change.scope);
+  const others = rows.filter((row) => {
+    if (rowKey(row) === key) return false;
+    return !(replacesPluginTarget && row.scope?.kind === 'plugin_target'
+      && row.actionId === change.actionId && row.audience === change.audience);
+  });
   if (change.mode === 'default') return others;
   return [
     ...others,

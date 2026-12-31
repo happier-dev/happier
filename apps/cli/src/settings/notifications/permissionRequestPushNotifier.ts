@@ -8,11 +8,13 @@ import { setBoundedMap } from '@/utils/collections/lru';
 import { summarizeToolInputForNotification } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { sendAgentRequestPushNotificationAsync, type PermissionRequestPushSender } from './permissionRequestPush';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { SessionQuestionContextV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 type RequestNotificationAdmission = Readonly<{
   turnId?: string;
+  questionV1?: SessionQuestionContextV1;
   /** Facts of a request that is still open, never the cleared form. */
   liveActivityRequest?: Exclude<LiveActivityRequestFacts, Readonly<{ cleared: true }>>;
   admittedRulePolicies?: readonly FollowPolicyV1[];
@@ -206,6 +208,7 @@ export class PermissionRequestPushNotifier {
       agentDisplayName: this.readAgentDisplayName(),
       requestId: permissionId,
       turnId: admission?.turnId,
+      questionV1: admission?.questionV1,
       toolName: entry.toolName,
       kind: entry.kind,
       settings,

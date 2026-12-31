@@ -1428,8 +1428,8 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 39,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38],
+  schemaVersion: 40,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
   // V21 publishes the V20 document with its reused subschemas under `$defs`
   // (same validation, a fraction of the size every reader compiles).
   // V22 admits due unclassified PR captures so interrupted batching can resume.
@@ -1627,9 +1627,20 @@ const DELIVERY_SOURCE_SCHEMA: PluginJsonSchema = {
     {
       type: 'object',
       properties: {
+        kind: { type: 'string', const: 'sessionAnswer' },
+        sessionId: boundedString(MAX_PLUGIN_ID_LENGTH),
+        requestId: boundedString(MAX_PLUGIN_ID_LENGTH),
+      },
+      required: ['kind', 'sessionId', 'requestId'],
+      additionalProperties: false,
+    },
+    {
+      type: 'object',
+      properties: {
         kind: { type: 'string', const: 'sessionProjection' },
         sessionId: boundedString(MAX_PLUGIN_ID_LENGTH),
         semanticItemId: boundedString(MAX_PLUGIN_ID_LENGTH),
+        author: { type: 'string', const: 'person' },
       },
       required: ['kind', 'sessionId', 'semanticItemId'],
       additionalProperties: false,
@@ -2065,8 +2076,8 @@ const DELIVERY_ROW_STATE_CONSISTENCY_SCHEMA: PluginJsonSchema = {
  */
 export const CHANNEL_DELIVERIES_COLLECTION = defineAccountCollection({
   id: CHANNEL_DELIVERIES_COLLECTION_ID,
-  schemaVersion: 8,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7],
+  schemaVersion: 9,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8],
   schema: {
     type: 'object',
     properties: {

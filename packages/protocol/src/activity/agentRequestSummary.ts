@@ -3,7 +3,7 @@ import { extractShellCommand, stripShellCommandPreludeForDisplay } from './shell
 import { isShellToolNameAlias } from '../tools/v2/aliases.js';
 import { resolveToolMutationClassification } from '../tools/toolMutationClassification.js';
 import { StructuredQuestionSelectionConstraintsV1Schema } from '../tools/structuredQuestionAnswersV1.js';
-import { QuestionProjectSecretV1Schema, SessionQuestionContextV1Schema } from '../sessions/permissions/questionV1.js';
+import { QuestionProjectSecretV1Schema, SessionQuestionContextV1Schema, type SessionAnswerConsentProposalV1 } from '../sessions/permissions/questionV1.js';
 import {
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_CHOICES_PER_QUESTION,
   SESSION_PERMISSION_REMOTE_SUMMARY_MAX_QUESTIONS,
@@ -109,6 +109,8 @@ export type AgentRequestSemanticSummary = Readonly<{
   /** A shell tool was asked for without its command. Withheld or absent details say nothing about that. */
   shellCommandMissing: boolean;
   filePath: string | null;
+  /** The typed answer-consent proposal, when this request has no ordinary question. */
+  proposal: SessionAnswerConsentProposalV1 | null;
   firstQuestionText: string | null;
   questionCount: number;
   questions: readonly AgentRequestQuestionSummary[];
@@ -355,6 +357,8 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
   const permission = asRecord(obj?.permission);
   const questions = isStructuredAgentQuestion({ ...params, requestKind: params.kind })
     ? extractQuestionSummaries(params.toolInput) : [];
+  const questionContext = SessionQuestionContextV1Schema.safeParse(params.questionV1);
+  const proposal = questionContext.success ? questionContext.data.proposal ?? null : null;
   const mutation = resolveToolMutationClassification(params.toolName, params.toolInput);
   // A file tool's own `command` says how it edits ("strReplace"); it runs nothing.
   const shellCommand = mutation === null || mutation === 'opaque_executor' || mutation === 'container'
@@ -385,7 +389,8 @@ export function buildAgentRequestSemanticSummary(params: Readonly<{
     shellCommand,
     shellCommandMissing,
     filePath,
-    firstQuestionText: questions[0]?.question ?? null,
+    proposal,
+    firstQuestionText: questions[0]?.question ?? proposal?.sentence ?? null,
     questionCount: questions.length,
     questions,
   };

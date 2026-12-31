@@ -38,13 +38,14 @@ import {
   type AutomationConversationAdmitResultV1,
   type AutomationConversationResultDeliveryV1,
 } from '@happier-dev/plugin-sdk/automations';
-import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema, type SessionSpawnNewInputV2 } from '@happier-dev/plugin-sdk/sessions';
 import { pullRequestApprovalProfileId } from './pullRequestVisitorText.js';
 import { hasReviewCommentPublicationMarkerV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   areConversationEndpointIdentitiesEqual,
   isChannelSessionSpawnRecipeAuthorableV1,
   CONVERSATION_AUTOMATION_RESULT_DELIVERY_ACTION_REF_V1,
+  SEND_CHANNEL_ANSWER_ACTION_REF,
   type ChannelSessionSpawnRecipeV1,
   ConversationAllowedPrincipalIdsV1Schema,
   ConversationAuthenticatedObservationShellV1Schema,
@@ -151,6 +152,7 @@ import {
   signLengthPrefixedUtf8HmacSha256Base64Url,
   tryDecodeBase64Url,
 } from './privateRowIdentity.js';
+import { resolveNewSessionBindingPolicy } from './bindingCreation.js';
 import {
   createConversationThreadBindingForInvocation,
   persistConversationConnectionLifecycle,
@@ -1813,7 +1815,13 @@ async function bindingsForThreadObservation(input: Readonly<{
       : spawnInput.approvalProfileId;
     assertCurrentConnection({ connection: connection.value, source: input.source, observation: shell });
     const admitted = await admitChannelIngressSession(context, router.row);
-    const spawn = projectSessionSpawnNewActionInputV2({ ...spawnInput, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) });
+    // Router admission verified the originating external sender.
+    const policy = await resolveNewSessionBindingPolicy({
+      policy: decision.route.policy, externalAudience: true, readVerifiedBot: () => spawnInput.identity?.bot !== undefined,
+    });
+    const spawn = projectSessionSpawnNewActionInputV2(withAttestedConversationReplyDirection(
+      { ...spawnInput, ...(approvalProfileId === undefined ? {} : { approvalProfileId }) }, policy,
+    ));
     const options = { signal: context.signal };
     const spawned = await admitted.spawn(spawn, options);
     assertNotAborted(context.signal);
@@ -1832,7 +1840,7 @@ async function bindingsForThreadObservation(input: Readonly<{
     const child = await createConversationThreadBindingForInvocation({
       routerBindingId: router.value.id, expectedRouterRevision: router.row.revision,
       expectedConnectionRevision: connection.row.revision, endpoint: threadEndpoint,
-      sessionId: spawned.sessionId, allowedPrincipalIds: [origin], policy: decision.route.policy,
+      sessionId: spawned.sessionId, allowedPrincipalIds: [origin], policy,
       readSpawnedTranscript: admitted.readSpawnedTranscript,
       ...(typeof birthMessageId === 'string' ? { inboundBirthMessageId: birthMessageId } : {}),
     }, context);
@@ -3172,6 +3180,14 @@ function reportChannelSessionSpawnRefusal(
   return failure;
 }
 
+function withAttestedConversationReplyDirection(
+  input: SessionSpawnNewInputV2,
+  policy: Extract<ConversationBindingTargetV1, { kind: 'session' }>['policy'],
+): SessionSpawnNewInputV2 {
+  if (input.attestedContext === undefined || input.identity?.bot === undefined || policy.replyMode !== 'ask_first') return input;
+  return { ...input, attestedContext: { ...input.attestedContext, conversationReplyActionRef: SEND_CHANNEL_ANSWER_ACTION_REF } };
+}
+
 async function dispatchNewSessionRotation(input: Readonly<{
   context: PluginInvocationContext;
   source: IngressExecutionSource;
@@ -3281,7 +3297,8 @@ async function dispatchNewSessionRotation(input: Readonly<{
   }
   let spawned: PluginActionResultById['session.spawn_new'] | ActionApprovalRequestCreatedResult;
   try {
-    const spawn = projectSessionSpawnNewActionInputV2(spawnInput.data);
+    const spawn = projectSessionSpawnNewActionInputV2(bindingBeforeSpawn.target.kind === 'session'
+      ? withAttestedConversationReplyDirection(spawnInput.data, bindingBeforeSpawn.target.policy) : spawnInput.data);
     const options = { signal: input.context.signal };
     spawned = await admitted.spawn(spawn, options);
   } catch (error) {

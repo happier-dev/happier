@@ -97,6 +97,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         const executor = resolveApprovalExecutor(request);
         if (!args.bySettings && executor.kind === 'live_invocation'
             && (!executor.daemonMachineId || params.hasLocalInvocation(args.artifactId))) {
+            if (args.narrowedInput !== undefined) return { ok: false, errorCode: 'approval_invalid', error: 'approval_invalid' };
             if (!executor.daemonMachineId && (request.status === 'open' || request.status === 'approved')) {
                 const live = await replayLiveCliApproval({
                     account: params.account, artifactId: args.artifactId, request,
@@ -136,6 +137,7 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
             return local({ ...args, initialRead: { request } }, settings.connectionRefusal);
         }
         const input = { artifactId: args.artifactId, decision: args.decision,
+            ...(args.narrowedInput === undefined ? {} : { narrowedInput: args.narrowedInput }),
             ...(args.cancelIfOpen ? { cancelIfOpen: args.cancelIfOpen } : {}),
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
             ...(args.bySettings ? { bySettings: args.bySettings } : {}),

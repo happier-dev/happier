@@ -2,7 +2,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
-import { accountSettingsParse, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { accountSettingsParse, getActionSpec, normalizeActionsSettingsV1 } from '@happier-dev/protocol';
+import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -31,8 +34,8 @@ class WorkerQuestionHandler extends BasePermissionHandler {
   protected getLogPrefix() { return '[C7 worker question]'; }
 }
 
-it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
-  'routes an Agent MCP question to its manager only with the bound Session origin: %s', async binding => {
+it.each(['bound', 'guest', 'foreign-owner', 'missing-witness', 'proposal only'] as const)(
+  'routes an Agent MCP question with the bound Session origin: %s', async binding => {
     const sessionId = 'c7-worker';
     // The canonical fixture substitutes Session persistence/Home facts, not
     // MCP, Action admission, RPC origin, question routing or request custody.
@@ -47,13 +50,40 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       }) },
     });
     new WorkerQuestionHandler(session);
-    // A question starts no work, so it needs no Agent policy: this daemon has none to give.
+    const proposal = binding === 'proposal only' ? {
+      sentence: 'Send accepted answers into the support conversation.',
+      actionRef: SEND_CHANNEL_ANSWER_ACTION_REF,
+      bindingId: 'c7-support-binding',
+    } : undefined;
+    const destination = { accountName: 'Support team', ownerName: 'Mila', people: 'Rae and Noor', targetKey: 'c7-customer-support' };
+    // A question starts no work. Only a proposal reads the verified Channels route.
     const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
-      execute: async () => { throw new Error('Session Actions run in the Session, not the daemon'); } });
-    const asks = binding === 'bound' || binding === 'guest';
+      execute: async operation => {
+        if (proposal && operation.actionId === 'action.spec.get') {
+          expect(operation.input).toEqual({ id: READ_CHANNEL_ANSWER_ROUTE_ACTION_REF });
+          const descriptor = actionSpecToActionDefinitionV1(getActionSpec('action.spec.get'), { includeOutputSchema: false });
+          return { ok: true, result: { actionSpec: {
+            ...descriptor, id: READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, executionPlacement: 'machine',
+          } } };
+        }
+        if (proposal && operation.actionId === 'action.invoke') {
+          expect(operation.input).toEqual({ action: parseQualifiedPluginActionId(READ_CHANNEL_ANSWER_ROUTE_ACTION_REF),
+            input: { bindingId: proposal.bindingId },
+          });
+          return { ok: true, result: destination };
+        }
+        throw new Error('Unexpected question Action at the daemon boundary');
+      },
+    });
+    const asks = binding === 'bound' || binding === 'guest' || proposal !== undefined;
     const runtime = createHappierMcpServer({ ...session, sessionId,
       ...(binding === 'guest' ? { hasOwnerMetadataAuthority: () => false } : {}),
       getWorkDepth: () => 0, getHostTurnWorkDepth: () => 0,
+      ...(proposal ? { getActiveTurnAdmissionWitness: () => ({
+        turnId: 'c7-native-turn', inputId: 'c7-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
+      }) } : {}),
       getActiveTurnPermissionWitness: () => binding === 'missing-witness' ? null : {
         turnId: 'c7-native-turn', inputId: 'c7-input',
         causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'default' as const },
@@ -71,7 +101,9 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       await client.connect(clientTransport);
       const input = {
         mode: 'continue', assumption: 'Use the shorter title', lasting: false, type: 'decision', questionKind: 'wording',
-        questions: [{ id: 'c7-decision', prompt: 'How should this worker word the report title?', type: 'text' }],
+        ...(proposal ? { proposal } : {
+          questions: [{ id: 'c7-decision', prompt: 'How should this worker word the report title?', type: 'text' }],
+        }),
       };
       if (asks) {
         expect((await client.listTools()).tools).toEqual(expect.arrayContaining([
@@ -87,8 +119,13 @@ it.each(['bound', 'guest', 'foreign-owner', 'missing-witness'] as const)(
       if (asks) {
         expect(response, JSON.stringify(response)).not.toHaveProperty('isError', true);
         expect(requests).toEqual([expect.objectContaining({ kind: 'user_action', source: 'session.needs_you.raise',
-          turnId: 'c7-native-turn', currentHandler: { kind: 'session', sessionId: 'c7-manager' }, questionKind: 'wording',
-          questionV1: { mode: 'continue', lasting: false, type: 'decision', assumption: 'Use the shorter title' },
+          turnId: 'c7-native-turn', questionKind: 'wording',
+          currentHandler: proposal ? { kind: 'person' } : { kind: 'session', sessionId: 'c7-manager' },
+          questionV1: { mode: 'continue', lasting: Boolean(proposal), type: 'decision', assumption: 'Use the shorter title',
+            ...(proposal ? { proposal: { actionRef: proposal.actionRef, sentence: proposal.sentence,
+              accountName: destination.accountName, ownerName: destination.ownerName, people: destination.people,
+              scope: { kind: 'plugin_target', targetKey: destination.targetKey } } } : {}) },
+          ...(proposal ? { arguments: { questions: [] } } : {}),
           responseTarget: { kind: 'session_question_answer', sessionId, sourceTurnId: 'c7-native-turn', sourceInputId: 'c7-input' },
         })]);
       } else {

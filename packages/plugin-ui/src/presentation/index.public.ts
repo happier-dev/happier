@@ -1566,6 +1566,7 @@ export {
   type PiecePictureProps,
   type PiecePictureWords,
 } from './work/pieces/PiecePicture.js';
+export { HAPPIER_PAPER } from './work/paper.js';
 export {
   WhatCameBack,
   WhatCameBackSmall,

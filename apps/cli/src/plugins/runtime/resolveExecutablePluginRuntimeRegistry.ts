@@ -355,6 +355,7 @@ import {
     type JsonValue,
     type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
+import { createChannelIngressSessions } from './channelIngressSessions';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { type PluginEvents } from '@happier-dev/plugin-sdk/events';
 import { type McpDiscoveredEndpoint as PluginMcpDiscoveredEndpoint, type McpDiscoveryRequest as PluginMcpDiscoveryRequest, type McpDiscoveryResult as PluginMcpDiscoveryResult, type McpServerRef as PluginMcpServerRef } from '@happier-dev/plugin-sdk/mcp';
@@ -4341,6 +4342,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         return caller && occurrenceId ? { caller, occurrenceId } : null;
     };
     const installedHostEventAccount = readDaemonManagedServiceRequester();
+    async function readLocalObservationAccount() {
+        const credentials = await readSessionCredentials();
+        if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
+            || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
+        return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
+    }
+
     invocationServiceOwners = createProductionPluginInvocationServiceOwners({
         ...(installedHostEventAccount ? { installedHostEventAccount } : {}),
         connectedAccountDiagnosticLocation: {
@@ -4456,12 +4464,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ...(accountCredentialAuthority ? { accountCredentialAuthority } : {}),
         ...(pluginActionsHostExecutor ? { actionExecutor: {
             ...pluginActionsHostExecutor,
-            async readLocalObservationAccount() {
-                const credentials = await readSessionCredentials();
-                if (!credentials || !sessionCredentials || !sameAccountSignIn(credentials.token, sessionCredentials.token)
-                    || (!accountExecution && configuration.activeServerId !== sessionCredentialsServerId)) return null;
-                return { credentials, serverUrl: notificationServerHttpBaseUrl, serverId: sessionCredentialsServerId };
-            },
+            readLocalObservationAccount,
         } } : {}),
         resolveCurrentPluginMaterializationRef,
         ...(params?.resolveCurrentMachineExecutionOriginContext ? { resolveCurrentPluginExecutionOrigin } : {}),
@@ -4644,57 +4647,14 @@ export async function resolveExecutablePluginRuntimeRegistry(
                                 } : {}),
                             },
                         });
-                        const bindExactSession = (id: string) => {
-                            const exact = createInventory({ sessionId: id, authority, actionExecutor });
-                            const read = async (options?: Parameters<typeof exact.get>[1]) => {
-                                const result = await runWithServerHttpBaseUrl(homeUrl, () => exact.readChannelIngressSession(id, options));
-                                if (!result) return null;
-                                const { session, latestTurnId } = result;
-                                return Object.freeze({ latestTurnId, session: Object.freeze({
-                                    summary: session.summary,
-                                    send: (...args: Parameters<typeof session.send>) =>
-                                        runWithServerHttpBaseUrl(homeUrl, () => session.send(...args)),
-                                }) });
-                            };
-                            let admitted: ReturnType<typeof read> | undefined;
-                            return (options?: Parameters<typeof exact.get>[1]) => admitted ??= read(options);
-                        };
-                        type ExactSession = Readonly<{ id: string; get: ReturnType<typeof bindExactSession> }>;
-                        const boundSession = sessionId === undefined ? undefined : { id: sessionId, get: bindExactSession(sessionId) };
-                        let spawnedSession: ExactSession | undefined;
-                        const sessions: Awaited<ReturnType<typeof forChannelIngress>> = {
-                            async get(options, target) {
-                                const selected = target === 'spawned' ? spawnedSession : boundSession;
-                                return (await selected?.get(options))?.session ?? null;
-                            },
-                            async readLatestTurn(options) {
-                                return (await boundSession?.get(options))?.latestTurnId ?? null;
-                            },
-                            async spawn(input, options) {
-                                const result = await runWithServerHttpBaseUrl(homeUrl,
-                                    () => execute(SESSION_SPAWN_NEW_ACTION_ID_V1, input, options));
-                                if (!isPluginActionApprovalRequestCreated(result) && result.type === 'success') {
-                                    spawnedSession = { id: result.sessionId, get: bindExactSession(result.sessionId) };
-                                }
-                                return result;
-                            },
-                            async unarchive(options, target) {
-                                const selected = target === 'spawned' ? spawnedSession : boundSession;
-                                if (!selected || !await selected.get(options)) {
-                                    throw new PluginError({ code: 'permission_denied', message: 'This Session does not belong to the Channel Account' });
-                                }
-                                return await runWithServerHttpBaseUrl(homeUrl, () => execute('session.unarchive', { sessionId: selected.id }, options));
-                            },
-                            async readSpawnedTranscript(input, options) {
-                                const spawned = spawnedSession;
-                                if (!spawned || !await spawned.get(options)) {
-                                    throw new PluginError({ code: 'permission_denied', message: 'The Channel has not started an available Session' });
-                                }
-                                return await runWithServerHttpBaseUrl(homeUrl,
-                                    () => execute(SESSION_TRANSCRIPT_GET_ACTION_ID_V1, { ...input, sessionId: spawned.id }, options));
-                            },
-                        };
-                        return Object.freeze(sessions);
+                        const sessions = createChannelIngressSessions({
+                            homeUrl,
+                            boundSessionId: sessionId,
+                            createExactInventory: id => createInventory({ sessionId: id, authority, actionExecutor }),
+                            runAtHome: runWithServerHttpBaseUrl,
+                            executeAction: execute,
+                        });
+                        return sessions;
                     };
                     const scopedInventory = Object.freeze({ ...inventory, forChannelIngress });
                     const subagentObservation = readPluginSessionsSubagentObservation(inventory);
@@ -5995,6 +5955,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
     targetActionInvocations = buildTargetActionInvocationRegistry({
+        readLocalObservationAccount,
         publishDocumentListener: params?.publishDocumentListener,
         bindNativeDaemonAction(identity, invokeDefault) {
             if (!isOwnSessionReviewCountActionV1(identity)) {

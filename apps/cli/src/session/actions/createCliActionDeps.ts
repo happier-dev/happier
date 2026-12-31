@@ -1,3 +1,4 @@
+import { readSessionAnswerConsentSentenceV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
 import { realpath } from 'node:fs/promises';
 import { isAbsolute, relative, sep } from 'node:path';
 import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -1814,7 +1815,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const causalPermissionAuthority = context.causalPermissionAuthority == null ? undefined
         : SessionInputCausalPermissionAuthorityV1Schema.safeParse(context.causalPermissionAuthority).data;
       const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata, causalPermissionAuthority);
-      return { approvalProfileId, approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true };
+      return {
+        approvalProfileId,
+        approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true,
+        sessionAnswerConsentSentence: context.actionCaller?.kind === 'session'
+          ? readSessionAnswerConsentSentenceV1(caller.metadata) : null,
+      };
     },
     readApprovalProfile: async (id, context) => {
       if (profileSettingsProvider.readAdmittedApprovalProfile) return profileSettingsProvider.readAdmittedApprovalProfile(id);

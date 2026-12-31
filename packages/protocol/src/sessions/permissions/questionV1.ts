@@ -1,7 +1,10 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { SessionAnswerConsentSentenceV1Schema } from '../context/sessionInstructionsV1.js';
+import { ActionPluginTargetApprovalScopeV1Schema } from '../../actions/actionSettings.js';
+import { QualifiedPluginActionIdSchema } from '../../plugins/actions/qualifiedActionId.js';
 import { defineStoredReadProjection } from '../../json/storedReadSchema.js';
-import { InteractionTransientAuthorRequestV1Schema, InteractionTransientQuestionsAuthorRequestV1Schema } from '../../plugins/interactions/transientV1.js';
+import { InteractionTransientAuthorQuestionV1Schema, InteractionTransientAuthorRequestV1Schema, InteractionTransientQuestionsAuthorRequestV1Schema } from '../../plugins/interactions/transientV1.js';
 import { EnvVarRequirementSchema } from '../../profiles/environmentVariables.js';
 import { TaskResourceAddressV1Schema } from '../../todos/taskResourceAddressV1.js';
 // Keep this cyclic export live under Metro's named-import snapshot transform.
@@ -16,6 +19,27 @@ export const TranscriptQuestionFormV1Schema = lazyZodSchema(() => z.array(z.stri
     multiple: z.boolean(),
 })));
 export type TranscriptQuestionFormV1 = z.infer<typeof TranscriptQuestionFormV1Schema>;
+
+const AnswerConsentProposalFields = {
+    sentence: SessionAnswerConsentSentenceV1Schema,
+    actionRef: QualifiedPluginActionIdSchema,
+};
+
+export const SessionAnswerConsentProposalInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...AnswerConsentProposalFields,
+    bindingId: z.optional(NonemptyText),
+    replyToLocalId: z.optional(NonemptyText),
+}));
+export type SessionAnswerConsentProposalInputV1 = z.infer<typeof SessionAnswerConsentProposalInputV1Schema>;
+
+export const SessionAnswerConsentProposalV1Schema = lazyZodSchema(() => z.strictObject({
+    ...AnswerConsentProposalFields,
+    accountName: z.nullable(NonemptyText),
+    ownerName: z.nullable(NonemptyText),
+    people: z.nullable(NonemptyText),
+    scope: ActionPluginTargetApprovalScopeV1Schema,
+}));
+export type SessionAnswerConsentProposalV1 = z.infer<typeof SessionAnswerConsentProposalV1Schema>;
 
 /** The one ordinary message that gave this question away; the giver's own client makes the id before giving and posts it afterwards. */
 export const SessionQuestionHandoverMessageV1Schema = lazyZodSchema(() => z.strictObject({
@@ -94,6 +118,9 @@ export const SessionQuestionKindV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type SessionQuestionKindV1 = z.infer<typeof SessionQuestionKindV1Schema>;
 
+export const SessionAnswerConsentOutcomeV1Schema = lazyZodSchema(() => z.enum(['allowed', 'keep_asking']));
+export type SessionAnswerConsentOutcomeV1 = z.infer<typeof SessionAnswerConsentOutcomeV1Schema>;
+
 export const SessionQuestionDelegationFactsV1Schema = lazyZodSchema(() => z.strictObject({
     lasting: z.boolean(),
     questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
@@ -107,6 +134,7 @@ export const SessionQuestionContextV1Schema = lazyZodSchema(() => z.strictObject
     assumption: z.optional(NonemptyText),
     /** The agent's own recommendation, shown with the question; it never answers it. */
     recommendation: z.optional(NonemptyText),
+    proposal: z.optional(SessionAnswerConsentProposalV1Schema),
     type: z.optional(z.enum(['decision', 'blocked'])),
     reason: z.optional(NonemptyText),
 }).check(z.superRefine((value, context) => {
@@ -155,42 +183,54 @@ export const QuestionProjectSecretV1Schema = lazyZodSchema(() => z.strictObject(
 }));
 export type QuestionProjectSecretV1 = z.infer<typeof QuestionProjectSecretV1Schema>;
 
-const RaiseQuestionV1Schema = lazyZodSchema(() => z.strictObject({
-    sessionId: z.optional(NonemptyText),
-    mode: z.enum(['wait', 'continue']),
-    type: z.enum(['decision', 'blocked']),
-    questionKind: z.optional(SessionQuestionKindV1Schema),
-    assumption: z.optional(NonemptyText),
-    recommendation: z.optional(NonemptyText),
-    lasting: z.optional(z.boolean()),
-    reason: z.optional(NonemptyText),
-    title: InteractionTransientQuestionsAuthorRequestV1Schema.shape.title,
-    questions: InteractionTransientQuestionsAuthorRequestV1Schema.shape.questions,
-    /** The Task the question is about. Without an owner it is a Task of the Account the Session works for. */
-    task: z.optional(z.extend(TaskResourceAddressV1Schema, { ownerAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId) })),
-    projectSecret: z.optional(QuestionProjectSecretV1Schema),
-}).check(z.superRefine((value, context) => {
-    const form = InteractionTransientAuthorRequestV1Schema.safeParse({ kind: 'questions', title: value.title, questions: value.questions });
-    if (!form.success) for (const issue of form.error.issues) context.addIssue({ ...issue });
-    if (value.mode === 'continue' && !value.assumption) {
-        context.addIssue({ code: 'custom', path: ['assumption'], message: 'Continue requires an assumption.' });
-    }
-    if (value.projectSecret) {
-        const [question, ...others] = value.questions;
-        // No field a value could be typed into, always another way to answer, and no kind an Agent may answer.
-        if (question?.type !== 'singleChoice' || others.length > 0 || question.choices.length < 2
-            || question.allowCustom || question.allowNote || question.isSecret || value.questionKind
-            || !question.choices.some(choice => choice.id === value.projectSecret?.choiceId)) {
-            context.addIssue({ code: 'custom', path: ['projectSecret'],
-                message: 'Ask for a Project secret with one singleChoice question of at least two choices, one of them choiceId, without allowCustom, allowNote, isSecret or questionKind.' });
+export const SessionNeedsYouRaiseInputV1Schema = lazyZodSchema(() => {
+    const raiseFields = {
+        sessionId: z.optional(NonemptyText),
+        mode: z.enum(['wait', 'continue']),
+        type: z.enum(['decision', 'blocked']),
+        questionKind: z.optional(SessionQuestionKindV1Schema),
+        assumption: z.optional(NonemptyText),
+        recommendation: z.optional(NonemptyText),
+        lasting: z.optional(z.boolean()),
+        reason: z.optional(NonemptyText),
+        title: InteractionTransientQuestionsAuthorRequestV1Schema.shape.title,
+        /** The Task the question is about. Without an owner it is a Task of the Account the Session works for. */
+        task: z.optional(z.extend(TaskResourceAddressV1Schema, { ownerAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId) })),
+        projectSecret: z.optional(QuestionProjectSecretV1Schema),
+    };
+    return z.union([
+        z.strictObject({
+            ...raiseFields,
+            proposal: z.optional(SessionAnswerConsentProposalInputV1Schema),
+            questions: InteractionTransientQuestionsAuthorRequestV1Schema.shape.questions,
+        }),
+        z.strictObject({
+            ...raiseFields,
+            proposal: SessionAnswerConsentProposalInputV1Schema,
+            questions: z._default(z.array(InteractionTransientAuthorQuestionV1Schema).check(z.maxLength(0)), []),
+        }),
+        z.strictObject({ sessionId: z.optional(NonemptyText), requestId: NonemptyText, withdraw: NonemptyText }),
+    ]).check(z.superRefine((value, context) => {
+        if ('withdraw' in value) return;
+        if (value.questions.length > 0) {
+            const form = InteractionTransientAuthorRequestV1Schema.safeParse({ kind: 'questions', title: value.title, questions: value.questions });
+            if (!form.success) for (const issue of form.error.issues) context.addIssue({ ...issue });
         }
-    }
-})));
-
-export const SessionNeedsYouRaiseInputV1Schema = lazyZodSchema(() => z.union([
-    RaiseQuestionV1Schema,
-    z.strictObject({ sessionId: z.optional(NonemptyText), requestId: NonemptyText, withdraw: NonemptyText }),
-]));
+        if (value.mode === 'continue' && !value.assumption) {
+            context.addIssue({ code: 'custom', path: ['assumption'], message: 'Continue requires an assumption.' });
+        }
+        if (value.projectSecret) {
+            const [question, ...others] = value.questions;
+            // No field a value could be typed into, always another way to answer, and no kind an Agent may answer.
+            if (question?.type !== 'singleChoice' || others.length > 0 || question.choices.length < 2
+                || question.allowCustom || question.allowNote || question.isSecret || value.questionKind
+                || !question.choices.some(choice => choice.id === value.projectSecret?.choiceId)) {
+                context.addIssue({ code: 'custom', path: ['projectSecret'],
+                    message: 'Ask for a Project secret with one singleChoice question of at least two choices, one of them choiceId, without allowCustom, allowNote, isSecret or questionKind.' });
+            }
+        }
+    }));
+});
 export type SessionNeedsYouRaiseInputV1 = z.infer<typeof SessionNeedsYouRaiseInputV1Schema>;
 
 export const SessionNeedsYouRaiseOutputV1Schema = lazyZodSchema(() => z.union([

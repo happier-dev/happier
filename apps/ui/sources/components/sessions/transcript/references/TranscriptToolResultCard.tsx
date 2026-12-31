@@ -9,6 +9,7 @@ import { useTranscriptRowContentDemand } from '../viewport/visibility/Transcript
 import { ArtifactUpdateActionResultReference } from './ArtifactUpdateActionResultReference';
 import { AutomationDraftActionResultReference } from './AutomationDraftActionResultReference';
 import { BrowserActionResultReference } from './BrowserActionResultReference';
+import { ChannelAnswerActionResultReference } from '@/components/sessions/channelAnswers/ChannelAnswerActionResultReference';
 import { ComputerActionResultReference } from './ComputerActionResultReference';
 import { MemoryMutationActionResultReference } from './MemoryMutationActionResultReference';
 import { SessionBoardActionResultReference } from './SessionBoardActionResultReference';
@@ -76,6 +77,7 @@ function TranscriptActionResultCard(props: React.ComponentProps<typeof Transcrip
         }
         case 'template-draft': return <BotTemplateDraftCard tool={props.tool} serverId={props.serverId} />;
         case 'memory-mutation': return <MemoryMutationActionResultReference tool={props.tool} serverId={props.serverId} />;
+        case 'channel-answer': return <ChannelAnswerActionResultReference tool={props.tool} sessionId={props.sessionId} serverId={props.serverId} />;
         case 'artifact-update': return <ArtifactUpdateActionResultReference tool={props.tool} serverId={props.serverId} />;
         case 'office-edit': return <React.Suspense fallback={null}>
             <OfficeEditActionResultReference tool={props.tool} serverId={props.serverId}

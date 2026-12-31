@@ -60,6 +60,29 @@ describe('buildAgentRequestSemanticSummary', () => {
     });
   });
 
+  it('uses a consent proposal sentence as the headline when no ordinary question exists', () => {
+    const summary = buildAgentRequestSemanticSummary({
+      kind: 'user_action',
+      toolName: 'AskUserQuestion',
+      toolInput: { questions: [] },
+      questionV1: {
+        mode: 'wait',
+        lasting: true,
+        type: 'decision',
+        proposal: {
+          sentence: 'Allow this Action for the Account?',
+          actionRef: 'happier.channels/actions/send',
+          accountName: 'Acme',
+          ownerName: 'Lee',
+          people: 'Lee and Priya',
+          scope: { kind: 'plugin_target', targetKey: 'account' },
+        },
+      },
+    });
+
+    expect(summary).toMatchObject({ firstQuestionText: 'Allow this Action for the Account?', questionCount: 0, questions: [] });
+  });
+
   it('collects AskUserQuestion prompt semantics', () => {
     const summary = buildAgentRequestSemanticSummary({
       kind: 'user_action',

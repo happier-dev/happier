@@ -70,6 +70,11 @@ import {
 } from '@/components/tools/shell/permissions/permissionActionFailure';
 import { toolTextBlock, type ToolDisplayTextProjector } from '../core/toolDisplayTextTypes';
 import { ToolFindText } from '../core/ToolFindText';
+import type { SessionAnswerConsentOutcomeV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { AnswerConsentProposal, AnswerConsentSettled } from '@/components/sessions/channelAnswers/AnswerConsentProposal';
+import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
@@ -1058,6 +1063,17 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         }
     };
 
+    // An agent asks whether its answers to somebody outside may go out without asking (lab agents-at-work-1227).
+    const answerConsent = questionV1?.proposal?.actionRef === SEND_CHANNEL_ANSWER_ACTION_REF ? questionV1.proposal : null;
+    const [consentOutcome, setConsentOutcome] = React.useState<SessionAnswerConsentOutcomeV1 | null>(null);
+    const ownsSession = useSessionOwnedByViewer(answerConsent && sessionId ? sessionId : null, source.serverId);
+    const consentTarget = React.useMemo(() => normalizeSessionAddress(source.serverId, sessionId), [source.serverId, sessionId]);
+    const onConsentAnswered = (outcome: SessionAnswerConsentOutcomeV1) => {
+        setConsentOutcome(outcome);
+        updateForm(current => ({ ...current, outcome: 'answered' }));
+        if (toolCallId) markTranscriptPromptAnswered(source, toolCallId, { ...pendingRequestOccurrenceFacts(request), accountId: requestAccountId });
+    };
+
     const answerOff = isSubmitting || answerUnconfirmed;
     // In a set the window has the one Send, and leaving a question out needs no button of its own.
     const showActions = presentation !== 'set' && (canInteract || isSubmitting || answerUnconfirmed);
@@ -1068,7 +1084,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const dismissFromMenu = useEventCallback(() => { void handleDismiss(); });
     const answersInFoot = presentedQuestion?.answersInFoot === true;
     const mayAsk = questionHelp.mayAsk;
-    const offersMenu = showActions && (mayAsk || answersInFoot || canPutOff);
+    const offersMenu = showActions && !answerConsent && (mayAsk || answersInFoot || canPutOff);
     const questionMenu = React.useMemo(() => offersMenu
         ? <QuestionMenu onAsk={mayAsk ? askFromMenu : undefined} onDismiss={dismissFromMenu} disabled={answerOff} />
         : null, [offersMenu, mayAsk, askFromMenu, dismissFromMenu, answerOff]);
@@ -1110,7 +1126,25 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         send: (decision, onSettled) => handleSubmit(undefined, false, { decision, onSettled }),
     } : undefined;
 
-    if (questions.length === 0) return null;
+    // A proposal stands for its own question: it can come without any other, and its two buttons answer all of it.
+    const recordedConsent = consentOutcome ?? tool.permission?.questionAnswer?.answerConsentOutcome ?? matchedCompletion?.answerConsentOutcome;
+    if (recordedConsent || answerConsent) {
+        if (recordedConsent || isDismissedQuestion(tool) || tool.state === 'completed') {
+            return <ToolSectionView><AnswerConsentSettled allowed={recordedConsent === 'allowed'} sentence={answerConsent?.sentence ?? null} /></ToolSectionView>;
+        }
+        if (!requestEnded && answerConsent && request && request.createdAt !== null && consentTarget) {
+            return (
+                <ToolSectionView>
+                    {/* A set's one Send leaves it out. */}
+                    {grouped ? <WaitingQuestionEntry /> : null}
+                    <AnswerConsentProposal proposal={answerConsent} request={{ id: request.id, createdAt: request.createdAt }}
+                        target={consentTarget} owned={ownsSession} disabled={!canInteract || answerOff} onAnswered={onConsentAnswered} />
+                </ToolSectionView>
+            );
+        }
+    }
+
+    if (questions.length === 0 && !(answerConsent && requestEnded)) return null;
 
     if (attachedTerminalNotice && tool.state !== 'completed') {
         const question = questions[0];
@@ -1178,6 +1212,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         <Text style={styles.stateTitle}>{t('tools.askUserQuestion.withdrawn')}</Text>
                         {reason ? <Text style={styles.stateByline} numberOfLines={1}>{` · ${reason}`}</Text> : null}
                     </View>
+                    {answerConsent ? <Text style={styles.withdrawnQuestion}>{answerConsent.sentence}</Text> : null}
                     {questions.map((q, qIndex) => (
                         <ToolFindText key={`${q.answerKey}:${qIndex}`} messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={q.question} style={styles.withdrawnQuestion} />
                     ))}

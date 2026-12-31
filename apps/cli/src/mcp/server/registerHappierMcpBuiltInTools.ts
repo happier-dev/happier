@@ -99,6 +99,26 @@ function stringifyMcpToolTextPayload(value: unknown): string {
     return typeof text === 'string' ? text : 'null';
 }
 
+export function formatHappierMcpToolSuccessContent(params: Readonly<{
+    result: Extract<HappierBuiltInToolDispatchResult, { ok: true }>;
+    presentedResult: unknown;
+    reviewText: string | null;
+    warning: string | null;
+    images: Readonly<CallToolResult['content']>;
+}>): CallToolResult['content'] {
+    const { result, presentedResult, reviewText, warning, images } = params;
+    const content: CallToolResult['content'] = [{ type: 'text', text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) }];
+    if (warning) content.push({ type: 'text', text: warning });
+    if (result.automationNotices?.length) {
+        content.push({ type: 'text', text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) });
+    }
+    if (result.allowedInSession) {
+        content.push({ type: 'text', text: stringifyMcpToolTextPayload({ allowedInSession: result.allowedInSession }) });
+    }
+    content.push(...images);
+    return content;
+}
+
 function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, result: unknown): unknown {
     if (requestedActionId !== 'projects.execution.output.read') return result;
     if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
@@ -354,11 +374,7 @@ export function registerHappierMcpBuiltInTools(
                             ? projectAgentBrowserSnapshot(result.result) : result.result;
                         const presentedResult = augmentProjectExecutionOutputReadResult(requestedActionId, modelResult);
                         return {
-                            content: [{ type: 'text' as const, text: reviewText ?? stringifyMcpToolTextPayload(presentedResult) },
-                                ...(warning ? [{ type: 'text' as const, text: warning }] : []),
-                                ...(result.automationNotices?.length ? [{ type: 'text' as const,
-                                    text: stringifyMcpToolTextPayload({ automationNotices: result.automationNotices }) }] : []),
-                                ...images],
+                            content: formatHappierMcpToolSuccessContent({ result, presentedResult, reviewText, warning, images }),
                             ...(tool.outputSchema === undefined && reviewText === null ? {} : {
                                 // Happier advertises object output schemas even though
                                 // Action dispatch can return arbitrary JSON values.

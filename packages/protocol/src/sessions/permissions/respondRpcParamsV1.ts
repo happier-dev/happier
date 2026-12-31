@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema, type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '../../tools/structuredQuestionAnswersV1.js';
 
-import { SessionQuestionHandoverMessageV1Schema, SessionQuestionHandoverRecipientV1Schema } from './questionV1.js';
+import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionQuestionHandoverMessageV1Schema, SessionQuestionHandoverRecipientV1Schema } from './questionV1.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondPayloadV1Schema,
   type SessionPermissionRespondActionDecisionV1 } from './nativeChoicesV1.js';
 export * from './nativeChoicesV1.js';
@@ -83,14 +83,30 @@ export type SessionUserActionDispositionRpcParamsV1 = SessionUserActionPassUpRpc
   | SessionUserActionHandoverRpcParamsV1 | SessionUserActionLaterRpcParamsV1;
 export type SessionUserActionDispositionV1 = SessionUserActionDispositionRpcParamsV1['disposition'];
 
+const SessionAnswerConsentResponseRpcParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  ...exactQuestionOccurrence,
+  approved: z.literal(true),
+  answerConsentOutcome: SessionAnswerConsentOutcomeV1Schema,
+  answers: z.optional(z.never()),
+  answerDetails: z.optional(z.never()),
+  answeringClientCategory: SessionPermissionRespondPayloadV1Schema.shape.answeringClientCategory,
+}));
+
+export function buildSessionAnswerConsentResponseRpcParamsV1(input: Readonly<{
+  id: string; turnId?: string; requestCreatedAt?: number; answerConsentOutcome: SessionAnswerConsentOutcomeV1;
+}>): z.infer<typeof SessionAnswerConsentResponseRpcParamsV1Schema> {
+  return SessionAnswerConsentResponseRpcParamsV1Schema.parse({ ...input, approved: true });
+}
+
 export const SessionUserActionAnswerRpcParamsV1Schema = lazyZodSchema(() => z.union([
   SessionPermissionRespondRpcParamsV1Schema,
+  SessionAnswerConsentResponseRpcParamsV1Schema,
   SessionUserActionPassUpRpcParamsV1Schema,
   SessionUserActionHandoverRpcParamsV1Schema,
   SessionUserActionLaterRpcParamsV1Schema,
 ]));
 export type SessionUserActionAnswerRpcParamsV1 = z.infer<typeof SessionUserActionAnswerRpcParamsV1Schema>;
-export type SessionUserActionResponseRpcParamsV1 = Exclude<SessionUserActionAnswerRpcParamsV1, SessionUserActionDispositionRpcParamsV1>;
+export type SessionUserActionResponseRpcParamsV1 = SessionPermissionRespondRpcParamsV1;
 
 /** The Action-to-RPC form of a disposition, shared by both first-party hosts. Throws on a malformed one. */
 export function buildSessionUserActionDispositionRpcParamsV1(input: Readonly<{

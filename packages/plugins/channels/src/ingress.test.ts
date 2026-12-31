@@ -1459,6 +1459,7 @@ function routerFixture(
   unmatched = false,
   organizationPlacement?: SessionSpawnNewInputV2['organizationPlacement'],
   approvalProfiles?: Readonly<{ recipe?: JsonValue; router?: string | null }>,
+  recipeAdditions?: Readonly<Record<string, JsonValue>>,
 ): void {
   const binding = channelBinding();
   rows.set(binding.id, stateRow({
@@ -1477,6 +1478,7 @@ function routerFixture(
           id: 'intake',
           when: { group: 'sales', forwarded: unmatched ? true : 'any' },
           recipe: {
+            ...recipeAdditions,
             ...(organizationPlacement ? { organizationPlacement } : {}),
             ...(approvalProfiles?.recipe !== undefined ? { approvalProfileId: approvalProfiles.recipe } : {}),
             executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
@@ -1516,6 +1518,40 @@ function threadSpawnBoundary(actionId: string, input: JsonValue): JsonValue {
 }
 
 describe('thread router admission', () => {
+  it.each([true, false])('uses ask-first by default only for a new externally routed Bot (%s)', async isBot => {
+    const harness = createIngressHarness({
+      connection: socketChannelConnection(),
+      availableSessionIds: ['session-2'],
+      execute: threadSpawnWithBirthBoundary,
+    });
+    const inherited = { v: 1, id: 'existing-guidance', revision: 1, instructions: 'Consult the order history.' };
+    routerFixture(harness.rows, false, undefined, undefined, {
+      ...(isBot ? { identity: { bot: { kind: 'bot' }, createdAsBot: true } } : {}),
+      agentSessionStartupInstructionsV1: inherited,
+    });
+    await ingestConversationProviderObservationForInvocation(
+      topicObservation('customer-birth', 'telegram:user:42', 'When will my order arrive?'), harness.context,
+    );
+
+    const childBindings = [...harness.rows.values()]
+      .map(row => record(row.value.payload))
+      .filter(row => row.parentBindingId === 'binding-1');
+    expect(childBindings).toHaveLength(1);
+    const target = record(childBindings[0]?.target);
+    expect(target).toMatchObject({ kind: 'session', sessionId: 'session-2' });
+    const startup = record(harness.execute.mock.calls.find(([id]) => id === 'session.spawn_new')?.[1])
+      .agentSessionStartupInstructionsV1;
+    if (isBot) {
+      expect(target.policy).toHaveProperty('replyMode', 'ask_first');
+    } else {
+      expect(target.policy).not.toHaveProperty('replyMode');
+    }
+    expect(startup).toEqual(inherited);
+    expect(harness.send).toHaveBeenCalledTimes(1);
+    const [request] = harness.send.mock.calls[0]!;
+    expect(sentUserTextRequest(request).text).toBe('When will my order arrive?');
+  });
+
   it.each([
     { name: 'approval settings of the owner', expected: undefined },
     { name: 'router profile', router: 'custom:channel-triage', expected: 'custom:channel-triage' },

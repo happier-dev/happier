@@ -16,6 +16,7 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
   requestCreatedAt?: number;
   toolName: string;
   toolInput?: unknown;
+  questionV1?: unknown;
   /** The host's display name for the tool (see `AgentRequestSemanticSummary.toolLabel`). */
   toolLabel?: string | null;
   toolDetails?: string | null;
@@ -36,9 +37,12 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
     kind: params.kind,
     toolName: params.toolName,
     toolInput: params.toolInput,
+    questionV1: params.questionV1,
     toolLabel: params.toolLabel,
   });
   const fullFormRequired = params.kind === 'user_action' && requiresFullFormForRemoteUserAction(summary.questions);
+  const proposalHeadline = params.includeMessageText !== false && params.kind === 'user_action' && summary.questionCount === 0
+    ? summary.firstQuestionText : null;
   const question = params.includeMessageText !== false && params.turnId ? projectNotificationQuestion(summary) : null;
   const toolDetails = params.includeMessageText === false ? null : !fullFormRequired && typeof params.toolDetails === 'string' && params.toolDetails.trim()
     ? params.toolDetails.trim()
@@ -47,6 +51,8 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
   const body = question?.body ?? (params.kind === 'user_action'
     ? !includeText
       ? `${agentDisplayName} needs your input`
+      : proposalHeadline
+        ? `${agentDisplayName} needs your input\n${proposalHeadline}`
       : toolDetails
         ? `${agentDisplayName} needs your input for ${summary.toolLabel}\n${toolDetails}`
         : `${agentDisplayName} needs your input for ${summary.toolLabel}`

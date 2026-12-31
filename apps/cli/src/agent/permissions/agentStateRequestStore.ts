@@ -5,6 +5,7 @@ import { z } from 'zod/mini';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type NativePermissionChoiceAvailabilityV1, NativePermissionChoiceAvailabilityV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import type { SessionAnswerConsentOutcomeV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import type { AgentState } from '@/api/types';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { HAPPIER_ACTION_REQUEST_SOURCE, SESSION_NEEDS_YOU_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind } from '@/agent/permissions/requestKind';
@@ -394,6 +395,7 @@ export type AgentStateRequestCompletion = Readonly<{
     status: string;
     answeredBy?: SessionQuestionHandlerV1;
     structuredAnswersV1?: StructuredQuestionAnswersV1;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     answerDetails?: StructuredQuestionAnswerDetailsV1;
     secretAnsweredQuestionIds?: readonly string[];
     /** Only the bound before-completion runner can receive this reply. */
@@ -1719,6 +1721,7 @@ export class AgentStateRequestStore {
         completedEntry.status = params.status;
         if (params.answeredBy) completedEntry.answeredBy = SessionQuestionHandlerV1Schema.parse(params.answeredBy);
         if (params.structuredAnswersV1) completedEntry.structuredAnswersV1 = params.structuredAnswersV1;
+        if (params.answerConsentOutcome !== undefined) completedEntry.answerConsentOutcome = params.answerConsentOutcome;
         if (params.answerDetails !== undefined) completedEntry.answerDetails = params.answerDetails;
         if (params.secretAnsweredQuestionIds) completedEntry.secretAnsweredQuestionIds = [...params.secretAnsweredQuestionIds];
         if (typeof params.decision === 'string') completedEntry.decision = params.decision;
@@ -2455,6 +2458,7 @@ export class AgentStateRequestStore {
                 const policies = contribution?.sourceSessionId === session.sessionId
                     ? contribution.requests?.find(candidate => candidate.requestId === requestId)?.policies : undefined;
                 return { isCurrent, ...(request.turnId ? { turnId: request.turnId } : {}),
+                    ...(request.questionV1 ? { questionV1: request.questionV1 } : {}),
                     ...(typeof request.createdAt === 'number' ? {
                         liveActivityRequest: {
                             sinceMs: request.createdAt,

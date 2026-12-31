@@ -1,7 +1,7 @@
 import { expect } from 'vitest';
 import { buildQualifiedPluginContributionKey, createPluginContributionIdentity, type PluginMachineExecutionOriginV1, type TargetActionApprovalReplayPlacementV1, type PluginActionContributionV2, type PluginHostAccessRequestV2, type PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
+import type { ActionHandler, PluginAccountActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -52,6 +52,7 @@ export function createExternalActionRuntime(
     /** The plugin's own handler, instead of the observing stand-in. */
     run?: (input: JsonValue, context: PluginInvocationContext) => Promise<JsonValue>;
     runAccount?: PluginAccountActionHandler;
+    readLocalObservationAccount?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readLocalObservationAccount'];
     readAccountScope?: Parameters<typeof buildTargetActionInvocationRegistry>[0]['readAccountScope'];
     confirmationWhen?: PluginActionContributionV2['confirmationWhen'];
     confirmation?: PluginActionContributionV2['confirmation'];
@@ -61,6 +62,8 @@ export function createExternalActionRuntime(
     operation?: PluginActionContributionV2['operation'];
     hostAccess?: readonly PluginHostAccessRequestV2[];
     requestDataAction?: PluginActionContributionV2;
+    declaredAction?: PluginActionContributionV2;
+    registeredAction?: ActionHandler;
   }> = {},
 ): ResolvedExecutablePluginRuntimeRegistry & Readonly<{ manifest: LoadedPlugin['manifest'] }> {
   const localId = actionOptions.localId ?? 'inspect';
@@ -86,7 +89,7 @@ export function createExternalActionRuntime(
       entrypoints: { daemon: './daemon.mjs' },
       ...(actionOptions.hostAccess ? { hostAccess: { required: actionOptions.hostAccess } } : {}),
       contributes: {
-        actions: [...(actionOptions.overlappingTool ? ['inspect', 'actions/inspect'] : [localId]).map((id) => ({
+        actions: [...(actionOptions.overlappingTool ? ['inspect', 'actions/inspect'] : [localId]).map((id) => actionOptions.declaredAction ?? ({
           id,
           title: 'Inspect',
           ...(actionOptions.personOnly ? { personOnly: true } : {}),
@@ -163,6 +166,7 @@ export function createExternalActionRuntime(
     ...(actionOptions.executionTarget === 'account' ? { executionRealm: 'account' as const } : {}),
     ...(actionOptions.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: actionOptions.resolveEnvironmentApprovalScope } : {}),
     readAccountScope: actionOptions.readAccountScope,
+    readLocalObservationAccount: actionOptions.readLocalObservationAccount,
     contributes,
     targetRegistrations: activationOnly ? [] : hostedActions.map((entry) => ({
       pluginId,
@@ -170,7 +174,7 @@ export function createExternalActionRuntime(
       registration: {
         family: 'actions' as const,
         localId: entry.definition.id,
-        value: actionOptions.runAccount ?? (async (_input: JsonValue, context: PluginInvocationContext) => {
+        value: actionOptions.registeredAction ?? actionOptions.runAccount ?? (async (_input: JsonValue, context: PluginInvocationContext) => {
           actionOptions.onInput?.(_input);
           await onActionInvocation?.(context);
           if (actionOptions.run) return await actionOptions.run(_input, context);

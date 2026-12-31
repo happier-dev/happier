@@ -5,7 +5,7 @@ import type { SessionTranscriptGetExternalShareableResultV1 } from '@happier-dev
 import type { PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import { ConversationBindingTargetV1Schema, ConversationOutboundTextLimitV1Schema, countConversationTextUnits, type ConversationResolvedEndpointV1 } from '@happier-dev/channels-protocol/v1';
-import { createChannelsJourneyFixture } from './channelsJourney.js';
+import { boundSessionIngressFixture, createChannelsJourneyFixture } from './channelsJourney.js';
 import { createConversationSessionProjectionFrontierRow } from '../sessionProjection.js';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION } from '../collections.js';
 
@@ -115,6 +115,25 @@ export async function createProviderConformanceFixture(definition: ProviderConfo
       items: request.limit === 0 ? [] : transcript.filter(item => item.sessionId === request.sessionId && item.seq > cursor),
       scannedThroughSeq: transcript.length, nextCursor: String(transcript.length), hasMore: false };
   } } as unknown as PluginServices['actions'];
+  const boundScope = boundSessionIngressFixture(sessions.get);
+  sessions.forChannelIngress = async (row, id) => {
+    const bound = await boundScope(row, id);
+    let spawnedId: string | undefined;
+    return {
+      ...bound,
+      get: (options, target) => target === 'spawned' && spawnedId !== undefined
+        ? sessions.get(spawnedId, options) : bound.get(options, target),
+      async spawn(input, options) {
+        const result = await actions.execute('session.spawn_new', input, options);
+        if ('type' in result && result.type === 'success') spawnedId = result.sessionId;
+        return result;
+      },
+      readSpawnedTranscript(input, options) {
+        if (spawnedId === undefined) throw new Error('Expected to read a spawned Session');
+        return actions.execute('session.transcript.get', { ...input, sessionId: spawnedId }, options);
+      },
+    };
+  };
   const endpoint = options.endpoint ?? adapter.endpoint;
   const binding = { id: 'conformance-binding', 'record-kind': 'binding', v: 1, 'connection-id': adapter.connection.id,
     'binding-id': 'conformance-binding', 'created-at': 1, 'updated-at': 1, payload: {

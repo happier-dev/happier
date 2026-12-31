@@ -946,6 +946,8 @@
   "plugins.channels.text.channelConnectionsChanged": "頻道連線已變更",
   "plugins.channels.text.contentFreeHintToRereadTheAuthoritative": "提示重新讀取權威供應商連線清單的通知（不含內容）。",
   "plugins.channels.text.alertDestination": "警示傳送目的地",
+  "plugins.channels.text.sendConversationAnswer": "向對話傳送回覆",
+  "plugins.channels.text.conversationAnswerText": "回覆",
   "plugins.channels.text.startConversation": "開始對話",
   "plugins.channels.text.startThisConversationQuestion": "開始此對話？",
   "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd": "這會傳送給已設定的對象，並將回覆導向所選的工作階段。",

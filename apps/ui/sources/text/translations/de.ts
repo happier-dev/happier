@@ -390,6 +390,7 @@ import { fileSelectionAskTranslations as feature_fileSelectionAskTranslations_lo
 import { fileTrackTranslations as feature_fileTrackTranslations_locale } from './features/de';
 import { actionPresentationTranslations as feature_actionPresentationTranslations_locale } from './features/de';
 import { fileReviewNoteTranslations as feature_fileReviewNoteTranslations_locale } from './features/de';
+import { channelAnswerTranslations as feature_channelAnswerTranslations_locale } from './features/de';
 import { composerReferenceTranslations as feature_composerReferenceTranslations_locale } from './features/de';
 import { hunkReviewTranslations as feature_hunkReviewTranslations_locale } from './features/de';
 import { storeInstalledTranslations as feature_storeInstalledTranslations_locale } from './features/de';
@@ -423,6 +424,7 @@ const { storeInstalledTranslations } = feature_storeInstalledTranslations_locale
 const { hunkReviewTranslations } = feature_hunkReviewTranslations_locale;
 const { composerReferenceTranslations } = feature_composerReferenceTranslations_locale;
 const { fileReviewNoteTranslations } = feature_fileReviewNoteTranslations_locale;
+const { channelAnswerTranslations } = feature_channelAnswerTranslations_locale;
 const { actionPresentationTranslations } = feature_actionPresentationTranslations_locale;
 const { fileTrackTranslations } = feature_fileTrackTranslations_locale;
 const { fileSelectionAskTranslations } = feature_fileSelectionAskTranslations_locale;
@@ -1982,6 +1984,7 @@ export const de: TranslationStructure = {
     quoteError: "Das Zitat konnte nicht hinzugefügt werden. Wenn du gerade eine wartende Nachricht bearbeitest, schließ das zuerst ab und versuche es dann erneut.",
   },
     fileReviewNote: fileReviewNoteTranslations.de,
+    channelAnswer: channelAnswerTranslations.de,
     composerReferences: composerReferenceTranslations.de,
     screenCapture: screenCaptureCopy.de,
     hunkReview: hunkReviewTranslations['de'],

@@ -3551,6 +3551,31 @@ describe('createDefaultActionExecutor approvals', () => {
             reason: 'approved from UI', updatedPermissions: { allowedTools: ['shell'] },
         } });
     });
+    it('records consent through the App answer Action at the exact occurrence', async () => {
+        publishSessionResponseMachine();
+        await connectPermissionTransport();
+        const { SessionUserActionAnswerRpcParamsV1Schema } = await import('@happier-dev/protocol/sessions/permissions/respondRpcParamsV1');
+        const method = 's1:' + RPC_METHODS.SESSION_USER_ACTION_ANSWER;
+        const expected = {
+            id: 'proposal-question', turnId: 'worker-turn', requestCreatedAt: 1_760_000_000_007,
+            approved: true, answerConsentOutcome: 'keep_asking',
+        };
+        rpcResponder = ({ method: incomingMethod, params }) => {
+            const parsed = SessionUserActionAnswerRpcParamsV1Schema.safeParse(params);
+            return incomingMethod === method && parsed.success
+                ? { ok: true }
+                : { ok: false, errorCode: 'invalid_parameters' };
+        };
+
+        await expect(executor.execute('session.user_action.answer', {
+            sessionId: 's1', requestId: expected.id, turnId: expected.turnId, requestCreatedAt: expected.requestCreatedAt,
+            answerConsentOutcome: expected.answerConsentOutcome,
+        }, context())).resolves.toMatchObject({ ok: true });
+        expect(outgoing.filter(request => request.method === method)).toEqual([
+            expect.objectContaining({ params: expect.objectContaining(expected) }),
+        ]);
+    });
+
     it('answers a delegated conversation question on the parent Session with its exact occurrence', async () => {
         publishSessionResponseMachine();
         await connectPermissionTransport();

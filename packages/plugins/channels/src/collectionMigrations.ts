@@ -526,6 +526,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     toSchemaVersion: 39,
     // Every retained start failure is also valid without the copied reason lists.
     migrate: (value) => value,
+  }, {
+    id: 'channel-state-v39-to-v40',
+    fromSchemaVersion: 39,
+    toSchemaVersion: 40,
+    // Existing bindings retain automatic replies by omitting the new policy field.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',
@@ -569,6 +575,11 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     fromSchemaVersion: 7,
     toSchemaVersion: 8,
     // Adopt the owner/update-time index without rewriting delivery custody.
+    migrate: (value) => value,
+  }, {
+    id: 'channel-deliveries-v8-to-v9',
+    fromSchemaVersion: 8,
+    toSchemaVersion: 9,
     migrate: (value) => value,
   }],
 } satisfies Readonly<Record<string, readonly PluginAccountCollectionMigration[]>>;

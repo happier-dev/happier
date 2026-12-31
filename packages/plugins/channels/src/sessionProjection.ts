@@ -37,7 +37,7 @@ import type {
   ConversationOutwardSourceV1,
 } from './outwardDelivery.js';
 
-const EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT = 100;
+export const EXTERNAL_SHAREABLE_TRANSCRIPT_PAGE_LIMIT = 100;
 const PROJECTION_FRONTIER_ROW_PREFIX = 'projection-frontier:';
 
 type JsonRecord = Readonly<Record<string, JsonValue>>;
@@ -517,6 +517,16 @@ export function hasConversationInputOriginFromBinding(
     && origin.sourceAuthority.sourceRef === `channels:binding:${bindingId}`;
 }
 
+function isPersonAuthoredUserText(origin: Readonly<{
+  producer: Extract<ExternalShareableTranscriptItem, { kind: 'userText' }>['origin']['producer'];
+  actor: Extract<ExternalShareableTranscriptItem, { kind: 'userText' }>['origin']['actor'];
+}>): boolean {
+  if (origin.actor === 'machine') return false;
+  return origin.producer === 'happierApp'
+    || origin.producer === 'cli'
+    || origin.producer === 'voiceInput';
+}
+
 function shouldProjectItem(input: Readonly<{
   binding: ConversationSessionProjectionBinding;
   item: ExternalShareableTranscriptItem;
@@ -759,6 +769,9 @@ export async function projectConversationSessionTranscriptPage(input: Readonly<{
         kind: 'sessionProjection',
         sessionId: item.sessionId,
         semanticItemId: item.itemId,
+        ...(item.kind === 'userText' && isPersonAuthoredUserText(item.origin)
+          ? { author: 'person' }
+          : {}),
       },
     });
     if (!isProjectionDeliveryTerminal(delivery)) {

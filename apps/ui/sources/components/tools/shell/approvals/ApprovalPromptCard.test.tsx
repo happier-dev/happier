@@ -48,6 +48,7 @@ import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/ex
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
@@ -116,6 +117,7 @@ vi.mock('@/text', async () => {
             if (key === 'approvals.readResultDestination' && params && 'sessionName' in params) {
                 return actualText.t(key, { sessionName: String(params.sessionName), machineName: String(params.machineName) });
             }
+            if (key === 'channelAnswer.from' && typeof params?.account === 'string') return actualText.t(key, { account: params.account });
             if (key === 'managedWake.starting') {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
             }
@@ -132,6 +134,7 @@ vi.mock('@/text', async () => {
 
 vi.mock('@/components/ui/text/Text', () => ({
     Text: (props: any) => React.createElement('Text', props, props.children),
+    TextInput: (props: any) => React.createElement('TextInput', props),
     TextSelectabilityScope: (props: any) => props.children,
 }));
 
@@ -1854,6 +1857,56 @@ describe('ApprovalPromptCard', () => {
                 .toMatchObject({ rows: [{ actionId: approval.qualifiedActionId, audience: 'agent',
                     scope: { kind: 'artifact', artifactId: 'design-artifact' }, mode: 'allowed' }] });
         });
+    });
+
+    it('sends an answer to somebody outside with the words the person changed, and never an empty one', async () => {
+        const text = 'We deliver to Austria for 9.90.';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text },
+            approvalPreparation: { preview: { from: { accountName: '@littlekiln', ownerName: 'Nora' }, to: { conversationName: 'Lena' }, question: null, channel: null, text }, retained: null },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            replayPlacement: { serverId: homeId, machineId: 'machine-exact' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1', machineId: 'machine-exact',
+                sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Send conversation answer',
+        });
+        const header = buildTargetActionApprovalArtifactHeaderV1(approval);
+        expect((await home.artifacts(homeId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            id: 'approval-1', header: encodePlainArtifactStoredContent(header),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        }) }))?.ok).toBe(true);
+        const decided: unknown[] = [];
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => {
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+            decided.push(request.input);
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: request.requestId,
+                execution: { ok: true, result: { status: 'executed', execution: { executedAtMs: 2, ok: true } } } }) };
+        } });
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'approval-1', header: { ...header, serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, { ...createApprovalTestSource(), serverId: homeId });
+        expect(screen.getTextContent()).toContain(text);
+        // The person sees the account it goes out from before they send it.
+        expect(screen.getTextContent()).toContain('From @littlekiln \u00B7\u00A0Nora');
+        // Whether answers go out without asking is asked once, by the Bot, never beside a single answer.
+        expect(screen.findByTestId('approvals.session-consent')).toBeNull();
+        await screen.pressByTestIdAsync('channel-answer.change');
+        act(() => screen.changeTextByTestId('channel-answer.text', ' '));
+        expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(true);
+        act(() => screen.changeTextByTestId('channel-answer.text', 'We deliver to Austria for free.'));
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(decided).toEqual([
+            expect.objectContaining({ decision: 'approve', narrowedInput: { text: 'We deliver to Austria for free.' } }),
+        ]));
     });
 
     it.each([

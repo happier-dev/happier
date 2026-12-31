@@ -48,7 +48,7 @@ import { createChangeTitleToolHandler } from '@/agent/tools/happierTools/createC
 import { dispatchBuiltInHappierTool, unknownBuiltInHappierToolFailure } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
 import type { HappierBuiltInToolDispatchResult } from '@/agent/tools/happierTools/types';
 import { normalizeExecutionRunRpcPayload } from '@/session/services/executionRuns';
-import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, formatHappierMcpThrownToolFailure, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import { registerHappierMcpBuiltInTools, formatHappierMcpToolFailure, formatHappierMcpThrownToolFailure, formatHappierMcpToolSuccessContent, type HappierMcpToolInventory } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { cacheMcpToolList } from '@/mcp/server/cacheMcpToolList';
 import { registerMcpToolsChangedSource } from '@/mcp/sdk/protocolBoundary';
 import { mergeRequiredDirectActionIds, resolveProjectComputeDirectActionIds } from '@/mcp/server/projectComputeToolExposure';
@@ -74,6 +74,7 @@ import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/s
 import type { ActionId, AccountSettings, ActionExecutorContext, ActionExecutorDeps, ApprovalRequestOriginV1, PersistedBackendTargetRefV2 } from '@happier-dev/protocol';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, ReadChannelAnswerRouteResultV1Schema, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { isMemorySessionSearchHitV1, negotiateMemorySearchV1 } from '@happier-dev/protocol/memory/memorySearch';
 import { MemoryWindowV1Schema } from '@happier-dev/protocol/memory/memoryWindow';
 import type { MemorySearchResultV1, MemoryWindowV1, SessionStateCapabilitiesV1 } from '@happier-dev/protocol';
@@ -661,7 +662,24 @@ function createHappierMcpToolRuntime(
         signal || origin || authorityCeiling ? {
           ...(signal ? { signal } : {}),
           ...(authorityCeiling ? { verifiedPeerAuthority: authorityCeiling } : {}),
-          ...(origin ? { rpcContext: { callerAuthority: 'account_automation' as const, sessionActionOrigin: origin } } : {}),
+          ...(origin ? { rpcContext: {
+            callerAuthority: 'account_automation' as const,
+            sessionActionOrigin: origin,
+            ...(method === SESSION_RPC_METHODS.SESSION_NEEDS_YOU_RAISE ? {
+              readAnswerConsentProposal: async (proposal, signal) => {
+                if (proposal.actionRef !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;
+                const { actionRef, sentence, ...selectors } = proposal;
+                const outcome = await accountExecutor.execute(READ_CHANNEL_ANSWER_ROUTE_ACTION_REF, selectors, {
+                  surface: 'agent', actionCaller: origin.caller, signal,
+                });
+                if (!outcome.ok) return null;
+                const route = ReadChannelAnswerRouteResultV1Schema.safeParse(outcome.result);
+                if (!route.success) return null;
+                const { targetKey, ...names } = route.data;
+                return { actionRef, sentence, ...names, scope: { kind: 'plugin_target', targetKey } };
+              },
+            } : {}),
+          } } : {}),
         } : undefined,
       ),
       ...(client.enqueueSessionEventCommitted ? {
@@ -1445,19 +1463,8 @@ export function createHappierMcpServer(
             : null;
           const warning = describeMachineReachabilityActionWarning(requestedActionId, result.result);
           const presentedResult = augmentFastToolProjectExecutionOutput(requestedActionId, result.result);
-          const stringifyPayload = (value: unknown) => {
-            const serialized = JSON.stringify(value);
-            return typeof serialized === 'string' ? serialized : 'null';
-          };
           return {
-            content: [
-              { type: 'text' as const, text: reviewText ?? stringifyPayload(presentedResult) },
-              ...(warning ? [{ type: 'text' as const, text: warning }] : []),
-              ...(result.automationNotices?.length
-                ? [{ type: 'text' as const, text: stringifyPayload({ automationNotices: result.automationNotices }) }]
-                : []),
-              ...images,
-            ],
+            content: formatHappierMcpToolSuccessContent({ result, presentedResult, reviewText, warning, images }),
             ...(registration.tool.outputSchema === undefined && reviewText === null
               ? {}
               : {

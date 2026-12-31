@@ -88,7 +88,7 @@ export function buildVoiceBrief(input: Readonly<{ inbox: VoiceBriefSource; setti
         const request = readInboxSessionTopRequest(entry, 'readable');
         if (!request) return null;
         const { kind } = request;
-        const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments });
+        const semantic = buildAgentRequestSemanticSummary({ kind, toolName: request.tool, toolInput: request.arguments, questionV1: request.questionV1 });
         if (kind === 'user_action') return semantic.firstQuestionText;
         if (semantic.permissionTitle && semantic.permissionAction === 'use_tool') return semantic.permissionTitle;
         const action = semantic.shellCommand ? t('voiceMoments.briefRunCommand', { command: semantic.shellCommand })

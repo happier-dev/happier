@@ -1,11 +1,26 @@
 import { createCliChannelsJourney as journey } from './channelsJourney.composed.testkit';
 import { describe, expect, it, vi } from 'vitest';
-import { CanceledError } from 'axios';
+import axios, { CanceledError } from 'axios';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import credentialAxios from '@/api/client/credentialAxios';
+import { Client } from '@modelcontextprotocol/client';
+import { McpServer, InMemoryTransport } from '@modelcontextprotocol/server';
+import { registerHappierMcpBuiltInTools } from '@/mcp/server/registerHappierMcpBuiltInTools';
 import { createDeferred } from '@/testkit/async/deferred';
 import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1, SessionSharedMetadataV1Schema, SessionOwnerMetadataV1Schema, createPlainSessionOwnerMetadataEnvelopeV1, V2SessionByIdResponseSchema } from '@happier-dev/protocol';
 import { ConversationObservationV1Schema, type ConversationObservationV1, ConversationDeliveryResolveInputV1Schema, ConversationDeliveryResolveResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1, READ_CHANNEL_ANSWER_ROUTE_ACTION_ID, SEND_CHANNEL_ANSWER_ACTION_ID, SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { ActionPolicyInputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
+import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
+import { executeSessionApprovalConsentPolicyV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
+import { loadSessionApprovalConsentsV1, type SessionApprovalConsentsStoreV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
+import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
+import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
+import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -79,6 +94,316 @@ function record(value: unknown): Record<string, unknown> {
 
 
 describe('registered Channels composed journeys through real CLI Session admission', { timeout: 60_000 }, () => {
+  it.each([
+    { accountMode: 'plain', bot: true, audience: 'shared', replyMode: 'ask_first' },
+    { accountMode: 'e2ee', bot: true, audience: 'shared', replyMode: 'ask_first' },
+    { accountMode: 'plain', bot: false, audience: 'shared', replyMode: undefined },
+    { accountMode: 'plain', bot: true, audience: 'direct', replyMode: undefined },
+  ] as const)('defaults a new Link from verified Session and audience facts ($accountMode, Bot=$bot, $audience)', async ({
+    accountMode, bot, audience, replyMode,
+  }) => {
+    const sessionId = 'kept-session-for-link';
+    const fixture = await journey({ accountMode, sessionId, markInitialSessionAsBot: bot, router: true });
+    try {
+      const connection = await fixture.state.get('connection-1');
+      if (!connection) throw new Error('Expected the provider-backed connection');
+      const shared = audience === 'shared';
+      const endpointSelection = shared
+        ? { query: 'Customer room', selected: { kind: 'shared', audience, id: 'public-customer-room' } }
+        : { query: 'Owner inbox', selected: { kind: 'direct', audience, id: 'owner-inbox' } };
+      const principalSelection = shared
+        ? { query: 'Ada', selected: [{ id: 'sender-1', kind: 'human' }] }
+        : { query: 'Owner', selected: [{ id: 'fixture-owner', kind: 'human' }] };
+      const result = await fixture.invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate, {
+        connectionId: 'connection-1', expectedConnectionRevision: connection.revision,
+        endpointSelection, principalSelection, inputMode: shared ? 'directMentionsOnly' : 'allAllowedMessages',
+        target: { kind: 'session', sessionId, policy: {
+          deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' },
+        } },
+      });
+      expect(result).toMatchObject({ kind: 'created', binding: {
+        endpoint: { id: endpointSelection.selected.id }, target: { kind: 'session', sessionId },
+      } });
+      const bindingId = String(record(record(result).binding).id);
+      const saved = await fixture.state.get(bindingId);
+      expect(record(record(record(saved?.value.payload).target).policy).replyMode).toBe(replyMode);
+      expect(fixture.admissions).toHaveLength(0);
+      expect(fixture.delivered).toHaveLength(0);
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    ['plain', 'parent', 'thread-1'],
+    ['e2ee', 'parent', 'thread-1'],
+    ['plain', 'thread', 'Furniture lead'],
+  ] as const)('edits, sends and changes consent for a customer’s reply (%s, linked %s)', async (accountMode, linkedDestination, conversationName) => {
+    const sessionId = 'session-journey-1';
+    const fixture = await journey({ accountMode, sessionId, replyMode: 'ask_first' });
+    const parsedManifest = normalizePluginManifestV2(CHANNELS_PLUGIN.manifest);
+    const declaredAction = parsedManifest.contributes.actions.find(action => action.id === SEND_CHANNEL_ANSWER_ACTION_ID);
+    const registeredAction = fixture.kit.registration('actions', SEND_CHANNEL_ANSWER_ACTION_ID);
+    if (!declaredAction || !registeredAction) throw new Error('The active Channels plugin must declare and register reviewed send');
+    const action = { pluginId: CHANNELS_PLUGIN.manifest.id, localId: SEND_CHANNEL_ANSWER_ACTION_ID };
+    const createUnavailableServices = createUnavailablePluginServicesFactory();
+    const runtime = createExternalActionRuntime('session', action.pluginId, undefined, undefined, undefined, undefined, {
+      resolveHostBinding: createTargetActionHostBindingResolver(),
+      createServices: (seed, binding) => ({ ...createUnavailableServices(seed, binding), storage: fixture.storage }),
+    }, 'writesRemote', undefined, { localId: action.localId, declaredAction, registeredAction, hostAccess: parsedManifest.hostAccess?.required });
+    const readRouteDeclaration = parsedManifest.contributes.actions.find(action => action.id === READ_CHANNEL_ANSWER_ROUTE_ACTION_ID);
+    const readRouteRegistration = fixture.kit.registration('actions', READ_CHANNEL_ANSWER_ROUTE_ACTION_ID);
+    if (!readRouteDeclaration || !readRouteRegistration) throw new Error('The active Channels plugin must declare and register the read');
+    const readRouteRuntime = createExternalActionRuntime('session', action.pluginId, undefined, undefined, undefined, undefined, {
+      resolveHostBinding: createTargetActionHostBindingResolver(),
+      createServices: (seed, binding) => ({ ...createUnavailableServices(seed, binding), storage: fixture.storage }),
+    }, 'safe', undefined, {
+      localId: READ_CHANNEL_ANSWER_ROUTE_ACTION_ID,
+      declaredAction: readRouteDeclaration, registeredAction: readRouteRegistration, hostAccess: parsedManifest.hostAccess?.required,
+      readLocalObservationAccount: async () => ({
+        credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null },
+        serverUrl: 'https://channels-home.example.test',
+        serverId: 'server-external',
+      }),
+    });
+    const acquireRuntimeRegistryLease = async () => ({ registry: runtime, source: 'ephemeral' as const, durableRevision: -1, release: async () => {} });
+    // Durable rows stand in for the Home transport. Admission, transition, policy and execution use their real owners.
+    const approvals = new Map<string, TargetActionApprovalRequestV1>();
+    const read = async (id: string) => approvals.has(id) ? structuredClone(approvals.get(id)!) : null;
+    const invokeContributedAction = createDaemonExternalActionContributedInvoker({
+      acquireRuntimeRegistryLease,
+      requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+        read, create: async request => {
+          const artifactId = `answer-approval-${approvals.size + 1}`;
+          approvals.set(artifactId, TargetActionApprovalRequestV1Schema.parse(request));
+          return { artifactId, request };
+        },
+      }),
+    });
+    const readRouteExecutor = createActionExecutor({
+      invokeContributedAction: createDaemonExternalActionContributedInvoker({
+        acquireRuntimeRegistryLease: async () => ({
+          registry: readRouteRuntime, source: 'ephemeral', durableRevision: -1, release: async () => {},
+        }),
+      }),
+    });
+    let consents: Awaited<ReturnType<SessionApprovalConsentsStoreV1['list']>>['items'][number] | undefined;
+    const consentStore: SessionApprovalConsentsStoreV1 = {
+      list: async () => ({ items: consents ? [consents] : [] }),
+      create: async ({ header, body }) => {
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        consents = { artifactId: 'session-consent', access: 'owner', header, body, revision };
+        return { artifactId: consents.artifactId, revision };
+      },
+      update: async ({ artifactId, expectedRevision, header, body }) => {
+        const revision = { ...expectedRevision, bodyVersion: expectedRevision.bodyVersion + 1 };
+        consents = { artifactId, access: 'owner', header, body, revision };
+        return { ok: true, revision };
+      },
+    };
+    const openExecutor = () => createActionExecutor({
+      invokeContributedAction,
+      approvalsGet: ({ artifactId }) => read(artifactId),
+      readSessionApprovalConsents: context => context.actionCaller?.kind === 'session'
+        ? loadSessionApprovalConsentsV1(consentStore, context.actionCaller.sessionId, context.signal) : Promise.resolve(null),
+      settingsDeclarationAction: async ({ actionId, input, context }) => isActionPolicyActionId(actionId)
+        ? await executeSessionApprovalConsentPolicyV1(consentStore, actionId, ActionPolicyInputSchemas[actionId].parse(input), context.signal) ?? {}
+        : {},
+      targetActionApprovalReplay: createDaemonExternalActionContributedApprovalReplay({
+        credentials: { token: 'fixture', encryption: null }, acquireRuntimeRegistryLease, isApprovalExecutionOriginCurrent: async () => true,
+        targetActionApprovals: {
+          targetActionApprovalsGet: ({ artifactId }) => read(artifactId),
+          targetActionApprovalsUpdate: async ({ artifactId, request }) => {
+            const previous = approvals.get(artifactId);
+            if (!previous) throw new Error('Missing approval');
+            const transition = admitTargetActionApprovalTransition(previous, request);
+            if (transition.ok) approvals.set(artifactId, TargetActionApprovalRequestV1Schema.parse(request));
+            return transition;
+          },
+        },
+      }),
+    });
+    let executor = openExecutor();
+    const person: ActionExecutorContext = {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'account-1', actionRequestId: 'owner-decision',
+    };
+    const agent: ActionExecutorContext = {
+      surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      defaultSessionId: sessionId, serverId: 'server-external', serverIdentityId: 'srv_home', runtimeAccountId: 'account-1',
+      executionRunTargetMachineId: 'machine-local',
+    };
+    const applyMode = (mode: 'allowed' | 'ask_first', scope?: NonNullable<TargetActionApprovalRequestV1['approvalPreparation']>['sessionConsentScope']) => executor.execute('actions.policy.set', {
+      actionId: SEND_CHANNEL_ANSWER_ACTION_REF, audience: 'agent', session: { sessionId }, mode,
+      ...(scope ? { scope } : {}),
+    }, person);
+    const approve = (artifactId: string, text: string, context = person) =>
+      executor.execute('approval.request.decide', { artifactId, decision: 'approve', narrowedInput: { text } }, context);
+    const ask = async (id: string, text: string) => {
+      fixture.pending.push(observation(id, 'When will my parcel arrive?', true));
+      await fixture.poll();
+      const admission = fixture.admissions.at(-1);
+      const ingress = [...fixture.state.rows.values()]
+        .filter(row => row.value['record-kind'] === 'ingress-obligation')
+        .map(row => record(row.value.payload).lifecycle);
+      expect(admission, JSON.stringify({ diagnostics: fixture.diagnostics, ingress })).toMatchObject({
+        sessionId, content: { t: accountMode === 'e2ee' ? 'encrypted' : 'plain' },
+      });
+      if (!admission?.localId) throw new Error('Missing accepted Session input');
+      return executor.execute('action.invoke', {
+        action, input: { text, replyToLocalId: admission.localId },
+      }, { ...agent, actionRequestId: id });
+    };
+    try {
+      const parent = await fixture.state.get('binding-1');
+      if (!parent) throw new Error('Missing linked conversation');
+      const linkedEndpoint = linkedDestination === 'thread'
+        ? observation('customer-1', 'When will my parcel arrive?', true).endpoint
+        : { ...endpoint, label: 'Customer service' };
+      await fixture.state.put({ ...parent.value, payload: { ...record(parent.value.payload), endpoint: linkedEndpoint } },
+        { expectedRevision: parent.revision });
+      await fixture.poll();
+      const requested = await ask('customer-1', 'Your parcel arrives Friday.');
+      expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-approval-1' } });
+      expect(await read('answer-approval-1')).toMatchObject({
+        approvalPreparation: { preview: {
+          from: { accountName: 'Parcel support' }, to: { conversationName }, text: 'Your parcel arrives Friday.',
+        } },
+      });
+      fixture.answer('An ordinary final answer cannot escape review.');
+      await fixture.outward();
+      expect(fixture.delivered).toEqual([]);
+
+      const other = { ...person, runtimeAccountId: 'recipient' };
+      expect(await approve('answer-approval-1', 'My parcel is free.', other)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+      const edited = await approve('answer-approval-1', 'Your parcel arrives Saturday.');
+      expect(edited, JSON.stringify(edited)).toMatchObject({ ok: true, result: { status: 'executed' } });
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(1);
+      expect(fixture.delivered[0]).toMatchObject({
+        endpoint: { kind: 'thread', id: 'thread-1', parentId: endpoint.id },
+        replyContext: { replyToMessageId: 'customer-1', threadId: 'thread-1' },
+        content: { text: 'Your parcel arrives Saturday.' },
+      });
+      executor = openExecutor();
+      expect(await approve('answer-approval-1', 'Another press after reconnect.')).toMatchObject({ ok: true, result: { status: 'executed' } });
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(1);
+
+      const sessionConsentScope = (await read('answer-approval-1'))?.approvalPreparation?.sessionConsentScope;
+      if (!sessionConsentScope) throw new Error('The review did not retain an exact consent scope');
+      const replyToLocalId = fixture.admissions.at(-1)?.localId;
+      if (!replyToLocalId) throw new Error('Missing accepted Session input');
+      const profileRead = vi.spyOn(credentialAxios, 'get').mockResolvedValueOnce({
+        status: 200, data: { id: 'account-1', name: 'Parker' },
+      });
+      try {
+        expect(await readRouteExecutor.execute('action.invoke', {
+          action: { ...action, localId: READ_CHANNEL_ANSWER_ROUTE_ACTION_ID }, input: { replyToLocalId },
+        }, agent)).toMatchObject({
+          ok: true, result: { accountName: 'Parcel support', ownerName: 'Parker', people: conversationName,
+            targetKey: sessionConsentScope.targetKey },
+        });
+      } finally {
+        profileRead.mockRestore();
+      }
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(1);
+      expect(await applyMode('allowed', sessionConsentScope)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
+      const mcp = new McpServer({ name: 'channels-consent', version: '1' });
+      const client = new Client({ name: 'channels-consent-client', version: '1' });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      let automatic: Awaited<ReturnType<typeof ask>> | undefined;
+      registerHappierMcpBuiltInTools(mcp, { sessionId, surface: 'agent', deps: {
+        changeTitle: async () => ({ success: true }),
+        async executeActionByToolName() {
+          automatic = await ask('customer-2', 'The parcel has shipped.');
+          return automatic;
+        },
+      } });
+      try {
+        await mcp.connect(serverTransport);
+        await client.connect(clientTransport);
+        const rendered = await client.callTool({ name: 'action_execute', arguments: {
+          actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text: 'The parcel has shipped.' },
+        } });
+        expect(automatic, JSON.stringify(automatic)).toMatchObject({
+          ok: true, result: { kind: 'accepted', custodyId: expect.any(String) }, allowedInSession: true,
+        });
+        expect(rendered.isError).toBe(false);
+        if (!automatic?.ok || !Array.isArray(rendered.content)) throw new Error('Expected accepted reply custody');
+        expect(rendered.content.flatMap(block => block.type === 'text' ? [JSON.parse(block.text)] : []))
+          .toEqual([automatic.result, { allowedInSession: true }]);
+      } finally {
+        await client.close();
+        await mcp.close();
+      }
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(2);
+      expect(fixture.delivered[1]).toMatchObject({ content: { text: 'The parcel has shipped.' } });
+
+      const wrongSession = await executor.execute('action.invoke', { action, input: { text: 'Wrong Session', bindingId: 'binding-1' } }, {
+        ...agent, defaultSessionId: 'unbound-session', actionRequestId: 'wrong-session',
+        actionCaller: { kind: 'session', sessionId: 'unbound-session', starterDepth: 0, turnDepth: 0 },
+      });
+      expect(wrongSession).toMatchObject({ ok: false, errorCode: 'channels_session_answer_binding_unavailable' });
+      expect(await applyMode('ask_first')).toMatchObject({ ok: true, result: { mode: 'ask_first' } });
+      const next = await ask('customer-3', 'The parcel has arrived.');
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'answer-approval-2' } });
+      const binding = await fixture.state.get('binding-1');
+      if (!binding) throw new Error('Missing linked conversation');
+      await fixture.state.put({ ...binding.value, payload: { ...record(binding.value.payload), endpoint: { ...endpoint, id: 'other-mailbox' } } },
+        { expectedRevision: binding.revision });
+      const refused = await approve('answer-approval-2', 'The parcel arrived today.');
+      expect(refused, JSON.stringify(refused)).toMatchObject({
+        ok: false, errorCode: 'channels_session_answer_binding_changed',
+      });
+      expect(await read('answer-approval-2')).toMatchObject({
+        status: 'failed', execution: { ok: false, errorCode: 'channels_session_answer_binding_changed' },
+      });
+      await fixture.outward();
+      expect(fixture.delivered).toHaveLength(2);
+
+      const currentBinding = await fixture.state.get('binding-1');
+      if (!currentBinding) throw new Error('Missing current conversation');
+      await fixture.state.put({ ...currentBinding.value, payload: { ...record(currentBinding.value.payload), endpoint } },
+        { expectedRevision: currentBinding.revision });
+      expect(await applyMode('allowed', sessionConsentScope)).toMatchObject({ ok: true, result: { mode: 'allowed' } });
+      const secondBindingId = 'binding-2';
+      await fixture.state.put({ ...currentBinding.value, id: secondBindingId, 'binding-id': secondBindingId,
+        payload: { ...record(currentBinding.value.payload), endpoint: { ...endpoint, id: 'another-customer' } },
+      }, { expectedRevision: 'absent' });
+      const secondDestination = await executor.execute('action.invoke', {
+        action, input: { text: 'Your order reached our dispatch desk.', bindingId: secondBindingId },
+      }, { ...agent, actionRequestId: 'second-destination' });
+      expect(secondDestination, JSON.stringify(secondDestination)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    } finally {
+      await readRouteRuntime.dispose();
+      await runtime.dispose();
+      await fixture.dispose();
+    }
+  });
+
+  it('sends a reply to the Session through its own Home while serving another Home', async () => {
+    const sessionId = 'owned-by-channels-home';
+    const fixture = await journey({ sessionId, beforeSessionDetailResponse: async () => {} });
+    try {
+      await fixture.poll();
+      const session = fixture.sessions.get(sessionId);
+      if (!session) throw new Error('Expected the bound Session');
+      // Sending after restore refreshes the archived Session via the actual HTTP transport.
+      fixture.sessions.set(sessionId, { ...session, archivedAt: Date.now() });
+      const get = vi.mocked(axios.get);
+      get.mockClear();
+      fixture.pending.push(observation('two-home-input', 'Reply from the Session Home'));
+      await runWithServerHttpBaseUrl('https://other-home.example.test', () => fixture.poll());
+
+      const details = get.mock.calls.map(([url]) => new URL(String(url)))
+        .filter(url => url.pathname === `/v2/sessions/${sessionId}`);
+      expect(details.length).toBeGreaterThan(1);
+      expect([...new Set(details.map(url => url.origin))]).toEqual(['https://channels-home.example.test']);
+      expect(fixture.admissions.map(request => request.sessionId)).toEqual([sessionId]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('cancels the inbound Session detail request with the plugin invocation', async () => {
     const releaseResponse = createDeferred();
     let holdResponse = false;

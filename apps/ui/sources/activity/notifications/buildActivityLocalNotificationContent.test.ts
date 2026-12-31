@@ -41,6 +41,22 @@ describe('buildActivityLocalNotificationContent', () => {
         }
     });
 
+    it('uses the owner-provided consent proposal sentence for a proposal-only notice', async () => {
+        const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
+        const notification = buildActivityLocalNotificationContent({
+            event: {
+                kind: 'agent-request' as const, event: 'user_action_required' as const,
+                address: { serverId: 'server-a', sessionId: 'proposal-session' }, requestId: 'proposal-request', turnId: 'turn-proposal',
+                requestKind: 'user_action' as const, toolName: 'AskUserQuestion', toolArgs: { questions: [] },
+                questionV1: { mode: 'wait', lasting: true, type: 'decision', proposal: {
+                    sentence: 'Allow this Action for the Account?', actionRef: 'happier.channels/actions/send',
+                    accountName: 'Acme', ownerName: 'Lee', people: 'Lee and Priya', scope: { kind: 'plugin_target', targetKey: 'account' },
+                } },
+            }, session: null, serverUrl: 'https://home-a.example.test', accountId: 'notification-account',
+        });
+        expect(notification.body).toBe('Allow this Action for the Account?');
+    });
+
     it('links an above-cap notification to its owning session without an inline answer', async () => {
         const { buildActivityLocalNotificationContent } = await import('./buildActivityLocalNotificationContent');
         const { parseNotificationTap } = await import('./notificationRouting');

@@ -66,7 +66,8 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
     const phone = useDeviceType() === 'phone';
     const answerer = useDecisionAnswerer(row, props.automationName);
     const sourceName = useDecisionSourceName(row, outcomes.sessionTitle);
-    const questions = row.questions;
+    // Two buttons answered a proposal: it has no form to show or to correct.
+    const questions = row.questionV1?.proposal ? undefined : row.questions;
     const latest = corrections.corrections.at(-1);
     const first = React.useMemo(() => questions && row.answer
         ? readQuestionFormAnswers(questions, { answers: row.answer.values ?? {}, answerDetails: row.answer.details }) : null, [questions, row.answer]);
@@ -101,7 +102,7 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
             setSending(false);
         }
     };
-    const expired = row.kind === 'question' && !questions;
+    const expired = row.kind === 'question' && !questions && !row.answer?.answerConsentOutcome;
     const barLine = refusal ? t(`inbox.work.history.refusal.${refusal}`) : !now ? null
         : latest?.status === 'arrived' ? t('inbox.work.history.correctionSent') : latest?.status === 'sending' ? t('answerTogether.sending') : null;
     const title = row.kind === 'approval' ? t('inbox.work.history.anApproval')

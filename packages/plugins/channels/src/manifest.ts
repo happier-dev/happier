@@ -27,6 +27,12 @@ import {
   CHANNELS_PLUGIN_ID,
   CHANNEL_BOUND_SESSION_HOST_ACCESS_ID_V1,
   CHANNEL_INGRESS_SUPERVISOR_ID_V1,
+  READ_CHANNEL_ANSWER_ROUTE_ACTION_ID,
+  ReadChannelAnswerRouteInputV1Schema,
+  ReadChannelAnswerRouteResultV1Schema,
+  SEND_CHANNEL_ANSWER_ACTION_ID,
+  SendChannelAnswerInputV1Schema,
+  SendChannelAnswerResultV1Schema,
   CONVERSATION_CORE_PROVIDER_ACTION_DECLARATIONS_V1,
   CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   CONVERSATION_PROVIDER_CONNECTIONS_INVALIDATED_EVENT_ID_V1,
@@ -55,6 +61,7 @@ import {
 
 import { deliverConversationAutomationResultForInvocation } from './automationResultDelivery.js';
 import { startConversationForInvocation } from './conversationStart.js';
+import { prepareSessionAnswerForInvocation, prepareSessionAnswerRouteReadForInvocation, readSessionAnswerRouteForInvocation, sendSessionAnswerForInvocation } from './sessionAnswer.js';
 import { listConversationConnectionsForInvocation, listConversationBindingsForInvocation,
   readConversationIngressAttentionForInvocation, readConversationDeliveryAttentionForInvocation,
   readConversationDeliveryForInvocation, listConversationBindingAutomationTargetsForInvocation } from './readActions.js';
@@ -364,6 +371,8 @@ type ChannelsActionSchemas = {
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.ingressAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.ingressAttention;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryAttention]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryAttention;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.deliveryRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead;
+  readonly [READ_CHANNEL_ANSWER_ROUTE_ACTION_ID]: { readonly title: string; readonly inputSchema: typeof ReadChannelAnswerRouteInputV1Schema; readonly resultSchema: typeof ReadChannelAnswerRouteResultV1Schema; };
+  readonly [SEND_CHANNEL_ANSWER_ACTION_ID]: { readonly title: string; readonly inputSchema: typeof SendChannelAnswerInputV1Schema; readonly resultSchema: typeof SendChannelAnswerResultV1Schema; };
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingRead]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingRead;
   readonly [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingCreate]: typeof CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.connectionPairingCreate;
@@ -709,6 +718,38 @@ function createChannelsPlugin(): ChannelsPlugin {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.deliveryRead,
         title: { key: 'plugins.channels.actions.delivery.read-v1', fallback: 'Read conversation delivery' }, description: 'Reads exact custody status and current recovery revision without message content.',
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'], hostAccess: ['account-storage'], run: readConversationDeliveryForInvocation,
+      },
+      [READ_CHANNEL_ANSWER_ROUTE_ACTION_ID]: {
+        title: { key: 'plugins.channels.actions.readAnswerRoute', fallback: 'Read conversation answer route' },
+        description: 'Reads the exact sending account and audience of an answer from the calling Session.',
+        inputSchema: ReadChannelAnswerRouteInputV1Schema,
+        resultSchema: ReadChannelAnswerRouteResultV1Schema,
+        surfaces: ['agent'],
+        placementBindings: ['primary'],
+        dangerLevel: 'safe',
+        readOnly: true,
+        toolExposure: { agent: 'discoverable_only' },
+        hostAccess: ['account-storage', 'bound-session'],
+        prepareApproval: prepareSessionAnswerRouteReadForInvocation,
+        run: readSessionAnswerRouteForInvocation,
+      },
+      [SEND_CHANNEL_ANSWER_ACTION_ID]: {
+        title: { key: 'plugins.channels.text.sendConversationAnswer', fallback: 'Send conversation answer' },
+        description: 'Sends an answer in a conversation linked to the calling Session. Use the accepted Session input localId to reply to a specific incoming message.',
+        inputSchema: SendChannelAnswerInputV1Schema,
+        resultSchema: SendChannelAnswerResultV1Schema,
+        changesAccount: true,
+        surfaces: ['agent'],
+        placementBindings: ['primary'],
+        dangerLevel: 'writesRemote',
+        confirmation: {
+          title: { key: 'plugins.channels.text.sendConversationAnswer', fallback: 'Send conversation answer' },
+          confirmLabel: { key: 'plugins.channels.text.send', fallback: 'Send' },
+          inputFields: [{ path: 'text', title: { key: 'plugins.channels.text.conversationAnswerText', fallback: 'Answer' }, editable: true }],
+        },
+        hostAccess: ['account-storage', 'bound-session'],
+        prepareApproval: prepareSessionAnswerForInvocation,
+        run: sendSessionAnswerForInvocation,
       },
       [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.conversationStart]: {
         ...CONVERSATION_MANAGEMENT_ACTION_DECLARATIONS_V1.conversationStart,

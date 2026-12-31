@@ -80,6 +80,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     accountId: request.accountId,
     resourceId: request.resourceId,
     answeringApp: request.answeringApp,
+    approvalPreparation: request.approvalPreparation,
     messageActionReference: request.messageActionReference,
     sourceCustody: request.sourceCustody,
     policyFingerprint: request.policyFingerprint,
@@ -140,6 +141,8 @@ export function admitTargetActionApprovalTransition(
   if (existing.status === request.status && existing.updatedAtMs === request.updatedAtMs && targetActionApprovalRequestsEqual(existing, request)) {
     return existing.status === 'executing' ? invalid : { ok: true, unchanged: receiptAlreadySettled };
   }
+  if (existing.status !== 'open' && (existing.decision?.narrowedInput !== undefined || request.decision?.narrowedInput !== undefined)
+    && !sameTargetValue(existing.decision, request.decision)) return invalid;
   if (!sameTargetValue(existing.delivery, request.delivery)) {
     // Only the receipt of where a finished result went may join its unchanged record.
     const { delivery: _delivered, ...before } = existing;

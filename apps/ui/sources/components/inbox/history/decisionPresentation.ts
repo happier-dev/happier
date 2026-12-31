@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { describeAnswersWithQuestions, describeRecordedAnswers, type QuestionArtifactReference } from '@/components/tools/renderers/workflow/askUserQuestionContent';
@@ -48,7 +49,8 @@ export function describeAnswerer(answerer: DecisionAnswerer | null): string | nu
 export function describeDecisionSubject(row: DecisionHistoryRow): string {
     if (row.kind === 'approval') return row.approvalSubject?.trim() || row.tool;
     const [first] = row.questions ?? [];
-    if (!first) return t('inbox.work.history.untitledQuestion');
+    if (!first) return buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: row.tool, toolInput: row.prompt, questionV1: row.questionV1 })
+        .firstQuestionText ?? t('inbox.work.history.untitledQuestion');
     return row.questions!.length > 1
         ? `${first.question} · ${t('tools.askUserQuestion.multipleQuestions', { count: row.questions!.length })}` : first.question;
 }
@@ -62,6 +64,7 @@ export function describeDecisionAnswer(row: DecisionHistoryRow): string {
             ? t('inbox.work.history.approvedForSession') : t('inbox.work.history.approved');
     }
     if (row.status === 'denied') return t('inbox.work.history.dismissed');
+    if (row.answer?.answerConsentOutcome) return t(row.answer.answerConsentOutcome === 'allowed' ? 'channelAnswer.allow' : 'channelAnswer.keepAsking');
     return joinAnswers(row, row.answer?.described) ?? t('inbox.work.history.answerUnrecorded');
 }
 

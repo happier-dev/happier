@@ -1039,6 +1039,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
             ...(source?.presentUserArtifactUpdate && actionId === ARTIFACT_UPDATE_ACTION_ID_V1
                 ? { presentUserArtifactUpdate: true as const } : {}),
             actionCaller,
+            ...(options?.refuseOnApprovalRequired === true ? { refuseOnApprovalRequired: true as const } : {}),
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
             ...(options?.cloudSocialPost && isSocialScheduledPostActionIdV1(actionId)

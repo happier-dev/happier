@@ -1,5 +1,5 @@
 import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
-import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 import {
     normalizeAskUserQuestionInput,
@@ -42,8 +42,11 @@ export function isQuestionForPerson(request: SessionPendingRequest, accountId: s
 
 export function summarizeQuestion(request: SessionPendingRequest): QuestionSummary {
     const input = normalizeAskUserQuestionInput(request.arguments);
-    const questions = input?.questions ?? [];
     const context = request.questionV1;
+    const semantic = buildAgentRequestSemanticSummary({
+        kind: request.kind, toolName: request.tool, toolInput: request.arguments, questionV1: context,
+    });
+    const questions = input?.questions ?? [];
     const recommendation = resolveAskUserQuestionRecommendation({ recommendation: context?.recommendation, questions });
     const state: QuestionSummary['state'] = context?.mode === 'wait'
         ? { kind: 'waiting' }
@@ -55,8 +58,8 @@ export function summarizeQuestion(request: SessionPendingRequest): QuestionSumma
         requestId: request.id,
         ...(request.turnId === undefined ? {} : { turnId: request.turnId }),
         createdAt: request.createdAt,
-        prompt: questions[0]?.question ?? '',
-        questionCount: questions.length,
+        prompt: semantic.firstQuestionText ?? '',
+        questionCount: semantic.questionCount,
         state,
         reason: context?.reason ?? null,
         recommendation,

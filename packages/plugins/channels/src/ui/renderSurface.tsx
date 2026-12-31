@@ -4118,12 +4118,7 @@ function bindingEditorTargetFromBinding(binding: ConversationBindingV1): Binding
     return {
       kind: 'session',
       sessionId: binding.target.sessionId,
-      policy: {
-        deliveryMode: binding.target.policy.deliveryMode,
-        permissionCeiling: binding.target.policy.permissionCeiling,
-        approvals: binding.target.policy.approvals,
-        newSession: binding.target.policy.newSession,
-      },
+      policy: binding.target.policy,
     };
   }
   if (binding.target.kind === 'threadRouter' || binding.target.kind === 'discussion') return binding.target;

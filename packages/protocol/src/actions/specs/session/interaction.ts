@@ -3,7 +3,7 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
-import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { SessionAnswerConsentOutcomeV1Schema, type SessionAnswerConsentOutcomeV1, SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema, type SessionUserActionDispositionV1 } from '../../../sessions/permissions/respondRpcParamsV1.js';
@@ -73,6 +73,7 @@ export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
     disposition?: SessionUserActionDispositionV1;
+    answerConsentOutcome?: SessionAnswerConsentOutcomeV1;
     requestId?: string;
     handover?: unknown;
     handoverLocalId?: string;
@@ -89,6 +90,16 @@ export function validateSessionUserActionAnswer(
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
+  if (value.answerConsentOutcome !== undefined) {
+    if (value.requestId === undefined || value.requestCreatedAt === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'A consent outcome requires the exact question occurrence' });
+    }
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined
+      || value.disposition !== undefined || value.handover !== undefined || value.handoverLocalId !== undefined || value.reason !== undefined) {
+      ctx.addIssue({ code: 'custom', message: 'A consent outcome is a complete answer' });
+    }
+    return;
+  }
   if ((value.disposition === 'hand_over') !== (value.handover !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['handover'], message: 'handover belongs to hand_over' });
   }
@@ -183,6 +194,7 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictOb
   handoverLocalId: z.optional(SessionQuestionHandoverMessageV1Schema.shape.localId),
   reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
+  answerConsentOutcome: z.optional(SessionAnswerConsentOutcomeV1Schema),
   updatedPermissions: z.optional(StrictJsonValueSchema),
   // Activity question taps stamp their notification turn, as for permission answers.
   turnId: SessionPermissionRespondInputSchema.shape.turnId,
@@ -193,7 +205,7 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   const shape = userActionAnswerItemShape();
   const item = z.strictObject({ ...shape, question: z.optional(shape.question) })
     .check(z.superRefine(validateUserActionAnswerItem));
-  const { handover: _handover, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
+  const { handover: _handover, answerConsentOutcome: _answerConsentOutcome, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
   return z.strictObject({
     ...answerShape,
     disposition: z.optional(z.literal('pass_up')),

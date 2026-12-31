@@ -34,13 +34,14 @@ import { SharePrincipalNamesContext } from '@/components/sharing/sharePrincipalN
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+import { CHANNEL_ANSWER_REQUESTS } from '@/components/dev/channelAnswers/channelAnswerRequests';
 
 const SESSION_ID = 'dev-approval-card';
 const NO_PERMISSIONS = Object.freeze([]);
 const NO_LOCATIONS = new Map<string, null>();
 const noop = () => {};
 
-export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'designPictures', 'designPicturesCounted', 'designPicturesMany', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
+export const APPROVAL_CARD_SCENES = ['open', 'facts', 'failed', 'earlierFailures', 'several', 'names', 'choices', 'clear', 'technical', 'translated', 'projectCommand', 'inApp', 'inAppNotRun', 'channelAnswer', 'channelAnswerNotSent', 'designPictures', 'designPicturesCounted', 'designPicturesMany', 'delivery', 'leftBehind', 'leftBehindTray', 'leftBehindWaiting', 'deletedComputer', 'startingComputer', 'code', 'acquire', 'acquireWithoutSignIn', 'question', 'questionDeclined', 'questionAnswered', 'device',
   'workflowReason', 'workflowReasonUnnamed', 'workflowReasonStep', 'workflowReasonWorkflow', 'workflowReasonViewer',
   'profile', 'profileDetach', 'spawnHere', 'spawnNoAgent', 'projectProfileClear', 'projectProfileClearSettled',
   'projectDefaultsCleared', 'projectDefaultsClearedSettled', 'projectProfileLeftOut', 'projectProfileLeftOutSettled', 'projectRename', 'projectRenameReset',
@@ -117,7 +118,7 @@ const QUESTION_AGENT_STATE = AgentStateSchema.parse({ requests: { [QUESTION_ID]:
 const QUESTION_REQUESTS: readonly PendingPermissionRequest[] = [{ id: QUESTION_ID, ...QUESTION_REQUEST }];
 
 /** The waiting and failed Browser open an Agent asks for, and a request with a longer list of facts. */
-function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'leftBehind' | 'leftBehindTray' | 'leftBehindWaiting' | 'question' | 'inApp' | 'inAppNotRun'>, scope: ServerAccountScope): ApprovalRequest {
+function sceneApproval(scene: Exclude<ApprovalCardScene, 'earlierFailures' | 'delivery' | 'leftBehind' | 'leftBehindTray' | 'leftBehindWaiting' | 'question' | 'inApp' | 'inAppNotRun' | 'channelAnswer' | 'channelAnswerNotSent'>, scope: ServerAccountScope): ApprovalRequest {
   // A current request, as an Agent's ask is stored today: it carries the origin it replays from.
   const origin = (actionId: string) => ({
     v: 1 as const,
@@ -422,6 +423,12 @@ function sceneRequests(scene: ApprovalCardScene, scope: ServerAccountScope): rea
     } };
     return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
       actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval) }, approval }];
+  }
+  if (scene === 'channelAnswer' || scene === 'channelAnswerNotSent') {
+    const [approval] = scene === 'channelAnswer' ? CHANNEL_ANSWER_REQUESTS.waiting : CHANNEL_ANSWER_REQUESTS.notSent;
+    return [{ artifact: { ...createInboxApprovalArtifactFixture({ id: `dev-approval-card-${scene}`, serverId: scope.serverId,
+      actionId: 'action.invoke', title: approval.summary }), header: buildTargetActionApprovalArtifactHeaderV1(approval) },
+      approval }];
   }
   if (scene === 'delivery') return deliveryRequests(scope);
   if (scene === 'leftBehind') return leftBehindRequests(scope, true);

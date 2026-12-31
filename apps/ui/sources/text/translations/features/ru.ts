@@ -216,6 +216,7 @@ import * as Shared_fileSelectionAskTranslations from '../fileSelectionAskTransla
 import * as Shared_fileTrackTranslations from '../fileTrackTranslations.shared';
 import * as Shared_actionPresentationTranslations from '../actionPresentationTranslations';
 import * as Shared_fileReviewNoteTranslations from '../fileReviewNoteTranslations.shared';
+import * as Shared_channelAnswerTranslations from '../channelAnswerTranslations.shared';
 import * as Shared_composerReferenceTranslations from '../composerReferenceTranslations.shared';
 import * as Shared_hunkReviewTranslations from '../hunkReviewTranslations.shared';
 import * as Shared_storeInstalledTranslations from '../storeInstalledTranslations.shared';
@@ -1873,6 +1874,57 @@ const fileReviewNoteTranslations = {
 } as const satisfies Pick<Record<string, Shared_fileReviewNoteTranslations.Labels>, "ru">;
 
 return { fileReviewNoteTranslations };
+})();
+
+const Domain_channelAnswerTranslations = (() => {
+const channelAnswerTranslations = {
+  "ru": {
+        to: ({ name }) => `Ответ для ${name}`,
+        ready: "Ответ готов",
+        from: ({ account }) => `От ${account}`,
+        text: "Текст ответа",
+        waits: "Ждёт вас",
+        waitsWhy: "Он уйдёт, когда вы нажмёте «Отправить».",
+        change: "Изменить",
+        done: "Готово",
+        send: "Отправить",
+        keep: "Не отправлять",
+        sending: "Отправляется",
+        sent: "Отправлено",
+        sentAt: ({ time }) => `Отправлено в ${time}`,
+        byYou: "Отправлено вами",
+        byYouWhy: "Он ждал, пока вы не нажали «Отправить».",
+        byItself: "Отправлено без вопроса",
+        byItselfWhy: "Вы разрешили отправлять такие ответы, не спрашивая.",
+        askFirst: "Сначала спрашивать меня",
+        takenBack: "Вы отозвали разрешение. Я снова сначала спрашиваю вас.",
+        askFirstFailed: "Не удалось изменить. Ответы ещё могут уходить без вопроса.",
+        sentenceStays: "Вас снова спросят заранее, но фраза ещё есть в разделе «Что он делает». Повторите попытку, чтобы убрать её.",
+        notSent: "Не отправлено",
+        kept: "Вы оставили его здесь.",
+        conversationChanged: "Тем временем беседа изменилась, поэтому ответ не ушёл. Попросите новый.",
+        why: "Тогда я смогу отправлять, не спрашивая, и сам решаю, на какие вопросы это распространяется. Остальные ответы я по-прежнему сначала показываю вам.",
+        reach: ({ account, people }) => `Только от ${account} для ${people}. В беседе, подключённой позже, вопрос прозвучит снова.`,
+        thisAccount: "этого аккаунта",
+        thisConversation: "этой беседы",
+        questionOpen: "Это сохранено, но закрыть вопрос пока не удалось. Попробуйте ещё раз.",
+        allow: "Разрешить",
+        keepAsking: "Спрашивать дальше",
+        allowed: "Вы разрешили отправлять без вопроса:",
+        keptAsking: "Я и дальше спрашиваю вас, прежде чем что-то отправить",
+        failed: "Не удалось сохранить, поэтому ничего не изменилось. Повторите попытку.",
+        sentenceMissing: "Ответы теперь могут уходить без вопроса, но фразы ещё нет в разделе «Что он делает». Повторите попытку.",
+        ownerOnly: "Разрешить это может только владелец этого Бота.",
+        whatItDoes: "Что он делает",
+        howItWorks: "Как он работает",
+        asksAll: "Спрашивает вас, прежде чем отправить кому-то ответ.",
+        asksExcept: ({ name }) => `Спрашивает вас, прежде чем отправить кому-то ответ, кроме разрешённых вами ответов. ${name} решает, какие это ответы.`,
+        summaryAsks: "Спрашивает вас",
+        summaryExcept: "Спрашивает вас, кроме исключений",
+    },
+} as const satisfies Pick<Record<string, Shared_channelAnswerTranslations.Labels>, "ru">;
+
+return { channelAnswerTranslations };
 })();
 
 const Domain_composerReferenceTranslations = (() => {
@@ -28511,6 +28563,7 @@ export {
     Domain_fileTrackTranslations as fileTrackTranslations,
     Domain_actionPresentationTranslations as actionPresentationTranslations,
     Domain_fileReviewNoteTranslations as fileReviewNoteTranslations,
+    Domain_channelAnswerTranslations as channelAnswerTranslations,
     Domain_composerReferenceTranslations as composerReferenceTranslations,
     Domain_hunkReviewTranslations as hunkReviewTranslations,
     Domain_storeInstalledTranslations as storeInstalledTranslations,
