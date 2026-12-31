@@ -42,11 +42,11 @@ function describeNoLook(error: unknown, computer: string | null): string {
 
 /**
  * The look a person asked for between a check's own times, the same wherever the check is shown. `look` is null where
- * this client can't ask for the check.
+ * this client can't ask for the check, and for one of a list, which has no number to read.
  */
 export function useMetricCheckNow(metric: MetricCheckRow | null) {
   const checkNow = React.useContext(MetricCheckActionsContext)?.checkNow;
-  const able = checkNow && metric?.canChange && metric.state.kind !== 'stopped' && checkNow.canAsk(metric) ? checkNow : null;
+  const able = checkNow && metric?.canChange && metric.state.kind !== 'stopped' && metric.sourceKind !== 'list' && checkNow.canAsk(metric) ? checkNow : null;
   const command = useTransientCommandAcknowledgement<true>('monitoring.checkNow', able?.accountLifetime ?? null, able && metric ? metric.key : null);
   const computer = useServerScopedMachineLabel(able?.accountLifetime.scope.serverId ?? null, able ? metric?.machineId ?? null : null);
   const state = able && metric ? command.stateFor(metric.key) : 'idle';

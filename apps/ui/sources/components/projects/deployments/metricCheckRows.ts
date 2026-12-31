@@ -101,7 +101,8 @@ export function metricCheckState(metric: MetricCheckRow): Readonly<{ tone: 'warn
     case 'source_not_reachable': return { tone: 'warning', label: t(`${n}.cantRead`) };
     case 'not_enough_data': return { tone: null, label: t(`${n}.tooFew`) };
     case 'not_looked_yet': return { tone: null, label: t('projects.deployments.monitoring.waiting') };
-    case 'unavailable': return { tone: null, label: t(`${n}.notHere`) };
+    // A list has no number that could be missing.
+    case 'unavailable': return metric.sourceKind === 'list' ? null : { tone: null, label: t(`${n}.notHere`) };
     case 'paused': return { tone: null, label: t('projects.deployments.services.paused') };
     case 'stopped': return { tone: null, label: t(`${n}.stopped`) };
   }
@@ -160,11 +161,11 @@ export function metricCheckByline(row: MetricCheckListRow, now: string | null = 
   const parts = [
     (reason ? describeKnownWorkflowRunFailure(reason)?.message : null)
       ?? (state.kind === 'source_not_reachable' && readAt ? t(`${n}.lastRead`, { time: readAt }) : null),
-    state.kind === 'unavailable' && !limit ? t(`${n}.notHereWhy`) : null,
+    state.kind === 'unavailable' && !limit && metric.sourceKind !== 'list' ? t(`${n}.notHereWhy`) : null,
     limit ? limitText(limit) : null,
     since !== null ? t(`${n}.since`, { time: formatServiceCheckMoment(since) })
       : isCrossed(state.kind) && readAt ? t('projects.deployments.monitoring.checkedAt', { time: readAt }) : null,
-    state.kind === 'fine' || metricCheckRests(metric) || (state.kind === 'unavailable' && limit) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
+    state.kind === 'fine' || metricCheckRests(metric) || (state.kind === 'unavailable' && (limit || metric.sourceKind === 'list')) || state.kind === 'not_looked_yet' || state.kind === 'not_enough_data' ? formatTriggerSummary(metric.trigger) : null,
     metric.canChange ? null
       : metric.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: metric.setUpBy }) : t(`${n}.somebodyElse`),
   ];

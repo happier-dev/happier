@@ -11,6 +11,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDatabaseStatementCheckSource } from '@happier-dev/plugins-database-workbench/statement-check';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -37,7 +38,11 @@ const { ModalProvider } = await import('@/modal/ModalProvider');
 const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
-const { openMonitoringMetricCheck } = await import('./monitoringMetricChecks');
+const { openMonitoringMetricCheck, projectMonitoringMetricChecks } = await import('./monitoringMetricChecks');
+const { showCheckNumberPickSheet } = await import('./CheckNumberPickSheet');
+const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
+const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { summary } = await import('@/sync/ops/discussions/discussionRepository.testkit');
 const { checkSpecimen } = await import('@/components/dev/deployments/MetricChecksSpecimen');
 
 let close: (() => Promise<void>) | null = null;
@@ -66,7 +71,7 @@ const ARTIFACT = 'daily-orders';
 const MACHINE = 'orders-computer';
 
 /** An Account with one saved View of daily orders and the computer that reads it. */
-async function restoreOrders(values: readonly number[], counted?: number) {
+async function restoreOrders(values: readonly number[], counted?: number, features?: ReturnType<typeof createRootLayoutFeaturesResponse>) {
     const today = Math.floor(Date.now() / DAY) * DAY;
     const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value,
         ...(counted === undefined ? {} : { sampleCount: counted }) }));
@@ -84,7 +89,7 @@ async function restoreOrders(values: readonly number[], counted?: number) {
                 resourceSelections: [], scopedGrants: [], serviceAvailability: [], operatingSystemAuthorization: [] } }) } } }));
     rpc.intercept(RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, () => ({ ok: true, inputSchema: { type: 'object' }, outputSchema: { type: 'object' } }));
     const availability = PluginAvailabilityActionHttpPathsV1;
-    await account.restore({ accountId: 'orders-account', currentAccount: true, serverIdentityId: 'srv_orders', httpAnswers: {
+    await account.restore({ accountId: 'orders-account', currentAccount: true, serverIdentityId: 'srv_orders', ...(features ? { features } : {}), httpAnswers: {
         [`POST ${availability['account.plugins.availability.materializations.read']}`]: { body: { availabilityCursor: 1, snapshots: [], inventoryComplete: true, releases: [] } },
         [`POST ${availability['account.plugins.availability.intents.list']}`]: { select: body => {
             const { pluginIds, knownPluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
@@ -355,6 +360,50 @@ it('sets a check from the one number a script reported, and opens that same chec
     await app.type('view-check.limit-field', '30');
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+});
+
+it('tells about new questions in a chosen Discussion, and opens that same check again', async () => {
+    const orders = await restoreOrders([], undefined, createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } },
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_orders' } } }));
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { serverId, accountId } = lifetime.scope;
+    const id = '018f768d-7a8a-7aa0-8d11-111111111111';
+    const { title: _title, ...row } = summary(id, null, 3);
+    const discussion = { ...row, ownerAccountId: accountId, titleContent: { t: 'plain', v: { v: 1, title: 'Spring market' } } };
+    account.home.answer(serverId, 'GET /v1/discussions', { body: { discussions: [discussion], nextCursor: null } });
+    account.home.answer(serverId, `GET /v1/discussions/${id}`, { body: { discussion } });
+    const hour = 3_600_000;
+    const asks = (seq: number, authorAccountId: string, hours: number) => ({ id: `question-${seq}`, discussionId: id, localId: null, seq, authorAccountId,
+        accountActor: { v: 1, accountId: authorAccountId, profile: null }, producerV1: null, mentionedAccountIds: [accountId], createdAt: Date.now() - hours * hour,
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId } }, { t: 'text', text: '\n' }, { t: 'text', text: 'Which stall?' }] } } });
+    const answer = { ...asks(3, accountId, 1), id: 'answer', mentionedAccountIds: [], replyTarget: { kind: 'message', messageId: 'question-1' },
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The blue one' }] } } };
+    account.home.answer(serverId, `GET /v1/discussions/${id}/messages`, { body: { messages: [asks(1, 'mia', 5), asks(2, 'jonas', 2), answer], hasMoreOlder: false, messageSeq: 3 } });
+    account.home.answer(serverId, 'POST /v1/user/profiles', { body: { users: [] } });
+    const app = await openApp();
+    await act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {},
+        onPickDiscussion: discussion => showDiscussionCheckSheet({ discussion, lifetime }) }); });
+    await app.press(`check-number.discussion.${id}`);
+    // Mia has her answer; Jonas waits.
+    await app.until(() => app.find('view-check.days'));
+    expect(app.find('view-check.would')?.textContent).toMatch(/last two weeks: 2\. Without an answer: 1\./);
+    expect(app.text()).toContain('Spring market');
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    expect(JSON.stringify(automations.creates[0])).toContain('"change":"new_unanswered"');
+
+    orders.answerSet([...automations.rows.keys()][0]!);
+    const [row1] = projectMonitoringMetricChecks(await listWorkflowTriggerSets({ automationId: [...automations.rows.keys()][0]! }, { accountLifetime: lifetime }));
+    expect(row1).toMatchObject({ sourceKind: 'list', name: 'Spring market' });
+    await act(() => openMonitoringMetricCheck(row1!, lifetime));
+    await app.until(() => app.find('view-check.stop'));
+    // Now it says who waits.
+    await app.until(() => app.find('view-check.open')?.children.length === 1);
+    expect(app.find('view-check.change')?.textContent).toContain('has no answer');
+    await app.type('view-check.title.field', 'Somebody asks');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
 });
 
 it('carries the statement preview reason from the Workflow Action to the caller', async () => {

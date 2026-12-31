@@ -70,7 +70,8 @@ export function checkLooksText(when: CheckSchedule, home: boolean, computer: str
 type LineProps = Partial<Pick<React.ComponentProps<typeof SettingLine>, 'testID' | 'open' | 'onOpenChange' | 'showDivider' | 'flush'>>;
 
 /** When it looks, and who does. */
-export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when' | 'looks' | 'onWhenChange' | 'home' | 'tooOften' | 'instead' | 'enabled' | 'onEnabledChange' | 'cost'>) {
+export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when' | 'looks' | 'onWhenChange' | 'home' | 'tooOften' | 'instead' | 'enabled' | 'onEnabledChange' | 'cost'>
+    & Readonly<{ /** The choice between several computers. */ who?: React.ReactNode }>) {
     const styles = stylesheet;
     return <SettingLine testID={props.testID ?? 'view-check.when'} open={props.open} onOpenChange={props.onOpenChange} showDivider={props.showDivider} flush={props.flush} title={t('viewChecks.looks')} value={props.enabled === false ? joinHappierFacts(t('viewChecks.paused'), props.looks) : props.looks} held={props.tooOften}>
         {props.enabled === null ? null : <Item testID="view-check.on" title={t(props.enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
@@ -83,6 +84,7 @@ export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when
             items={[{ id: 'home', title: t('viewChecks.yourHome'), subtitle: t('viewChecks.homeEven') },
                 { id: 'computer', title: props.instead.computer, subtitle: t('viewChecks.computerWhile') }]}
             onSelect={id => props.instead?.onChange(id === 'home')} /> : null}
+        {props.who}
         {/* Its row brings its own list, which would hang out over the fields. */}
         {props.cost ? <View style={styles.cost}>{props.cost}</View> : null}
     </SettingLine>;

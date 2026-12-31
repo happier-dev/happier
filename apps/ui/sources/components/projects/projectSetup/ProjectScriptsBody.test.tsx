@@ -788,7 +788,7 @@ describe('a check of a number that a project script reports', () => {
     const picked = vi.fn();
     function Picker() {
       const lifetime = useActiveServerAccountScopeLifetime();
-      return lifetime && <CheckNumberPickSheet lifetime={lifetime} onClose={() => {}} onPick={() => {}} onPickScript={picked} />;
+      return lifetime && <CheckNumberPickSheet lifetime={lifetime} onClose={() => {}} onPick={() => {}} onPickScript={picked} onPickDiscussion={() => {}} />;
     }
     const screen = await render('page', 'check-number.script.kiln', { surface: <Picker /> });
     expect(screen.findByTestId('check-number.script.test')).toBeNull();

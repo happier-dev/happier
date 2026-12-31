@@ -20,7 +20,7 @@ const FIELD_HEIGHT_PX = 38;
 const LINE_HEIGHT_PX = 44;
 /** Words up to this length fit one line of the narrowest phone in the title's size, so they are kept whole. */
 const WHOLE_CHARACTERS = 22;
-const keepWhole = (words: string) => words.length <= WHOLE_CHARACTERS ? words.replaceAll(' ', '\u00a0') : words;
+export const keepWhole = (words: string) => words.length <= WHOLE_CHARACTERS ? words.replaceAll(' ', '\u00a0') : words;
 
 /** "Tell me when sign-ups is [below] [50], two days in a row": the window's title, with its two answers inside the sentence. */
 export function CheckSentence(props: Readonly<{
@@ -36,7 +36,6 @@ export function CheckSentence(props: Readonly<{
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { side, limit, onLimitChange } = props;
-    const [open, setOpen] = React.useState(false);
     // What is typed stays as typed until the field is left; a pulled limit replaces it.
     const [draft, setDraft] = React.useState<Readonly<{ text: string; limit: number | null }> | null>(null);
     const [focused, setFocused] = React.useState(false);
@@ -46,17 +45,8 @@ export function CheckSentence(props: Readonly<{
     const parts = t('viewChecks.sentence', { name: keepWhole(props.name), side: SIDE_MARK, limit: LIMIT_MARK,
         row: props.row === null ? null : keepWhole(props.row) }).split(/([\u0001\u0002])/u);
     return <Text style={styles.sentence}>{parts.map((part, index) => {
-        if (part === SIDE_MARK) return <View key="side" style={styles.inline}>
-            <DropdownMenu testID={`${props.testID}.side`} open={open} onOpenChange={setOpen} matchTriggerWidth={false}
-                items={(['below', 'above'] as const).map(id => ({ id, title: t(`viewChecks.${id}`) }))} selectedId={side}
-                onSelect={id => { setOpen(false); props.onSideChange(id === 'above' ? 'above' : 'below'); }}
-                trigger={({ toggle }) => <Pressable testID={`${props.testID}.side`} accessibilityRole="button" aria-expanded={open}
-                    accessibilityLabel={`${t('viewChecks.side')}: ${t(`viewChecks.${side}`)}`} onPress={toggle}
-                    style={state => [styles.choice, (state as { hovered?: boolean }).hovered || open ? { backgroundColor: theme.colors.surface.pressedOverlay } : null]}>
-                    <Text style={styles.word}>{t(`viewChecks.${side}`)}</Text>
-                    <Icon name="caret-down" size={14} color={theme.colors.text.secondary} />
-                </Pressable>} />
-        </View>;
+        if (part === SIDE_MARK) return <CheckSentenceChoice key="side" testID={`${props.testID}.side`} label={t('viewChecks.side')} selectedId={side}
+            items={(['below', 'above'] as const).map(id => ({ id, title: t(`viewChecks.${id}`) }))} onSelect={props.onSideChange} />;
         // A comma after the field stays with it: alone at the start of the next line it would lead the words.
         if (index > 0 && parts[index - 1] === LIMIT_MARK) return part.replace(LEADING_COMMA, '');
         if (part === LIMIT_MARK) return <View key="limit" style={[styles.inline, styles.limit, LEADING_COMMA.test(parts[index + 1] ?? '') ? styles.beforeWords : null]}><View style={[styles.box, { borderColor: box.borderColor, backgroundColor: box.backgroundColor }]}>
@@ -71,6 +61,35 @@ export function CheckSentence(props: Readonly<{
         </View>{LEADING_COMMA.test(parts[index + 1] ?? '') ? <Text style={styles.word}>,</Text> : null}</View>;
         return part;
     })}</Text>;
+}
+
+/** One answer inside the window's title, chosen from a menu. */
+export function CheckSentenceChoice<Id extends string>(props: Readonly<{
+    testID: string;
+    label: string;
+    items: readonly Readonly<{ id: Id; title: string; subtitle?: string }>[];
+    selectedId: Id;
+    onSelect: (id: Id) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const styles = stylesheet;
+    const { testID, items, selectedId } = props;
+    const [open, setOpen] = React.useState(false);
+    const word = items.find(({ id }) => id === selectedId)?.title;
+    return <View style={styles.inline}>
+        <DropdownMenu testID={testID} open={open} onOpenChange={setOpen} matchTriggerWidth={false} items={items} selectedId={selectedId}
+            onSelect={chosen => {
+                setOpen(false);
+                const item = items.find(({ id }) => id === chosen);
+                if (item) props.onSelect(item.id);
+            }}
+            trigger={({ toggle }) => <Pressable testID={testID} accessibilityRole="button" aria-expanded={open}
+                accessibilityLabel={`${props.label}: ${word}`} onPress={toggle}
+                style={state => [styles.choice, (state as { hovered?: boolean }).hovered || open ? { backgroundColor: theme.colors.surface.pressedOverlay } : null]}>
+                <Text style={styles.word}>{word}</Text>
+                <Icon name="caret-down" size={14} color={theme.colors.text.secondary} />
+            </Pressable>} />
+    </View>;
 }
 
 /** The sentence as words, where a plain title is needed. */
@@ -92,3 +111,6 @@ const stylesheet = StyleSheet.create(theme => ({
     field: { ...Typography.variant('display'), height: FIELD_HEIGHT_PX - 2, paddingVertical: 0, paddingHorizontal: theme.space.s8, borderWidth: 0, backgroundColor: 'transparent',
         color: theme.colors.text.primary, textAlign: 'center' },
 }));
+
+/** A title that carries its answers. */
+export const checkSentenceStyle = stylesheet.sentence;

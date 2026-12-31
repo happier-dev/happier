@@ -17,6 +17,7 @@ import { readListedHostedDataViewDelivery } from '@/sync/domains/workflows/hoste
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
+import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
 import { buildNumberCheckHref } from './numberCheckRoute';
@@ -40,7 +41,8 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     key: string;
     name: string | null;
     projectId: string | null;
-    sourceKind: 'data_view' | 'workflow_metric';
+    /** A `list` has no number: it tells what is new in it. */
+    sourceKind: 'data_view' | 'workflow_metric' | 'list';
     looker?: 'home' | 'computer';
     hostedCheck?: true;
     /** The computer that looks, where one is chosen. */
@@ -84,7 +86,9 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
             : set.target?.kind === 'inline' ? walkWorkflowBlocks(set.target.definition.blocks).flatMap(block =>
                 'onlyWhen' in block && isWorkflowSeriesCondition(block.onlyWhen) ? [block.onlyWhen] : [])
                 : [];
-        if (conditions.length === 0 && privateCondition !== null) continue;
+        const list = conditions.length === 0 && set.target?.kind === 'inline' && walkWorkflowBlocks(set.target.definition.blocks).some(block =>
+            'onlyWhen' in block && block.onlyWhen?.kind === 'list_changed');
+        if (conditions.length === 0 && privateCondition !== null && !list) continue;
         const numericLimits = conditions.flatMap(condition => condition.kind === 'threshold'
             ? [{ value: condition.threshold, direction: condition.direction }] : []);
         const destination = (hosted || privateCondition !== undefined) && viewId ? { kind: 'data_view', artifactId: viewId } as const
@@ -98,7 +102,7 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
                 automationId: set.automationId, triggerId: trigger.id,
                 key: JSON.stringify([set.automationId, trigger.id]), name: readStoredHostedViewTitle(set.name) ?? null,
                 projectId: set.deploymentEnvironment?.projectSourceId ?? null,
-                sourceKind: destination.kind === 'data_view' ? 'data_view' : 'workflow_metric',
+                sourceKind: list ? 'list' : destination.kind === 'data_view' ? 'data_view' : 'workflow_metric',
                 looker: destination.kind === 'data_view' || set.executionPlacement === 'cloud' ? 'home' : 'computer',
                 ...(viewId && set.observationOnly?.brokerDelivery && trigger.kind === 'schedule' ? { hostedCheck: true as const } : {}),
                 ...(set.project?.machineId ? { machineId: set.project.machineId } : {}),
@@ -369,6 +373,15 @@ export async function openMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
         if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, existing: { set, check }, lifetime });
         return;
     }
+    const { readDiscussionCheck } = await import('./discussionCheck');
+    const discussionCheck = readDiscussionCheck(set);
+    if (discussionCheck) {
+        const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
+        // It was saved under the Discussion's own title.
+        if (lifetime.isCurrent()) showDiscussionCheckSheet({ discussion: { id: discussionCheck.source.discussionId, title: set.name ?? t('session.collaboration.discussion.title') },
+            existing: { set, check: discussionCheck }, lifetime });
+        return;
+    }
     router.push(resolveTriggerEditorHref({ automationId: row.automationId, triggerId: row.triggerId,
         serverId: lifetime.scope.serverId, scopeSessionId: set.scopeSessionId }));
 }
@@ -411,8 +424,10 @@ export async function stopMonitoringMetricCheck(row: MetricCheckRow, lifetime: S
 
 /** What can be done with a check of a number of this Account, from Monitoring and from the notice it sent. */
 export const monitoringMetricCheckActions = (lifetime: ServerAccountScopeLifetime, hostedSigner: HostedCheckNowSigner | null = null) => ({
-    openDetails: ({ automationId, triggerId }: MetricCheckRow) => {
-        if (lifetime.isCurrent()) router.push(buildNumberCheckHref({ automationId, triggerId, serverId: lifetime.scope.serverId }));
+    openDetails: (row: MetricCheckRow) => {
+        // A list has no numbers for that page: it opens as its window.
+        if (row.sourceKind === 'list') return openMonitoringMetricCheck(row, lifetime);
+        if (lifetime.isCurrent()) router.push(buildNumberCheckHref({ automationId: row.automationId, triggerId: row.triggerId, serverId: lifetime.scope.serverId }));
     },
     open: (row: MetricCheckRow) => openMonitoringMetricCheck(row, lifetime),
     pause: (row: MetricCheckRow, until: number) => pauseMonitoringMetricCheck(row, until, lifetime),

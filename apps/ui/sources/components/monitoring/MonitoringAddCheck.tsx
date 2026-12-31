@@ -25,7 +25,9 @@ async function addNumberCheck(lifetime: ServerAccountScopeLifetime): Promise<voi
   ]);
   showCheckNumberPickSheet({ lifetime, onPick: ({ artifactId, title }) => showViewCheckSheet({ artifactId, name: title }),
     onPickScript: (source, once) => fireAndForget(import('@/components/workflows/checks/ScriptCheckSheet')
-      .then(({ showScriptCheckSheet }) => showScriptCheckSheet({ source, once, lifetime }))) });
+      .then(({ showScriptCheckSheet }) => showScriptCheckSheet({ source, once, lifetime }))),
+    onPickDiscussion: (discussion) => fireAndForget(import('@/components/workflows/checks/DiscussionCheckSheet')
+      .then(({ showDiscussionCheckSheet }) => showDiscussionCheckSheet({ discussion, lifetime }))) });
 }
 
 /** "Add check": what kind it is, each with what it tells. An address or a job needs a Home that can check. */

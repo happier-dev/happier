@@ -9,7 +9,7 @@ import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/trigg
 import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowPullRequestPolicyV1, type WorkflowDefinitionV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { formatAutomationSourceRemoval, formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
 import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -90,6 +90,7 @@ import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
 import { describeLegacyTriggerSet } from './sessionTriggerGroups';
 import { WorkflowRunRoles, useWorkflowRunRoleSelections, workflowUsedRoleIds, type WorkflowRoleDefinition } from '../run/WorkflowRunRoles';
 import type { WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
+import { keepsAskedQuestions } from '../checks/discussionCheck';
 import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
@@ -1055,8 +1056,11 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
     // A saved private audience stays private: the only Team is an offer here, never shown as already chosen.
     const selectedTeamId = visibleTeamId !== null && visibility.resolution?.ok ? visibility.resolution.visibleTeamId : null;
     const selectedTeam = visibility.teams.find(team => team.id === selectedTeamId);
-    const visibilityDescription = selectedTeam
-        ? t('workflows.triggers.editor.visibleToDescription', { team: selectedTeam.name ?? selectedTeam.id }) : undefined;
+    const definition = useTriggerSetDefinition(props);
+    // A Discussion's own people are not the Team's: what the list keeps in a Run is said before it is saved.
+    const keepsQuestions = React.useMemo(() => definition !== undefined && keepsAskedQuestions(workflowDefinitionInvocationBlocksV1(definition)), [definition]);
+    const visibilityDescription = selectedTeam ? [t('workflows.triggers.editor.visibleToDescription', { team: selectedTeam.name ?? selectedTeam.id }),
+        keepsQuestions ? t('projects.deployments.monitoring.metric.askedInRuns') : null].filter(Boolean).join(' ') : undefined;
     return (
         <>
             {visibility.selectionUnavailable ? <SurfaceFreshnessLine tone="warning" reason={t('teams.errors.notFound')} /> : null}

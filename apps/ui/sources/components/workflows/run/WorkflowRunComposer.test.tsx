@@ -603,6 +603,26 @@ describe('workflow composer admission', () => {
         await act(async () => publish('saved-workflow'));
         expect(reads()).toBe(3);
     });
+    it('says that the Team\'s Runs contain the questions a Discussion check lists', async () => {
+        await offerTeams(['team-a']);
+        home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',
+            grants: [{ principal: { kind: 'team', teamId: 'team-a' }, accessLevel: 'edit', createdByAccountId: 'account-a', createdAt: 1, display: { name: 'Builders' } }],
+        }) });
+        const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+        const { DISCUSSION_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/discussions/actionIds');
+        const read = (input: object) => createWorkflowDefinitionFixture({ inputs: [], blocks: [{ kind: 'action', id: 'requests', actionId: DISCUSSION_READ_ACTION_ID_V1,
+            input: { discussionId: { kind: 'literal', value: '018f768d-7a8a-7aa0-8d11-111111111111' }, ...input } }] });
+        const section = (definition: ReturnType<typeof read>) => <WorkflowTriggerSection workflowDefinitionId="saved-workflow" set={null} testIDPrefix="saved-workflow"
+            draft={{ adds: [{ clientId: 'hourly', trigger: { enabled: true, kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null, timezone: null } } }],
+                updates: {}, removes: [], context: { visibleTeamId: 'team-a' } }} onChangeDraft={() => {}} status="ready" onRetry={() => {}}
+            definition={definition} whereTarget={null} whereSummary={null} inputs={[]} />;
+        const screen = await renderScreen(section(read({ askedRequestFields: { kind: 'literal', value: ['question'] } })));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('askedInRuns'));
+        await screen.update(section(read({})));
+        expect(screen.getTextContent()).toContain('workflows.triggers.editor.visibleTo');
+        expect(screen.getTextContent()).not.toContain('askedInRuns');
+    });
     it('shows a withdrawn Team in trigger settings and shares the grant read with the open Run review', async () => {
         await offerTeams(['team-a']);
         const route = '/v1/artifacts/saved-workflow/access/grants';
