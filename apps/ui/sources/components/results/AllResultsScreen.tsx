@@ -132,10 +132,12 @@ function ScopedResults({ scope, sessionIds, conversations, belongs, purpose }: R
     const listed = React.useMemo(() => ({ rounds: reviews.rounds, outcomes: reviews.outcomes, more }), [more, reviews.outcomes, reviews.rounds]);
     const reads = pagesReading || reviews.loading || conversations?.loading === true || more !== null;
     const nothingYet = rows.length + pages.length + reviews.rounds.length === 0;
-    const readsOn = focused && loaded && nothingYet && more !== null && !more.busy;
+    const anyFailed = failed || reviews.failed || conversations?.failed === true;
+    // A failed read waits for the person.
+    const readsOn = focused && loaded && nothingYet && !anyFailed && more !== null && !more.busy;
     React.useEffect(() => { if (readsOn) more?.load(); }, [more, readsOn]);
     return <AllResults rows={rows} pages={pages} reviews={listed} purpose={purpose} onRetry={retryAll}
-        state={failed || reviews.failed || conversations?.failed ? 'failed' : loaded && !(reads && nothingYet) ? 'ready' : 'reading'} />;
+        state={anyFailed ? 'failed' : loaded && !(reads && nothingYet) ? 'ready' : 'reading'} />;
 }
 
 /** A page that changes by itself. It has no versions, and opens at its own place. */

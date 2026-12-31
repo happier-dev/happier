@@ -673,6 +673,29 @@ describe('/projects/results', () => {
         expect(asked.at(-1)).toMatchObject({ sourceSessionIds: ['earlier-session', sessionId], cursor: '50' });
     });
 
+    it('stops reading on when a later page of Reviews fails before anything is listed, until the person retries', async () => {
+        // The first fifty still run, so nothing is listed from them.
+        const asked = holdReviews([...Array.from({ length: 50 }, (_, index): HeldReview =>
+            ({ ...code(`running-${index}`, updatedAt - index), rounds: [{ state: 'running', finishedAt: null }] })), code('finished', updatedAt - 100)]);
+        const reviews = answer!;
+        const later = () => asked.filter(query => query.cursor === '50');
+        let down = true;
+        answer = async (url, init) => {
+            const response = await reviews(url, init);
+            return down && response && asked.at(-1)?.cursor === '50' ? Response.json({ error: 'unavailable' }, { status: 503 }) : response;
+        };
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await vi.waitFor(() => expect(later()).not.toHaveLength(0));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(later()).toHaveLength(1);
+        await pressRetry(page);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 1500)); });
+        expect(later()).toHaveLength(2);
+        down = false;
+        await pressRetry(page);
+        await vi.waitFor(() => expect(page.findHostByTestId(reviewRow('finished'))).not.toBeNull());
+    });
+
     it('keeps the results when the Reviews could not be read, and reads them again on Retry', async () => {
         fixture.inventory = [document(1, 'Letter')];
         answer = url => url.pathname === '/v1/reviews/list' ? Response.json({ error: 'internal' }, { status: 500 }) : null;
