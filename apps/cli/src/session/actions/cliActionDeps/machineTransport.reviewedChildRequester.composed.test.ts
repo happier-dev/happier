@@ -498,7 +498,7 @@ it.each([
 );
 
 // Triage's "Start a session on an entry": Home signed the person's action.invoke, and the plugin's Action starts the Session.
-it.each(['reviewed', 'reviewed-worktree', 'unreviewed', 'other-method'] as const)(
+it.each(['reviewed', 'reviewed-worktree', 'unreviewed', 'unreviewed-worktree', 'other-method'] as const)(
   'starts the Session of a signed plugin Action only as its admitted child (%s)',
   async (source) => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -546,9 +546,9 @@ it.each(['reviewed', 'reviewed-worktree', 'unreviewed', 'other-method'] as const
         machineActionDirectTargetTransport: { machineId: 'machine', invoke: rpc.invokeLocal.bind(rpc) } });
       const start = (context: ActionExecutorContext) => transport.callMachineAction({ machineId: 'machine', exactMachine: true,
         method: source === 'other-method' ? RPC_METHODS.SCM_STATUS_SNAPSHOT
-          : source === 'reviewed-worktree' ? RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE : RPC_METHODS.SPAWN_HAPPY_SESSION,
+          : source.endsWith('worktree') ? RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE : RPC_METHODS.SPAWN_HAPPY_SESSION,
         effectActionId: 'session.spawn_new', context, request: { directory: '/workspace' } });
-      const started = source === 'unreviewed' ? start(root) : invokeHostReviewedChildV1({
+      const started = source.startsWith('unreviewed') ? start(root) : invokeHostReviewedChildV1({
         parent: { actionId: 'action.invoke', input: { action, input: {} } }, context: root,
         child: { action: 'session.spawn_new', role: 'actions.execute', input: { directory: '/workspace' } },
         admittedReview: { action: 'session.spawn_new', role: 'actions.execute', surface: 'plugin' },
