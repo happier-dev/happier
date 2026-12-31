@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "阻塞任务不可用",
   "plugins.triage.tasks.newTaskHint": "新任务",
   "plugins.triage.tasks.progress.subtasks": "{total} 个子任务",
+  "plugins.triage.tasks.progress.subtasks.one": "1 个子任务",
   "plugins.triage.tasks.progress.done": "{completed}/{total}",
   "plugins.triage.tasks.progress.subtask": "子任务",
   "plugins.triage.tasks.editValuesUnavailable": "部分当前任务值无法加载。只能编辑已完整加载的字段。",

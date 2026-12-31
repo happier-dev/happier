@@ -774,6 +774,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Блокирующая задача недоступна",
   "plugins.triage.tasks.newTaskHint": "новая задача",
   "plugins.triage.tasks.progress.subtasks": "Подзадач: {total}",
+  "plugins.triage.tasks.progress.subtasks.one": "Подзадач: 1",
   "plugins.triage.tasks.progress.done": "{completed} из {total}",
   "plugins.triage.tasks.progress.subtask": "Подзадача",
   "plugins.triage.tasks.editValuesUnavailable": "Не удалось загрузить некоторые текущие значения задачи. Изменять можно только полностью загруженные поля.",

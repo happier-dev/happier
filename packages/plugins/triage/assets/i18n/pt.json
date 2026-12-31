@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Dependência indisponível",
   "plugins.triage.tasks.newTaskHint": "nova tarefa",
   "plugins.triage.tasks.progress.subtasks": "{total} subtarefas",
+  "plugins.triage.tasks.progress.subtasks.one": "1 subtarefa",
   "plugins.triage.tasks.progress.done": "{completed} de {total}",
   "plugins.triage.tasks.progress.subtask": "Subtarefa",
   "plugins.triage.tasks.editValuesUnavailable": "Não foi possível carregar alguns valores atuais da tarefa. Só é possível editar os campos carregados por completo.",

@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Dependència no disponible",
   "plugins.triage.tasks.newTaskHint": "tasca nova",
   "plugins.triage.tasks.progress.subtasks": "{total} subtasques",
+  "plugins.triage.tasks.progress.subtasks.one": "1 subtasca",
   "plugins.triage.tasks.progress.done": "{completed} de {total}",
   "plugins.triage.tasks.progress.subtask": "Subtasca",
   "plugins.triage.tasks.editValuesUnavailable": "No s’han pogut carregar alguns valors actuals de la tasca. Només es poden editar els camps carregats del tot.",

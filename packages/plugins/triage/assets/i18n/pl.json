@@ -774,6 +774,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Zadanie blokujące niedostępne",
   "plugins.triage.tasks.newTaskHint": "nowe zadanie",
   "plugins.triage.tasks.progress.subtasks": "Podzadania: {total}",
+  "plugins.triage.tasks.progress.subtasks.one": "Podzadania: 1",
   "plugins.triage.tasks.progress.done": "{completed} z {total}",
   "plugins.triage.tasks.progress.subtask": "Podzadanie",
   "plugins.triage.tasks.editValuesUnavailable": "Nie udało się wczytać niektórych bieżących wartości zadania. Edytować można tylko w pełni wczytane pola.",

@@ -773,6 +773,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Blocker unavailable",
   "plugins.triage.tasks.newTaskHint": "new task",
   "plugins.triage.tasks.progress.subtasks": "{total} sub-tasks",
+  "plugins.triage.tasks.progress.subtasks.one": "1 sub-task",
   "plugins.triage.tasks.progress.done": "{completed} of {total}",
   "plugins.triage.tasks.progress.subtask": "Sub-task",
   "plugins.triage.tasks.editValuesUnavailable": "Some current task values could not be loaded. Only fully loaded fields can be edited.",

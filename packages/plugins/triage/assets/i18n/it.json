@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Dipendenza non disponibile",
   "plugins.triage.tasks.newTaskHint": "nuova attività",
   "plugins.triage.tasks.progress.subtasks": "{total} sotto-attività",
+  "plugins.triage.tasks.progress.subtasks.one": "1 sotto-attività",
   "plugins.triage.tasks.progress.done": "{completed} di {total}",
   "plugins.triage.tasks.progress.subtask": "Sotto-attività",
   "plugins.triage.tasks.editValuesUnavailable": "Non è stato possibile caricare alcuni valori attuali dell’attività. Si possono modificare solo i campi caricati del tutto.",

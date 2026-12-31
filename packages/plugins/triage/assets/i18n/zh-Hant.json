@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "阻擋任務無法存取",
   "plugins.triage.tasks.newTaskHint": "新任務",
   "plugins.triage.tasks.progress.subtasks": "{total} 個子任務",
+  "plugins.triage.tasks.progress.subtasks.one": "1 個子任務",
   "plugins.triage.tasks.progress.done": "{completed}/{total}",
   "plugins.triage.tasks.progress.subtask": "子任務",
   "plugins.triage.tasks.editValuesUnavailable": "部分目前任務值無法載入。只能編輯已完整載入的欄位。",

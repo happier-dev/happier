@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "依存タスクを参照できません",
   "plugins.triage.tasks.newTaskHint": "新しいタスク",
   "plugins.triage.tasks.progress.subtasks": "サブタスク {total} 件",
+  "plugins.triage.tasks.progress.subtasks.one": "サブタスク 1 件",
   "plugins.triage.tasks.progress.done": "{completed}/{total}",
   "plugins.triage.tasks.progress.subtask": "サブタスク",
   "plugins.triage.tasks.editValuesUnavailable": "タスクの現在の値の一部を読み込めませんでした。完全に読み込まれた項目のみ編集できます。",

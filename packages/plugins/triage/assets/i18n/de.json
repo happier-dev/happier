@@ -772,6 +772,7 @@
   "plugins.triage.tasks.progress.blockerUnavailable": "Blockierende Aufgabe nicht verfügbar",
   "plugins.triage.tasks.newTaskHint": "neue Aufgabe",
   "plugins.triage.tasks.progress.subtasks": "{total} Unteraufgaben",
+  "plugins.triage.tasks.progress.subtasks.one": "1 Unteraufgabe",
   "plugins.triage.tasks.progress.done": "{completed} von {total}",
   "plugins.triage.tasks.progress.subtask": "Unteraufgabe",
   "plugins.triage.tasks.editValuesUnavailable": "Einige aktuelle Werte der Aufgabe konnten nicht geladen werden. Nur vollständig geladene Felder können bearbeitet werden.",

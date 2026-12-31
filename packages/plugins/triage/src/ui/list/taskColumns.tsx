@@ -140,7 +140,8 @@ export function readTriageTaskProgressV1(
   const countKnown = children?.completed !== undefined || children?.complete === true || children?.entries?.length !== children?.total;
   if (children !== undefined && children.total > 0 && countKnown) {
     return children.completed === undefined
-      ? { label: text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }
+      ? { label: children.total === 1 ? text('plugins.triage.tasks.progress.subtasks.one', '1 sub-task')
+        : text('plugins.triage.tasks.progress.subtasks', '{total} sub-tasks', { total: children.total }) }
       : { label: text('plugins.triage.tasks.relations.done', '{completed} of {total} done', { completed: children.completed, total: children.total }),
         done: { completed: children.completed, total: children.total } };
   }
