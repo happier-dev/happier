@@ -205,4 +205,12 @@ describe("W30-A Server Automation Event Status & Payload Schema Projection Dedup
         expect((mocks.materializationWhereCalls[0] as unknown[]).length).toBe(1);
         expect(mocks.resolveDeclarationRefCounts).toEqual([1]);
     });
+
+    it("answers without a plugin declaration for a chart check the Home itself reads", async () => {
+        const eventRef = { pluginId: "happier.analytics-views", localId: "home-view-check-reached" } as const;
+        await expect(readAutomationTriggerEventDeclarations("acc-1", {
+            triggerEventDeclarations: [{ kind: "pluginEvent", eventRef, observationTransport: { kind: "checkpointedPull" } }],
+        })).resolves.toEqual({ triggerEvents: [{ event: eventRef, payloadSchema: null }] });
+        expect(mocks.materializationWhereCalls).toHaveLength(0);
+    });
 });

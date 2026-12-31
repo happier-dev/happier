@@ -125,6 +125,8 @@ export async function readAutomationTriggerEventDeclarations(accountId: string,
     const sources = input.triggerEventDeclarations.flatMap((trigger, index): AutomationEventPayloadSchemaSource[] => {
         const transport = trigger.observationTransport;
         if (transport.kind !== 'durablePush') {
+            // The Home reads its own chart checks: no computer and no plugin declares them.
+            if (!('watcherMaterializationRef' in transport)) return [];
             const watcher = transport.watcherMaterializationRef;
             if (watcher.pluginId !== trigger.eventRef.pluginId) return [];
             return [{ triggerId: String(index), accountId, pluginId: trigger.eventRef.pluginId,
