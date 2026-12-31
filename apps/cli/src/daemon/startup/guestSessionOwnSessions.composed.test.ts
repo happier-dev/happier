@@ -244,6 +244,9 @@ async function openHome(startTransport?: { drop: 'before' | 'after' | null }, co
     });
     if (observeWorkflowStorage) {
       app.addHook('onResponse', async (request, reply) => {
+        const custodyReport = /^\/v3\/automations\/runs\/([^/]+)\/requester-custody-unavailable$/.exec(request.url);
+        if (custodyReport) observeWorkflowStorage({ kind: 'requester-custody-unavailable', runId: custodyReport[1] },
+          reply.statusCode, request.externalActionExecutionAuthorized === true, false);
         if (request.url === '/v3/automations/runs/workflow-storage') {
           const body = request.body;
           observeWorkflowStorage(body && typeof body === 'object' && 'operation' in body ? body.operation : null, reply.statusCode,
@@ -3075,15 +3078,16 @@ it("keeps the Home and computer for an encrypted guest's database catalogue Ask"
   });
 }, 180_000);
 
-it("takes an outside issue through Triage for a guest Agent on the owner's computer", async () => {
-  const fixture = await openHome(undefined, false, false, true, undefined, true);
-  const guest = await addGuest(fixture, 'plain', 'admin');
+async function openOutsideIssueTriage(observeWorkflowStorage?: Parameters<typeof openHome>[4]) {
+  const fixture = await openHome(undefined, false, false, true, observeWorkflowStorage, true);
+  const guest = await addGuest(fixture, 'plain', 'admin', observeWorkflowStorage ? 'full' : undefined);
   const { home } = fixture;
   const triage = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 };
   const triageActionId = formatQualifiedPluginActionId(triage);
   await db.account.update({ where: { id: guest.accountId }, data: { settingsVersion: 1, settings: JSON.stringify({
     actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {},
       approvalWaivedSurfaces: { [triageActionId]: ['agent'], 'tasks.internal.create': ['plugin'],
+        ...(observeWorkflowStorage ? { [ACTION_INVOKE_ACTION_ID_V1]: ['agent'] } : {}),
         'session.message.send': ['plugin'] } },
   }) } });
 
@@ -3177,6 +3181,12 @@ it("takes an outside issue through Triage for a guest Agent on the owner's compu
     pluginId: triageManifest.id,
   });
 
+  return { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads };
+}
+
+it("takes an outside issue through Triage for a guest Agent on the owner's computer", async () => {
+  const { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads } = await openOutsideIssueTriage();
+  const { home } = fixture;
   const { installed, run, sessionId } = await openSessionActions(fixture, guest);
   if (!installed) throw new Error('Missing installed Machine');
   const computer = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
@@ -3220,6 +3230,219 @@ it("takes an outside issue through Triage for a guest Agent on the owner's compu
   expect(result).not.toHaveProperty('result.taskClaim');
   // Giving back succeeded: a failure would stand beside the refusal.
   expect(result).not.toHaveProperty('result.failure');
+}, 180_000);
+
+it.each(['available', 'missing'] as const)("takes only the requester's outside issue Task from their Workflow on the owner's computer (sign-in %s)", async signIn => {
+  const runId = randomUUID();
+  const custodyReport = Promise.withResolvers<number>();
+  const storage: Array<{ operation: unknown; status: number; authenticated: boolean }> = [];
+  const { fixture, guest, triage, entryRef, sourceInstanceId, observation, exactReads } = await openOutsideIssueTriage(
+    (operation, status, authenticated) => {
+      storage.push({ operation, status, authenticated });
+      if (operation && typeof operation === 'object' && 'kind' in operation && 'runId' in operation
+        && operation.kind === 'requester-custody-unavailable' && operation.runId === runId) custodyReport.resolve(status);
+    });
+  const { home } = fixture;
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+  const { serverId, features } = fixture;
+  const { installed, sessionId, bootstrap, createExecutor } = await openSessionActions(fixture, guest);
+  if (!installed || !bootstrap) throw new Error('Missing installed Machine or guest Session');
+  const ownerToken = await auth.createToken(home.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new',
+    authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+  const ownerHeaders = { Authorization: `Bearer ${ownerToken}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+  const ownerPrivate = randomUUID();
+  const ownerShared = randomUUID();
+  const seeded = await axios.post(`${home.baseUrl}/v1/kv`, { mutations: [
+    ...[[ownerPrivate, 'Owner private'], [ownerShared, 'Owner shared']].map(([id, title]) => ({
+      key: `todo.${id}`, version: -1,
+      value: encodeBase64(Buffer.from(JSON.stringify({ t: 'plain', v: {
+        id, title, about: entryRef, done: false, createdAt: 1, updatedAt: 1,
+      } }))),
+    })),
+    { key: 'todo.index', version: -1, value: encodeBase64(Buffer.from(JSON.stringify({
+      t: 'plain', v: { undoneOrder: [ownerPrivate, ownerShared], completedOrder: [] },
+    }))) },
+  ] }, { headers: ownerHeaders });
+  expect(seeded.status).toBe(200);
+  await makeShareEligibleForTest(home.accountId, guest.accountId);
+  const grant = await axios.put(`${home.baseUrl}${bindTaskResourcePathV1({ ownerAccountId: home.accountId, taskId: ownerShared })}/grants`, {
+    principal: { kind: 'account', accountId: guest.accountId }, accessLevel: 'edit',
+  }, { headers: ownerHeaders });
+  expect(TaskAccessGrantMutationResponseV1Schema.parse(grant.data)).toMatchObject({ changed: true });
+  const taskRows = (accountId: string) => db.userKVStore.findMany({
+    where: { accountId, key: { startsWith: 'todo.' } }, orderBy: { key: 'asc' },
+  });
+  const ownerBefore = JSON.stringify(await taskRows(home.accountId));
+  const guestBefore = await taskRows(guest.accountId);
+  expect(guestBefore).toEqual([]);
+  const activeSessions = () => db.session.findMany({ where: { accountId: { in: [home.accountId, guest.accountId] }, active: true },
+    orderBy: { id: 'asc' }, select: { id: true } });
+  const sessionsBefore = await activeSessions();
+
+  const start = TriageStartEntrySessionInputV1Schema.parse({ v: 1, entryRef, sourceInstanceId, workspaceMode: 'reference_only',
+    display: { locator: observation.locator, scopeLabel: 'Tracker', title: observation.snapshot.title },
+    destination: { kind: 'existing', sessionId, serverId },
+    take: { kind: 'outside', title: observation.snapshot.title },
+    delivery: { kind: 'send', text: 'Fix the tracker issue', idempotencyKey: randomUUID(), attachments: [], returnResult: true },
+    finalOpen: 'suppressed',
+  });
+  const device = await openGuestDevice(fixture, guest, createExecutor, bootstrap, rpc => {
+    const filesystem = createFilesystemEffectAdmission({ readAgentIsolation: keepsNobodyApart,
+      resolveHomeServerIdentityId: async () => home.serverId,
+      resolveHostIdentity: async () => ({ machineId: home.machineId, installationId: home.installationId, custodianAccountId: home.accountId }) });
+    registerCapabilitiesHandlers(rpc, { filesystemEffectAdmission: filesystem });
+    registerSessionCreationTargetPreparationRpc({ rpcHandlerManager: rpc, directoryPreflightAdmission: filesystem });
+    return [RPC_METHODS.CAPABILITIES_DESCRIBE, RPC_METHODS.CAPABILITIES_DETECT,
+      RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT];
+  });
+  await device.sendAnyRequest();
+  const credentials = device.credentials;
+  const queued = Promise.withResolvers<import('@/api/types').Update>();
+  if (signIn === 'missing') {
+    // Capture the same durable wake the installed daemon receives from Home.
+    device.machineSocket.on('update', update => {
+      const body = update.body;
+      if (body.t !== 'automation-run-updated' || body.runId !== runId) return;
+      if (body.state === 'queued' && body.requesterScope?.id === runId) queued.resolve(update);
+    });
+  }
+  const author = createCliActionExecutorFromCredentials({ credentials, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId,
+    readCredentials: async () => credentials, resolveServerFeaturesSnapshot: () => features });
+  const definition = { version: 1, blocks: [{ kind: 'action', id: 'take-issue',
+    actionId: ACTION_INVOKE_ACTION_ID_V1, input: {
+      action: { kind: 'literal', value: triage },
+      input: { kind: 'literal', value: start },
+    },
+  }] };
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const saved = await runWithServerHttpBaseUrl(home.baseUrl, () => author.execute('workflow.definition.create',
+    { definitionId, metadata: { title: 'Fix outside issue' }, definition }, {
+      surface: 'cli', authority: 'present_user', serverId, runtimeAccountId: guest.accountId, actionCaller: { kind: 'host' },
+    }));
+  expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { definitionId, revision } });
+
+  const { installVitestRnShim } = await import('../../../../ui/sources/dev/vitestRnShim');
+  installVitestRnShim();
+  const { createHomeGovernanceHarness } = await import('../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness');
+  const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+  const { captureActiveServerRuntimeTarget, publishActiveServerRuntimeOrigin } =
+    await import('../../../../ui/sources/sync/domains/server/serverProfiles');
+  const { setRuntimeFetch, resetRuntimeFetch } = await import('../../../../ui/sources/utils/system/runtimeFetch');
+  const { TokenStorage } = await import('../../../../ui/sources/auth/storage/tokenStorage');
+  const homes = createHomeGovernanceHarness();
+  const appCredentials = { token: credentials.token };
+  const appServerId = await homes.addHome({ name: 'Guest App', serverUrl: home.baseUrl, serverIdentityId: home.serverId,
+    accountId: guest.accountId, accountEncryptionMode: 'plain', currentAccount: true, credentials: appCredentials, persistCredentials: false });
+  const nativeFetch = globalThis.fetch;
+  setRuntimeFetch((input, init) => new URL(input instanceof Request ? input.url : String(input)).origin === home.baseUrl
+    ? nativeFetch(input, init) : homes.request(input, init));
+  const tokenStorage = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(appCredentials);
+  fixture.cleanups.push(async () => { tokenStorage.mockRestore(); resetRuntimeFetch(); await homes.reset(); });
+  expect(publishActiveServerRuntimeOrigin({ target: captureActiveServerRuntimeTarget(), leaseId: 'guest-app', runtimeOrigin: home.baseUrl, carrier: 'https' })).toBe(true);
+  await loadSyncSingletonForTests();
+  const { createDefaultActionExecutor } = await import('../../../../ui/sources/sync/ops/actions/defaultActionExecutor');
+  const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async () => true });
+  const admitted = await executor.execute('workflow.run.start', { runId, source: { kind: 'saved', definitionId, revision } },
+    { surface: 'ui', authority: 'present_user', serverId: appServerId,
+      externalActionTarget: { kind: 'machine', machineId: home.machineId,
+        project: { machineId: home.machineId, directory: home.baseDir } } });
+  expect(admitted, JSON.stringify({ admitted, storage, signatures: fixture.signatures })).toMatchObject({
+    ok: true, result: { admission: 'created', run: { id: runId, ownerAccountId: guest.accountId } },
+  });
+
+  const { createAutomationClaimClient } = await import('../automation/automationClaimClient');
+  const { acquireWorkflowRequesterCredentials } = await import('../workflows/requesterCustody');
+  const binding = { scopeId: runId, accountId: guest.accountId, serverId, machineId: home.machineId,
+    installationId: home.installationId, happyHomeDir: configuration.happyHomeDir,
+    homeServerIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl };
+  await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+    const retained = await acquireWorkflowRequesterCredentials({ ...binding, installedCredentials: fixture.ownerCredentials });
+    expect(retained, 'The receiving Action retained the admitted requester sign-in').not.toBeNull();
+    if (!retained) throw new Error('Requester sign-in was not retained');
+    if (signIn === 'missing') {
+      await retained.release();
+      // Simulate the Run's sign-in file being absent on the installed computer.
+      const { unlink } = await import('node:fs/promises');
+      const { requesterSessionCredentialPath } = await import('../sessionEncryption/requesterSessionCredentials');
+      await unlink(requesterSessionCredentialPath({ happyHomeDir: configuration.happyHomeDir,
+        sessionId: runId, scope: 'workflow_trigger', attribution: retained.attribution }));
+      const { startAutomationWorker } = await import('../automation/automationWorker');
+      const worker = startAutomationWorker({ token: home.daemonToken, credentials: fixture.ownerCredentials,
+        machineId: home.machineId, requesterHomeServerIdentityId: home.serverId,
+        requesterWorkAttributionV1: { ...retained.attribution, accountId: home.accountId },
+        coordinateWorkflowRun: unmounted('a Workflow with missing requester sign-in'),
+      });
+      fixture.cleanups.push(() => worker.stop());
+      await worker.resume();
+      worker.handleServerUpdate(await queued.promise);
+      expect(await custodyReport.promise).toBe(200);
+      expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+        accountId: guest.accountId, state: 'failed', errorCode: 'requester_custody_unavailable',
+      });
+      expect(exactReads).toEqual([]);
+      expect(await taskRows(guest.accountId)).toEqual(guestBefore);
+      expect(await db.sessionMessage.count({ where: { sessionId } })).toBe(0);
+      expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+      expect(await activeSessions()).toEqual(sessionsBefore);
+      expect(JSON.stringify(await taskRows(home.accountId))).toBe(ownerBefore);
+      return;
+    }
+
+    fixture.cleanups.push(() => retained.release());
+    const { resolveAutomationPollingConfig } = await import('../automation/automationScheduler');
+    const { toWorkflowClaimForCoordination } = await import('../workflows/worker');
+    const claimed = await createAutomationClaimClient({ token: retained.credentials.token }).claimRun({
+      machineId: home.machineId, leaseDurationMs: resolveAutomationPollingConfig(process.env).leaseDurationMs, scope: 'workflow',
+    });
+    if (!claimed.run) throw new Error('Home did not return the admitted Workflow Run');
+    const claim = toWorkflowClaimForCoordination(claimed);
+    expect(claim).toMatchObject({ runId, machineAdmission: { actorAccountId: guest.accountId, custodianAccountId: home.accountId } });
+
+    installed.installHandlers(device.ingress);
+    installed.machine['socket'] = device.machineSocket;
+    const { createWorkflowRunMachineTransport } = await import('../workflows/workflowMachineTransport');
+    const lifetime = new AbortController();
+    const transport = createWorkflowRunMachineTransport({ runId: claim.runId, credentials: retained.credentials,
+      machineAdmission: claim.machineAdmission, requesterWorkAttributionV1: retained.attribution, signal: lifetime.signal,
+      boundary: { serverId, serverHttpBaseUrl: home.baseUrl, happyHomeDir: configuration.happyHomeDir,
+        getObservedServerIdentityId: () => home.serverId },
+      isCurrent: async () => device.machineSocket.connected && !lifetime.signal.aborted,
+      transport: { machineId: home.machineId,
+        invoke: (method, request, options) => installed.machine.invokeLocalMachineAction(method, request, options) },
+    });
+    fixture.cleanups.push(async () => { lifetime.abort(); await transport.dispose(); });
+
+    const { createProductionDaemonWorkflowRuntime } = await import('../workflows/daemonRuntime');
+    const operationContext = await transport.resolveSavedSecretOperationContext();
+    if (!operationContext) throw new Error('The claimed Workflow did not open its requester sign-in');
+    const coordinate = createProductionDaemonWorkflowRuntime({ credentials: retained.credentials,
+      accountId: retained.attribution.accountId, serverId }).createCoordinatorForMachine({
+      machineId: home.machineId, serverIdentityId: home.serverId, requesterWorkAttributionV1: retained.attribution,
+      savedSecretOperationContext: operationContext, resolveActionRequesterContext: transport.resolveActionRequesterContext,
+      machineAdmissionTransport: (request, options) => installed.machine.enqueueSessionPendingByMachine(request, options),
+      machineActionDirectTargetTransport: transport.transport, installationIdentity: {
+        installationId: home.installationId, privateKey: home.keys.secretKey,
+      },
+    });
+    const result = await coordinate({ ...claim, storageSignal: lifetime.signal });
+    expect(JSON.stringify(await taskRows(home.accountId))).toBe(ownerBefore);
+    expect(exactReads, JSON.stringify(result)).toEqual([expect.objectContaining({ accountId: guest.accountId })]);
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+    const guestTasks = (await taskRows(guest.accountId)).filter(row => row.key !== 'todo.index');
+    expect(guestTasks).toHaveLength(1);
+    const taskAddress = { ownerAccountId: guest.accountId, taskId: guestTasks[0]!.key.slice('todo.'.length) };
+    const response = await axios.get(`${home.baseUrl}${bindTaskResourcePathV1(taskAddress)}`, {
+      headers: { Authorization: `Bearer ${guest.credentials.token}` },
+    });
+    const task = TaskResourceV1Schema.parse(response.data);
+    expect(task).toMatchObject(taskAddress);
+    if (task.content.t !== 'plain') throw new Error('Expected the requester Task to be plain');
+    expect(TodoItemV1StoredSchema.parse(task.content.v)).toMatchObject({ state: 'started', about: entryRef,
+      attemptBinding: { sessionId } });
+  });
 }, 180_000);
 
 // Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.
