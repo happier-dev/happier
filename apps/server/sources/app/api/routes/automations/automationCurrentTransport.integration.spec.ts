@@ -6,6 +6,7 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import tweetnacl from "tweetnacl";
 
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createAccountWorkflowTriggerActions } from "@happier-dev/protocol/actions";
@@ -1560,7 +1561,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         const scheduledFor = now.getTime();
         const run = await db.automationRun.create({ data: {
             accountId: owner.id, automationId: automation.id,
-            ...encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId: trigger.id, triggerRevision: trigger.revision,
+            ...encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId: AutomationTriggerIdSchema.parse(trigger.id), triggerRevision: trigger.revision,
                 occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
                     triggerId: trigger.id, evidence: { v: 1, kind: "schedule", scheduledFor },
                 }) }),

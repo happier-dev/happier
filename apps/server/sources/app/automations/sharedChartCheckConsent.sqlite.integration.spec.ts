@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { sharedChartCheckConsentPathV1, SharedChartCheckConsentSuccessV1Schema,
     type SharedChartCheckConsentMutationV1 } from '@happier-dev/protocol/automations/sharedChartCheckConsentV1';
@@ -23,7 +24,7 @@ async function createOccurrence(accountId: string, automationId: string, trigger
             accountId, linkedAccountId: accountId, automationId, state: 'running', scheduledAt, dueAt: scheduledAt,
             executionInputEnvelope: '{}',
             ...encodeAutomationRunCause({
-                kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+                kind: 'trigger', triggerKind: 'schedule', triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision: 0,
                 occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: deriveAutomationOccurrenceKeyV1({
                     triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor },
                 }),
