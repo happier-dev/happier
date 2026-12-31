@@ -57,10 +57,11 @@ const view = {
     adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface', platform: 'web',
     target: { kind: 'externalUrl', targetId: 'preview-target', url: request.address }, currentUrl: request.address, pendingUrl: null,
 } as const;
-const lifetime: ServerAccountScopeLifetime = {
+const newLifetime = (): ServerAccountScopeLifetime => ({
     scope: { serverId: 'home', accountId: 'requester' }, isCurrent: () => true,
     onRetire: () => ({ dispose() {} }),
-};
+});
+const lifetime = newLifetime();
 const target = { kind: 'id', id: 'buy', matchCount: 1 } as const;
 const part: PageEditorPart = {
     kind: 'button', tag: 'button', partName: 'Buy', target,
@@ -589,7 +590,8 @@ const roundFacts = { key: roundVersion.key, environment: { ...roundAddress, serv
 const roundEntry = { id: 'new-heading', hidden: false, by: { kind: 'person' }, device: 'both',
     partKind: 'button', partName: 'Buy', payload: { kind: 'text', target, text: 'Checkout in B' } } as const;
 
-async function liveRound(style: boolean) {
+/** An editor goes on with the Session it has, so each round gets an Account lifetime of its own. */
+async function liveRound(style: boolean, lifetime: ServerAccountScopeLifetime = newLifetime()) {
     const before = storage.getState();
     primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready',
         features: FeaturesResponseSchema.parse({ features: { attachments: { uploads: { enabled: true } } } }) } });

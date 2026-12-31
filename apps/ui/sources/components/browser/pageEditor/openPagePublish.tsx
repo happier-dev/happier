@@ -22,7 +22,7 @@ import type { PageEditor, PageEditorPublishInput, PageEditorWhere } from '@/sync
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
-import { presentPageEditorOperationFailure } from './PageEventPanel';
+import { AddressUnchecked, isAddressUnchecked, NotPublished, presentPageEditorOperationFailure } from './PageEventPanel';
 import { partSelector } from './pageEditorScreen';
 
 const USUAL_SHARE = 20;
@@ -41,6 +41,8 @@ type Props = Readonly<{
     pictures: Promise<Pictures>;
     /** The page's own path, for "This page". */
     path: string;
+    /** The page's site as a person reads it, without the path. */
+    site: string;
     name: string;
     /** Opened from New flag: it stands with the feature flags, not in the history of the page. */
     flag: boolean;
@@ -48,6 +50,8 @@ type Props = Readonly<{
     /** It is out: its own page shows who gets it, and has everything that comes after. */
     onPublished: (key: string) => void;
     onOpenApproval: (approvalId: string) => void;
+    /** Leads to where the Environment checks its addresses. */
+    onCheckAddress: () => void;
     /** Comparing starts a test next: which shares, and what decides. */
     onStartTest: (saved: Readonly<{ key: string; revision: number; share: number }>) => void;
     onClosed: () => void;
@@ -66,7 +70,7 @@ export function openPagePublish(props: Omit<Props, 'onClosed'>): Promise<void> {
     });
 }
 
-function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, onPublished, onOpenApproval, onStartTest, onClosed, setChrome, onClose }: Props & CustomModalInjectedProps) {
+function PublishSheet({ editor, pictures, path, site, name: givenName, flag, publish, onPublished, onOpenApproval, onCheckAddress, onStartTest, onClosed, setChrome, onClose }: Props & CustomModalInjectedProps) {
     const gutter = useFlowSheetGutterPx();
     const { theme } = useUnistyles();
     const markTheme = usePluginUiTheme(theme);
@@ -78,6 +82,7 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
     const [name, setName] = React.useState(givenName);
     const [where, setWhere] = React.useState<PageEditorWhere>(editor.where);
     const [busy, setBusy] = React.useState(false);
+    const [unchecked, setUnchecked] = React.useState(false);
     const [note, setNote] = React.useState<Readonly<{ text: string; approvalId?: string }> | null>(null);
     const { entries } = editor.draft;
     const [takenOut, setTakenOut] = React.useState<readonly string[]>([]);
@@ -91,9 +96,11 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
     const go = async () => {
         setBusy(true);
         setNote(null);
+        setUnchecked(false);
         try {
             const result = await publish({ audience: sameAsNow ? 'unchanged' : audience, name: name.trim() || givenName, compareWithToday: goesOn, share: audience === 'share' ? share : null });
             if (result.kind === 'approvalNeeded') setNote({ text: t('pageEditor.waitsForApproval'), approvalId: result.approvalId });
+            else if (isAddressUnchecked(result)) setUnchecked(true);
             else if (result.kind !== 'ok') {
                 const text = presentPageEditorOperationFailure(result);
                 if (text) setNote({ text });
@@ -107,12 +114,16 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
         ...AUDIENCES.map((choice) => ({ ...choice, title: t(choice.title), subtitle: t(choice.subtitle) }))];
     const latest = React.useRef(go);
     latest.current = go;
+    // Said beside the button that was pressed: the sheet's own end may be out of view.
+    const said = React.useMemo(() => unchecked ? <AddressUnchecked testID="page-publish.unchecked" site={site} onCheck={() => { onClose(); onCheckAddress(); }} />
+        : note ? <NotPublished testID="page-publish.note" words={note.text} {...(note.approvalId ? { action: { testID: 'page-publish.approval', title: t('pageEditor.openApproval'), onPress: () => { onClose(); onOpenApproval(note.approvalId!); } } } : {})} />
+        : null, [unchecked, note, site, onClose, onCheckAddress, onOpenApproval]);
     React.useEffect(() => {
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'publish', title: t('pageEditor.publishTitle'), subtitle: t('pageEditor.publishBody'),
-            footer: <ModalCardFooterActions lead={<Note icon={flag ? 'toggle-right' : 'clock'} text={t(flag ? 'pageEditor.flagNote' : 'pageEditor.historyNote')} />} phoneCancel cancel={{ onPress: onClose, disabled: busy, testID: 'page-publish.cancel' }}>
+            footer: <ModalCardFooterActions lead={said ?? <Note icon={flag ? 'toggle-right' : 'clock'} text={t(flag ? 'pageEditor.flagNote' : 'pageEditor.historyNote')} />} phoneCancel cancel={{ onPress: onClose, disabled: busy, testID: 'page-publish.cancel' }}>
                     <RoundButton testID="page-publish.go" title={t(goesOn ? 'pageEditor.goOn' : 'pageEditor.publish')} loading={busy} disabled={stuck} onPress={() => void latest.current()} />
                 </ModalCardFooterActions> });
-    }, [busy, flag, goesOn, onClose, setChrome, stuck]);
+    }, [busy, flag, goesOn, onClose, said, setChrome, stuck]);
 
     // A page that gave no picture leaves no empty frames behind.
     const pair = taken && !taken.today && !taken.next ? null : <PagePair pictures={taken} />;
@@ -166,12 +177,6 @@ function PublishSheet({ editor, pictures, path, name: givenName, flag, publish, 
                 {scripted ? <Fact icon="lightning" text={t('pageEditor.factScript')} /> : null}
                 <Fact icon="stop" text={t('pageEditor.factStop')} />
             </View>
-            {note ? (
-                <View testID="page-publish.note" accessibilityLiveRegion="polite" style={styles.note}>
-                    <Text variant="body" style={styles.title}>{note.text}</Text>
-                    {note.approvalId ? <RoundButton testID="page-publish.approval" size="small" display="secondary" title={t('pageEditor.openApproval')} onPress={() => { onClose(); onOpenApproval(note.approvalId!); }} /> : null}
-                </View>
-            ) : null}
         </View>
     );
 }
@@ -191,9 +196,9 @@ export function PagePair({ pictures }: Readonly<{ pictures: Pictures | null }>) 
     const { theme } = useUnistyles();
     return (
         <View style={styles.pair}>
-            <View style={[styles.frame, styles.before]}>{pictures?.today ? <SafeExpoImage source={{ uri: pictures.today }} style={styles.image} contentFit="cover" contentPosition="top" accessibilityLabel={t('pageEditor.pictureToday')} /> : null}</View>
+            <View style={[styles.frame, styles.before]}>{pictures?.today ? <SafeExpoImage source={{ uri: pictures.today }} style={styles.image} contentFit="cover" contentPosition="top left" accessibilityLabel={t('pageEditor.pictureToday')} /> : null}</View>
             <Icon name="arrow-right" size={18} color={theme.colors.text.secondary} />
-            <View style={[styles.frame, styles.after]}>{pictures?.next ? <SafeExpoImage source={{ uri: pictures.next }} style={styles.image} contentFit="cover" contentPosition="top" accessibilityLabel={t('pageEditor.pictureNew')} /> : null}</View>
+            <View style={[styles.frame, styles.after]}>{pictures?.next ? <SafeExpoImage source={{ uri: pictures.next }} style={styles.image} contentFit="cover" contentPosition="top left" accessibilityLabel={t('pageEditor.pictureNew')} /> : null}</View>
         </View>
     );
 }
@@ -222,5 +227,4 @@ const styles = StyleSheet.create((theme) => ({
     field: { gap: theme.space.s8 },
     title: { color: theme.colors.text.primary },
     words: { color: theme.colors.text.secondary },
-    note: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s10, padding: theme.space.s12, borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.inset },
 }));

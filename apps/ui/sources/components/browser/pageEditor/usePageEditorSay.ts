@@ -76,6 +76,7 @@ export function submitPageEditorFirstMessage(
                         errorCode: (settlement.status === 'rejected' ? settlement.errorCode : undefined) ?? 'session_first_input_unaccepted',
                         ...(settlement.sessionId ? { sessionId: settlement.sessionId } : {}),
                         ...(settlement.status === 'rejected' && settlement.failure ? { failure: settlement.failure } : {}),
+                        ...(settlement.status === 'rejected' && settlement.personTold ? { personTold: true } : {}),
                     });
                 }
             },

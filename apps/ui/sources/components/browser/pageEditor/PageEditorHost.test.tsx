@@ -23,7 +23,9 @@ transport.readEnvironment.mockResolvedValue({ ok: false, failure: { code: 'not_f
 transport.listEnvironments.mockResolvedValue({ ok: false, failure: { code: 'not_found', retryable: false } });
 
 const { openPageEditor } = await import('./openPageEditor');
-const { createPageEditorSlot, PageEditorChrome, PageEditorMount, PageEditorOverPage } = await import('./PageEditorHost');
+const { createPageEditorSlot, PageEditorChrome, PageEditorMount, PageEditorOverPage, presentSayFailure } = await import('./PageEditorHost');
+const { Modal } = await import('@/modal');
+const { PageEditorSessionError } = await import('@/sync/domains/browser/pageEdits/sessionBinding');
 type Handle = import('./PageEditorHost').PageEditorHandle;
 
 afterEach(standardCleanup);
@@ -47,6 +49,15 @@ async function browser() {
 }
 
 describe('changing a page in the Browser', () => {
+    it('leaves it at one window when New Session has said why nothing was sent', () => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        presentSayFailure(new PageEditorSessionError('session_first_input_unaccepted', undefined, true));
+        expect(alert).not.toHaveBeenCalled();
+        presentSayFailure(new PageEditorSessionError('agent_unavailable'));
+        expect(alert).toHaveBeenCalledOnce();
+        alert.mockRestore();
+    });
+
     it('says why a page can’t be changed and leaves the Browser as it was', async () => {
         const { screen, handle, reported } = await browser();
         await act(async () => handle.current?.start('change'));

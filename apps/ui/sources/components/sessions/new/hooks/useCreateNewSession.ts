@@ -285,7 +285,8 @@ export type CreatedSessionFollowUpContext = Readonly<{
 
 export type NewSessionAfterCreatedSettlement = (
     | Readonly<{ status: 'accepted'; sessionId: string | null }>
-    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; failure?: ActionExecuteFailure; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
+    /** `personTold`: a window has said why already, so whoever asked for the Session adds none. */
+    | Readonly<{ status: 'rejected'; sessionId?: string; errorCode?: string; failure?: ActionExecuteFailure; personTold?: true; transferredPictureDrafts?: true; transferredFirstMessageDrafts?: true }>
 ) & Readonly<{
     /** A replay settles its original launch capture and only these original picture drafts. */
     settledReplayPictureDraftIds?: readonly string[];
@@ -927,6 +928,8 @@ export function useCreateNewSession(params: Readonly<{
         const startedAtMs = Date.now();
         let afterCreatedSettlementReported = false;
         let releaseManagedAccountOnRejection: (() => void) | undefined;
+        let personTold = false;
+        const tell: typeof Modal.alert = (...words) => { personTold = true; Modal.alert(...words); };
         const reportAfterCreatedSettlement = (settlement: NewSessionAfterCreatedSettlement): void => {
             if (afterCreatedSettlementReported) {
                 return;
@@ -934,7 +937,7 @@ export function useCreateNewSession(params: Readonly<{
             afterCreatedSettlementReported = true;
             if (settlement.status === 'rejected') releaseManagedAccountOnRejection?.();
             try {
-                opts?.onAfterCreatedSettled?.(settlement);
+                opts?.onAfterCreatedSettled?.(personTold && settlement.status === 'rejected' ? { ...settlement, personTold } : settlement);
             } catch {
                 // This optional observer must not alter the incumbent creation path.
             }
@@ -959,7 +962,7 @@ export function useCreateNewSession(params: Readonly<{
         if (launchesSession && current.authoringDraft?.initialTriggers?.length) {
             const now = Date.now();
             if (current.authoringDraft.initialTriggers.some(({ trigger }) => trigger.enabled && hasElapsedOnceSchedule(trigger, now))) {
-                Modal.alert(t('common.error'), t('sessionsList.reminders.futureTimeRequired'));
+                tell(t('common.error'), t('sessionsList.reminders.futureTimeRequired'));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
@@ -1312,12 +1315,12 @@ export function useCreateNewSession(params: Readonly<{
             if (launchesSession && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
         } catch (error) {
             const failure = normalizeActionExecutorThrownError(error);
-            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
+            tell(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
             reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             return;
         }
         if (launchesSession && !canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
-            Modal.alert(t('common.error'), t('session.collaboration.accessUnavailableReason'));
+            tell(t('common.error'), t('session.collaboration.accessUnavailableReason'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1740,12 +1743,12 @@ export function useCreateNewSession(params: Readonly<{
             || !current.draftScope
             || !areServerAccountScopesEqual(authoringOriginLifetime.scope, current.draftScope)
         )) {
-            Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.draftScopeChanged'), code: 'action_account_scope_changed' }));
+            tell(t('common.error'), t('errors.errorWithCode', { message: t('newSession.draftScopeChanged'), code: 'action_account_scope_changed' }));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
         if (!canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
-            Modal.alert(t('common.error'), t('session.collaboration.accessUnavailableReason'));
+            tell(t('common.error'), t('session.collaboration.accessUnavailableReason'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -1759,7 +1762,7 @@ export function useCreateNewSession(params: Readonly<{
                 || !opts?.temporaryComputerSubmission
                 || !opts.afterCreated
             ) {
-                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.temporaryComputerNotReady'), code: 'runner_creator_submission_unavailable' }));
+                tell(t('common.error'), t('errors.errorWithCode', { message: t('newSession.temporaryComputerNotReady'), code: 'runner_creator_submission_unavailable' }));
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             }
@@ -1921,7 +1924,7 @@ export function useCreateNewSession(params: Readonly<{
                 // Session to settle or clear yet.
             } catch (error) {
                 const failure = normalizeActionExecutorThrownError(error);
-                Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
+                tell(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
                 reportAfterCreatedSettlement({ status: 'rejected', errorCode: failure.errorCode, failure: { ok: false, ...failure } });
             } finally {
                 createInFlightRef.current = false;
@@ -1954,12 +1957,12 @@ export function useCreateNewSession(params: Readonly<{
         });
         if (!homeCloudDraft && (!selectedMachineId
             || (!usesHostBoundMachine && current.selectedMachine?.id !== selectedMachineId))) {
-            Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
+            tell(t('common.error'), t('newSession.noMachineSelected'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
         if (!launchesWithoutFolder && effectiveSelectedPath.length === 0) {
-            Modal.alert(t('common.error'), t('newSession.noPathSelected'));
+            tell(t('common.error'), t('newSession.noPathSelected'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -2001,12 +2004,15 @@ export function useCreateNewSession(params: Readonly<{
         // and never interrupts the next prompt. The draft keeps the text either way.
         const launchDialogs = {
             alert: ((title: string, message?: string, buttons?: Parameters<typeof Modal.alert>[2]) => {
-                if (!launchOutlivesSurfaceRef.current) { if (!presentedSessionHref) Modal.alert(title, message, buttons); return; }
+                if (!launchOutlivesSurfaceRef.current) { if (!presentedSessionHref) tell(title, message, buttons); return; }
                 backgroundLaunchSettled = true;
                 newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
             }) as typeof Modal.alert,
             confirm: ((title: string, message?: string, options?: Parameters<typeof Modal.confirm>[2]) => {
-                if (!launchOutlivesSurfaceRef.current) return presentedSessionHref ? Promise.resolve(false) : Modal.confirm(title, message, options);
+                if (!launchOutlivesSurfaceRef.current) {
+                    if (presentedSessionHref) return Promise.resolve(false);
+                    return Modal.confirm(title, message, options).then(confirmed => { if (!confirmed) personTold = true; return confirmed; });
+                }
                 backgroundLaunchSettled = true;
                 newSessionBackgroundLaunches.failed(message ?? title, current.draftId ?? null, presentedSessionHref);
                 return Promise.resolve(false);

@@ -1416,6 +1416,20 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it('tells whoever asked for the Session when its own window has said why already', async () => {
+    const { useCreateNewSession, modalAlertSpy, storageState } = await setupHarness();
+    const settlement = vi.fn();
+    for (const [change, told] of [[{ selectedMachineId: null, selectedMachine: null }, true], [{ spawnBackendTarget: { kind: 'backend', backendId: 'missing-plugin-agent' } }, false]] as const) {
+      modalAlertSpy.mockClear();
+      settlement.mockClear();
+      const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, change)));
+      await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
+      expect(modalAlertSpy.mock.calls.length > 0).toBe(told);
+      expect(settlement.mock.calls[0]?.[0].personTold ?? false).toBe(told);
+      await hook.unmount();
+    }
+  });
+
   it('requires vendor consent for a known missing CLI and restores the editable draft when declined', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState, modalAlertSpy, scope } = await setupCurrentAccountSessionActionHarness();
     const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
@@ -4145,7 +4159,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     })));
     const settlement = vi.fn();
     await act(async () => { await hook.getCurrent().handleCreateSession({ onAfterCreatedSettled: settlement }); });
-    expect(settlement).toHaveBeenCalledWith({ status: 'rejected', sessionId: 'session-created', errorCode: code });
+    expect(settlement).toHaveBeenCalledWith({ status: 'rejected', sessionId: 'session-created', errorCode: code, personTold: true });
     expect(sessionSpawnNewActionBoundarySpy.mock.calls, JSON.stringify({ alerts: modalAlertSpy.mock.calls, rpc: harness.machineRpcSpy.mock.calls })).toHaveLength(1);
     expect(sessionSpawnNewActionBoundarySpy.mock.calls[0]?.[0].initialInput).toEqual({ text: 'Keep this first prompt' });
     expect(readDraftComposerText(getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-created' }))).toBe('Keep this first prompt');

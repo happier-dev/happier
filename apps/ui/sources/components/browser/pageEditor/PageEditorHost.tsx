@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { deploymentEnvironmentRoute } from '@/components/projects/deployments/deploymentNavigation';
 import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { openTestStart } from '@/components/projects/deployments/versions/openTestStart';
 import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/projects/deployments/versions/useDeploymentVersions';
@@ -113,9 +114,10 @@ function Chrome({ active, screen, lifetime, title, compact, address }: Editing &
     const top = alone && above > 0 ? <View style={[styles.edge, { height: above }]} /> : null;
     if (mode === 'look') return request.look ? <>{top}<PageLookBar editor={editor} look={request.look} phone={compact} address={address} onBack={back} /></> : null;
     const publish = () => void openPagePublish({
-        editor, path, name: title?.trim() || path, flag: false,
+        editor, path, site: readSite(request.address), name: title?.trim() || path, flag: false,
         pictures: Promise.all([editor.picture('today'), editor.picture(editor.activeVersionId)]).then(([today, next]) => ({ today, next }), () => ({ today: null, next: null })),
         publish: editor.publish, onOpenApproval: openApproval, onStartTest: setComparison,
+        onCheckAddress: () => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId, projectSourceId, environmentId, tab: 'domains' })),
         onPublished: openFlag,
     });
     return <>
@@ -189,18 +191,22 @@ function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
         files,
         send: async (text) => {
             try { await editor.say(text); return true; } catch (error) {
-                if (error instanceof PageEditorSessionError) {
-                    alertActionExecutionFailure(error.failure ?? { ok: false, errorCode: error.code, error: error.code }, {
-                        title: t('pageEditor.notSent'), fallbackMessage: t('pageEditor.notSentBody'), closedCodesOnly: true,
-                    });
-                }
-                else void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody'));
+                presentSayFailure(error);
                 return false;
             }
         },
         stop: stop && sessionId ? () => { void stop().catch(() => {}); } : null,
         openSession: sessionId ? () => void navigateToSession(sessionId, { serverId: lifetime.scope.serverId }) : null,
     };
+}
+
+/** Why nothing was sent, in one window: New Session may have said it already. */
+export function presentSayFailure(error: unknown) {
+    if (!(error instanceof PageEditorSessionError)) { void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody')); return; }
+    if (error.personTold) return;
+    alertActionExecutionFailure(error.failure ?? { ok: false, errorCode: error.code, error: error.code }, {
+        title: t('pageEditor.notSent'), fallbackMessage: t(error.code === 'page_unavailable' ? 'pageEditor.pageNotOpen' : 'pageEditor.notSentBody'), closedCodesOnly: true,
+    });
 }
 
 function StageWithWords(words: Words) {
@@ -242,9 +248,11 @@ function FootWithWords(words: Words) {
 }
 
 function Panel({ active, screen, lifetime, compact }: Editing) {
+    const router = useRouter();
     if (active.mode !== 'count') return <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId} />;
     return (
-        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
+        <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} site={readSite(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
+            onCheckAddress={() => router.pushRetainingCurrent(deploymentEnvironmentRoute({ serverId: lifetime.scope.serverId, projectSourceId: active.request.projectSourceId, environmentId: active.request.environmentId, tab: 'domains' }))}
             onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} />
     );
 }
@@ -256,6 +264,10 @@ function presentResult(result: PageEditorOperationResult, onOpenApproval: (appro
         const words = presentPageEditorOperationFailure(result);
         if (words) void Modal.alert(t('pageEditor.notDone'), words);
     }
+}
+
+function readSite(address: string): string {
+    try { return new URL(address).host; } catch { return address; }
 }
 
 function readPath(address: string): string {

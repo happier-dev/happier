@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import type { PageEditorPublishInput, PageEditorPublishState } from '@/sync/domains/browser/pageEdits/types';
+import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishState } from '@/sync/domains/browser/pageEdits/types';
 
 const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
 vi.mock('@/modal', () => modal.module);
@@ -11,13 +11,13 @@ const { openPagePublish } = await import('./openPagePublish');
 
 afterEach(standardCleanup);
 
-async function open(publishState: PageEditorPublishState) {
+async function open(publishState: PageEditorPublishState, answer: PageEditorOperationResult = { kind: 'ok' }, onCheckAddress = () => {}) {
     const published: PageEditorPublishInput[] = [];
     const screen = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
     await act(async () => {
         void openPagePublish({ editor: { where: 'thisPage', whereChoices: [{ where: 'thisPage', visitorsPerWeek: null }], setWhere: () => {}, publishState, draft: { entries: [] }, preview: {}, change: () => {} },
-            pictures: Promise.resolve({ today: null, next: null }), path: '/shop/teapot', name: 'Teapot', flag: false,
-            publish: async (input) => { published.push(input); return { kind: 'ok' }; }, onPublished: () => {}, onOpenApproval: () => {}, onStartTest: () => {} });
+            pictures: Promise.resolve({ today: null, next: null }), path: '/shop/teapot', site: 'littlekiln.example', onCheckAddress, name: 'Teapot', flag: false,
+            publish: async (input) => { published.push(input); return answer; }, onPublished: () => {}, onOpenApproval: () => {}, onStartTest: () => {} });
     });
     return { screen, published };
 }
@@ -41,4 +41,14 @@ it('says who was chosen by name and keeps them', async () => {
     expect(screen.getTextContent()).toContain('Jo Park, Testers');
     await screen.pressByTestIdAsync('page-publish.go');
     expect(published[0]).toMatchObject({ audience: 'unchanged' });
+});
+
+it('leaves the sheet for the check when nobody checked the address yet', async () => {
+    const onCheckAddress = vi.fn();
+    const { screen } = await open('never', { kind: 'refused', reason: 'addressNotChecked' }, onCheckAddress);
+    await screen.pressByTestIdAsync('page-publish.go');
+    expect(screen.getTextContent()).toContain('littlekiln.example');
+    await screen.pressByTestIdAsync('page-publish.unchecked.check');
+    expect(onCheckAddress).toHaveBeenCalledOnce();
+    expect(screen.findByTestId('page-publish.unchecked')).toBeNull();
 });

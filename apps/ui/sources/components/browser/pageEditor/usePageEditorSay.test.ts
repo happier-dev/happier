@@ -170,6 +170,13 @@ it('keeps the committed Session when its first input is refused', async () => {
     ]);
 });
 
+it('passes on that New Session has said why already', async () => {
+    const { browser, lifetime } = fixture();
+    const say = createPageEditorSay({ lifetime, readBrowser: () => browser, readNewSession: () => ({ agent: null,
+        submit: input => submitPageEditorFirstMessage(async options => options.onAfterCreatedSettled?.({ status: 'rejected', personTold: true }), input) }) });
+    await expect(say.session.say('Anything', null)).rejects.toMatchObject({ personTold: true });
+});
+
 it('retires sends on draft replacement and ignores the earlier draft’s composer while the new composer loads', async () => {
     const { browser, lifetime } = fixture();
     const draftIdentity = {};

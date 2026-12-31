@@ -15,10 +15,10 @@ const { createTestPage, pagePart } = await import('./pageEditorTestEditor.testHe
 
 afterEach(standardCleanup);
 
-function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event'], onFind?: React.ComponentProps<typeof PageEventPanel>['onFind'], phone = false) {
+function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event'], onFind?: React.ComponentProps<typeof PageEventPanel>['onFind'], phone = false, onCheckAddress = () => {}) {
     function Panel() {
         const screen = usePageEditorScreen(page.useEditor());
-        return <PageEventPanel screen={screen} phone={phone} path="/shop/teapot" counted={counted} event={event} onFind={onFind} onCancel={() => {}} onPublish={onPublish} />;
+        return <PageEventPanel screen={screen} phone={phone} path="/shop/teapot" site="littlekiln.example" onCheckAddress={onCheckAddress} counted={counted} event={event} onFind={onFind} onCancel={() => {}} onPublish={onPublish} />;
     }
     return renderScreen(<Panel />);
 }
@@ -145,6 +145,17 @@ describe('pointing at what is counted', () => {
         await act(async () => page.press(pagePart('.buy')));
         expect(screen.findByTestId('page-event.counted')).not.toBeNull();
         expect(screen.findByTestId('page-editor.version:today')).not.toBeNull();
+    });
+
+    it('leads to the check when nobody checked the page\'s address yet', async () => {
+        const page = createTestPage();
+        const onCheckAddress = vi.fn();
+        const screen = await open(page, async () => ({ kind: 'refused', reason: 'addressNotChecked' }), undefined, undefined, undefined, false, onCheckAddress);
+        await act(async () => page.press(pagePart('.buy')));
+        await screen.pressByTestIdAsync('page-event.publish');
+        expect(screen.getTextContent()).toContain('littlekiln.example');
+        await screen.pressByTestIdAsync('page-event.unchecked.check');
+        expect(onCheckAddress).toHaveBeenCalledOnce();
     });
 
     it('stays open and says why when publishing was refused', async () => {

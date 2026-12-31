@@ -1624,7 +1624,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 dispatches: change === 'refresh' ? 1 : 0, attempt: null, creating: false,
             });
             expect(readSpawnAttemptCustodyState(scope)).toEqual({ status: 'missing' });
-            expect(settlements).toEqual([{ status: 'rejected' }]);
+            expect(settlements).toEqual([expect.objectContaining({ status: 'rejected' })]);
             // Said above the composer while it is still this Account's; after a sign-out only a dialog can.
             expect(alert.mock.calls.length > 0 || hook.getCurrent().startFailureLine !== null).toBe(true);
             expect(hook.params.promptStore.getPrompt()).toBe('Keep this launch draft');
@@ -3380,7 +3380,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 await send;
             });
             expect(spawnRequests).toEqual([]);
-            expect(settlements).toEqual([{ status: 'rejected' }]);
+            expect(settlements).toEqual([expect.objectContaining({ status: 'rejected' })]);
             expect(attempts.map(attempt => attempt.status)).not.toContain('spawning');
             expect(hook.params.setIsCreating).not.toHaveBeenLastCalledWith(true);
             expect(hook.params.promptStore.getPrompt()).toBe('Keep this authored work');

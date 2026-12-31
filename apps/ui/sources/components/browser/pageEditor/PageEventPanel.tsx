@@ -37,9 +37,11 @@ export function eventCodeName(words: string, what: What): string {
 }
 
 /** Points at a part of the live page and says what visitors do there that counts. Nothing on the page changes. */
-export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, phone = false, counted, event, onFind = null, onCancel, onPublish }: Readonly<{
+export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, site, phone = false, counted, event, onFind = null, onCancel, onCheckAddress, onPublish }: Readonly<{
     screen: PageEditorScreen;
     path: string;
+    /** The page's site as a person reads it, without the path. */
+    site: string;
     phone?: boolean;
     /** What the pressed part sends already. */
     counted: (part: PageEditorPart) => Readonly<{ name: string; perWeek: number }> | null;
@@ -48,6 +50,8 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     /** Finds what the new event's name describes; null while the page can't be read. */
     onFind?: ((sentence: string, signal: AbortSignal) => Promise<FoundPagePart>) | null;
     onCancel: () => void;
+    /** Leads to where the Environment checks its addresses. */
+    onCheckAddress: () => void;
     onPublish: (name: string) => Promise<PageEditorOperationResult>;
 }>) {
     const { editor } = screen;
@@ -64,6 +68,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     const [pointing, setPointing] = React.useState<'place' | 'confirmation' | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [refused, setRefused] = React.useState<string | null>(null);
+    const [unchecked, setUnchecked] = React.useState(false);
     const seen = React.useRef<PageEditorPart | null>(null);
     const version = editor.activeVersionId;
     const sentence = event?.key ? undefined : event?.name?.trim();
@@ -156,9 +161,11 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     const publish = async () => {
         setBusy(true);
         setRefused(null);
+        setUnchecked(false);
         try {
             const result = await onPublish(shownName.trim());
-            if (result.kind !== 'ok') setRefused(presentPageEditorOperationFailure(result));
+            if (isAddressUnchecked(result)) setUnchecked(true);
+            else if (result.kind !== 'ok') setRefused(presentPageEditorOperationFailure(result));
         } finally { setBusy(false); }
     };
     const point = (next: 'place' | 'confirmation') => { editor.clearSelection(); setPointing(next); };
@@ -213,6 +220,7 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
             </ScrollView>
             <View style={[styles.foot, phone ? styles.footPhone : null]}>
                 <View style={styles.note}><View style={styles.noteIcon}><Icon name="clock" size={14} color={theme.colors.text.secondary} /></View><Text variant="body" style={[styles.quiet, styles.words]}>{t('pageEditor.eventNote')}</Text></View>
+                {unchecked ? <View style={styles.unchecked}><AddressUnchecked testID="page-event.unchecked" site={site} onCheck={onCheckAddress} /></View> : null}
                 {refused ? <Text testID="page-event.refused" variant="body" style={styles.refused} accessibilityLiveRegion="polite">{refused}</Text> : null}
                 <View style={styles.actions}>
                     <View style={phone ? styles.half : null}><RoundButton testID="page-event.cancel" size={phone ? 'sheet' : 'normal'} display="ghost" title={t('common.cancel')} disabled={busy} onPress={onCancel} /></View>
@@ -248,6 +256,25 @@ export function operationWords(result: Exclude<PageEditorOperationResult, { kind
         case 'refused': return t(result.failure?.errorCode === 'deployment_access_denied' ? 'pageEditor.refused' : 'pageEditor.unavailable');
         case 'unavailable': return t('pageEditor.unavailable');
     }
+}
+
+export function isAddressUnchecked(result: PageEditorOperationResult): boolean {
+    return result.kind === 'refused' && result.reason === 'addressNotChecked';
+}
+
+/** Nothing goes out to an address nobody checked: says so, and leads to where it is checked. */
+export function AddressUnchecked({ testID, site, onCheck }: Readonly<{ testID: string; site: string; onCheck: () => void }>) {
+    return <NotPublished testID={testID} words={t('pageEditor.addressUnchecked', { address: site })} action={{ testID: `${testID}.check`, title: t('pageEditor.checkAddress'), onPress: onCheck }} />;
+}
+
+/** Why it isn't out yet, beside the button that was pressed, with the one step that helps. */
+export function NotPublished({ testID, words, action }: Readonly<{ testID: string; words: string; action?: Readonly<{ testID: string; title: string; onPress: () => void }> }>) {
+    return (
+        <View testID={testID} accessibilityLiveRegion="polite" style={styles.notPublished}>
+            <Text variant="body" style={styles.title}>{words}</Text>
+            {action ? <RoundButton testID={action.testID} size="small" display="secondary" title={action.title} onPress={action.onPress} /> : null}
+        </View>
+    );
 }
 
 export function presentPageEditorOperationFailure(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string | null {
@@ -297,6 +324,8 @@ const styles = StyleSheet.create((theme) => ({
     title: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     mean: { marginBottom: theme.space.s8 },
+    unchecked: { marginTop: theme.space.s10 },
+    notPublished: { alignItems: 'flex-start', gap: theme.space.s8, flexShrink: 1 },
     refused: { color: theme.colors.state.danger.textForeground },
     next: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8 },
     looking: { paddingTop: theme.space.s8 },

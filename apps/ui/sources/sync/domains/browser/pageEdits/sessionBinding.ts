@@ -20,7 +20,7 @@ export type PageEditorSessionBinding = Readonly<{
 }>;
 
 export class PageEditorSessionError extends Error {
-    constructor(readonly code: string, readonly failure?: ActionExecuteFailure) {
+    constructor(readonly code: string, readonly failure?: ActionExecuteFailure, readonly personTold = false) {
         super(code);
     }
 }
@@ -28,7 +28,9 @@ export class PageEditorSessionError extends Error {
 export type PageEditorSessionSubmission = Readonly<{ kind: 'sent'; sessionId: string }>
     | Readonly<{ kind: 'blocked'; errorCode: string; sessionId?: string;
         /** The sender's own refusal, where it says more than "not sent". */
-        failure?: ActionExecuteFailure }>;
+        failure?: ActionExecuteFailure;
+        /** New Session has said why in a window of its own. */
+        personTold?: true }>;
 
 type EditorSessionReceipt = Readonly<{ sessionId: string; pageAddress: string }>;
 const editorSessions = new WeakMap<ServerAccountScopeLifetime, Map<string, EditorSessionReceipt>>();
@@ -136,7 +138,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
                     }
                     notify();
                 } else if (firstSession) notify();
-                if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode, result.failure);
+                if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode, result.failure, result.personTold);
                 return { sessionId: result.sessionId };
             });
             tail = submission.catch(() => {});

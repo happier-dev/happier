@@ -145,6 +145,11 @@ describe('Action failure presentation', () => {
         }, 'Fallback')).toBe(t('session.providerEndpointFailure.unavailable'));
     });
 
+    it('names the missing public address of the Home when a page cannot be published', () => {
+        expect(presentActionExecutionFailure({ ok: false, errorCode: 'public_origin_unavailable', error: 'public_origin_unavailable' }, 'fallback', { closedCodesOnly: true }).reason)
+            .toContain('HAPPIER_PUBLIC_SERVER_URL');
+    });
+
     it('names the Upstream URL for an older Relay Action refusal', () => {
         const failure = { ok: false, errorCode: 'invalid_access_provider_selection', error: 'missing_upstream_url', effectAttempted: false };
         expect(resolveActionExecutionFailureMessage(failure, 'Fallback', { closedCodesOnly: true }))
