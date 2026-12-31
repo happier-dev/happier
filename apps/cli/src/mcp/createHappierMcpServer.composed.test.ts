@@ -22,6 +22,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { enableExternalActionHttpBody } from '../../../server/sources/app/api/utils/externalActionHttpBody';
+import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { createCurrentSessionProjectionRecordFixture, createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
@@ -1308,12 +1309,13 @@ describe('createHappierMcpServer real host admission', () => {
   });
 
   it.each([
-    { label: 'the Restricted Session', runCaller: undefined, guestProof: true, expected: true },
-    { label: 'a Run of that Restricted Session', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'fixture-calling-run', callingRunDepth: 0 }, guestProof: true, expected: true },
-    { label: 'another person’s Run', runCaller: { hostSessionId: 'other-session', callingRunId: 'foreign-run', callingRunDepth: 0 }, guestProof: true, expected: false },
-    { label: 'a Run without a Session', runCaller: { runId: 'orphan-run', runDepth: 0 }, guestProof: true, expected: false },
-    { label: 'a Run without guest proof', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'unproved-run', callingRunDepth: 0 }, guestProof: false, expected: false },
-  ])('handles a read-only helper from $label that received the choice', async ({ runCaller, guestProof, expected }) => {
+    { label: 'the Restricted Session', runCaller: undefined, guestProof: true, expected: true, paused: false },
+    { label: 'that Session while its Bot is paused', runCaller: undefined, guestProof: true, expected: false, paused: true },
+    { label: 'a Run of that Restricted Session', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'fixture-calling-run', callingRunDepth: 0 }, guestProof: true, expected: true, paused: false },
+    { label: 'another person’s Run', runCaller: { hostSessionId: 'other-session', callingRunId: 'foreign-run', callingRunDepth: 0 }, guestProof: true, expected: false, paused: false },
+    { label: 'a Run without a Session', runCaller: { runId: 'orphan-run', runDepth: 0 }, guestProof: true, expected: false, paused: false },
+    { label: 'a Run without guest proof', runCaller: { hostSessionId: 'c666666666666666666666676', callingRunId: 'unproved-run', callingRunDepth: 0 }, guestProof: false, expected: false, paused: false },
+  ])('handles a read-only helper from $label that received the choice', async ({ runCaller, guestProof, expected, paused }) => {
     const sessionId = 'c666666666666666666666676';
     const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
     const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
@@ -1344,6 +1346,9 @@ describe('createHappierMcpServer real host admission', () => {
       getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
       getSessionRoleContext: () => roles,
+      // The Session's own scoped read, as its live client makes it.
+      ...(guestProof ? { readRestrictedSessionDetail: (signal?: AbortSignal) => fetchSessionById({ token: 'guest-session-token',
+        sessionId, sessionDetailProof: { 'x-session-detail-proof': 'signed-for-this-session' }, reason: 'session-action', signal }) } : {}),
       ...(runCaller ? { getAgentStartRunCaller: () => ({ ...runCaller,
         readAppliedChildSelection: () => ({ status: 'applied' as const, backendTarget: helper,
           modelId: 'fixture-helper-model', connectedServices: null }),
@@ -1354,10 +1359,11 @@ describe('createHappierMcpServer real host admission', () => {
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
     });
     const home = fastify();
-    home.get(`/v2/sessions/${sessionId}`, async request => {
-      expect(request.headers.authorization).toBe('Bearer guest-session-token');
-      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', botPausedAt: null }) };
-    });
+    // The installed token alone reads no other person's Session.
+    home.get(`/v2/sessions/${sessionId}`, async (request, reply) => request.headers['x-session-detail-proof'] === 'signed-for-this-session'
+      ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null,
+          botPausedAt: paused ? 1 : null }), accessKey: { machineEnvelope: null } }
+      : reply.code(401).send({ error: 'invalid_token' }));
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
     const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
       runId: 'fixture-helper-run', callId: 'fixture-helper-call', sidechainId: 'fixture-helper-sidechain',

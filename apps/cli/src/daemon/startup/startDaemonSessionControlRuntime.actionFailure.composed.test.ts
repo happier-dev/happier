@@ -332,7 +332,10 @@ it.each([
     error: expect.stringMatching(/start a new session/iu) } } });
 }, 120_000);
 
-it.each([false, true])('keeps encrypted guest helper custody through runner adoption and move when approval is %s', async (approved) => {
+it.each([
+  { approved: false, accountEncryptionMode: 'e2ee' }, { approved: true, accountEncryptionMode: 'e2ee' },
+  { approved: false, accountEncryptionMode: 'plain' }, { approved: true, accountEncryptionMode: 'plain' },
+] as const)('keeps $accountEncryptionMode guest helper custody through runner adoption and move when approval is $approved', async ({ approved, accountEncryptionMode }) => {
   const custodianAccountId = 'installed-person';
   const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
@@ -342,10 +345,11 @@ it.each([false, true])('keeps encrypted guest helper custody through runner adop
   });
   const { serverId, accountId, machineId, installationId } = h.f.bootstrap.attribution;
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
-    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
     accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
     requestId: 'start-guest-agent', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
-    restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+    restrictedTarget: true,
+    ...(accountEncryptionMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
   } });
   const installation = nacl.sign.keyPair();
   const [dataKey, contentRoot, guestWorkKey] = [nacl.randomBytes(32), nacl.randomBytes(32), nacl.randomBytes(32)];
@@ -361,21 +365,26 @@ it.each([false, true])('keeps encrypted guest helper custody through runner adop
     defaultsByAgentTargetKey: { [helperKey]: helperServices },
     providerDefaultModelSelectionsByAgentTargetKeyV1: { [helperKey]: helperModel },
   }) : undefined;
-  const sealed = sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+  // A plain start has nothing to open: the admitted Action keeps its readable values.
+  const sealed = accountEncryptionMode === 'plain' ? authorization : sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
     ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes, guestWorkKey, startValues,
     restrictedSessionBirth: { sessionId: h.sessionId, sessionDataKey: encodeBase64(dataKey),
       ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, sessionId: h.sessionId } }),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: nacl.randomBytes })) } });
-  const opened = openManagedControllerActionCodecV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
-    includeInvocation: true, installationXWing: installationXWingFixture(installation.secretKey) });
-  if (!opened?.restrictedSessionBirth || !opened.guestWorkKey) throw new Error('Expected the opened guest start');
-  retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues,
-    guestWorkKey: encodeBase64(opened.guestWorkKey) });
+  if (accountEncryptionMode === 'plain') {
+    if (startValues) retainRestrictedSessionBirthCarrier(sealed, { startValues });
+  } else {
+    const opened = openManagedControllerActionCodecV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
+      includeInvocation: true, installationXWing: installationXWingFixture(installation.secretKey) });
+    if (!opened?.restrictedSessionBirth || !opened.guestWorkKey) throw new Error('Expected the opened guest start');
+    retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues,
+      guestWorkKey: encodeBase64(opened.guestWorkKey) });
+  }
   h.tracked.scopedSessionRequester = readScopedSessionRequester({ token: installedToken, options: { spawnActionContext: {
     externalActionExecutionAuthorization: sealed } } });
   expect(h.tracked.scopedSessionRequester?.attribution.accountId).toBe(accountId);
-  expect(h.tracked.scopedSessionRequester?.guestWorkKey).toEqual(encodeBase64(guestWorkKey));
+  expect(h.tracked.scopedSessionRequester?.guestWorkKey).toEqual(accountEncryptionMode === 'plain' ? undefined : encodeBase64(guestWorkKey));
   const originalRead = vi.mocked(axios.get).getMockImplementation()!;
   const homeReads: string[] = [];
   vi.mocked(axios.get).mockImplementation(async (...args) => {
@@ -386,7 +395,8 @@ it.each([false, true])('keeps encrypted guest helper custody through runner adop
   const expectedPolicy = { ok: true, result: { kind: 'agent_start.policy',
     policy: { sessionHelperAdmissionV1: { accountId, sessionId: h.sessionId, evaluated } } } };
   expect(await h.dispatch({ kind: 'agent_start.policy.read' })).toMatchObject(approved ? expectedPolicy : noApproval);
-  expect(homeReads).toEqual([]);
+  // A plain start without an answer keeps the ordinary policy read, which this computer's own Account may make.
+  if (approved || accountEncryptionMode === 'e2ee') expect(homeReads).toEqual([]);
   if (!approved) return;
 
   const marker = {

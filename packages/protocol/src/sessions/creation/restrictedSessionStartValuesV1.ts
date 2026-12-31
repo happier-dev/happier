@@ -414,14 +414,15 @@ export function projectCopiedSessionStart(source: RecapSource & Readonly<{
 /** A readable start carries one Role and tool-server names, with no sealed handoff data. */
 export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
   ...RestrictedSessionStartValuesV1Schema.shape,
+  accountMode: z.optional(z.literal('plain')),
 }).check(
   z.refine(values => values.recap === undefined && values.tellLeadWhenQuietAfterMs === undefined, 'A readable start carries no sealed handoff data'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
   z.refine(values => values.discussion === undefined, 'A readable start carries no Discussion key'),
-  z.refine(values => values.sessionHelperAdmissionV1 === undefined, 'A readable start carries no helper admission'),
-  z.refine(values => values.defaultsByAgentTargetKey === undefined
-    && values.providerDefaultModelSelectionsByAgentTargetKeyV1 === undefined, 'A readable start carries no helper defaults'),
+  z.refine(values => (values.accountMode === 'plain') === (values.sessionHelperAdmissionV1 !== undefined),
+    'A readable helper answer names its plain Account mode'),
+  z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),
   z.refine(values => !values.roles || listRequesterRoleIdsV1(values.roles).length <= 1, 'Such a start brings only the Role it starts with'),
 ));

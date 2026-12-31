@@ -1736,7 +1736,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   if (admittedAuthorization?.binding.accountEncryptionMode === 'plain' && scopedStart
     && actionId.data === SESSION_SPAWN_NEW_ACTION_ID_V1 && envelope.data.v === 1 && envelope.data.startValues) {
-    retainRestrictedSessionBirthCarrier(admittedAuthorization, { startValues: envelope.data.startValues });
+    const { accountMode: _accountMode, ...startValues } = envelope.data.startValues;
+    retainRestrictedSessionBirthCarrier(admittedAuthorization, { startValues });
   }
   if (admittedAuthorization && workspaceSyncRows) {
     retainRequesterWorkspaceSyncRows(admittedAuthorization, workspaceSyncRows, restrictedCopy ? { sourceSeal: restrictedCopy.source } : undefined);

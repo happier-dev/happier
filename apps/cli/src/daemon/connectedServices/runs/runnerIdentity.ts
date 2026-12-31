@@ -13,6 +13,7 @@ import { findTrackedSessionByRunnerPid, resolveTrackedSessionRunnerIdentity } fr
 import { keepsAccountContentClosed, readSessionAccountId } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { normalizeOptionalString } from '../sessionAuthSwitch/targets';
 import { createRunLentConnectedAccountsReader, createSessionLentConnectedAccountsReader, readConnectedAccountsInOthersSession, selectLentConnectedAccounts } from '../sessionGrants/lentConnectedAccounts';
+import { canPickScopedSessionConnectedAccount } from '@/daemon/spawn/scopedSessionLaunch';
 import { createScopedConnectedAccountGrantRefusal, type readScopedSessionGrants } from '@/daemon/spawn/readScopedSessionGrants';
 import type { CreateExecutionRunConnectedServicesBridgeDeps } from './executionRunMaterialization';
 import { readPendingRunReviewSignIns, takePendingRunTeamAccount } from './pendingRunTeamAccount';
@@ -159,7 +160,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       ? readSessionRunOwnAgent(tracked, sessionAccountId, ownAgentDefinitionId) : undefined;
     const scoped = tracked.scopedSessionRequester;
     const target = readBackendTargetKeyV2(record?.state.launch?.runnerAgentTarget ?? record?.state.backendTarget);
-    const defaults = scoped?.guestWorkKey && scoped.startValues?.sessionHelperAdmissionV1 && target
+    const defaults = scoped && canPickScopedSessionConnectedAccount(scoped) && scoped.startValues?.sessionHelperAdmissionV1 && target
       && record?.state.admittedAccountId === scoped.attribution.accountId
       ? scoped.startValues.defaultsByAgentTargetKey?.[target] : undefined;
     const named = defaults ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: defaults }) : null;

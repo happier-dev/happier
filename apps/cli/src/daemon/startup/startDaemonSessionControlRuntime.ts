@@ -15684,7 +15684,7 @@ export async function startDaemonSessionControlRuntime(
     const scoped = trackedSession?.scopedSessionRequester;
     const startValues = scoped?.startValues;
     const evaluated = startValues?.sessionHelperAdmissionV1;
-    if (!trackedSession || scoped?.start?.binding.accountEncryptionMode !== 'e2ee' || !startValues || !evaluated
+    if (!trackedSession || !scoped?.start || !startValues || !evaluated
       || trackedSession.happySessionId !== sessionId || request.executionRunSnapshotId
       || signal?.aborted || !await isCurrent() || signal?.aborted || !isCurrentScopedRunner(trackedSession)) return null;
     return { accountId: scoped.attribution.accountId, startValues, evaluated };
@@ -17039,7 +17039,9 @@ export async function startDaemonSessionControlRuntime(
             const scopedStart = trackedSession?.scopedSessionRequester?.start?.binding;
             // A Full scoped start brings the person's sign-in even though its Account key stays with them.
             if (keepsAccountContentClosed(trackedSession, params.externalActionAccountId)
-              && scopedStart?.accountEncryptionMode !== 'plain' && scopedStart?.sealsRequesterSignIn !== true) {
+              && scopedStart?.sealsRequesterSignIn !== true
+              && (scopedStart?.accountEncryptionMode !== 'plain'
+                || trackedSession?.scopedSessionRequester?.startValues?.sessionHelperAdmissionV1)) {
               const scoped = await readCurrentScopedHelperRequester(request.context, context);
               if (!scoped) return unavailable;
               return { ok: true, result: { kind: 'agent_start.policy',

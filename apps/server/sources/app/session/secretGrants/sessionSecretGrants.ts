@@ -347,7 +347,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
 
         const optionalAccounts = request.optionalConnectedAccounts ?? [];
         if (optionalAccounts.length && (!signedPublication || signedMove || !actor.presentUserIssuer || actor.machineSignInId
-            || admission.custodianAccountId === actorAccountId || session.encryptionMode !== 'e2ee' || changesAttachedSelection
+            || admission.custodianAccountId === actorAccountId || changesAttachedSelection
             || optionalAccounts.some(account => !issued.some(({ credential }) => credential.kind === 'connectedService'
                 && sameQualifiedConnectedAccountRef(account, credential))))) return failure('grant_invalid');
 

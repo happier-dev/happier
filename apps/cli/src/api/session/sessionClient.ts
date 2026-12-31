@@ -336,6 +336,7 @@ import { holdSessionNotificationFacts, isNotificationFactsAccountWake,
     type SessionNotificationFactsHold } from '@/notifications/activity/heldSessionNotificationFacts';
 import {
     fetchSessionByIdCompat,
+    type RawSessionRecord,
     fetchSessionTurnsProjection,
     publishSessionRouteModelTransitionDivider,
     readSessionManagerPolicy,
@@ -5808,6 +5809,15 @@ export class ApiSessionClient extends EventEmitter {
 
     readHelpersOut(requestLocalId?: string, sourceInputId?: string): SessionTurnHelpersOutV1 | undefined {
         return this.executionRunWorkerUpdateSource?.readHelpersOut?.(this.sessionId, requestLocalId, sourceInputId);
+    }
+
+    /** Read this Session with its own scoped proof. A Session without one has the ordinary reader. */
+    readRestrictedSessionDetail(signal?: AbortSignal): Promise<RawSessionRecord | null> | undefined {
+        const { sessionDetailProof } = this.transport;
+        if (!sessionDetailProof) return undefined;
+        return this.runSessionRequest(() => fetchSessionByIdCompat({
+            token: this.token, sessionId: this.sessionId, sessionDetailProof, reason: 'session-action', signal,
+        }));
     }
 
     async readWorkingManagedSessionCount(signal?: AbortSignal): Promise<number | null> {

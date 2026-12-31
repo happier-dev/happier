@@ -709,6 +709,7 @@ function createHappierMcpToolRuntime(
       rawSession,
       getCurrentSessionBackendTarget: () => resolveLiveClientBackendTarget(client),
       getCurrentSessionMetadata: () => client.getMetadataSnapshot?.() ?? null,
+      readRestrictedSessionDetail: signal => client.readRestrictedSessionDetail?.(signal),
       ...(toolSurface === 'agent' && !client.getAgentStartRunCaller ? {
         enterCurrentSessionPlan: async (modeId: string) => {
           if (!modeId || modeId !== readPlanModeId()) return undefined;

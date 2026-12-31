@@ -427,8 +427,10 @@ it.each([
   const startingRole = projectRequesterRolesV1({ roleIds: 'reviewer', overrides: { status: 'ready', overrides: { reviewer: { roleId: 'reviewer',
     instructionsOverride: [{ kind: 'inline', id: 'own', scope: 'session', text: 'My review rules' }] } } }, inventory: { status: 'ready', diagnostics: [], entries: [] } });
   const startValues = { roles: startingRole, gitIdentity: { name: 'Guest Commit Author', email: 'guest-author@example.test' },
+    // Their own device's answer for helpers. The request also says that it is plain, which isn't kept.
+    sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:acme.project-launch/lead'] },
     ...('inDiscussion' in row ? { discussionParticipantLaunch: participantLaunch } : {}) };
-  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues,
+  const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, startValues: { ...startValues, accountMode: 'plain' },
     // A key names the Machine only as the target Home signed.
     input: byApiToken ? { directory: input.directory, agentTarget: input.agentTarget, initialInput: { text: 'Start here' }, secretReferenceOverlay: { v: 1, bindings: {
       API_KEY: { ref: 'happier:shared-secret:v1:member-secret', revision: 2 } } } } : input });

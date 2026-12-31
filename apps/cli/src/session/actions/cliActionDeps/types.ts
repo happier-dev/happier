@@ -363,6 +363,10 @@ export type CliActionDepsParams = Readonly<{
   }> | null;
   getCurrentSessionBackendTarget?: (() => PersistedBackendTargetRefV2 | null | undefined) | null;
   getCurrentSessionMetadata?: () => Readonly<Record<string, unknown>> | null;
+  /** Another person's Restricted Session reads itself with its own scoped proof; undefined for every other Session. */
+  readRestrictedSessionDetail?: (signal?: AbortSignal) => Promise<Pick<
+    import('@/session/transport/http/sessionsHttp').RawSessionRecord, 'id' | 'botPausedAt'
+  > | null> | undefined;
   enterCurrentSessionPlan?: (modeId: string) => Promise<unknown>;
   getCurrentSessionProjectKey?: () => string | null | undefined;
   /** The choices of the current Session's Project, Team and Home, read with its own sign-in. */

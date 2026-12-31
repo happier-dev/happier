@@ -266,15 +266,15 @@ describe('credentials a person picks for a start on another person\'s Machine', 
       ...(errorCode === 'outcome_unknown' ? {} : { effectAttempted: true, details: { sessionId: 'session' } }) });
   });
 
-  it('keeps the required grant when an optional account cannot be opened', async () => {
+  it.each(['e2ee', 'plain'] as const)('keeps the required grant when an optional account cannot be opened (%s)', async accountEncryptionMode => {
     const seed = randomBytes(32);
     const recipient = await createXWingDraft11Recipient(seed);
     const key = randomBytes(32);
-    const sessionCipher = {
+    const sessionCipher = accountEncryptionMode === 'plain' ? null : {
       seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
       open: async (sealed: string) => openSessionDataKeyBundleV0(decodeBase64(sealed), key),
     };
-    const binding = { actionId: 'session.spawn_new', accountEncryptionMode: 'e2ee', accountId: 'requester',
+    const binding = { actionId: 'session.spawn_new', accountEncryptionMode, accountId: 'requester',
       custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation',
     } as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['binding'];
     const installation = { installationId: 'installation', accessClass: 'full' as const,

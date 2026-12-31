@@ -629,9 +629,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       let botPausedAt: number | null | undefined;
       if (readPause && sessionId) {
         const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
-        const record = await fetchSessionById({ token: params.token, sessionId, reason: 'session-action',
-          serverUrl: params.serverHttpBaseUrl, signal: context.signal,
-          serverFeaturesSnapshot: await readServerFeaturesSnapshot() });
+        const record = await (params.readRestrictedSessionDetail?.(context.signal)
+          ?? fetchSessionById({ token: params.token, sessionId, reason: 'session-action',
+            serverUrl: params.serverHttpBaseUrl, signal: context.signal,
+            serverFeaturesSnapshot: await readServerFeaturesSnapshot() }));
         if (!record || record.id !== sessionId) return null;
         botPausedAt = record.botPausedAt;
       }

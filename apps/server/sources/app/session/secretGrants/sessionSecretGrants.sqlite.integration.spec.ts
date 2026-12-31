@@ -8,6 +8,7 @@ import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_M
 import {
     computeSessionSecretGrantRequestDigestV1,
     openMachineSessionSecretGrantV1,
+    RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER,
     sealMachineSessionSecretGrantV1,
     SessionLentAccountsResponseV1Schema,
     SessionSecretGrantResultV1Schema,
@@ -31,6 +32,10 @@ import { getMachineInstallationSocketRoom } from "@/app/api/socketRooms";
 import { machineSecretGrantStorageKey } from "@/app/deployments/environmentSecretGrantRepository";
 import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
 import { captureMachineAccessImpactsInTx, applyMachineAccessImpactsInTx } from '@/app/machines/machineAccessEffects';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { deriveRestrictedSpawnSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
+import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ensureOtherComputerSignInInTx, revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { removeMachineAccessGrantInTx, setMachineAccessGrantInTx } from "@/app/machines/machineAccess";
@@ -560,6 +565,51 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
         expect(await setAt("refresh_failed_retryable")).toEqual({ ok: true, grants: [grant] });
         expect(await setAt("needs_reauth"))
             .toEqual({ ok: false, error: "grant_invalid", reason: "connected_service_credential_reconnect_required" });
+    });
+
+    it("leaves an optional account that can't be used out of a plain guest's start, and refuses the same account when it is required", async () => {
+        const f = await fixture(true);
+        await shareMachine(f, "restricted");
+        const { homeId } = await pairInstallation(f);
+        await db.machine.update({ where: { id: f.machine.id }, data: { active: true, lastActiveAt: new Date(), operationProtocolCapabilities: {
+            requesterExecutionIsolation: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        await f.connectAccount("acct-1");
+        await f.connectAccount("acct-2");
+        const service = { pluginId: "example.oauth", localId: "mail" };
+        const ref = { service, accountId: "acct-2" };
+        const [source] = await inTx(tx => readQualifiedConnectedAccountSourceIdentitiesInTx(tx, [{ accountId: f.account.id, ref }]));
+        expect(await mutateQualifiedConnectedServiceCredentialHealth({ accountId: f.account.id, ref,
+            expectedCredentialRevision: source!.credentialRevision, expectedConfigurationRevision: source!.configurationRevision,
+            health: { v: 1, status: "needs_reauth", reconnectRequired: true } })).toMatchObject({ status: "written" });
+        const token = await auth.createToken(f.account.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        await withAuthenticatedTestApp(app => {
+            sessionRoutes(app);
+            registerExternalActionRoutes(app, { dispatch: async () => { throw new Error("The Home carries out no start here"); } });
+        }, async app => {
+            const signed = await app.inject({ method: "POST", url: "/v1/actions/session.spawn_new/execution-authorization",
+                headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: f.machine.id, envelope: { v: 1, requestId: "guest-start", target: { kind: "machine", machineId: f.machine.id },
+                    input: { directory: { kind: "path", path: "/workspace" },
+                        agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } } } } });
+            expect(signed.statusCode, signed.body).toBe(200);
+            const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: signed.json().token, binding: signed.json().binding });
+            expect(start.binding).toMatchObject({ accountEncryptionMode: "plain", restrictedTarget: true, custodianAccountId: f.custodian.id });
+            const target = f.target(f.sessionA.id);
+            await db.session.update({ where: { id: target.sessionId }, data: { tag: deriveRestrictedSpawnSessionCreationTagV1(start.binding),
+                runtimeMachineTarget: { ...target, homeId, accountId: f.account.id } } });
+            const usable = f.connectedGrant(target.sessionId);
+            const signedOut = { ...usable, credential: { kind: "connectedService" as const, ...ref }, sealedContent: "sealed-signed-out" };
+            const publish = async (optionalConnectedAccounts?: readonly (typeof ref)[], proof: string | undefined = start.token) => (await app.inject({
+                method: "POST", url: `/v1/sessions/${target.sessionId}/machine-secret-grants`,
+                headers: { authorization: `Bearer ${token}`, ...(proof ? { [RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER]: proof } : {}) },
+                payload: { operation: "set", ...target, grants: [usable, signedOut],
+                    ...(optionalConnectedAccounts ? { optionalConnectedAccounts } : {}) } })).json();
+            expect(await publish()).toEqual({ ok: false, error: "grant_invalid", reason: "connected_service_credential_reconnect_required" });
+            expect(await publish([ref], "")).toEqual({ ok: false, error: "machine_unavailable" });
+            expect(await db.machineSecretGrant.count({ where: { sessionId: target.sessionId } })).toBe(0);
+            expect(await publish([ref])).toEqual({ ok: true, grants: [usable] });
+            expect(await f.access(f.signed({ operation: "read", ...target }))).toEqual({ ok: true, grants: [usable] });
+        }, { authentication: "real" });
     });
 
     it("tells only the Session's owner which sign-ins their Session has and where to seal them again", async () => {

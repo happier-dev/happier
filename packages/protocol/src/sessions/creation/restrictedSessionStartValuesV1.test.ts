@@ -41,6 +41,16 @@ it('keeps an evaluated helper choice without a loan through retained sealed star
   }
 });
 
+it('takes an evaluated helper choice in a readable start only when the start says plain', () => {
+  const evaluated = { sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:lead'] } };
+  const plain = { ...evaluated, accountMode: 'plain' };
+  expect(ReadableRestrictedSessionStartValuesV1Schema.parse(plain)).toEqual(plain);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ ...evaluated, accountMode: 'e2ee' }).success).toBe(false);
+  expect(RestrictedSessionStartValuesV1Schema.safeParse(plain).success).toBe(false);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ ...plain,
+    defaultsByAgentTargetKey: { 'agent:alternate': { v: 2, bindingsByServiceId: {} } } }).success).toBe(false);
+});
+
 const shared = formatSharedSavedSecretRefV1('resource-1');
 const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'my-agent' };
 

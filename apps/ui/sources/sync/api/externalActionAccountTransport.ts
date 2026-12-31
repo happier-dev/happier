@@ -1886,6 +1886,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let preparedHelperLoans: Promise<HelperLoans> | undefined;
     let helperSettingsSnapshot: ReturnType<typeof readExternalActionRequesterSettingsSnapshot> | undefined;
     let helperLoans: HelperLoans;
+    // Names the lent accounts once per computer. Without that notice nothing is lent.
+    const readNamedHelperLoans = async (homeId: string, machineId: string): Promise<HelperLoans> => {
+        const loans = await preparedHelperLoans;
+        return loans && (!loans.accountNames.length || await tellRequesterMachineAccountNames(
+            account, homeId, machineId, loans.accountNames, params.signal,
+        ).catch(() => false)) ? loans : undefined;
+    };
     const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
     const custody = params.machineCustody;
@@ -2245,7 +2252,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 readBoundApprovalProfile(account, id, params.signal));
         const invocation = params.invocation;
         const { directory, agentTarget: leader } = spawnInput;
-        if (encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
+        if ((encryptedRestrictedSpawn || custody.accessClass === 'restricted') && foreignGuest && account.credentialAuthorityKind === 'account'
             && !params.movesSession && !params.copiesSession
             && invocation?.surface === 'ui' && invocation.authority === 'present_user' && invocation.caller.kind === 'host'
             && directory?.kind === 'path' && leader) {
@@ -2607,6 +2614,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             restrictedStartValues = { ...restrictedStartValues, automaticUsageLimitWait: true };
         }
     }
+    // A plain start carries the helper answer in its request, so it is settled before that request is signed.
+    if (foreignSessionSpawn && !encryptedRestrictedSpawn && binding.target.kind === 'machine') {
+        helperLoans = await readNamedHelperLoans(binding.serverIdentityId, binding.target.machineId);
+    }
     let databaseFindingAlertsInactive = false;
     if (retainedRoot && !retainedSessionKey) sealed = retainedRoot.envelope;
     else if (resent && !retainedSessionKey
@@ -2668,7 +2679,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             throw error;
         }
     } else sealed = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target: binding.target, input, ...publicOperands,
-        ...(!encryptedRestrictedSpawn && restrictedStartValues ? { startValues: restrictedStartValues } : {}),
+        ...(!encryptedRestrictedSpawn && (restrictedStartValues || helperLoans) ? { startValues: { ...restrictedStartValues,
+            ...(helperLoans ? { ...helperLoans.startValues, accountMode: 'plain' as const } : {}) } } : {}),
         ...(custody?.accountMode === 'plain' && (runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults)
             ? { runManagedDefaults: runManagedDefaults ?? plainWorkflowSignIns?.managedDefaults } : {}),
         ...plainWorkflowMaterial,
@@ -3301,11 +3313,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         moved ? movedDataKey && sealOwnKey(movedDataKey).then(wrapped => ({
                             mode: 'e2ee' as const, dataKey: movedDataKey, dataEncryptionKey: encodeBase64(wrapped),
                         })) : createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: sealOwnKey }),
-                        signedForeign ? preparedHelperLoans?.then(async loans => {
-                            if (loans && (!loans.accountNames.length || await tellRequesterMachineAccountNames(
-                                account, root.serverIdentityId, root.machineId, loans.accountNames, params.signal,
-                            ).catch(() => false))) return loans;
-                        }) : undefined,
+                        signedForeign ? readNamedHelperLoans(root.serverIdentityId, root.machineId) : undefined,
                     ]);
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');
                     restrictedSessionDataKey = key.dataKey;

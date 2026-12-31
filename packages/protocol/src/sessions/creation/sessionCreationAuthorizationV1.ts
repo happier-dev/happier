@@ -493,7 +493,7 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
     const subject = { v: 1 as const, kind: 'session' as const, ...target, credential };
     const key = machineSecretGrantSubjectKey(subject);
     if (sealed.has(key)) continue;
-    if (optional && (!isStart || !sessionCipher || credential.kind !== 'connectedService')) return null;
+    if (optional && (!isStart || credential.kind !== 'connectedService')) return null;
     const content = await open();
     if (content === null) {
       if (optional) continue;

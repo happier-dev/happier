@@ -21,6 +21,7 @@ import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runn
 import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
 import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RunTeamConnectedAccountV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 let directory: string;
@@ -277,7 +278,7 @@ it.each([
   expect(identity.lentAccountsOwnMachine).toBe(ownMachine);
 });
 
-it("opens the helper Agent's named loan only for the admitted guest and respects withdrawal", async () => {
+it.each(['e2ee', 'plain'] as const)("opens the helper Agent's named loan only for the admitted guest and respects withdrawal (%s)", async accountEncryptionMode => {
   const running = run('running');
   const target = readBackendTargetKeyV2(running.backendTarget)!;
   const serviceId = 'happier.agent.codex/openai-codex';
@@ -290,8 +291,16 @@ it("opens the helper Agent's named loan only for the admitted guest and respects
     content: { kind: 'connectedService' as const, authenticationModeId: 'oauth',
       credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1 as const, values: { accessToken: 'lent-fixture' } } },
   };
-  const requester = { attribution: running.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
-    guestWorkKey: 'work-key', startValues: {
+  const attribution = running.requesterWorkAttributionV1!;
+  const start = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode,
+    accountId: attribution.accountId, custodianAccountId: 'computer-owner', serverIdentityId: 'srv_helper_home',
+    machineId: 'machine', installationId: 'installation', requestId: 'start-guest-agent', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'machine', machineId: 'machine' }, restrictedTarget: true,
+    ...(accountEncryptionMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+  } });
+  const requester = { attribution, homeServerIdentityId: 'home', start,
+    ...(accountEncryptionMode === 'e2ee' ? { guestWorkKey: 'work-key' } : {}), startValues: {
       sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: [target] },
       defaultsByAgentTargetKey: { [target]: selection(account.accountId) },
     } };

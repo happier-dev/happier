@@ -709,6 +709,15 @@ when the requester reopens the Session. A Machine,
 Home or device from before this change refuses the new grant or field; load
 matching builds. No migration.
 
+`startValues.sessionHelperAdmissionV1` is the answer of the requester's own App for the Agent's helpers: which
+Agents may start as one, and at which work depth. "Ask me first" and a refusal leave the field out, and the Machine
+then refuses a helper. Default accounts for other Agents come along as optional grants of that Session, after a
+notice that names them; an account the Home finds unusable is left out and the start continues. The Machine keeps the
+answer with the start's other values. An encrypted start seals it. A plain start on a Restricted Machine carries it
+readable beside `accountMode: 'plain'`, which the sealed form refuses and the Machine doesn't keep. The answer holds
+account references, never a sign-in. Load the Home first, then daemons, then Apps: an older Home refuses the
+optional grants of a plain start, and an older Home or daemon refuses the readable fields. No stored format changes.
+
 These selections are refused by name before anything is created: a personal or
 unreadable Saved Secret, a Pool without a usable account of the requester, and a profile
 that adds instructions or skills from the requester's library. A variable counts
