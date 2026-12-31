@@ -80,7 +80,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { addWorkflowTrigger, listWorkflowTriggerSets, saveUnheldTriggerSet, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -2145,6 +2145,33 @@ describe('saving an unattended trigger held by Happier', () => {
             if (mode === 'e2ee') expect(grant).toHaveProperty('conversationRecipient', expect.any(String));
             else expect(grant).not.toHaveProperty('conversationRecipient');
         } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each(['plain', 'e2ee'] as const)('Update gives a %s Account schedule kept on a Restricted Machine its choices of now', async mode => {
+        const home = await createArmingHome('e2ee', undefined, mode);
+        const { machineId, installationId } = answerOfflineRestrictedMachine(home.serverId);
+        if (mode === 'plain') harness.answer(home.serverId, 'POST /v3/automations/runs/workflow-storage', { status: 500, body: {} });
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected an Account scope');
+        const now = vi.spyOn(Date, 'now');
+        try {
+            const savedAt = Date.now();
+            now.mockReturnValue(savedAt);
+            const { set } = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
+                defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+            }) }, project: { machineId, directory: '/repo' }, trigger: schedule });
+            expect(set.context?.armedWorkflow?.savedWorkSettings?.savedAt).toBe(savedAt);
+
+            now.mockReturnValue(savedAt + 60_000);
+            const updated = await saveUnheldTriggerSet(set, lifetime, 'work-settings');
+            expect(updated?.set.context?.armedWorkflow?.savedWorkSettings?.savedAt).toBe(savedAt + 60_000);
+            expect(home.writes.slice(1)).toEqual([{ method: 'PUT', input: expect.objectContaining({ enabled: true,
+                restrictedArmingGrant: expect.objectContaining({ issuerMode: 'kept_start', machineId, installationId }) }) }]);
+        } finally {
+            now.mockRestore();
             home.encryption.retireAccountMaterial();
         }
     });

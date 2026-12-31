@@ -179,7 +179,7 @@ export function readUnheldTriggerCustody({ saving, problem, save }: Readonly<{ s
 function useSaveUnheldTrigger(set: WorkflowTriggerSetV1 | undefined, accountLifetime: ServerAccountScopeLifetime | null | undefined, refreshWorkSettings: boolean) {
   const activeLifetime = useActiveServerAccountScopeLifetime(set !== undefined && !accountLifetime);
   const lifetime = accountLifetime ?? activeLifetime;
-  const [state, setState] = React.useState<Readonly<{ saving: boolean; problem: string | null }>>({ saving: false, problem: null });
+  const [state, setState] = React.useState<Readonly<{ saving: boolean; problem: string | null; revision?: number }>>({ saving: false, problem: null });
   const save = React.useCallback(async () => {
     if (!set || !lifetime) return;
     setState({ saving: true, problem: null });
@@ -187,9 +187,10 @@ function useSaveUnheldTrigger(set: WorkflowTriggerSetV1 | undefined, accountLife
       if (written) publishWorkflowTriggerPostWriteFailure(written);
       return null;
     }, formatWorkflowProblemMessage);
-    setState({ saving: false, problem });
+    setState({ saving: false, problem, revision: set.revision });
   }, [lifetime, refreshWorkSettings, set]);
-  return { ...state, save };
+  // What was refused for one saved version says nothing about a newer one.
+  return { saving: state.saving, problem: state.revision === set?.revision ? state.problem : null, save };
 }
 
 /** "12 December", or "12 December 2025" outside the current year, in the reader's language. */

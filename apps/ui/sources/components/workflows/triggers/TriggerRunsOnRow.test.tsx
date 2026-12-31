@@ -103,6 +103,9 @@ describe('trigger Runs on', () => {
     describe('the choices a schedule on a lent computer was saved with', () => {
         const settingsLine = 'kept-trigger-saved-older';
         async function renderKeptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean }>) {
+            return renderScreen(keptSchedule(options));
+        }
+        function keptSchedule(options: Readonly<{ savedAt?: number; roleChanged?: boolean; revision?: number }>) {
             if (!home) throw new Error('Expected a bound Home');
             const shared = createMachineFixture({ id: 'studio', accessClass: 'full', access: {
                 custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
@@ -111,7 +114,7 @@ describe('trigger Runs on', () => {
             storage.getState().applyMachines([shared], true, { sourceServerId: home.home.id, sourceAccountId: 'artifact-account' });
             const project = { machineId: shared.id, directory: '/repo' };
             const now = Date.now();
-            const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: 6, enabled: true, health: 'available',
+            const set = WorkflowTriggerSetV1Schema.parse({ automationId: 'harbor', revision: options.revision ?? 6, enabled: true, health: 'available',
                 project, placements: [project], ...(options.roleChanged ? { armedRolesOutdated: true } : {}),
                 context: { executionTarget: { kind: 'session' }, armedWorkflow: { bodyVersions: {},
                     holder: { kind: 'computer', accountId: 'machine-owner', machineId: shared.id, installationId: 'there' },
@@ -120,9 +123,9 @@ describe('trigger Runs on', () => {
                     nextRunAt: now + 10_800_000, triggerDefinitionEnvelope: null,
                     schedule: { kind: 'interval', everyMs: 10_800_000, scheduleExpr: null, timezone: null } }],
             });
-            return renderScreen(<WorkflowTriggerSection testIDPrefix="kept" presentation="sentence"
+            return <WorkflowTriggerSection testIDPrefix="kept" presentation="sentence"
                 set={set} draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={vi.fn()} status="ready"
-                onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />);
+                onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />;
         }
         const words = (screen: Awaited<ReturnType<typeof renderKeptSchedule>>, testID: string) =>
             screen.findHostByTestId(testID)?.findAll(node => typeof node.type === 'string')
@@ -145,6 +148,9 @@ describe('trigger Runs on', () => {
             await screen.pressByTestIdAsync(`${settingsLine}-action`);
             await vi.waitFor(() => expect(words(screen, `${settingsLine}-problem`)).toBeTruthy());
             expect(words(screen, settingsLine)).toBe(before);
+            // An ordinary save made a newer version, so the refusal of the older one is over.
+            await act(async () => screen.update(keptSchedule({ savedAt: Date.now(), revision: 7 })));
+            expect(screen.findHostByTestId(`${settingsLine}-problem`)).toBeNull();
         });
         it('offers one Save, by that name, while a Role is older too', async () => {
             const screen = await renderKeptSchedule({ savedAt: Date.now(), roleChanged: true });

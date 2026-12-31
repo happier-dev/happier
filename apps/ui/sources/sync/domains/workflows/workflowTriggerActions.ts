@@ -428,7 +428,7 @@ export async function saveUnheldTriggerSet(set: WorkflowTriggerSetV1, accountLif
     const preset = await readWorkflowTriggerArmingPreset(set.project, accountLifetime.scope);
     if (!refreshWorkSettings && !holdsOlder && (!preset || only === 'hosted' && preset.custody !== only)) return null;
     return writeTrigger('workflow.trigger.update', WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: set.automationId,
-        expectedRevision: set.revision, patch: { enabled: true }, ...(refreshWorkSettings ? { armingCustody: 'device' } : {}) }),
+        expectedRevision: set.revision, patch: { enabled: true } }),
     { project: set.project, enabled: true, preset }, { accountLifetime, confirmed: true });
 }
 
