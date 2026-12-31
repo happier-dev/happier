@@ -79,6 +79,20 @@ async function runGitWithRepositoryAccess(input: Readonly<{
         command: { ...input.command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } });
 }
 
+/** This computer's own Git was refused because it has no usable sign-in for the host; a timeout or a rejected ref is not this. */
+const isGitSignInRefusal = (result: ScmExecResult): boolean => !result.success
+    && (result.errorCode ?? getScmCommandIndeterminateErrorCode(result) ?? mapGitScmErrorCode(result.stderr || result.stdout)) === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+
+/** The account connected for the host takes over from this computer's own Git. When none can be used, for whatever reason,
+ * Git's own refusal stays the answer. */
+async function repeatWithConnectedAccount(input: Readonly<{
+    refusal: ScmExecResult; remote: string; url: string; command: Parameters<typeof runScmCommand>[0];
+}>, transport: RepositoryTransport): Promise<ScmExecResult> {
+    const access = await resolveRemoteAccess(input.remote, input.url).catch(() => null);
+    return access ? transport.run({ repositories: [{ url: input.url, authorizationHeader: access.authorizationHeader }],
+        command: { ...input.command, command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } }) : input.refusal;
+}
+
 /** Fetch a source tip after matching its saved or provider-confirmed URL to the checkout. */
 export async function runVerifiedGitFetch(input: Readonly<{
     cloneUrl: string;
@@ -90,13 +104,10 @@ export async function runVerifiedGitFetch(input: Readonly<{
     if (!input.useConnectedAccount && (!transport?.requesterAccountOnly || isLocalRepositoryUrl(input.cloneUrl))) {
         const remote = await input.resolveRemote();
         const result = await runScmCommand(input.commandFor(remote));
-        if (result.success || !transport || !input.cloneUrl.startsWith('https://')
-            || (result.errorCode ?? getScmCommandIndeterminateErrorCode(result) ?? mapGitScmErrorCode(result.stderr || result.stdout)) !== SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED) return { remote, result };
+        if (!transport || !input.cloneUrl.startsWith('https://') || !isGitSignInRefusal(result)) return { remote, result };
         // This computer's own Git has no sign-in for the host: the account connected for it reads, as it did for the clone.
-        const access = await resolveRemoteAccess(remote, input.cloneUrl);
-        return { remote, result: access ? await transport.run({
-            repositories: [{ url: input.cloneUrl, authorizationHeader: access.authorizationHeader }],
-            command: { ...input.commandFor(input.cloneUrl), command: 'git', installableKey: GIT_INSTALLABLE_DEP_ID } }) : result };
+        return { remote, result: await repeatWithConnectedAccount({ refusal: result, remote, url: input.cloneUrl,
+            command: input.commandFor(input.cloneUrl) }, transport) };
     }
     const connectedRemote = input.useConnectedAccount ? await input.resolveRemote() : undefined;
     const access = transport && input.cloneUrl.startsWith('https://')
@@ -153,7 +164,15 @@ export async function runGitPushWithConnectedAccount(input: Readonly<{
 }>): Promise<ScmExecResult> {
     const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
     if (transport?.requesterAccountOnly) return runGitRemoteWithRequesterAccount({ ...input, direction: 'push' }, transport);
-    if (!transport?.requiresConnectedAccount) return runScmCommand(input.command);
+    if (!transport?.requiresConnectedAccount) {
+        const result = await runScmCommand(input.command);
+        if (!transport || !input.remote || !isGitSignInRefusal(result)) return result;
+        // As for a fetch: the account connected for the host pushes where this computer's own Git has no sign-in.
+        const urls = await runScmCommand({ ...input.command, args: ['remote', 'get-url', '--push', '--all', input.remote] });
+        const [url, ...others] = urls.success ? urls.stdout.split(/\r?\n/).map(value => value.trim()).filter(Boolean) : [];
+        if (!url?.startsWith('https://') || others.length > 0) return result;
+        return repeatWithConnectedAccount({ refusal: result, remote: input.remote, url, command: input.command }, transport);
+    }
     const destinationMismatch = (): ScmExecResult => ({ success: false, exitCode: 128, stdout: '',
         stderr: 'fatal: Git push destination differs from the host-recorded Project files source.',
         errorCode: SCM_OPERATION_ERROR_CODES.SCM_SOURCE_CHANGED });
