@@ -424,6 +424,13 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "loginLaunches": [
         {
           "args": [],
+          "connectedAccountAuthentication": {
+            "modeId": "native-import",
+            "service": {
+              "localId": "claude-subscription",
+              "pluginId": "happier.agent.claude"
+            }
+          },
           "initialInput": "/login\r",
           "kind": "primary"
         }
