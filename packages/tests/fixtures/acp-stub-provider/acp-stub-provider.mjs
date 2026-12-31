@@ -22,6 +22,7 @@
  * `--scripted-tools` accepts a final prompt line `ACP_STUB_SCRIPT=["command", "next command"]`.
  * Each shell command runs in the Session cwd. Its actual result is published before the next
  * command starts, including when a failed command is followed by a retry in the same turn.
+ * `ACP_STUB_EDIT=replacement` in that mode asks for two edits under one tool call ID in the same turn.
  */
 
 import { exec, spawn } from 'node:child_process';
@@ -229,8 +230,7 @@ class AcpStubAgent {
     }
   }
 
-  async runApprovedTool(sessionId, tool, perform, marker) {
-    const toolCallId = randomUUID();
+  async runApprovedTool(sessionId, tool, perform, marker, toolCallId = randomUUID()) {
     await this.connection.sessionUpdate({ sessionId, update: {
       sessionUpdate: 'tool_call', toolCallId, status: 'pending', ...tool,
     } });
@@ -258,6 +258,15 @@ class AcpStubAgent {
     await this.connection.sessionUpdate({ sessionId, update: {
       sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
     } });
+  }
+
+  async requestEdit(sessionId, cwd, filename, toolCallId) {
+    const path = resolve(cwd, filename);
+    const oldText = await readFile(path, 'utf8');
+    const newText = oldText.replace(/^before\n/, 'after\n');
+    return this.runApprovedTool(sessionId, {
+      kind: 'edit', title: 'Edit file', content: [{ type: 'diff', path, oldText, newText }],
+    }, () => writeFile(path, newText), 'ACP_STUB_EDIT', toolCallId);
   }
 
   async runScript(sessionId, state, commands) {
@@ -363,12 +372,15 @@ class AcpStubAgent {
 
     const edit = parseTaggedValue(rawText, 'ACP_STUB_EDIT=');
     if (edit === 'small' || edit === 'large') {
-      const path = resolve(state.cwd, edit === 'large' ? 'large.txt' : 'note.txt');
-      const oldText = await readFile(path, 'utf8');
-      const newText = oldText.replace(/^before\n/, 'after\n');
-      return this.runApprovedTool(sessionId, {
-        kind: 'edit', title: 'Edit file', content: [{ type: 'diff', path, oldText, newText }],
-      }, () => writeFile(path, newText), 'ACP_STUB_EDIT');
+      return this.requestEdit(sessionId, state.cwd, edit === 'large' ? 'large.txt' : 'note.txt');
+    }
+
+    if (edit === 'replacement' && process.argv[2] === '--scripted-tools') {
+      const toolCallId = randomUUID();
+      state.canceled = false;
+      await this.requestEdit(sessionId, state.cwd, 'note.txt', toolCallId);
+      if (state.canceled) return { stopReason: 'cancelled' };
+      return this.requestEdit(sessionId, state.cwd, 'replacement-note.txt', toolCallId);
     }
 
     if (parseTaggedValue(rawText, 'ACP_STUB_QUESTION=') === 'ask') {

@@ -190,6 +190,37 @@ describe('ACP stub provider as a healthy custom ACP agent', () => {
     expect(await readFile(path, 'utf8')).toBe(after);
   });
 
+  it('asks again under the same tool call ID before editing the replacement file', async () => {
+    const cwd = await scratchCwd();
+    const first = resolve(cwd, 'note.txt');
+    const replacement = resolve(cwd, 'replacement-note.txt');
+    await Promise.all([writeFile(first, 'before\n'), writeFile(replacement, 'before\n')]);
+    const requests: RequestPermissionRequest[] = [];
+    const { agent, firstUpdate } = await connectToStub({
+      scriptedTools: true,
+      onPermission: async request => {
+        requests.push(request);
+        expect(await readFile(replacement, 'utf8')).toBe('before\n');
+        return requests.length === 1 ? 'deny' : 'allow';
+      },
+    });
+    const { sessionId } = await agent.request('session/new', { cwd, mcpServers: [] });
+    const running = agent.request('session/prompt', {
+      sessionId, prompt: [{ type: 'text', text: 'ACP_STUB_EDIT=replacement' }],
+    });
+    void running.catch(() => {});
+
+    expect(await firstUpdate).toMatchObject({ sessionUpdate: 'tool_call', kind: 'edit' });
+    await expect(running).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(requests.map(({ toolCall }) => toolCall.content)).toEqual([
+      [{ type: 'diff', path: first, oldText: 'before\n', newText: 'after\n' }],
+      [{ type: 'diff', path: replacement, oldText: 'before\n', newText: 'after\n' }],
+    ]);
+    expect(requests[0]?.toolCall.toolCallId).toBe(requests[1]?.toolCall.toolCallId);
+    expect(await readFile(first, 'utf8')).toBe('before\n');
+    expect(await readFile(replacement, 'utf8')).toBe('after\n');
+  });
+
   it('continues with the choice returned by form elicitation', async () => {
     const { agent, chunks, firstUpdate } = await connectToStub({ choice: 'second' });
     const { sessionId } = await agent.request('session/new', { cwd: repoRoot, mcpServers: [] });
