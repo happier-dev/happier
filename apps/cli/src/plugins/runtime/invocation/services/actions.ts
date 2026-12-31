@@ -44,7 +44,8 @@ import type {
     PluginInvocationSurface,
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { isMountedScheduleChange } from '@happier-dev/protocol/actions/specs/workflows';
 import { asksAfterTypedCommandV1 } from '@happier-dev/protocol/actions/typedCommandActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { originalPersonAwaitsLiveResult, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -1100,8 +1101,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
         // The host stamps only its own signed, mounted Action after admitting the exact input.
         // For trigger enrollment that press also covers the future steps disclosed on the form.
         const requesterBinding = source?.externalActionExecutionAuthorization?.binding;
-        const mountedTriggerAccountId = actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
-            && readRecord(parsedPluginInput.data).actionApproval === 'automatic'
+        const triggerInput = readRecord(parsedPluginInput.data);
+        const mountedTriggerMutation = (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+            && triggerInput.actionApproval === 'automatic')
+            || (actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
+            && isMountedScheduleChange(triggerInput));
+        const mountedTriggerAccountId = mountedTriggerMutation
             && source?.mountedHostedUiEffect && requesterBinding
             ? readAuthenticatedActionRequesterAccountIdV1(requesterBinding) : null;
         const mountedTriggerParent = mountedTriggerAccountId && source && params.seed.contribution

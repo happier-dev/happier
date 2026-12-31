@@ -70,6 +70,7 @@ it.each([
     { name: 'first App Social Schedule with its timer set to Ask and declined', effect: add, caller: 'ui', ask: 'plugin', social: true, rejectTimer: true },
     { name: 'App Social Schedule with default timer policy', effect: add, caller: 'ui', social: true },
     { name: 'CLI Social Schedule after approving the parent with default timer policy', effect: add, caller: 'cli', social: true },
+    { name: 'App Social Cancel with default timer policy', effect: update, caller: 'ui', social: true, cancel: true },
     { name: 'CLI Social Schedule after approving the parent with its timer set to Ask', effect: add, caller: 'cli', savedTimerAsk: true, social: true },
     { name: 'Agent Social Schedule after approving the parent with its timer set to Ask', effect: add, caller: 'agent', savedTimerAsk: true, social: true },
     { name: 'CLI Social Schedule after declining the parent', effect: add, caller: 'cli', rejectParent: true, social: true },
@@ -84,7 +85,7 @@ it.each([
     const input = 'input' in scenario ? scenario.input : operands[effect];
     const social = 'social' in scenario ? createSocialFixture() : undefined;
     const pluginId = social ? SOCIAL_PLUGIN_ID : 'example.scheduler';
-    const localId = social ? SOCIAL_ACTIONS.schedule : 'schedule';
+    const localId = social ? ('cancel' in scenario ? SOCIAL_ACTIONS.scheduledCancel : SOCIAL_ACTIONS.schedule) : 'schedule';
     const occurrenceId = createPluginRuntimeOccurrenceId(pluginId);
     const qualifiedId = formatQualifiedPluginActionId({ pluginId, localId });
     const computerAction = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduleOnComputer };
@@ -101,7 +102,15 @@ it.each([
     } });
     const writes: unknown[] = [];
     const approvals: string[] = [];
-    const socialInput = { account: socialAccount, project: socialProject, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 };
+    let socialInput: unknown = { account: socialAccount, project: socialProject, parts: [{ text: 'Ready to ship' }], scheduledAt: 2000 };
+    let cancelledPostId: string | undefined;
+    let cancelledAutomationId = automationId;
+    if (social && 'cancel' in scenario) {
+        const scheduled = await socialAccountActions[SOCIAL_ACTIONS.schedule].run(scheduleInput.parse(socialInput), social.context(1000));
+        cancelledPostId = scheduled.scheduledPostId;
+        cancelledAutomationId = scheduled.automationId;
+        socialInput = { scheduledPostId: cancelledPostId };
+    }
     const lifetime = new AbortController();
     const nativeApprovals = createBlockingApprovalCoordinator();
     onTestFinished(() => nativeApprovals.dispose());
@@ -144,6 +153,10 @@ it.each([
         readActionsSettings: () => settings,
         workflowAction: async ({ actionId, input, context }) => {
             writes.push({ actionId, input, accountId: context.runtimeAccountId, caller: context.actionCaller?.kind });
+            if (actionId === 'workflow.trigger.list') return { sets: [{ automationId: cancelledAutomationId, revision: 1, enabled: true,
+                health: 'available', triggers: [{ id: triggerId, revision: 0, enabled: true, createdAt: 1, updatedAt: 1,
+                    kind: 'schedule', schedule: { kind: 'once', scheduledAt: 2000 }, nextRunAt: 2000, triggerDefinitionEnvelope: null }] }] };
+            if (actionId === 'workflow.run.list') return { runs: [], metadataByRunId: {} };
             return { set: { automationId, revision: 2, enabled: actionId === add, health: 'available', triggers: [] }, triggerId };
         },
         approvalsCreate: async ({ request }) => {
@@ -195,15 +208,15 @@ it.each([
         owners, 'writesRemote', undefined, {
             localId, occurrenceId, executionTarget: 'account', surfaces: ['ui', 'cli', 'agent', 'plugin'],
             placementBindings: ['detailsPanel'],
-            confirmationWhen: social ? socialAccountActions[SOCIAL_ACTIONS.schedule].confirmationWhen : { presentUserUi: false, cli: false },
-            ...(social ? { inputSchema: scheduleInput.jsonSchema, confirmation: socialAccountActions[SOCIAL_ACTIONS.schedule].confirmation } : {}),
+            confirmationWhen: social ? socialAccountActions[localId].confirmationWhen : { presentUserUi: false, cli: false },
+            ...(social ? { inputSchema: socialAccountActions[localId].inputSchema.jsonSchema, confirmation: socialAccountActions[localId].confirmation } : {}),
             readAccountScope: async () => ({ serverId, accountId }),
             runAccount: async (rawInput, context) => {
                 const { services, signal } = context;
                 if (social) {
                     accountSignal = signal;
                     const boundary = social.context(1000);
-                    return socialAccountActions[SOCIAL_ACTIONS.schedule].run(scheduleInput.parse(rawInput), {
+                    return socialAccountActions[localId].run(socialAccountActions[localId].inputSchema.parse(rawInput), {
                         ...context, invokedAtMs: 1000, services: { ...services,
                             connectedAccounts: { ...services.connectedAccounts, getBinding: boundary.services.connectedAccounts.getBinding },
                             storage: { account: boundary.services.storage.account },
@@ -319,6 +332,23 @@ it.each([
             expect(social?.collection.put).not.toHaveBeenCalled();
             return;
         }
+    }
+    if (social && 'cancel' in scenario) {
+        const result = await Promise.race([
+            pending,
+            childWaiting.then(() => { throw new Error('Unexpected timer approval after admitting the Social cancellation'); }),
+        ]);
+        expect(approvals, JSON.stringify(result)).toEqual([]);
+        expect(result, JSON.stringify(result)).toMatchObject({ matched: true, result: { ok: true,
+            result: { scheduledPostId: cancelledPostId, cancelled: true } } });
+        expect(writes).toEqual([
+            expect.objectContaining({ actionId: 'workflow.trigger.list', accountId, caller: 'plugin' }),
+            expect.objectContaining({ actionId: 'workflow.run.list', accountId, caller: 'plugin' }),
+            expect.objectContaining({ actionId: update, accountId, caller: 'plugin',
+                input: expect.objectContaining({ automationId: cancelledAutomationId, patch: { enabled: false } }) }),
+        ]);
+        expect(await social.store.get(cancelledPostId!)).toMatchObject({ value: { outcome: { status: 'cancelled' } } });
+        return;
     }
     if ('ask' in scenario) {
         const beforeDecision = await Promise.race([

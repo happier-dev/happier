@@ -29,6 +29,7 @@ import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AUTHORITY_CEILING_HEADER_V1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
@@ -187,6 +188,52 @@ function withHostActionsSettings(executor: ReturnType<typeof createActionExecuto
 }
 
 describe('plugin invocation ActionsService', () => {
+    it('carries a mounted parent press to the default workflow trigger switch-off child', async () => {
+        const pluginId = 'happier.social';
+        const parentAction = { pluginId, localId: 'scheduled-cancel' };
+        const writes: unknown[] = [];
+        const reviewedChildren: unknown[] = [];
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'mounted-parent-proof', binding: {
+                serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner',
+                authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+                machineId: 'social-machine', installationId: 'social-installation', actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'mounted-parent-request', requestEnvelopeDigest: 'a'.repeat(43),
+                target: { kind: 'machine', machineId: 'social-machine' },
+            },
+        });
+        const context: ActionExecutorContext = {
+            surface: 'ui', authority: 'present_user', runtimeAccountId: 'owner', serverId: 'home', serverIdentityId: 'home',
+            actionRequestId: 'mounted-parent-request', externalActionTarget: authorization.binding.target,
+            actionAutomationPort: createEmptyActionAutomationPort('owner'),
+            mountedHostedUiEffect: true,
+            externalActionExecutionAuthorization: authorization,
+            actionCaller: { kind: 'plugin', pluginId, occurrenceId: 'social-occurrence', contributionLocalId: parentAction.localId, originSurface: 'ui' },
+        };
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                occurrenceId: 'social-occurrence', surface: 'ui',
+                sourceCustody: { kind: 'development', registeredRootId: 'social-root' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: context, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+            },
+            actionExecutor: { async execute(actionId, input, actionContext) {
+                writes.push({ actionId, input });
+                reviewedChildren.push(readHostAdmittedReviewedChildV1(actionContext));
+                return { ok: true, result: { set: { automationId: 'automation', revision: 2, enabled: false, health: 'available', triggers: [] }, triggerId: 'trigger' } };
+            } },
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        });
+        await expect(service.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+            automationId: 'automation', triggerId: 'trigger', expectedRevision: 1, patch: { enabled: false },
+        })).resolves.toMatchObject({ set: { enabled: false } });
+        expect(writes).toHaveLength(1);
+        expect(reviewedChildren).toHaveLength(1);
+        expect(reviewedChildren[0]).toBeTruthy();
+    });
+
     it('preserves the mounted-Window refusal for existing plugins without dispatching', async () => {
         const pluginId = 'example.current-window';
         const service = createPluginInvocationActionsService({

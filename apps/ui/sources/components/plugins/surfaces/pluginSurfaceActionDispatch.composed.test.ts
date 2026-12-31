@@ -4234,6 +4234,124 @@ describe('Board task controls through the contributed Action front door', () => 
             getStorage().setState(previous);
         }
     });
+
+    it.each([
+        { name: 'default settings', ask: false },
+        { name: 'saved Ask', ask: true },
+    ] as const)('executes a pressed Social Cancel workflow trigger update ($name)', async ({ ask }) => {
+        const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { installPortableAccountPluginReleaseForTest }, { scopedHomeActionExecutor }, { WORKFLOW_TRIGGER_UPDATE_ACTION_ID },
+            { isPluginActionApprovalRequestCreated }, { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary },
+            { answerExternalActionAccountForHome }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+            import('@/sync/ops/actions/scopedHomeActionExecutor'),
+            import('@happier-dev/protocol/actions/workflowTriggerActionIds'),
+            import('@happier-dev/plugin-sdk/actions'),
+            import('@/dev/testkit/harness/workflowAutomationHttpBoundary'),
+            import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverId = await homes.addHome({ name: 'Social cancellation', serverUrl: 'https://social-cancel.test',
+            serverIdentityId: 'srv_social_cancel', accountId, currentAccount: true, accountEncryptionMode: 'plain', hostedEscrowEnabled: true });
+        const lifetime = clientAccountLifetime(serverId);
+        const automationId = 'social-cancel-automation';
+        const triggerId = 'social-cancel-trigger';
+        const machineId = 'machine-1';
+        let receivedUpdate: unknown;
+        const automations = createWorkflowAutomationHttpBoundary();
+        automations.rows.set(automationId, createWorkflowAutomationDetailFixture({ id: automationId, revision: 1, triggerId }));
+        for (const route of ['/v3/automations', '/v3/automations/query']) {
+            homes.answer(serverId, `POST ${route}`, { select: async (_raw, http) => {
+                const response = await automations.handle(new URL(http.url), http.init);
+                if (!response) throw new Error('Missing Automation HTTP boundary');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const machine = await answerExternalActionAccountForHome(homes, serverId, {
+            actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, machineId, installationId: 'cancel-installation', tokenEpoch: 0,
+            execute(input) {
+                receivedUpdate = input;
+                return { set: { automationId, revision: 2, enabled: false, health: 'available', triggers: [] } };
+            },
+        });
+        await publishManageMachine(lifetime.scope, machineId, { activeAt: Date.now(),
+            access: machine.machine.access, installationId: 'cancel-installation', installationPublicKey: machine.machine.installationPublicKey });
+        for (const method of ['GET', 'PATCH', 'PUT'] as const) {
+            homes.answer(serverId, `${method} /v3/automations/${automationId}`, { select: async (_raw, http) => {
+                const response = await automations.handle(new URL(http.url), http.init);
+                if (!response) throw new Error('Missing Automation HTTP boundary');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        const action = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.scheduledCancel };
+        const cancel: PluginAccountActionHandler = async (_input, context) => {
+            const result = await context.services.actions.execute(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, {
+                automationId, triggerId, expectedRevision: 1, patch: { enabled: false },
+            }, { signal: context.signal });
+            if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+            return { scheduledPostId: 'social-post', cancelled: true };
+        };
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [action.localId]: { ...socialAccountActions[action.localId], run: cancel } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const declaration = resolveContributedAction(action);
+        if (!declaration?.available) throw new Error('Expected the installed Social Cancel Action');
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+            destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+        const accountContext = { serverId, expectedAccountId: accountId, authority: 'present_user' as const,
+            surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: SOCIAL_POSTS_PAGE,
+                occurrenceId: declaration.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            hostAction: { execute: scopedHomeActionExecutor(lifetime.scope, {}), context: accountContext },
+        });
+        const previous = getStorage().getState();
+        if (ask) await homes.requireUiApproval(serverId, WORKFLOW_TRIGGER_UPDATE_ACTION_ID);
+        const artifacts = homes.artifacts(serverId);
+        const approval = createDeferred<string>();
+        const stop = homes.subscribe(() => {
+            for (const artifact of artifacts.list()) {
+                const parsed = ApprovalRequestV2Schema.safeParse(JSON.parse(artifacts.readPlainBody(artifact.id) ?? 'null'));
+                if (parsed.success && parsed.data.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID && parsed.data.status === 'open') approval.resolve(artifact.id);
+            }
+        });
+        accountBrowserRelay.enabled = true;
+        nestedActionConfirmation.onShow = approve => approve();
+        try {
+            const carrier = await physicalHostApiCarrier('react-native', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                const caller = new AbortController();
+                const pending = settleComposed(carrier.api.executeAction(action, { scheduledPostId: 'social-post' }, { signal: caller.signal }));
+                if (!ask) {
+                    const outcome = await pending;
+                    expect(outcome).toMatchObject({ settled: 'fulfilled', result: { cancelled: true } });
+                    expect(receivedUpdate).toEqual({ automationId, triggerId, expectedRevision: 1, patch: { enabled: false } });
+                    expect(artifacts.list()).toHaveLength(0);
+                } else {
+                    const approvalId = await approval.promise;
+                    expect(receivedUpdate).toBeUndefined();
+                    expect(artifacts.list()).toHaveLength(1);
+                    caller.abort();
+                    expect(await pending).toMatchObject({ settled: 'rejected' });
+                    expect(receivedUpdate).toBeUndefined();
+                }
+            } finally { await carrier.dispose(); }
+        } finally {
+            stop(); accountBrowserRelay.enabled = false; nestedActionConfirmation.onShow = null;
+            getStorage().setState(previous); host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
+        }
+    });
 });
 
 it('names the item and its new state of a connected source in the question and saved request', async () => {

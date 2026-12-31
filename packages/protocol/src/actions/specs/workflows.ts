@@ -35,7 +35,7 @@ function editsScheduleSpendingLimit(actionId: WorkflowActionIdV1, input: unknown
   return target.spendingLimit !== undefined;
 }
 
-function isMountedScheduleChange(input: unknown): boolean {
+export function isMountedScheduleChange(input: unknown): boolean {
   const request = WorkflowTriggerUpdateRequestV1Schema.safeParse(input);
   if (!request.success) return false;
   const { automationId: _automationId, triggerId, expectedRevision: _expectedRevision, patch, ...otherRequest } = request.data;

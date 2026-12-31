@@ -14,7 +14,7 @@ import {
     selectedScheduledDraft, selectedScheduledOutcome, withScheduledDraft, type SavedPost, type SavedPostValue, type StoredPart,
 } from './postRecords.js';
 import {
-    activeScheduledPost, cloudStore, isQueuedScheduleTarget, oneShotSchedule, postStore, prepareCloudMediaHandoffs,
+    activeScheduledPost, cloudStore, disableSchedule, isQueuedScheduleTarget, oneShotSchedule, postStore, prepareCloudMediaHandoffs,
     readSchedule, scheduleRows, type ScheduleAccountContext, type ScheduledMediaHandoff, type ScheduledTargets,
 } from './scheduleState.js';
 import type { publishInput, SingleScheduleInput, updateInput } from './scheduleInputs.js';
@@ -172,10 +172,7 @@ export async function activateSchedule({ saved, pending, mediaHandoffs, schedule
         }
     } catch (error) {
         try {
-            const disabled = await services.actions.execute('workflow.trigger.update', {
-                automationId, expectedRevision: revision, patch: { enabled: false },
-            }, { signal });
-            if (isPluginActionApprovalRequestCreated(disabled)) throw refusal('approval_required');
+            if (await disableSchedule(automationId, revision, context)) throw refusal('approval_required');
         } catch (cleanupError) {
             throw withSecondaryFailure(error, 'social_automation_cleanup_failed', {
                 code: isPluginError(cleanupError) ? cleanupError.code : 'action_failed',
