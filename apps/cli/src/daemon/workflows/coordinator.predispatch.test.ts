@@ -417,7 +417,7 @@ it('retains a terminal native build failure from Deploy without authorizing repl
     const admittedRequest = { ...request, receipt: { ...request.receipt, state: 'queued' as const } };
     const target = createOwnServerDeploymentExecutor({
       ...host,
-      machineId: environment.environment.controllerMachineId,
+      machineId: environment.environment.controllerMachineId!,
       dispatchMember: async () => { throw new Error('A failed build cannot reach activation'); },
       dispatchBuild: deploy => buildOwnServerDeploymentReceipt(host, deploy),
     });

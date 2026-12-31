@@ -628,7 +628,8 @@ describe('visitor round Actions at the Home', () => {
                 const rootId = randomUUID();
                 const binding = { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId: run.id,
                     recordId: invocationId, sequence: '1', parentRecordId: rootId, memberOrdinal: '0', attempt: '0' } as const;
-                const answer = scenario === 'go_back' ? { choice: 'go_back' as const } : { choice: 'keep' as const, versionId: branches[0]!.id };
+                const answer: { choice: 'go_back' } | { choice: 'keep'; versionId: string } = scenario === 'go_back'
+                    ? { choice: 'go_back' } : { choice: 'keep', versionId: branches[0]!.id };
                 const progress = (result?: typeof answer) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
                     mode: 'plain', binding,
                     progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'visitor-answer', scope: [] },
@@ -665,7 +666,7 @@ describe('visitor round Actions at the Home', () => {
                 expect(retained.content.result).toEqual(timely ? answer : undefined);
                 const reading = await executeWorkflowVisitorPhaseV1({
                     phase: 'visitor_read', address, list: { items: [row] },
-                    started: { ...running, serverId, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
+                    started: { ...running, testId: running.testId!, round: running.round!, allocationRevision: running.allocationRevision! },
                     baselineVersionId: original.id, endsAtMs: timing.endsAtMs,
                     comparison: { goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: day, step: { event: 'signup' } }, furtherGoals: [], limits: [] },
                 }, context);
