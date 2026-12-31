@@ -11,6 +11,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from 
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/invokeActionIdV1';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import tweetnacl from 'tweetnacl';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -1899,7 +1900,7 @@ describe('ApprovalPromptCard', () => {
             state: 'completed',
             input: { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text } },
             result: { content: [{ type: 'text', text: JSON.stringify({
-                kind: 'approval_request_created', artifactId: 'approval-1', actionId: SEND_CHANNEL_ANSWER_ACTION_REF,
+                kind: 'approval_request_created', artifactId: 'approval-1', actionId: ACTION_INVOKE_ACTION_ID_V1,
             }) }] },
         });
         const screen = await renderWithSessionTranscriptSource(<MessageView
