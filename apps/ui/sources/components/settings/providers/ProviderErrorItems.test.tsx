@@ -83,7 +83,7 @@ describe('ProviderErrorItems', () => {
         expect(push).toHaveBeenCalledWith('/(app)/settings/providers/pc_a?serverIdentityId=srv_refused_start&machineId=machine-b');
     });
 
-    it('fits one compact line in a picker: glyph + title, icon-only retry, detail behind the glyph', async () => {
+    it('offers text Retry alongside Details and keeps the picker explanation on the glyph', async () => {
         const retry = vi.fn();
         const { ProviderErrorItems } = await import('./ProviderErrorItems');
         const screen = await renderScreen(<ProviderErrorItems
@@ -92,20 +92,45 @@ describe('ProviderErrorItems', () => {
             retry={retry}
         />);
 
-        // One line, no row chrome: no list Items at all.
-        expect(state(screen)).toBeUndefined();
-        const line = screen.findByTestId('provider-error:provider_rpc_response_invalid');
-        expect(line).toBeTruthy();
+        expect(screen.findByTestId('provider-error:provider_rpc_response_invalid-details-toggle')).toBeTruthy();
         expect(screen.getTextContent()).toContain('settingsProviders.errors.rpcResponseInvalidTitle');
         // The description is reachable (tooltip / accessible name on the glyph), not a second line.
         expect(screen.getTextContent()).not.toContain('settingsProviders.errors.rpcResponseInvalidDescription');
         expect(screen.findByTestId('provider-error-detail:provider_rpc_response_invalid')?.props.accessibilityLabel)
             .toBe('settingsProviders.errors.rpcResponseInvalidDescription');
-        // Retry is an icon-only control with an accessible name.
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.actions.retry');
         const action = screen.findByTestId('provider-error-action:provider_rpc_response_invalid');
         expect(action?.props.accessibilityLabel).toBe('settingsProviders.errors.actions.retry');
         await React.act(async () => { await action?.props.onPress?.(); });
         expect(retry).toHaveBeenCalledOnce();
+    });
+
+    it('reveals the typed cause and request ID only after opening picker Details', async () => {
+        const { ProviderErrorItems } = await import('./ProviderErrorItems');
+        const screen = await renderScreen(<ProviderErrorItems
+            presentation="line"
+            error={{
+                v: 1,
+                code: 'provider_rpc_response_invalid',
+                retryable: true,
+                action: 'retry',
+                requestId: 'req_7f3a',
+                failureCause: {
+                    kind: 'unknown',
+                    phase: 'dispatch',
+                    errorClass: 'UnknownThrownValue',
+                    errorCode: 'unknown_failure_cause',
+                    httpStatus: null,
+                },
+            }}
+            retry={vi.fn()}
+        />);
+
+        expect(screen.getTextContent()).not.toContain('unknown_failure_cause');
+        expect(screen.getTextContent()).not.toContain('req_7f3a');
+        await screen.pressByTestIdAsync('provider-error:provider_rpc_response_invalid-details-toggle');
+        expect(screen.getTextContent()).toContain('unknown_failure_cause');
+        expect(screen.getTextContent()).toContain('req_7f3a');
     });
 
     it('offers retry only when a retry callback is available', async () => {

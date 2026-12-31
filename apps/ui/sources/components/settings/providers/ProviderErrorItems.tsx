@@ -4,15 +4,15 @@ import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
-
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
 import { isProviderRequesterSettingsWithheld, presentProviderError, presentProviderRecoveryAction } from '@/providers/connection/errorPresentation';
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
 import { readMachineAdministrationTargetRouteParams } from '@/sync/domains/machines/administration/targetSelection';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { t } from '@/text';
-import { NoticeLine } from '@/components/ui/lists/NoticeLine';
 
 const styles = StyleSheet.create({
     /** A state inside a settings group stands on the rows' own padding, like the rows around it. */
@@ -26,9 +26,8 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
     error: unknown;
     /**
      * `'rows'` (default): one shared surface state with its cause and recovery.
-     * `'line'`: one compact line inside a picker — the severity
-     * glyph (its tooltip and accessible name carry the description), the title, and the recovery
-     * action as an icon-only control.
+     * `'line'`: a compact picker block with the explanation on the severity glyph
+     * and the recovery action beside Details.
      */
     presentation?: 'rows' | 'line';
     /** Rails use the shared compact state; page errors keep the enclosing surface's size. */
@@ -100,37 +99,22 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
         }
     };
 
-    if (props.presentation === 'line') {
-        const code = typedError.success ? typedError.data.code : 'unknown';
-        const actionTitle = actionPresentation && typedError.success ? t(actionPresentation.titleKey) : null;
-        return (
-            <NoticeLine
-                testID={`provider-error:${code}`}
-                tooltipTestID={`provider-error-detail:${code}`}
-                iconName={iconName}
-                iconColor={iconColor}
-                tooltip={t(presentation.descriptionKey)}
-                subject={props.subject}
-                title={t(isProviderRequesterSettingsWithheld(typedError.data) ? presentation.descriptionKey : presentation.titleKey)}
-                action={actionTitle ? {
-                    testID: `provider-error-action:${code}`,
-                    label: actionTitle,
-                    iconName: actionPresentation?.titleKey === 'settingsProviders.errors.actions.retry' ? 'arrow-clockwise' : 'caret-right',
-                    disabled: recoveryPending,
-                    onPress: (event) => void runRecovery(event),
-                } : undefined}
-            />
-        );
-    }
-
+    const picker = props.presentation === 'line';
+    const layout = picker ? undefined : props.layout;
     const code = typedError.success ? typedError.data.code : 'unknown';
+    const title = t(picker && isProviderRequesterSettingsWithheld(typedError.data) ? presentation.descriptionKey : presentation.titleKey);
     const card = <SurfaceStateCard
         testID={`provider-error:${code}`}
-        size={props.size}
-        layout={props.layout}
+        size={picker ? 'line' : props.size}
+        layout={layout}
         kind={presentation.severity === 'danger' ? 'error' : presentation.severity === 'warning' ? 'warning' : 'unavailable'}
-        title={t(presentation.titleKey)}
-        reason={props.reason ?? t(presentation.descriptionKey)}
+        icon={picker ? (
+            <Tooltip testID={`provider-error-detail:${code}`} label={t(presentation.descriptionKey)}>
+                <Icon name={iconName} size={ICON_SIZE.sm} color={iconColor} />
+            </Tooltip>
+        ) : undefined}
+        title={picker && props.subject ? `${props.subject} · ${title}` : title}
+        reason={picker ? undefined : props.reason ?? t(presentation.descriptionKey)}
         // Details names the shared Action cause when one exists, and the request to quote to support.
         diagnosticCode={presentation.context.failureCause?.errorCode ?? code}
         diagnosticDetail={[
@@ -146,5 +130,5 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
             onPress: runRecovery,
         } : undefined}
     />;
-    return props.layout === 'inline' ? <View style={styles.inlineInGroup}>{card}</View> : card;
+    return layout === 'inline' ? <View style={styles.inlineInGroup}>{card}</View> : card;
 });

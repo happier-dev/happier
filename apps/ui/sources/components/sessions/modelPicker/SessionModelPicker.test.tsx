@@ -689,7 +689,7 @@ describe('SessionModelPicker', () => {
         expect(expoRouter.push).toHaveBeenCalledWith(href);
     });
 
-    it('shows a discovery failure as one compact line, without a second "discovery unavailable" note', async () => {
+    it('offers Details for a discovery failure without a second "discovery unavailable" note', async () => {
         const retryProjection = vi.fn();
         const screen = await renderScreen(
             <SessionModelPicker
@@ -697,7 +697,7 @@ describe('SessionModelPicker', () => {
                 nativeModels={[{ value: 'default', label: 'Automatic' }, { value: 'opus', label: 'Opus' }]}
                 providerGroups={[]}
                 providerProjectionAuthoritative={false}
-                projectionError={createProviderErrorV1('provider_rpc_response_invalid')}
+                projectionError={createProviderErrorV1('provider_rpc_response_invalid', { requestId: 'req_projection' })}
                 retryProjection={retryProjection}
                 probe={{ phase: 'idle', failed: true }}
                 notes={[t('agentInput.model.unavailable')]}
@@ -709,6 +709,11 @@ describe('SessionModelPicker', () => {
         expect(screen.findByTestId('provider-error:provider_rpc_response_invalid')).toBeTruthy();
         expect(screen.findByTestId('provider-error-action:provider_rpc_response_invalid')).toBeTruthy();
         expect(screen.getTextContent()).not.toContain(t('agentInput.model.unavailable'));
+        expect(screen.getTextContent()).not.toContain('provider_rpc_response_invalid');
+        expect(screen.getTextContent()).not.toContain('req_projection');
+        await screen.pressByTestIdAsync('provider-error:provider_rpc_response_invalid-details-toggle');
+        expect(screen.getTextContent()).toContain('provider_rpc_response_invalid');
+        expect(screen.getTextContent()).toContain('req_projection');
     });
 
     it('explains why an encrypted Account cannot use its Provider on a shared machine', async () => {
