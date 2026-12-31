@@ -1,4 +1,4 @@
-import { EXPERIMENT_BEFORE_ID, readExperimentBaseValue, readExperimentBestValue, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, readExperimentBaseValue, readExperimentBestValue, readExperimentNotHeld, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
 /** The path in px. A step is as high as what was measured, and up is always better, whatever is measured. */
 export type ExperimentPathStep = Readonly<{
@@ -83,6 +83,8 @@ const BELOW_TARGET_PX = 5;
 /** The words of the target stand in this line right over it. */
 export const TARGET_WORDS_PX = 26;
 
+/** One that didn't hold stands where it was measured first; its words say both numbers. */
+const markValue = (item: ExperimentTry) => readExperimentNotHeld(item)?.first ?? item.value;
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
 /** The line of a number that hangs far enough down stands below the words of its step. */
 const isBelowWords = (y: number, stepY: number) => y - VALUE_LINE_PX / 2 >= stepY + EXPERIMENT_PATH_METRICS.wordsHeight;
@@ -108,7 +110,8 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         }
     }
 
-    const gains = [0, ...measured.map(gain)];
+    const marks = groups.flatMap((group) => group.posts.flatMap((item) => markValue(item) ?? []));
+    const gains = [0, ...[...measured, ...marks].map(gain)];
     const lowest = Math.min(...gains);
     const highest = Math.max(...gains);
     const target = view.measure.target;
@@ -151,11 +154,14 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
 
     /** What hangs below its step or stands above it says its number where neither the step's words nor a neighbour's mark or number stand. */
     const placePosts = (items: readonly ExperimentTry[], startX: number, fromY: number, last: boolean) => {
-        const drawn = items.flatMap((item, index) => item.value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(item.value) }]);
+        const drawn = items.flatMap((item, index) => {
+            const value = markValue(item);
+            return value === null ? [] : [{ index, center: startX + (index + 0.5) * unit, y: placeOf(value) }];
+        });
         const own: ExperimentPathPost[] = [];
         items.forEach((item, index) => {
             const mark = drawn.find((other) => other.index === index);
-            const text = size.small || !mark || Math.abs(mark.y - fromY) < 1 ? null : view.visitors ? view.measure.formatBare(item.value!) : view.measure.format(item.value!);
+            const text = size.small || !mark || readExperimentNotHeld(item) !== null || Math.abs(mark.y - fromY) < 1 ? null : view.visitors ? view.measure.formatBare(item.value!) : view.measure.format(item.value!);
             let value: ExperimentPathPost['value'] = null;
             if (mark && text !== null) {
                 // A neighbour is in the way with its mark and with the line it hangs from.

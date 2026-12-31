@@ -123,9 +123,14 @@ export type ExperimentView = Readonly<{
 
 export const EXPERIMENT_BEFORE_ID = 'before';
 
-/** What speaks against it carries one sign everywhere: it broke something, or it didn't hold. */
+/** Something speaks against it, so keeping it is the person's own decision: it broke something, or it didn't hold. */
 export function isExperimentTryRefused(item: ExperimentTry): boolean {
     return item.outcome === 'broke' || item.outcome === 'not_confirmed';
+}
+
+/** What broke something carries one red sign everywhere. A number that only didn't hold is quiet. */
+export function isExperimentTryBroken(item: ExperimentTry): boolean {
+    return item.outcome === 'broke' || item.outcome === 'not_confirmed' && item.mustStay?.some((entry) => entry.state === 'broke') === true;
 }
 
 /** What a try measured first and what it measured again, where that alone is why it didn't hold. */

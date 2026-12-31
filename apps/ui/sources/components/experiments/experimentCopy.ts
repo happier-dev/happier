@@ -112,7 +112,8 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
         sentence: isBeforeFirstVisitors(view) ? null : before === null || best === null ? t('experiments.headlineMeasuring')
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
-        tally: view.visitors ? t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
+        tally: view.visitors ? rounds === 1 && helped === 0 && view.tries.some((item) => item.outcome === 'left_out' && item.verdict === undefined) ? t('experimentVisitors.tallyLeftOut')
+            : t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
             : view.tries.length === 1 && view.tries[0]!.outcome === 'left_out' ? t('experiments.tallyLeftOut')
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')

@@ -4,6 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
+import type { ReactTestInstance } from 'react-test-renderer';
+
+import type { ExperimentView } from './experimentView';
 
 const bar = vi.hoisted(() => ({ getMerged: (): unknown => undefined }));
 vi.mock('expo-router', async () => {
@@ -35,6 +38,46 @@ describe('the page of one experiment', () => {
         const kept = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>)).getTextContent();
         expect(kept).toContain(both);
         expect(kept).not.toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
+    });
+
+    it('keeps the sign of something broken for a try that broke something, not for one that did not hold', async () => {
+        const { ExperimentPageSpecimen, EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const { ExperimentTryDetails } = await import('./ExperimentTryDetails');
+        const { ExperimentMiniPath } = await import('./ExperimentMiniPath');
+        const { ExperimentTryList } = await import('./ExperimentTryList');
+        const { StyleSheet } = await import('react-native');
+        const fell = EXPERIMENT_SCENES.fell!;
+        const BROKE = 'try-3', TIE = 'try-4', FELL = 'try-8';
+        const colors = (root: ReactTestInstance | null) => [...new Set(root!.findAll(() => true).flatMap(({ props }) => {
+            const { color, borderColor } = (StyleSheet.flatten(props.style) ?? {}) as { color?: unknown; borderColor?: unknown };
+            return [color, borderColor].filter((entry) => typeof entry === 'string');
+        }))].sort();
+        for (const [shown, prefix] of [[<ExperimentTryList view={fell} openId={null} compact={false} onOpen={() => {}} />, 'experiment-row-'], [<ExperimentLadder view={fell} onOpen={() => {}} />, 'experiment-rung-']] as const) {
+            const screen = await renderScreen(shown);
+            const of = (id: string) => colors(screen.findByTestId(`${prefix}${id}`));
+            expect(of(FELL), prefix).toEqual(of(TIE));
+            expect(of(BROKE), prefix).not.toEqual(of(TIE));
+        }
+        const strokes = async (id: string) => (await renderScreen(<ExperimentMiniPath view={{ ...fell, tries: fell.tries.filter((item) => item.outcome === 'kept' || item.id === id) }} />))
+            .root.findAll(({ props }) => props.r !== undefined).map(({ props }) => props.stroke);
+        expect(await strokes(FELL)).toEqual(await strokes(TIE));
+        expect(await strokes(BROKE)).not.toEqual(await strokes(TIE));
+        const warnings = async (view: ExperimentView, open: string) => (await renderScreen(<ExperimentTryDetails view={view} openId={open} />)).root.findAll(({ props }) => props.name === 'warning-circle').length;
+        expect(await warnings(fell, FELL)).toBe(0);
+        expect(await warnings(fell, BROKE)).toBeGreaterThan(0);
+        // Measured again, this one broke what must stay: that is more than a number that didn't hold.
+        const brokeAgain: ExperimentView = { ...fell, tries: fell.tries.map((item) => item.id === FELL ? { ...item, reason: 'Paying broke', mustStay: [{ id: 'pay', name: 'Paying', state: 'broke' }] } : item) };
+        expect(await warnings(brokeAgain, FELL)).toBeGreaterThan(0);
+        // It can still be kept all the same.
+        expect((await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="fell" open={FELL} /></AppPaneProvider>)).findByTestId('experiment-keep-anyway')).not.toBeNull();
+    });
+
+    it('says only that a try was left out on a phone, without its number', async () => {
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const phone = await renderScreen(<ExperimentLadder view={EXPERIMENT_SCENES.left_out!} onOpen={() => {}} />);
+        expect(phone.findByTestId('experiment-rung-try-2')?.props.accessibilityLabel).toBe(`Load the reviews later, ${t('experiments.outcomeLeftOut')}`);
     });
 
     it('asks whether to build on a better try, and hands over the answer once', async () => {

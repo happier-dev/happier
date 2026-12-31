@@ -7,9 +7,9 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentReason, describeExperimentStage, describeExperimentVisitorRound } from './experimentCopy';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, type ExperimentView } from './experimentView';
 
-type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; start?: boolean; refused?: boolean }>;
+type Row = Readonly<{ id: string; name: string; result: string; against: string; verdict: string; kept?: boolean; start?: boolean; broken?: boolean }>;
 
 /** Every try in the order it was made, in fixed columns; a narrow page keeps the name, the result and the reason, the newest first. */
 export const ExperimentTryList = React.memo(function ExperimentTryList(props: Readonly<{ view: ExperimentView; openId: string | null; compact: boolean; onOpen: (id: string) => void }>) {
@@ -21,7 +21,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
         return value === null || from === null ? '' : value === from ? measure.formatBare(0) : measure.formatChange(from, value);
     };
     const tries = view.tries.map((item): Row => ({ id: item.id, name: item.name, result: item.value === null ? '' : measure.format(item.value),
-            against: against(item.baseId, item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', refused: isExperimentTryRefused(item) }));
+            against: against(item.baseId, item.value), verdict: describeExperimentReason(item, view), kept: item.outcome === 'kept', broken: isExperimentTryBroken(item) }));
     /** What is being tried has a value as soon as it was measured once: the middle of what there is so far. */
     const soFar = view.current?.readings.find((reading) => reading.label === 'with')?.value ?? null;
     const current: readonly Row[] = view.current ? [{ id: view.current.id, name: view.current.name, result: soFar === null ? '' : measure.format(soFar), against: against(view.current.baseId, soFar),
@@ -32,7 +32,7 @@ export const ExperimentTryList = React.memo(function ExperimentTryList(props: Re
         ...(compact ? made.reverse() : made),
         { id: EXPERIMENT_BEFORE_ID, name: view.compared ? t('experiments.today') : t('experiments.before'), result: view.before.value === null ? '' : measure.format(view.before.value), against: '', verdict: '', start: true },
     ];
-    const verdictColor = (row: Row) => row.refused ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
+    const verdictColor = (row: Row) => row.broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     /** What one stands on, and what is being tried now; the rest is over. */
     const strong = (row: Row) => row.kept === true || row.start === true || row.id === view.current?.id;
     return (

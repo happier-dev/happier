@@ -11,7 +11,7 @@ import { VersionPicture } from '@/components/projects/deployments/versions/Versi
 
 import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
 const MARK_RADIUS = M.markRadius;
 /** In a list a narrower step carries only its number; its name would be two letters. */
@@ -134,7 +134,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                             stroke={layout.targetReached ? reached : theme.colors.text.secondary} strokeWidth={1} strokeDasharray="3 2" />)}
                         {layout.posts.map((post) => {
                             const x = post.x + post.width / 2;
-                            const color = isExperimentTryRefused(post.item) ? danger : quiet;
+                            const color = isExperimentTryBroken(post.item) ? danger : quiet;
                             if (post.y === null) return null;
                             const selected = openId === post.id;
                             return (
@@ -194,7 +194,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                     ) : null}
                     {layout.posts.map((post) => {
                         const broke = post.item.outcome === 'broke';
-                        const refused = isExperimentTryRefused(post.item);
+                        const broken = isExperimentTryBroken(post.item);
                         const top = post.y === null ? layout.groundY : Math.min(post.y, post.fromY) - MARK_RADIUS;
                         const reason = describeExperimentReason(post.item, view);
                         return (
@@ -203,14 +203,14 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 onPress={() => onOpen(post.id)} style={[styles.post, { left: post.x, width: post.width, top, height: size.height - top }]}>
                                 {post.value ? (
                                     <Text variant="meta" emphasis="semiBold" numberOfLines={1} style={[styles.postValue, post.value.side === 'left' ? { right: post.width / 2 + MARK_RADIUS + 4, textAlign: 'right' } : { left: post.width / 2 + MARK_RADIUS + 4 }, {
-                                        width: post.value.width, maxWidth: post.value.width, top: post.y! - top - 8, backgroundColor: post.y! < post.fromY ? theme.colors.surface.base : 'transparent', color: refused ? danger : theme.colors.text.secondary }]}>
+                                        width: post.value.width, maxWidth: post.value.width, top: post.y! - top - 8, backgroundColor: post.y! < post.fromY ? theme.colors.surface.base : 'transparent', color: broken ? danger : theme.colors.text.secondary }]}>
                                         {post.value.text}
                                     </Text>
                                 ) : null}
                                 {layout.dense ? null : (
                                     <View style={[styles.caption, { top: layout.groundY - top + 4 }, openId === post.id ? styles.captionOpen : null]}>
                                         <Text variant="meta" emphasis="medium" numberOfLines={view.visitors ? 2 : 3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
-                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentNotHeld(post.item, view) ?? describeExperimentOutcome(post.item, view)}</Text>
+                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, broken ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentNotHeld(post.item, view) ?? describeExperimentOutcome(post.item, view)}</Text>
                                     </View>
                                 )}
                             </HappierPressable>

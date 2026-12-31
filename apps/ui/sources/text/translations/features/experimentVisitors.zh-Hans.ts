@@ -131,7 +131,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     also_better: "也比今天的版本好。另一个表现最好。",
     few: ({ value, before, visitors }) => `从 ${before} 变为 ${value}，但只来了 ${visitors} 位访客。可能是偶然。`,
   },
-  tally: ({ count, helped }) => count === 0 ? "第一轮。" : `共 ${count} 轮，${helped === 0 ? "目前还没有改善" : `${helped} 轮有改善`}。`,
+  tally: ({ count, helped }) => count === 0 ? "第一轮。" : `共 ${count} 轮，${helped === 0 ? "没有改善" : `${helped} 轮有改善`}。`,
+  tallyLeftOut: "共 1 轮，你已排除。",
   round: {
     say: "对下一轮说点什么…",
     running: ({ count }) => `第 ${count} 轮，正在进行`,

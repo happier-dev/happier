@@ -10,7 +10,7 @@ import { VersionPicture } from '@/components/projects/deployments/versions/Versi
 
 import { describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import type { ExperimentVisitorVersion } from './experimentVisitorView';
-import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentNotHeld, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
+import { EXPERIMENT_BEFORE_ID, isExperimentTryBroken, readExperimentBaseValue, readExperimentNotHeld, resolveExperimentStepId, type ExperimentTry, type ExperimentView } from './experimentView';
 
 const LONGEST_RISE_PX = 72;
 
@@ -81,14 +81,14 @@ function Rung(props: Readonly<{ mark: 'open' | 'best' | 'step'; first: boolean; 
 function Miss(props: Readonly<{ item: ExperimentTry; view: ExperimentView; first: boolean; onPress: () => void }>) {
     const { item, view } = props;
     const { theme } = useUnistyles();
-    const refused = isExperimentTryRefused(item);
-    const color = refused ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
+    const broken = isExperimentTryBroken(item);
+    const color = broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;
     const reason = describeExperimentReason(item, view);
-    const line = item.value === null || item.outcome === 'tie' || readExperimentNotHeld(item) !== null ? reason : `${view.measure.format(item.value)}. ${reason}`;
+    const line = item.value === null || item.outcome === 'tie' || item.outcome === 'left_out' || readExperimentNotHeld(item) !== null ? reason : `${view.measure.format(item.value)}. ${reason}`;
     return (
         <HappierPressable testID={`experiment-rung-${item.id}`} accessibilityRole="button" accessibilityLabel={`${item.name}, ${line}`} onPress={props.onPress} style={[styles.row, styles.miss]}>
             <Rail first={props.first} last={false} />
-            <View style={[styles.missMark, { borderColor: refused ? color : theme.colors.text.tertiary }]}>{item.outcome === 'broke' ? <Icon name="x" size={8} color={color} /> : null}</View>
+            <View style={[styles.missMark, { borderColor: broken ? color : theme.colors.text.tertiary }]}>{item.outcome === 'broke' ? <Icon name="x" size={8} color={color} /> : null}</View>
             <View style={styles.words}>
                 <Text variant="body" emphasis="medium">{item.name}</Text>
                 <Text variant="body" style={{ color }}>{line}</Text>

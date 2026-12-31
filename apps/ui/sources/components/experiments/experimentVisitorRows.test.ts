@@ -267,6 +267,7 @@ describe('an experiment read from the rows its visitors’ rounds leave behind',
         const ended = left.look('succeeded');
         expect(ended.now).toBeNull();
         expect(ended.view?.tries[0]).toMatchObject({ name: 'run-a-1-1', outcome: 'left_out' });
+        expect(describeExperimentHeadline(ended.view!).tally).toBe(t('experimentVisitors.tallyLeftOut'));
     });
 
     it('says why the site didn’t keep the version', async () => {

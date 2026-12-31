@@ -12,7 +12,7 @@ import { describeExperimentOutcome, describeExperimentReason, describeExperiment
 import { ExperimentVisitorHow, ExperimentVisitorRoundPictures } from './ExperimentVisitorRoundDetails';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
 import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
-import { isExperimentTryRefused, readExperimentBaseValue, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
+import { isExperimentTryBroken, isExperimentTryRefused, readExperimentBaseValue, readExperimentNotHeld, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
 export function describeExperimentTryHeader(view: ExperimentView, id: string): Readonly<{ title: string; subtitle: string }> {
@@ -194,7 +194,7 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
     // Better in its try, and measuring it again gave no answer.
     const sure = kept && item.reason === undefined;
     const broke = item.outcome === 'broke';
-    const refused = isExperimentTryRefused(item);
+    const broken = isExperimentTryBroken(item);
     // One the person kept all the same still counts: it only says its two numbers.
     const fell = item.id === view.bestId ? null : readExperimentNotHeld(item);
     const outcome = broke || kept ? describeExperimentReason(item, view) : describeExperimentOutcome(item, view);
@@ -203,8 +203,8 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
         : fell ? t('experiments.notHeldBody', { first: view.measure.format(fell.first), again: view.measure.format(fell.again) }) : describeExperimentReason(item, view) === outcome ? null : describeExperimentReason(item, view);
     return (
         <View style={styles.line}>
-            <Icon name={sure ? 'check-circle' : refused ? 'warning-circle' : 'minus-circle'} size={ICON_SIZE.sm}
-                color={sure ? theme.colors.state.success.foreground : refused ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
+            <Icon name={sure ? 'check-circle' : broken ? 'warning-circle' : 'minus-circle'} size={ICON_SIZE.sm}
+                color={sure ? theme.colors.state.success.foreground : broken ? theme.colors.state.danger.textForeground : theme.colors.text.secondary} />
             <View style={styles.fill}>
                 <Text variant="heading">{outcome}</Text>
                 {body ? <Text variant="body" style={styles.quiet}>{body}</Text> : null}

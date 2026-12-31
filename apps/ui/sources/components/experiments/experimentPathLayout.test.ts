@@ -35,6 +35,15 @@ describe('layoutExperimentPath', () => {
         expect(layout.steps[0]!.best).toBe(true);
     });
 
+    it('stands a try that did not hold where it was measured first, and leaves its two numbers to its words', () => {
+        const fell: ExperimentTry = { ...attempt('fell', 8.4, 'not_confirmed', 'kept'), readings: [{ label: 'with', value: 7, values: [7] }, { label: 'again', value: 8.4, values: [8.4] }] };
+        const layout = layoutExperimentPath(view([attempt('kept', 8, 'kept'), fell], 'kept'), size)!;
+        const [mark] = layout.posts;
+        expect(mark!.y).toBeLessThan(mark!.fromY);
+        expect(mark!.y).toBeGreaterThanOrEqual(size.topRoom);
+        expect(mark!.value).toBeNull();
+    });
+
     it('draws a near target to scale and leaves a far one to the edge instead of flattening the picture', () => {
         const tries = [attempt('one', 9, 'kept'), attempt('two', 8, 'kept', 'one')];
         expect(layoutExperimentPath(view(tries, 'two', { measure: measure({ target: 7 }) }), size)!.targetY).not.toBeNull();

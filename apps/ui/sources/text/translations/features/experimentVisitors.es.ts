@@ -132,7 +132,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     also_better: "También mejor que la versión de hoy. Otra fue la mejor.",
     few: ({ value, before, count, visitors }) => `${value} en lugar de ${before}, pero solo con ${visitantes(count, visitors)}. Puede ser casualidad.`,
   },
-  tally: ({ count, helped }) => count === 0 ? "La primera ronda." : `${count === 1 ? "Una ronda" : `${count} rondas`}, ${helped === 0 ? "ninguna ha ayudado aún" : count === 1 ? "y ayudó" : `${helped} ayudaron`}.`,
+  tally: ({ count, helped }) => count === 0 ? "La primera ronda." : `${count === 1 ? "Una ronda" : `${count} rondas`}, ${helped === 0 ? count === 1 ? "y no ayudó" : "ninguna ayudó" : count === 1 ? "y ayudó" : `${helped} ayudaron`}.`,
+  tallyLeftOut: "Una ronda, y la descartaste.",
   round: {
     say: "Di algo para la próxima ronda…",
     running: ({ count }) => `Ronda ${count}, en marcha`,

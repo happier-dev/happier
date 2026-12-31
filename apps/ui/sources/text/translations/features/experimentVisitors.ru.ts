@@ -136,7 +136,8 @@ export const experimentVisitors: ExperimentVisitorsCopy = {
     also_better: "Тоже лучше сегодняшней версии. Другая оказалась лучше всех.",
     few: ({ value, before, count, visitors }) => `${value} вместо ${before}, но всего ${posetiteli(count, visitors)}. Это может быть случайность.`,
   },
-  tally: ({ count, helped }) => count === 0 ? "Первый раунд." : `Раундов: ${count}, ${helped === 0 ? "пока ни один не помог" : `помогло: ${helped}`}.`,
+  tally: ({ count, helped }) => count === 0 ? "Первый раунд." : `Раундов: ${count}, ${helped === 0 ? count === 1 ? "он не помог" : "ни один не помог" : `помогло: ${helped}`}.`,
+  tallyLeftOut: "Один раунд, и вы его исключили.",
   round: {
     say: "Скажите что-нибудь для следующего раунда…",
     running: ({ count }) => `Раунд ${count}, идёт сейчас`,
