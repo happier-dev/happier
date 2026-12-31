@@ -88,7 +88,7 @@ export async function refreshHeldWorkflowStepPools(
   scope: Parameters<typeof refreshWorkflowPoolSignIns>[0] & Readonly<{ machineId: string; ownMachine: boolean }>,
   saved: Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined,
   selection: Parameters<typeof readWorkflowStepAccountsV1>[0],
-  detached?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['detached'],
+  requireSealedPersonalGrants?: Parameters<typeof refreshWorkflowPoolSignIns>[1]['requireSealedPersonalGrants'],
 ): Promise<Parameters<typeof refreshWorkflowPoolSignIns>[2] | undefined> {
   const agentTarget = selection.agentTarget;
   const connectedServices = readWorkflowStepAccountsV1(selection, saved);
@@ -96,7 +96,7 @@ export async function refreshHeldWorkflowStepPools(
   return refreshWorkflowPoolSignIns(scope, {
     choices: [connectedServices],
     poolModelChoices: [{ agentTarget, connectedServices, useAgentDefault: false, modelRef: readAuthoredSessionModelSelection(selection)?.ref }],
-    ...(detached ? { detached } : {}),
+    ...(requireSealedPersonalGrants ? { requireSealedPersonalGrants } : {}),
   }, saved, scope.machineId, scope.ownMachine);
 }
 

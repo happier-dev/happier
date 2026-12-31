@@ -134,11 +134,9 @@ async function readRunPoolSignIns(
   lender: Lender, poolModelChoices: RunSignInNeeds['poolModelChoices'],
   defaultsByAgentTargetKey: WorkflowRunSignInsV1['defaultsByAgentTargetKey'],
   choices: readonly ConnectedServiceBindingsV2[], machineId?: string, readPoolMember = (group: QualifiedConnectedAccountGroupRef) => readRequesterPoolMember(lender, group),
-  sharedPoolRefusal?: ActionExecuteFailure,
 ) {
   return resolveWorkflowRunPoolSignInsV1({ choices, poolModelChoices, defaultsByAgentTargetKey, readPoolMember,
     selectBorrowedPoolModel: async (credential, agent, modelId) => {
-      if (sharedPoolRefusal) return sharedPoolRefusal;
       const { selectCliPoolTeamModel } = await import('@/session/services/sessionTeamCredentialProviderCatalog');
       return selectCliPoolTeamModel({ ...lender, machineId, allowDirect: true }, credential,
         { ...agent, resolvedAgentId: resolveExecutionRunRuntimeBackendId(agent.target) }, modelId === 'default' ? undefined : modelId);
@@ -291,9 +289,9 @@ export async function readKeptWorkflowSignIns(lender: RunLender,
 /** A new start can use only the requester's current member of each pool it names. */
 export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly<{
   choices: readonly ConnectedServiceBindingsV2[]; poolModelChoices: readonly WorkflowPoolModelChoiceV1[];
-  detached?: Readonly<{ sharedPoolRefusal: ActionExecuteFailure }>;
+  requireSealedPersonalGrants?: true;
 }>, saved: WorkflowRunSignInsV1, machineId: string, ownMachine: boolean): Promise<WorkflowRunSignInsV1> {
-  const { choices, poolModelChoices, detached } = input;
+  const { choices, poolModelChoices, requireSealedPersonalGrants } = input;
   const readGroups: Array<QualifiedConnectedAccountGroupRef & { poolName: string }> = [];
   const previousPools = saved.pools ?? [];
   const { pools, personal } = await readRunPoolSignIns(lender, poolModelChoices, saved.defaultsByAgentTargetKey, choices, machineId, async group => {
@@ -309,7 +307,7 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
       }
     }
     return member;
-  }, detached?.sharedPoolRefusal);
+  });
   if (readGroups.length === 0) return saved;
 
   const wasRead = (pool: QualifiedConnectedAccountGroupRef) => readGroups.some(group => sameQualifiedConnectedAccountGroupRef(group, pool));
@@ -325,11 +323,11 @@ export async function refreshWorkflowPoolSignIns(lender: Lender, input: Readonly
     const existing = accounts.findIndex(entry => sameQualifiedConnectedAccountRef(entry.account, account));
     const previous = previousPools.filter(pool => 'accountId' in pool && sameQualifiedConnectedAccountRef(account, pool));
     if (existing !== -1 && (previous.length === 0 || separatelyNamed.some(ref => sameQualifiedConnectedAccountRef(account, ref)))) continue;
-    const kept = detached || !ownMachine && previous.some(old => active.some(group => sameQualifiedConnectedAccountGroupRef(old, group)))
+    const kept = requireSealedPersonalGrants || !ownMachine && previous.some(old => active.some(group => sameQualifiedConnectedAccountGroupRef(old, group)))
       ? saved.accounts.find(entry => sameQualifiedConnectedAccountRef(entry.account, account)) : undefined;
     const poolName = readGroups.find(group => sameQualifiedConnectedAccountGroupRef(group, pool))?.poolName ?? pool.groupId;
     // The detached runner opens the grants sealed in the Workflow start.
-    const unavailable = detached ? { account, content: { refusal: 'connected_account_not_lendable' as const, label: poolName } } : undefined;
+    const unavailable = requireSealedPersonalGrants ? { account, content: { refusal: 'connected_account_not_lendable' as const, label: poolName } } : undefined;
     const fresh = kept ?? unavailable ?? await lendConnectedAccount(lender, account, ownMachine).then(lent => ({ account,
       content: lent.ok ? lent.content : { refusal: lent.code, label: poolName } }), (error: unknown) => {
       if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;

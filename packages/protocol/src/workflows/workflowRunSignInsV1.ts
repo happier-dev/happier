@@ -461,7 +461,7 @@ export async function resolveWorkflowRunPoolSignInsV1(input: Readonly<{
 
 export function projectWorkflowStepPoolSignInV1(signIns: Pick<WorkflowRunSignInsV1, 'pools'> | undefined, choice: WorkflowPoolStepChoice):
   Readonly<{ ok: true; connectedServices: WorkflowPoolStepChoice['connectedServices'];
-    teamCredentialModel?: TeamCredentialProviderModelSelectionV1; poolName?: string }> | ActionExecuteFailure {
+    teamCredentialModel?: TeamCredentialProviderModelSelectionV1; poolName?: string; sharedPoolServiceId?: string }> | ActionExecuteFailure {
   const { connectedServices, teamCredentialModel, agentTarget } = choice;
   if (!connectedServices) return { ok: true, connectedServices, teamCredentialModel };
   const pools = signIns?.pools?.filter(pool => 'poolName' in pool) ?? [];
@@ -478,7 +478,7 @@ export function projectWorkflowStepPoolSignInV1(signIns: Pick<WorkflowRunSignIns
   const bindingsByServiceId = Object.fromEntries(Object.entries(connectedServices.bindingsByServiceId)
     .filter(([serviceId, binding]) => !readBoundWorkflowPool(serviceId, binding, [pool])));
   return { ok: true, connectedServices: replaceWorkflowRunPoolsV1({ v: 2, bindingsByServiceId }, signIns?.pools),
-    teamCredentialModel: selection, poolName: pool.poolName };
+    teamCredentialModel: selection, poolName: pool.poolName, sharedPoolServiceId: buildQualifiedPluginContributionKey(pool.service) };
 }
 
 /** The step borrows an Agent's default only when neither its account choice nor its model supplies the sign-in. */
