@@ -2399,9 +2399,10 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
     });
 
     it.each([
-        ['Stop', undefined], ['Stop and send', undefined],
-        ['Stop', 'providerCancelled'], ['Stop and send', 'providerCancelled'],
-    ] as const)('tells whoever waits for the answer that the turn was stopped by %s (the Agent says: %s)', async (choice, reportedCancelCause) => {
+        ['Stop', undefined, true], ['Stop and send', undefined, true],
+        ['Stop', 'providerCancelled', true], ['Stop and send', 'providerCancelled', true],
+        ['Stop and send', undefined, false],
+    ] as const)('settles the stopped input on %s (provider cause: %s, person: %s)', async (choice, reportedCancelCause, byPerson) => {
         const agent = createNativeSessionBoundary(undefined, undefined, reportedCancelCause);
         const native = createNativeAgentSessionInteractionHostRuntime({
             runtime: { sessions: { open: request => agent.open(request) } },
@@ -2436,7 +2437,10 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             }; },
         });
         const send = (text: string, localId: string, pendingProviderAction: 'send' | 'interrupt_and_send' = 'send') => {
-            rows.push({ role: 'user', content: { type: 'text', text }, localId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction });
+            rows.push({ role: 'user', content: { type: 'text', text }, localId, authorAccountId: 'account-1', pendingProviderAction,
+                inputAdmissionReceipt: byPerson ? { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account-1',
+                    sessionRelationship: 'owner', verifiedPresentUser: true } : null,
+            });
             pending.wake?.();
         };
         // The waiter opens a Session by its full id; the bridge fixture calls the same Session 'session-1'.
@@ -2471,7 +2475,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['asked-input']));
             const waiting = waitForReply('asked-input');
             const { occurrenceId, current } = manager.getPublic('run-1')!.inputTurns!;
-            if (choice === 'Stop') await expect(manager.cancelCurrentTurn('run-1', { occurrenceId, turnId: current!.turnId })).resolves.toMatchObject({ ok: true });
+            if (choice === 'Stop') await expect(manager.cancelCurrentTurn('run-1', {
+                occurrenceId, turnId: current!.turnId, stoppedByPerson: byPerson,
+            })).resolves.toMatchObject({ ok: true });
             send('Do this instead', 'next-input', choice === 'Stop' ? 'send' : 'interrupt_and_send');
             expect(await waiting).toEqual(expect.objectContaining({ ok: true, result: { kind: 'fulfilled', outcome: { kind: 'cancelled' } } }));
             await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.current?.inputIds).toEqual(['next-input']));
@@ -2485,7 +2491,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(readStoredOutcome('next-input')).toEqual({ kind: 'answer', result: { sessionId: 'session-1', messageId: 'committed:next-answer' } });
             expect(replyMutations).toHaveLength(2);
             expect(transcriptPublications.filter(item => item.meta?.runtimeTurnId === current!.turnId || item.localId?.startsWith(`${current!.turnId}:`)))
-                .toMatchObject([{ localId: `${current!.turnId}:turn_cancelled`, body: { type: 'turn_cancelled', sidechainId: 'sidechain-1', cause: 'user' } }]);
+                .toMatchObject([{ localId: `${current!.turnId}:turn_cancelled`, body: {
+                    type: 'turn_cancelled', sidechainId: 'sidechain-1', cause: byPerson ? 'user' : 'providerCancelled',
+                } }]);
         } finally { vi.mocked(axios.get).mockRestore(); await attachment.release(); await backend.dispose(); }
     });
 

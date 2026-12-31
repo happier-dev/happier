@@ -14,6 +14,7 @@ import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/proto
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { isVerifiedRunPersonInput } from '@/session/services/transcript/typedSender';
 import { nameTurnStoppedByPerson } from '@/agent/runtime/session/turn/nameTurnStoppedByPerson';
 import { readStopAndSendRefusal } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
@@ -37,6 +38,7 @@ import { logger } from '@/ui/logger';
 import type { createDirectCredentialWithdrawalError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { createAssistantTurnOutput } from '../messages/assistantTurnOutput';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
+import { readRunCancellationCause } from '../cancelCurrentExecutionRunTurn';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { readRetainedExecutionRunStarter } from '../retainedState';
 import {
@@ -166,7 +168,7 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
     | 'prepareNextBoundedTurn'> & Readonly<{
     autonomousOnly?: true;
     takeResultContract?: () => ExecutionRunResultContractV1 | undefined;
-    readInterruptedTurnId?: () => string | null;
+    readPersonInterruptedTurnId?: () => string | null;
 }>) {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
@@ -291,9 +293,10 @@ export function observeRetainedExecutionRunTurns(options: Pick<RetainedExecution
                 );
             }
             if (event.kind === 'turn-cancelled' && activeTurnId === event.turnId && options.onTurnCancelled) {
-                const cancelled = nameTurnStoppedByPerson(event, event.turnId === options.readInterruptedTurnId?.()
-                    || (controller.turnCancelEpoch === controller.turnEpoch
-                        && (controller.turnCancelReason === 'cancel' || controller.turnCancelReason === 'steer')));
+                const interruptedTurnId = options.readPersonInterruptedTurnId?.();
+                const personStopTurnId = interruptedTurnId != null && interruptedTurnId === event.turnId
+                    ? interruptedTurnId : controller.personStopTurnId;
+                const cancelled = { ...event, cause: readRunCancellationCause(event, personStopTurnId) };
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
                     controller, () => options.onTurnCancelled!(cancelled, {
                         inputIds: acceptedInput?.inputIds, rawText: controller.buffer,
@@ -423,8 +426,8 @@ export function createRetainedExecutionRunInputDelivery(
     const { controller, runId } = options;
     /** Asked for with the input handed to the Agent last, until its turn starts. */
     let nextResultContract: ExecutionRunResultContractV1 | undefined;
-    /** The turn a "Stop and send" message ends here. */
-    let interruptedTurnId: string | null = null;
+    /** The exact turn being interrupted for an admitted person input. */
+    let personInterruptedTurnId: string | null = null;
     /** Messages whose refused steer lets them wait instead of settling them. */
     const heldInputIds = new Set<string>();
     const turnObservation = observeRetainedExecutionRunTurns({
@@ -434,7 +437,7 @@ export function createRetainedExecutionRunInputDelivery(
             nextResultContract = undefined;
             return contract;
         },
-        readInterruptedTurnId: () => interruptedTurnId,
+        readPersonInterruptedTurnId: () => personInterruptedTurnId,
     });
     // This delivery instance belongs to one provider occurrence. Explicit
     // pre-effect refusal retains its initial context; unknown custody does not
@@ -616,10 +619,11 @@ export function createRetainedExecutionRunInputDelivery(
         const rejoinedWithoutIncumbent = options.reopenedForInput === localId && !controller.turnInFlight;
         if (providerAction === 'interrupt_and_send' && !rejoinedWithoutIncumbent) {
             try {
-                interruptedTurnId = turnObservation.readActiveTurnId();
+                const interruptedTurnId = turnObservation.readActiveTurnId();
+                personInterruptedTurnId = isVerifiedRunPersonInput(input.inputAdmissionReceipt) ? interruptedTurnId : null;
                 await stopExecutionRunTurnForReplacement(controller, runtimeId, interruptedTurnId ?? controller.lastInputTurn?.turnId);
             } catch (cause) {
-                interruptedTurnId = null;
+                personInterruptedTurnId = null;
                 const refusal = readStopAndSendRefusal(cause);
                 const error = projectExecutionRunError(cause, { runId });
                 return {

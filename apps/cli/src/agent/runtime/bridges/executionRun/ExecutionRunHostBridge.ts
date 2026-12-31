@@ -225,7 +225,7 @@ import type {
   PreparedWorkerContextItem,
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
 import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
-import { cancelCurrentExecutionRunTurn, readRunCancellationCause } from './cancelCurrentExecutionRunTurn';
+import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, createDetachedExecutionRunTranscriptPublisher, detachedExecutionRunAnswerId, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
 import { readNativeRuntimeActivity } from '@/agent/runtime/session/activity/createHostRuntimeActivityProjection';
@@ -1656,8 +1656,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           await controller.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'turn-cancelled' });
           const transcript = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
           if (!transcript) throw createExecutionRunTranscriptCustodyError();
-          const cause = readRunCancellationCause(event, controller.personStopTurnId);
-          await commitRuntimeTurnCancellationMarker({ session: transcript, provider: this.parentProvider, event: { ...event, cause } });
+          await commitRuntimeTurnCancellationMarker({ session: transcript, provider: this.parentProvider, event });
         },
       }),
       preparePersonInputReports: async (localId, receipt) => {
