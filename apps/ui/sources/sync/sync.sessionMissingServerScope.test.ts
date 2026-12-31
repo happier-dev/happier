@@ -4885,6 +4885,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenNthCalledWith(1, {
             sessionId,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             patch: expect.objectContaining({
                 mode: 'owner_migration',
                 expectedAccountEncryptionMode: 'plain',
@@ -4908,6 +4909,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenNthCalledWith(2, {
             sessionId,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             patch: expect.objectContaining({
                 mode: 'owner',
                 metadataLayoutVersion: 1,
@@ -4989,6 +4991,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
             sessionId,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             patch: expect.objectContaining({
                 mode: 'shared_editor',
                 metadataLayoutVersion: 1,
@@ -5127,6 +5130,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         ).toHaveBeenCalledWith({
             sessionId,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             patch: expect.objectContaining({
                 mode: 'owner',
                 metadataLayoutVersion: 1,
@@ -5574,6 +5578,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             sessionId,
             serverId: activeServer.id,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             authority: expect.objectContaining({
                 scope: { serverId: activeServer.id, accountId: 'scope-test-account' },
                 request: expect.any(Function),
@@ -5828,6 +5833,7 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         expect(emitSessionMetadataUpdateWithServerScopeMock).toHaveBeenCalledWith({
             sessionId,
             isCurrent: expect.any(Function),
+            ensureAccountCurrent: expect.any(Function),
             patch: expect.objectContaining({
                 mode: 'owner_migration',
                 expectedAccountEncryptionMode: 'plain',
