@@ -89,10 +89,16 @@ export function createBrowserRecordingRoutes(input: Readonly<{
       const { recordingId } = started.recording;
       const finish = async (): Promise<RunBrowserFilm> => {
         const result = await input.service.stopRecording({ recordingId, automatic: true });
-        if (result.status === 'failed') return { kind: 'unavailable', reason: result.reason };
-        if (result.status === 'unavailable') return captureUnavailable;
+        if (result.status === 'failed' || result.status === 'unavailable') {
+          logger.warn('[recording] Run film stop refused', { recordingId,
+            reasonCode: result.status === 'failed' ? result.reason : result.reason.code });
+          return result.status === 'failed' ? { kind: 'unavailable', reason: result.reason } : captureUnavailable;
+        }
         const capture = input.service.readRetainedCaptureForRequester(recordingId, requesterAccountId);
-        if (!capture) return captureUnavailable;
+        if (!capture) {
+          logger.warn('[recording] Run film capture unavailable after stop', { recordingId });
+          return captureUnavailable;
+        }
         return { kind: 'captured', recordingId, path: capture.path, mime: capture.recording.mimeType,
           chapters: capture.chapters, discard: () => input.service.discardStorageRecording({ recordingId }) };
       };

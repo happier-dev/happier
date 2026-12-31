@@ -15,7 +15,7 @@ import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/action
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import {
   createWorkflowBrowserPreparations, hasBrowserPreparation, inheritedBrowserPreparation, readBrowserPreparationTarget,
-  requiresBrowserPreparation, selectBrowserPreparation, workflowBrowserSessionId,
+  requiresBrowserPreparation, retainWorkflowRecordingBrowser, selectBrowserPreparation, workflowBrowserSessionId,
 } from './workflowBrowserPreparation';
 import { readWrappedWorkflowSuiteTestV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
@@ -1614,7 +1614,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       const observedTurns = () => turnObservation.fromStart && turnObservation.unresolvedLeaves === 0
         ? { observedAgentTurns: turnObservation.ids.size } : {};
       let settlePurposeFailure: ((facts: WorkflowPurposeFailureFacts) => ReturnType<typeof readWorkflowPurposeFailure>) | undefined;
-      const browserRun = createWorkflowBrowserRun(runId, definition.purpose === 'test' ? deps : undefined);
+      const browserRun = createWorkflowBrowserRun(runId, definition.purpose === 'test' ? { deps, runId } : undefined);
       let fullyPassed = false;
       const outsideServiceOrigins = definition.purpose === 'suite' ? new Set<string>() : undefined;
       const observeOutsideServiceOrigin = outsideServiceOrigins
@@ -2014,17 +2014,24 @@ type WorkflowBrowserActionContext = NonNullable<ActionExecutorContext['browserRe
 
 const unavailableTestFilm = { kind: 'unavailable', reason: 'capture_unavailable' } as const;
 
-function createWorkflowBrowserRun(invocationId: string, test?: WorkflowCoordinatorDependencies) {
+function createWorkflowBrowserRun(invocationId: string, test?: Readonly<{ deps: WorkflowCoordinatorDependencies; runId: string }>) {
   const automatic: NonNullable<WorkflowBrowserActionContext['automaticBrowser']> = { pendingOpens: new Set() };
   const rulesFinishes: RetainedWorkflowBrowserRules = new Map();
   const film: {
     handle?: Parameters<NonNullable<typeof automatic.film>['retainFinish']>[0];
     capture?: TestFilmCapture;
+    missingReason?: string;
   } = {};
-  if (test?.publishTestFilm && test.browserAccountId) {
-    automatic.film = { requesterAccountId: test.browserAccountId, retainFinish: handle => { film.handle = handle; } };
+  let releaseRecordingBrowser: (() => void) | undefined;
+  const accountId = test?.deps.browserAccountId;
+  if (test?.deps.publishTestFilm && accountId) {
+    automatic.film = { requesterAccountId: accountId,
+      noteUnavailable: reason => { film.missingReason = reason; },
+      retainFinish: handle => { film.handle = handle; } };
+    releaseRecordingBrowser = retainWorkflowRecordingBrowser(workflowBrowserSessionId(invocationId, accountId),
+      test.runId, accountId, automatic);
   }
-  return { invocationId, automatic, rulesFinishes, film };
+  return { invocationId, automatic, rulesFinishes, film, releaseRecordingBrowser };
 }
 
 function publishTestFilm(deps: WorkflowCoordinatorDependencies, occurrence: TestFilmOccurrence) {
@@ -2047,8 +2054,15 @@ function canDeferTestFilmSettlement(browser: ExecutionContext['browserRun'], dep
 async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], discardFilm = false) {
   const finish = browser.automatic.finish;
   browser.automatic.finish = undefined;
+  const release = browser.releaseRecordingBrowser;
+  browser.releaseRecordingBrowser = undefined;
+  release?.();
+  await Promise.allSettled(browser.automatic.pendingOpens);
+  if (release && !browser.film.handle) {
+    logger.warn('[recording] Run film unavailable', { invocationId: browser.invocationId,
+      reasonCode: browser.film.missingReason ?? 'no_automatic_browser_open' });
+  }
   if (finish) {
-    await Promise.allSettled(browser.automatic.pendingOpens);
     const close = async () => {
       try { await finish(); }
       catch { logger.warn('[workflows] Automatic Browser cleanup failed.'); }
@@ -2060,7 +2074,11 @@ async function settlePreparedBrowsers(browser: ExecutionContext['browserRun'], d
         catch { logger.warn('[workflows] Local test film cleanup failed.'); }
       } else {
         // The capture source stays alive until Recorder has saved its final frames.
-        browser.film.capture = Promise.resolve().then(film.finish).catch(() => unavailableTestFilm);
+        browser.film.capture = Promise.resolve().then(film.finish).catch(error => {
+          logger.warn('[recording] Run film finish failed', { invocationId: browser.invocationId,
+            failureCause: projectActionFailureCauseV1(error, 'recording.capture_finish') });
+          return unavailableTestFilm;
+        });
         await browser.film.capture;
       }
     }
@@ -5976,7 +5994,7 @@ async function executeWorkflowBlock(
       suiteBrowserProfileId: context.definition.purpose === 'suite'
         ? context.authoredDefinition.defaults.browserProfileId ?? context.suiteBrowserProfileId
         : context.suiteBrowserProfileId,
-      ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId, childPurpose === 'test' ? context.deps : undefined) } : {}),
+      ...(ownBrowser ? { browserRun: createWorkflowBrowserRun(row.recordId, childPurpose === 'test' ? { deps: context.deps, runId: context.runId } : undefined) } : {}),
       ...(context.hasBrowserSet && (ownBrowser || child.purpose === 'suite')
         ? { browserPreparationScope: context.browserPreparations.enter(key, context.browserPreparationScope) } : {}),
       projectWorkspace: { descriptor: workspace,

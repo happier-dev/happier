@@ -1059,7 +1059,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await expect(admitWorkflowRun(input)).rejects.toMatchObject({ code: 'run_access_denied' });
     });
 
-    it.each(["requester", "restricted", "composed", "quota"] as const)("stores an assigned Machine's film after the failed Run has settled (%s)", async authKind => {
+    it.each(["requester", "restricted", "composed", "composed-ask", "quota"] as const)("stores an assigned Machine's film after the failed Run has settled (%s)", async authKind => {
         const { owner, machine, viewer, runId } = await fixture();
         const keyPair = tweetnacl.sign.keyPair();
         const homeId = await getOrCreateServerIdentityId();
@@ -1078,7 +1078,8 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         await db.automationRun.update({ where: { id: runId }, data: {
             state: 'failed', finishedAt: new Date(), workflowCustodyState: 'settled', attempt: 1,
         } });
-        const invocationId = authKind === 'composed' ? runId : crypto.randomUUID();
+        const usesRecorder = authKind === 'composed' || authKind === 'composed-ask';
+        const invocationId = usesRecorder ? runId : crypto.randomUUID();
         const fileId = crypto.randomUUID();
         const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
             mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: owner.id, runId,
@@ -1139,7 +1140,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 }
                 return;
             }
-            if (authKind === 'composed') {
+            if (usesRecorder) {
                 const { runFailingTestWithRecorder } = await import('../../../../cli/src/daemon/workflows/workflowRunFilm.testkit');
                 const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
                 const createPublisherHeader: CreatePluginInstallationPublisherHeader = request => createSignedPluginInstallationPublisherHeader({
@@ -1147,7 +1148,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
                 });
                 const run = await runFailingTestWithRecorder({ serverHttpBaseUrl,
                     token: credential.authorization.slice('Bearer '.length), bytes, accountId: owner.id, runId,
-                    machineId: machine.id, createPublisherHeader,
+                    machineId: machine.id, createPublisherHeader, askForOpen: authKind === 'composed-ask',
                 });
                 expect(run.result).toMatchObject({ state: 'failed' });
                 expect(run.records).toEqual(expect.arrayContaining([
@@ -1172,7 +1173,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             const receipt = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
                 headers: await bearer(owner.id), payload: { operation: 'invocations.get', runId, invocationId } });
             let downloadableId: string = fileId;
-            if (authKind === 'composed') {
+            if (usesRecorder) {
                 const envelope = parseWorkflowStoredContentEnvelopeV1(receipt.json().invocation.filmEnvelope);
                 if (!envelope) throw new Error('Film receipt missing');
                 const opened = openWorkflowInvocationFilmStoredEnvelopeV1({

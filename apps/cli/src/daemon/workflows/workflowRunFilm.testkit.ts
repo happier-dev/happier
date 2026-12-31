@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '../../../../../packages/tests/src/testkit/actionExecutorBoundary';
 import { createBrowserDaemonRuntimeActionExecutor } from '../browser/actions/runtimeActionExecutor';
 import { createBrowserDaemonControlBroker } from '../browser/control/broker';
@@ -23,6 +25,7 @@ export async function runFailingTestWithRecorder(input: Readonly<{
     accountId: string;
     machineId: string;
     bytes: Uint8Array;
+    askForOpen: boolean;
     serverHttpBaseUrl: string;
     token: string;
     createPublisherHeader: Parameters<typeof createWorkflowRunStorageClient>[0]['createPublisherHeader'];
@@ -70,7 +73,16 @@ export async function runFailingTestWithRecorder(input: Readonly<{
                 subscribeCdpEvents: () => () => undefined,
             },
         }));
+        let approval: ApprovalRequest | null = null;
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+                [BROWSER_VIEW_OPEN_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] },
+            } }),
+            // Artifact storage and Home currentness are the external approval boundaries in this fixture.
+            approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'film-open-approval' }; },
+            approvalsGet: async () => approval,
+            approvalsUpdate: async ({ request }) => { approval = request; return { ok: true }; },
+            isApprovalExecutionOriginCurrent: async () => true,
             runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({
                 control: createBrowserDaemonControlRoutes({ broker }),
                 featureGate: { isEnabled: () => true, refresh: async () => {} },
@@ -81,7 +93,23 @@ export async function runFailingTestWithRecorder(input: Readonly<{
         let publication: Promise<void> | undefined;
         const coordinator = createTestWorkflowCoordinator({
             store, browserAccountId: input.accountId, rootInvocationRecordId: input.runId,
-            action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', bypassApprovals: true }),
+            action: { executor, buildContext: async ({ runId, authorization }) => ({
+                surface: 'agent', authority: 'account_automation', bypassApprovals: !input.askForOpen,
+                serverId: 'home', runtimeAccountId: input.accountId, defaultSessionMachineId: input.machineId,
+                actionCaller: { kind: 'workflowRun', runId, authorization, authenticatedStarterV1: {
+                    requestRef: 'film-manual-start', requester: { serverId: 'home', accountId: input.accountId },
+                } },
+            }),
+                async observeApproval({ artifactId }) {
+                    const open = store.list().find(row => row.blockId === 'open');
+                    if (!input.askForOpen || open?.lifecycle !== 'waiting_for_approval') throw new Error('Expected the browser Open to Ask');
+                    const decision = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                        { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: input.accountId });
+                    if (!decision.ok || !approval) throw new Error(`Open approval failed: ${JSON.stringify(decision)}`);
+                    const result = buildActionExecuteResultFromRecordedApprovalExecution(approval);
+                    if (!result?.ok) throw new Error(`Open replay failed: ${JSON.stringify(result)}`);
+                    return result;
+                },
                 observeRun: async () => { throw new Error('A browser check does not launch a Run'); } },
             async executeStep(params) {
                 await params.beforeInputAdmission();

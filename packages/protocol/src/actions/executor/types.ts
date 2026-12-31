@@ -751,6 +751,7 @@ export type ActionExecutorContext = Readonly<{
       pendingOpens: Set<Promise<unknown>>;
       film?: {
         requesterAccountId: string;
+        noteUnavailable?(reasonCode: string): void;
         retainFinish(handle: Readonly<{
           finish(): Promise<
             | Readonly<{ kind: 'unavailable'; reason: import('../../browser/recording/v1.js').BrowserRecordingOutcomeReasonV1 }>
