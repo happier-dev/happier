@@ -12,7 +12,7 @@ import { readPackagedContributionRegistry, type ProcessRoleContributions } from 
 
 let daemonRuntimeContributionRegistry: ResolvedContributionRegistry | null = null;
 let daemonRuntimePluginEnablement: Readonly<Record<string, ResolvedPluginEnablement>> | undefined;
-const daemonRuntimeRegistriesByPluginId = new Map<string, ResolvedContributionRegistry>();
+const daemonRuntimeDeclarationsByPluginId = new Map<string, ResolvedContributionRegistry>();
 let lastDaemonRuntimeDeclarations: Readonly<{ key: string; declarations: ResolvedContributionRegistry }> | null = null;
 
 function readDaemonRuntimePluginEnablement(): Readonly<Record<string, ResolvedPluginEnablement>> {
@@ -61,9 +61,20 @@ function applyDaemonRuntimeAdmission(
   });
 }
 
+function readPackagedDaemonRuntimeDeclarations(
+  pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
+): ResolvedContributionRegistry | undefined {
+  const allBundledEnabled = BUNDLED_FIRST_PARTY_PLUGIN_METADATA.every(
+    plugin => pluginEnablementById[plugin.pluginId]?.enabled === true,
+  ) && Object.values(pluginEnablementById).every(fact => fact.enabled);
+  return allBundledEnabled ? readPackagedContributionRegistry() : undefined;
+}
+
 function resolveDaemonRuntimeDeclarations(
   pluginEnablementById: Readonly<Record<string, ResolvedPluginEnablement>>,
 ): ResolvedContributionRegistry {
+  const packaged = readPackagedDaemonRuntimeDeclarations(pluginEnablementById);
+  if (packaged) return packaged;
   const key = JSON.stringify(Object.keys(pluginEnablementById).sort().map(pluginId => [pluginId, pluginEnablementById[pluginId]]));
   if (lastDaemonRuntimeDeclarations?.key === key) return lastDaemonRuntimeDeclarations.declarations;
   const declarations = createResolvedContributionRegistry(
@@ -76,8 +87,11 @@ function resolveDaemonRuntimeDeclarations(
 /**
  * Headless daemon/CLI runtime contribution snapshot.
  *
- * Excludes proven UI-only presentation contribution families (`ui.views`,
- * `ui.renderers`, `ui.settingsGroups`, `ui.settingsPages`, `ui.listExtensions`,
+ * When all bundled plugins are enabled in a packaged build, reuses the
+ * pre-built packaged contribution registry directly instead of re-reading and
+ * re-projecting manifests from disk. On the live fallback path, excludes
+ * UI-only presentation contribution families (`ui.views`, `ui.renderers`,
+ * `ui.settingsGroups`, `ui.settingsPages`, `ui.listExtensions`,
  * `ui.translations`, `openableContentViewers`, `searchProviders`, `mediaSource`,
  * `composerControls`, `composerRegions`, `sessionHeaderActions`,
  * `transcriptActivities`, `sessionInfoSections`, `atmospherePictures`, `sounds`,
@@ -92,37 +106,44 @@ export function getDaemonRuntimeContributionRegistry(params?: Readonly<{
     daemonRuntimeContributionRegistry = getDaemonRuntimeContributionRegistry({
       pluginEnablementById: readDaemonRuntimePluginEnablement(),
     });
-    daemonRuntimeRegistriesByPluginId.clear();
+    daemonRuntimeDeclarationsByPluginId.clear();
     return daemonRuntimeContributionRegistry;
   }
   const declarations = resolveDaemonRuntimeDeclarations(params.pluginEnablementById);
   return applyDaemonRuntimeAdmission(declarations, params.pluginEnablementById);
 }
 
-/** Narrow single-plugin daemon runtime contribution snapshot without UI-only declarations. */
+/** Narrow single-plugin daemon runtime contribution snapshot. */
 export function getDaemonRuntimeContributionRegistryForPlugin(pluginId: string): ResolvedContributionRegistry {
   if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
-  const retained = daemonRuntimeRegistriesByPluginId.get(pluginId);
-  if (retained) return retained;
-  const registry = getDaemonRuntimeContributionRegistryForPlugins([pluginId]);
-  if (Object.hasOwn(registry.pluginEnablementById ?? {}, pluginId)) daemonRuntimeRegistriesByPluginId.set(pluginId, registry);
-  return registry;
+  const pluginEnablementById = readDaemonRuntimePluginEnablement();
+  const packaged = readPackagedDaemonRuntimeDeclarations(pluginEnablementById);
+  if (packaged) return applyDaemonRuntimeAdmission(packaged, pluginEnablementById);
+  const retained = daemonRuntimeDeclarationsByPluginId.get(pluginId);
+  if (retained) return applyDaemonRuntimeAdmission(retained, pluginEnablementById);
+  const declarations = createResolvedContributionRegistry(
+    resolveBuiltInContributions({ pluginIds: [pluginId], contributionDomain: 'daemonRuntime', pluginEnablementById }),
+  );
+  if (Object.hasOwn(pluginEnablementById, pluginId)) {
+    daemonRuntimeDeclarationsByPluginId.set(pluginId, declarations);
+  }
+  return applyDaemonRuntimeAdmission(declarations, pluginEnablementById);
 }
 
 /** Project exact bundled owners against their enabled declaration reference closure. */
 export function getDaemonRuntimeContributionRegistryForPlugins(pluginIds: readonly string[]): ResolvedContributionRegistry {
   if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
   const pluginEnablementById = readDaemonRuntimePluginEnablement();
-  const declarations = createResolvedContributionRegistry(
-    resolveBuiltInContributions({ pluginIds, contributionDomain: 'daemonRuntime', pluginEnablementById }),
-  );
+  const declarations = readPackagedDaemonRuntimeDeclarations(pluginEnablementById)
+    ?? createResolvedContributionRegistry(
+      resolveBuiltInContributions({ pluginIds, contributionDomain: 'daemonRuntime', pluginEnablementById }),
+    );
   return applyDaemonRuntimeAdmission(declarations, pluginEnablementById);
 }
 
 /** The classifier consumes only these daemon families, which also exist in the full packaged projection. */
 export function getDaemonRuntimeProcessRoleContributions(): ProcessRoleContributions {
   if (daemonRuntimeContributionRegistry) return daemonRuntimeContributionRegistry;
-  const enablement = readDaemonRuntimePluginEnablement();
-  const packaged = Object.values(enablement).every(fact => fact.enabled) ? readPackagedContributionRegistry() : undefined;
-  return packaged ?? getDaemonRuntimeContributionRegistry();
+  return readPackagedDaemonRuntimeDeclarations(readDaemonRuntimePluginEnablement())
+    ?? getDaemonRuntimeContributionRegistry();
 }
