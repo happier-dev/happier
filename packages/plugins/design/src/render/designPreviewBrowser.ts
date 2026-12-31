@@ -97,7 +97,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const { body, header } = input;
         const { work, media } = decodeDesignWorkContent({ header, body: body.kind === 'text' ? body.text : body },
             body.kind === 'binary' ? body.bytes : undefined, { admit: 'work-or-preview' });
-        const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
+        // A set of photos is its photos: the empty frame it started with is nothing to look at.
+        const photos = readDesignReviewAlbum(work);
+        const frameIds = photos?.map(photo => photo.frameId) ?? work.roots.flatMap(id => frameIdsUnder(work, id));
         const document = root.ownerDocument;
         const stylesheet = document.createElement('link');
         stylesheet.rel = 'stylesheet';
@@ -285,7 +287,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         fit.className = 'design-preview__zoom';
         button(zooms, 'Zoom in', [icon(document, 'plus')], () => { zoom = clampDesignZoom(currentZoom() * DESIGN_ZOOM_STEP); layout(); });
         // Somebody looking at one photo of a set needs only the zoom.
-        const album = review && readDesignReviewAlbum(work);
+        const album = review && photos;
         if (album) toolbar.replaceChildren(zooms);
         preview.append(stylesheet, stage);
         if (input.mode !== 'compare') preview.append(toolbar);

@@ -897,3 +897,31 @@ it('reports album photos in frame order and draws an individual photo using its 
     vi.unstubAllGlobals();
   }
 });
+
+it('opens a set of photos on its first photo, without the empty frame it started with', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const root = mountHost();
+  const image = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
+  const photo = DesignLayerTreeV1Schema.parse({ roots: ['photo'], nodes: { photo: el('img', [], { assetId: image.assetId }) } });
+  const starter = { ...frame(DesignLayerTreeV1Schema.parse({ roots: [], nodes: {} })), frameId: 'frame-1', frameRevision: 1 };
+  const work = DesignWorkV1Schema.parse({
+    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [image.assetId], themeModes: [],
+    nodes: { 'frame-1': { kind: 'frame', title: 'Frame 1', children: [] },
+      first: { kind: 'frame', title: 'First', children: [] }, second: { kind: 'frame', title: 'Second', children: [] } },
+    roots: ['frame-1', 'first', 'second'],
+    frames: { 'frame-1': starter, first: { ...frame(photo), frameId: 'first' }, second: { ...frame(photo), frameId: 'second' } },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 }],
+  });
+  const dispose = designPreviewBrowser.mount(root, {
+    title: 'Album', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'binary', bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image], fontFaces: [] }), mime: DESIGN_PACKAGE_MIME_V1 },
+    networkOff: true, signal: new AbortController().signal,
+  });
+  try {
+    expect(root.querySelector('.design-preview__label')?.textContent).toContain('First');
+    expect([...root.querySelectorAll('select option')].map(option => option.textContent)).toEqual(['First', 'Second']);
+  } finally {
+    dispose?.();
+    vi.unstubAllGlobals();
+  }
+});

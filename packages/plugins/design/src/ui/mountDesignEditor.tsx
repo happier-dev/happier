@@ -1405,11 +1405,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     | { kind: 'discussion'; key: string; action: ReturnType<typeof prepareDesignComment> }
     | { kind: 'link'; key: string; action: Promise<JsonValue> };
   const preparedPosts = new Map<string, PreparedPost>();
-  async function readReviewDisplayName(fallback: string): Promise<string> {
+  async function readOwnProfile() {
     const profile = await input.executeAction('account.profile.get', {}, options);
-    return !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
-      ? profile.name.trim() : fallback;
+    const read = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) ? profile : {};
+    const words = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+    return { name: words(read.name), username: words(read.username) };
   }
+  /** The name other people read; a username is never put in its place. */
+  const readReviewDisplayName = async (fallback: string) => (await readOwnProfile()).name || fallback;
   async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput, localId: string): Promise<JsonValue> {
     const name = await readReviewDisplayName(say('plugins.design.ui.owner', 'Owner'));
     const parts = buildDesignCommentParts(draft, localId);
@@ -5339,9 +5342,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     // Closing a question the window asked leaves the focus with the host; the pointer comes back all the same.
     listenOnEditorWindow('pointerover', event => { if (event.relatedTarget === null) readAfterShare(); });
     if (editable()) void readAlbumPeople().catch(() => undefined);
-    if (canAnswerAlbum()) void readReviewDisplayName('').then(name => {
-      if (!name || stopped()) return;
-      albumReader = name;
+    // Only the person reads this one, so somebody without a name is shown the username they sign in with.
+    if (canAnswerAlbum()) void readOwnProfile().then(({ name, username }) => {
+      if (!(name || username) || stopped()) return;
+      albumReader = name || username;
       render();
     }).catch(() => undefined);
   }

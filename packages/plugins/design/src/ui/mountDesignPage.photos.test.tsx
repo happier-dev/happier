@@ -33,9 +33,9 @@ const SHARE = { id: 'share', subject: { kind: 'artifact', id: 'preview' }, expir
     isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
 
 type Way = Readonly<{ access?: string; context?: Record<string, unknown>; answers?: readonly unknown[];
-    question?: string; people?: { name: string; id: string }[]; linkQuestion?: () => string | undefined }>;
+    question?: string; people?: { name: string; id: string }[]; linkQuestion?: () => string | undefined; profile?: Record<string, unknown> }>;
 
-async function openDesign(first: Uint8Array, { access = 'owner', context, answers, question, people = [], linkQuestion }: Way = {}) {
+async function openDesign(first: Uint8Array, { access = 'owner', context, answers, question, people = [], linkQuestion, profile }: Way = {}) {
     const home = publishedDiscussions('home', 'lea');
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.stubGlobal('innerWidth', 1440);
@@ -71,7 +71,7 @@ async function openDesign(first: Uint8Array, { access = 'owner', context, answer
                 if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
                 if (id === 'discussion.list') return home.list('photos');
                 if (id === 'discussion.create') return home.create(DiscussionCreateInputV1Schema.parse(input), null);
-                if (id === 'account.profile.get') return { name: 'Lea' };
+                if (id === 'account.profile.get') return profile ?? { name: 'Lea', username: 'lea' };
                 if (id === 'artifact.access.grants.list') return { artifactId: 'photos', access,
                     grants: people.map(({ id: accountId, name }) => ({ principal: { kind: 'account', accountId }, accessLevel: 'view', createdByAccountId: 'nora', createdAt: 1, display: { name } })) };
                 const text = linkQuestion?.();
@@ -157,6 +157,11 @@ it.each<[string, Way]>([
     if (way.access !== 'edit') return;
     await act(async () => page.button('Edit')!.click());
     expect(page.canvas()?.hasAttribute('data-readonly')).toBe(false);
+});
+
+it('names somebody without a name by the username they sign in with', async () => {
+    const page = await openDesign(album(EIGHT), { access: 'comment', question: 'Which one?', profile: { name: null, username: 'lea' } });
+    await vi.waitFor(() => expect(page.root.textContent).toContain('You’re signed in as lea.'));
 });
 
 it('opens an ordinary Design on its canvas for somebody who can only view it, comments included', async () => {
