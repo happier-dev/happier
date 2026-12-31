@@ -30921,7 +30921,9 @@ describe("external Action execution authorization", () => {
 
         it('admits each declared read for its own Session as the guest, and refuses it for any other Session like a missing one', async () => {
             const { RESTRICTED_SESSION_RUNTIME_CALLS_V1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
-            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET' && !('enrolledStepInput' in call)).map(call => call.route);
+            // A Discussion it takes no part in stays closed: `sessionDiscussionScope.sqlite.integration.spec.ts`.
+            const reads = RESTRICTED_SESSION_RUNTIME_CALLS_V1.filter(call => call.method === 'GET' && !('enrolledStepInput' in call)
+                && !call.route.includes('/discussions/')).map(call => call.route);
             const guestSession = await startGuestSession();
             const { app, sessionId, sibling, ownersSession, installedBearer, runtimeProof } = guestSession;
             try {

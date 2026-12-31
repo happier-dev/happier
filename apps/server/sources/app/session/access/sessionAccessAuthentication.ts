@@ -11,6 +11,7 @@ import {
 import { resolveTeamAuthenticationPolicy } from "@/app/auth/entry/resolveTeamAuthenticationPolicy";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import type { Tx } from "@/storage/inTx";
+import type { RestrictedMachineSessionAdmission } from "@/app/api/utils/apiTokenRouteAdmission";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE } from "@/app/teams/memberships/effectiveMembership";
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
@@ -159,6 +160,16 @@ export function readSessionAccessAuthenticationFromRequest(request: Readonly<{
             ? { sessionRuntimePrincipal: request.sessionRuntimePrincipal }
             : {}),
     };
+}
+
+/** A computer asks for one Session it proved: the request reaches what that Session does, and what it reads goes into it. */
+export function readSignedSessionAuthenticationFromRequest(request: Parameters<typeof readSessionAccessAuthenticationFromRequest>[0]
+    & Readonly<{ restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission }>): SessionAccessAuthentication | null {
+    const admission = request.restrictedMachineSessionAdmission;
+    if (admission?.kind !== "runtime-call") return null;
+    const { accountId, sessionId, machineId } = admission;
+    return { ...readSessionAccessAuthenticationFromRequest(request), contentDisclosureSessionId: sessionId,
+        signedSession: { accountId, sessionId, machineId, broughtSignIn: false } };
 }
 
 /** The sign-in of the request a Team operation carries, for the resource reads it makes. Without one there is none. */

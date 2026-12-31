@@ -79,6 +79,9 @@ export const RESTRICTED_SESSION_RUNTIME_CALLS_V1 = [
   { method: 'GET', route: '/v2/sessions/:sessionId/system-records/latest' },
   { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records' },
   { method: 'GET', route: '/v2/sessions/:sessionId/permission-mediation-records/:turnId/:requestId' },
+  // Only a Discussion this Session takes part in when it asks.
+  { method: 'GET', route: '/v2/sessions/:sessionId/discussions/:discussionId/messages' },
+  { method: 'GET', route: '/v2/sessions/:sessionId/discussions/:discussionId/messages/:messageId/attachments/:blobId' },
   { method: 'PATCH', route: '/v2/sessions/:sessionId', bodyMode: 'shared_editor' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/block' },
   { method: 'POST', route: '/v2/sessions/:sessionId/pending/:localId/delivery/handled' },

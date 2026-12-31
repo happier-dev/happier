@@ -75,7 +75,7 @@ export type RestrictedMachineSessionAdmission =
         /** A start by API key that names saved secrets, which the Home itself seals. */
         apiTokenStart?: VerifiedExternalActionExecutionRequest["binding"] }>
     | Readonly<{ kind: "runtime-detail" | "runtime-socket" | "runtime-quota-retry" | "follow-inactive-observation" } & RestrictedMachineSessionPlacement>
-    | Readonly<{ kind: "runtime-call"; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
+    | Readonly<{ kind: "runtime-call"; sessionId: string; stepReplyUnavailable?: true } & RestrictedMachineSessionPlacement>;
 
 export type RestrictedMachineSessionRoute = RestrictedMachineSessionAdmission["kind"];
 
@@ -121,6 +121,8 @@ export function readRestrictedMachineSessionSignedRequest(request: Authenticated
 const restrictedBirthFields = new Set(["tag", "metadataLayoutVersion", "sharedMetadata", "ownerMetadata",
     "displayProjectionV1", "agentState", "dataEncryptionKey", "encryptionMode", "usageTimingV1", "originKind", "workDepth", "currentStorageState",
     "managedCreation"]);
+/** An encrypted person's start for one place in a Discussion. The birth writer checks that place, its reservation and that the start is theirs. */
+const discussionBirthFields = new Set(["discussionParticipant", "discussionParticipantLaunch"]);
 
 /** Admit one exact foreign spawn relay, its native birth, and the newly born Session's first reads. */
 export async function admitRestrictedMachineActionRoute(
@@ -173,7 +175,7 @@ export async function admitRestrictedMachineActionRoute(
 
     const start = readRestrictedSpawnSessionIdentityV1(binding);
     if (sessionRoute === "follow-inactive-observation") {
-        if (!installation || binding.accountId === binding.custodianAccountId || binding.accountEncryptionMode !== "e2ee"
+        if (!installation || binding.accountId === binding.custodianAccountId
             || binding.nativeCredentialSpawnChild || binding.enrolledWorkflowRunStep || binding.movesSession) return false;
         return { kind: sessionRoute, accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, start };
     }
@@ -185,6 +187,7 @@ export async function admitRestrictedMachineActionRoute(
         const launchHeader = request.headers?.[SESSION_LAUNCH_HEADER_V1];
         const launch = readSessionLaunchHeaderV1(launchHeader);
         const stepRunId = body?.originKind === "run_step" && typeof body.originRunId === "string" ? body.originRunId : undefined;
+        const answersInDiscussion = body?.originKind === "discussion" && binding.accountEncryptionMode === "e2ee" && !binding.enrolledWorkflowRunStep;
         // A requester-sealed birth carries the admitted depth without identifying the parent Session.
         const hasScopedWorkDepth = body?.workDepth !== undefined
             && binding.accountEncryptionMode === "e2ee" && binding.accountId !== binding.custodianAccountId
@@ -205,8 +208,9 @@ export async function admitRestrictedMachineActionRoute(
             || body.tag !== tag || !Object.keys(body).every(field => restrictedBirthFields.has(field) || stepRunId !== undefined
                     && (field === "originRunId" || field === "ownerRecipientContentPublicKeyFingerprint")
                 // The person's device names an encrypted Session: it seals the owner record to that id.
-                || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee")
-            || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none"
+                || field === "preparedFinalSessionId" && binding.accountEncryptionMode === "e2ee"
+                || answersInDiscussion && discussionBirthFields.has(field))
+            || stepRunId === undefined && (body.originKind !== undefined && body.originKind !== "none" && !answersInDiscussion
                 || body.workDepth !== undefined && body.workDepth !== 0 && !hasScopedWorkDepth)
             || request.headers?.[SESSION_BIRTH_PROJECT_HEADER_V1] !== undefined
             || request.headers?.[MANAGED_SESSION_BIRTH_HEADER_V1] !== undefined
@@ -272,9 +276,8 @@ export async function admitRestrictedMachineActionRoute(
                 ? await admitEnrolledStepInput(tx, binding, { ...scope, sessionId }, params.localId, call?.method === "GET")
                 : true;
             if (stepInput === false) return false;
-            return stepInput === "reply-unavailable"
-                ? { kind: sessionRoute, ...scope, stepReplyUnavailable: true }
-                : { kind: sessionRoute, ...scope };
+            return quotaRetry ? { kind: "runtime-quota-retry", ...scope }
+                : { kind: "runtime-call", sessionId, ...scope, ...(stepInput === "reply-unavailable" ? { stepReplyUnavailable: true as const } : {}) };
         });
     }
     if (sessionRoute === "session_key") {

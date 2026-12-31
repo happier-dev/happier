@@ -25,14 +25,14 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readDiscussionAttachment, removeDiscussionAttachment, prepareDiscussionAttachmentWrite, discardDiscussionAttachmentCandidate,
     cleanupRejectedDiscussionAttachmentUploads, type PreparedDiscussionAttachmentWrite } from '@/app/discussions/attachmentService';
 import { stageDiscussionAttachmentAccountEncryptionConversion, cancelDiscussionAttachmentAccountEncryptionConversion } from '@/app/discussions/attachmentEncryptionConversion';
-import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { readSessionAccessAuthenticationFromRequest, readSignedSessionAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { createServerFeatureGatedRouteApp } from '@/app/features/catalog/serverFeatureGate';
 import { requireRouteActionAuthority } from '@/app/api/utils/requireRouteActionAuthority';
 import { DISCUSSION_ATTACHMENT_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
-import { discussionFailureBody, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
+import { discussionFailure, discussionFailureBody, type DiscussionFailureCode } from '@/app/discussions/serviceTypes';
 import type { Fastify } from '../../types';
 import type { FastifyError, FastifyReply, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -147,6 +147,8 @@ async function admitUpload(accountId: string, authentication: SessionAccessAuthe
     });
 }
 
+const AttachmentReadQuerySchema = z.strictObject({ throughSeq: z.optional(z.coerce.number().check(z.int(), z.nonnegative())) });
+
 /** Streamed bytes are a representation of create/post/reply, never an alternate append authority. */
 export function registerDiscussionAttachmentRoutes(app: Fastify,
     statusForFailure: (error: DiscussionFailureCode) => keyof typeof DiscussionAttachmentErrorResponses,
@@ -162,11 +164,21 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
         scoped.addHook('onClose', async () => { await store.dispose(); });
         scoped.addContentTypeParser(DISCUSSION_UPLOAD_CONTENT_TYPE_V1, (_request, payload, done) => done(null, payload));
         routes.get(DISCUSSION_HTTP_PATHS_V1.attachment, { preHandler: scoped.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler,
-            schema: { params: DiscussionAttachmentReadRequestV1Schema, querystring: z.strictObject({ throughSeq: z.optional(z.coerce.number().check(z.int(), z.nonnegative())) }),
+            schema: { params: DiscussionAttachmentReadRequestV1Schema, querystring: AttachmentReadQuerySchema,
                 response: { 200: DiscussionAttachmentReadResponseV1Schema, ...DiscussionAttachmentErrorResponses } },
         }, async (request, reply) => {
             const result = await readDiscussionAttachment({ ...request.params, ...request.query, actorAccountId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request) });
+            return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send(discussionFailureBody(result));
+        });
+        routes.get('/v2/sessions/:sessionId/discussions/:discussionId/messages/:messageId/attachments/:blobId', { preHandler: scoped.authenticate, config: { rateLimit }, errorHandler,
+            schema: { params: z.extend(DiscussionAttachmentReadRequestV1Schema, { sessionId: z.string().check(z.minLength(1)) }), querystring: AttachmentReadQuerySchema,
+                response: { 200: DiscussionAttachmentReadResponseV1Schema, ...DiscussionAttachmentErrorResponses } },
+        }, async (request, reply) => {
+            const { sessionId: _sessionId, ...attachment } = request.params;
+            const authentication = readSignedSessionAuthenticationFromRequest(request);
+            const result = authentication ? await readDiscussionAttachment({ ...attachment, ...request.query, actorAccountId: request.userId, authentication })
+                : discussionFailure('discussion_not_found');
             return result.ok ? reply.send(result.value) : reply.code(statusForFailure(result.error)).send(discussionFailureBody(result));
         });
         routes.delete(DISCUSSION_HTTP_PATHS_V1.attachment, {
