@@ -7,7 +7,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef, type ReviewedConnectedAccountV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { readBackgroundRunAgentTargetV1 } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -29,13 +29,28 @@ import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connec
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
-import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { listQualifiedConnectedAccountSummariesV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 
 import { createUiConnectedAccountCredentialPersistence } from './connectedAccountCredentialPersistence';
 import { createStartPoolReads } from './prepareForeignStartPools';
 
 type LentAccount = Readonly<{ account: QualifiedConnectedAccountRef; credentialRevision: string | null;
     result: ReturnType<typeof projectConnectedServiceSessionGrantContentV1> }>;
+
+/** A schedule preview may resolve the requester's exact account from metadata alone. */
+export async function readFixedReadConnectedAccountInContext(account: LazyActionAccountContext,
+    ref: QualifiedConnectedAccountRef, signal?: AbortSignal): Promise<ReviewedConnectedAccountV1 | null> {
+    return withActionAccountRequestSignal(account, signal, async signal => {
+        account.assertCurrent();
+        const { accounts } = await listQualifiedConnectedAccountSummariesV4(account.credentials, ref, {
+            request: account.request, requestPurpose: 'connected-accounts:qualification', signal, retry: 'none',
+        });
+        account.assertCurrent();
+        return accounts.some(entry => sameQualifiedConnectedAccountRef(entry.ref, ref))
+            ? { account: ref, ownerAccountId: account.accountId } : null;
+    });
+}
 
 /** Each account read once as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccountsInContext(account: LazyActionAccountContext,
@@ -117,16 +132,16 @@ export async function readAgentSignInDefaultsInContext(account: LazyActionAccoun
     return defaultsByAgentTargetKey;
 }
 
-type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+type SignInChoiceNeeds = Pick<WorkflowSignInNeeds, 'agentTargets' | 'connectedServices' | 'fixedReadAccount' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
     & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
 
 /** Which accounts a Run uses, by name: those it names, and this person's default for each Agent it names. */
 export async function readSignInChoicesInContext(account: LazyActionAccountContext,
-    { agentTargets, connectedServices, defaultServiceIdsByAgentTargetKey, poolModelChoices }: Omit<SignInChoiceNeeds, 'providerConnectionIds'>,
+    { agentTargets, connectedServices, fixedReadAccount, defaultServiceIdsByAgentTargetKey, poolModelChoices }: Omit<SignInChoiceNeeds, 'providerConnectionIds'>,
     machineId: string, signal?: AbortSignal,
     readPoolMember?: ReturnType<typeof createStartPoolReads>['readPoolMember'],
     preparedDefaults?: Record<string, ConnectedServiceBindingsV2>) {
-    if (agentTargets.size === 0 && connectedServices.length === 0) return undefined;
+    if (agentTargets.size === 0 && connectedServices.length === 0 && !fixedReadAccount) return undefined;
     const defaultsByAgentTargetKey = preparedDefaults ?? (agentTargets.size > 0
         ? await readAgentSignInDefaultsInContext(account, agentTargets.values(), machineId, signal, 'local', defaultServiceIdsByAgentTargetKey) : {});
     const choices = [...connectedServices, ...Object.values(defaultsByAgentTargetKey)];
@@ -136,7 +151,7 @@ export async function readSignInChoicesInContext(account: LazyActionAccountConte
         selectBorrowedPoolModel: (credential, agent, modelId) => poolReads.selectBorrowedPoolModel(credential,
             { agentTargetKey: agent.key, machineId, modelId, allowDirect: true }),
     });
-    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, personal) };
+    return { signIns: { defaultsByAgentTargetKey, ...(pools.length > 0 ? { pools } : {}) }, accounts: listWorkflowRunLentAccountsV1(choices, personal, fixedReadAccount) };
 }
 
 /** Another person's computer: which one, and whose. */

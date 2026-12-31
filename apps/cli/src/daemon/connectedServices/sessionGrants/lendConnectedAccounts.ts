@@ -8,7 +8,7 @@ import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automation
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE, readConnectedAccountAccessOnlyExpiryMsV1, readPersonalConnectedAccountSessionRefusalV1, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
+import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef, type ReviewedConnectedAccountV1 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import type { ProviderConnectionId } from '@happier-dev/protocol/providers/ids';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
@@ -21,7 +21,7 @@ import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, name
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
-import { readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { listQualifiedConnectedAccountsV4, readQualifiedConnectedAccountGroupV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -42,6 +42,16 @@ type Lender = Readonly<{
 export { readPersonalConnectedAccountMachineRefusal as readPreviouslyLentConnectedAccountRefusal } from '../connectedAccountMachinePlacement';
 
 type LentContent = ReturnType<typeof projectConnectedServiceSessionGrantContentV1>;
+
+/** A schedule preview may resolve the requester's exact account from metadata alone. */
+export async function readFixedReadConnectedAccount(source: Readonly<{ credentials: Pick<StoredCredentials, 'token'>; serverHttpBaseUrl?: string }>,
+  account: QualifiedConnectedAccountRef, ownerAccountId: string, signal?: AbortSignal): Promise<ReviewedConnectedAccountV1 | null> {
+  const { token } = source.credentials;
+  if (readAccountIdFromToken(token) !== ownerAccountId) return null;
+  const read = () => listQualifiedConnectedAccountsV4({ token, accounts: [account], signal });
+  const { accounts } = await (source.serverHttpBaseUrl ? runWithServerHttpBaseUrl(source.serverHttpBaseUrl, read) : read());
+  return accounts.some(entry => sameQualifiedConnectedAccountRef(entry.ref, account)) ? { account, ownerAccountId } : null;
+}
 
 /** One account read as this person and cut to what its mode may lend, before anything starts on the other Machine. */
 export async function lendConnectedAccount({ credentials, serverHttpBaseUrl, accountMode, signal }: Lender,
@@ -103,7 +113,7 @@ async function lendProviders(lender: RunLender, connectionIds: ReadonlySet<Provi
 }
 
 type RunSignInNeeds = Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>,
-  'agentTargets' | 'connectedServices' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
+  'agentTargets' | 'connectedServices' | 'fixedReadAccount' | 'providerConnectionIds' | 'defaultServiceIdsByAgentTargetKey'>
   & Partial<Pick<ReturnType<typeof readArmedWorkflowSignInNeedsV1>, 'poolModelChoices'>>;
 
 async function readSignInChoices(lender: RunLender, needs: RunSignInNeeds, machineId?: string,
@@ -143,12 +153,12 @@ async function readSignIns(lender: RunLender, needs: RunSignInNeeds, computer: R
   prepared?: Awaited<ReturnType<typeof prepareCliBorrowedBackgroundRunModel>>): ReturnType<ReadKeptWorkflowSignInsV1> {
   const versions: Awaited<ReturnType<ReadKeptWorkflowSignInsV1>>['accounts'] = [];
   const lentProviders = await lendProviders(lender, needs.providerConnectionIds, computer);
-  if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0) return { accounts: versions,
+  if (needs.agentTargets.size === 0 && needs.connectedServices.length === 0 && !needs.fixedReadAccount) return { accounts: versions,
     ...(lentProviders.providers ? { signIns: { defaultsByAgentTargetKey: {}, accounts: [], ...lentProviders } } : {}) };
   const accounts: WorkflowRunSignInsV1['accounts'] = [];
   const { defaultsByAgentTargetKey, pools, personal, choices } = await readSignInChoices(lender, needs, computer.machineId, prepared);
   const ownMachine = computer.kind === 'new-own' || lender.custodianAccountId === readAccountIdFromToken(lender.credentials.token);
-  for (const account of listWorkflowRunLentAccountsV1(choices, personal)) {
+  for (const account of listWorkflowRunLentAccountsV1(choices, personal, needs.fixedReadAccount)) {
     const lent = await lendConnectedAccount(lender, account, ownMachine);
     versions.push({ account, credentialRevision: lent.credentialRevision });
     accounts.push({ account, content: lent.ok ? lent.content
