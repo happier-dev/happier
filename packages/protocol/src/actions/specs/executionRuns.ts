@@ -1,4 +1,4 @@
-import { SharedWorktreeChoiceV1Schema } from '../../execution/runs/startRequest.js';
+import { SharedRunWorktreePlacementV1Schema } from '../../execution/runs/startRequest.js';
 import { containsStartThatChangesAccount, startChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '../actionIds.js';
@@ -108,7 +108,7 @@ export const PlanStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObj
 
 export const DelegateStartInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(IntentStartCommonSchema, {
   display: ExecutionRunStartRequestBaseSchema.shape.display,
-  workspaceChoice: z.optional(SharedWorktreeChoiceV1Schema),
+  workspaceChoice: z.optional(SharedRunWorktreePlacementV1Schema),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),
   backendTargetKeys: z.optional(IntentStartCommonSchema.shape.backendTargetKeys),
   permissionMode: z.optional(ExecutionRunActionPermissionModeSchema),

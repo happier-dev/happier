@@ -1,4 +1,4 @@
-import { SharedWorktreeChoiceV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
+import { SharedRunWorktreePlacementV1Schema, type SharedRunWorktreePlacementV1 } from '../../../execution/runs/startRequest.js';
 import { ExecutionRunStartResponseSchema } from '../../../execution/runs/responseSchemas.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { resolveSessionIdFromInput, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
@@ -168,7 +168,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
           const { capabilitySelection, codingPromptBehaviorOverrides, ...delegateIntentInput } = runIntentInput;
           const display = actionId === 'subagents.delegate.start' ? data.display : undefined;
           const workspaceChoice = intent === 'delegate' && data.workspaceChoice !== undefined
-            ? SharedWorktreeChoiceV1Schema.safeParse(data.workspaceChoice) : undefined;
+            ? SharedRunWorktreePlacementV1Schema.safeParse(data.workspaceChoice) : undefined;
           if (workspaceChoice && (!workspaceChoice.success || detached || (data.intent && data.intent !== 'delegate'))) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
@@ -252,6 +252,7 @@ export async function dispatchAgentsSubagents1(inv: Pick<CoreInvocation, 'action
             recordActionOutputDiagnostic: deps.recordActionOutputDiagnostic,
             startOne: async (key, index) => {
               if (!workspaceChoice?.success) return startOne(key, index);
+              if (workspaceChoice.data.kind === 'reuse_shared_worktree') return startOne(key, index, workspaceChoice.data);
               producerStart ??= startOne(startKeys[0]!, 0, workspaceChoice.data);
               const producer = await producerStart;
               if (index === 0) return producer;

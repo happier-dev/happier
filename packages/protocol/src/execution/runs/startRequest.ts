@@ -502,7 +502,7 @@ export const SharedWorktreeChoiceV1Schema = lazyZodSchema(() => z.strictObject({
   baseRef: z.optional(SessionAuthoringCheckoutCreationDraftV1Schema.shape.baseRef),
 }));
 
-const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
+export const SharedRunWorktreePlacementV1Schema = lazyZodSchema(() => z.union([
   SharedWorktreeChoiceV1Schema,
   z.strictObject({
     kind: z.literal('reuse_shared_worktree'),

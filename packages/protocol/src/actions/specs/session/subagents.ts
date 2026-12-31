@@ -223,7 +223,7 @@ function createSubagentActionSpecs() {
     requesterAccountContentDemandForInput: (input, context) =>
       Boolean(readCrewRunRowSelectorV1('subagents.delegate.start', input) && (readRecord(input).sessionId ?? context.defaultSessionId)),
     title: 'Hand off a task',
-    description: 'Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each.',
+    description: 'Start one helper Run with a task of its own. Put the task in instructions and choose the Agent in backendTargetKeys, or a member of this Session’s Crew in crewRowId. For several helpers, start it once for each. Use workspaceChoice with shared_new_worktree for the first helper and reuse_shared_worktree with that Run’s ID as producerRunId for later helpers in this Session.',
     sideEffectClass: 'external', changesAccount: startChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
