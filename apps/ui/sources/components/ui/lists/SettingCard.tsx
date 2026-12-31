@@ -129,6 +129,7 @@ export function SettingCardRow(
   const section = useHappierPageSection();
   const phone = useDeviceType() === 'phone';
   const stacked = props.controlIsField && phone;
+  const rowStyle = [styles.row, stacked ? styles.stackedRow : props.controlIsField ? styles.fieldRow : null];
   const body = (
     <>
       <Text style={styles.label} numberOfLines={1}>
@@ -164,12 +165,12 @@ export function SettingCardRow(
           accessibilityRole="button"
           accessibilityLabel={props.label}
           onPress={props.onPress}
-          style={[styles.row, stacked ? styles.stackedRow : null]}
+          style={rowStyle}
         >
           {body}
         </Pressable>
       ) : (
-        <View testID={props.testID} style={[styles.row, stacked ? styles.stackedRow : null]}>{body}</View>
+        <View testID={props.testID} style={rowStyle}>{body}</View>
       )}
     </View>
   );
@@ -202,6 +203,9 @@ export function SettingCardState(
 
 const styles = StyleSheet.create((theme) => ({
   stackedRow: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
+  // A field moves beneath its label where the card itself has no room for both (a column of a wide window), decided by
+  // the layout, so nothing shifts after the first paint. On one line the row keeps its height.
+  fieldRow: { flexWrap: 'wrap', alignContent: 'center', paddingVertical: theme.space.s4 },
   headWithRows: {
     paddingBottom: theme.space.s6,
   },

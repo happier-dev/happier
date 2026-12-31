@@ -50,9 +50,11 @@ import {
     isWorkflowPoolProject,
     isWorkflowProjectTarget,
     isWorkflowTriggerProject,
+    startsInContainerProjectFolder,
     workflowCloudProject,
     workflowPoolProject,
     type WorkflowAuthoringTarget,
+    type WorkflowConversation,
     type WorkflowPoolProject,
 } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -145,6 +147,8 @@ export function useWorkflowPlace(params: Readonly<{
     target: WorkflowAuthoringTarget | WorkflowPoolProject | null | undefined;
     machineName: string | null;
     machineHomeDir?: string | null;
+    /** The definition's conversation, which keeps a Dev Container preset's project folder. */
+    conversation?: WorkflowConversation;
 }>): Readonly<{
     machineName: string | null;
     /** A concrete folder or repository, when one is saved. */
@@ -177,7 +181,7 @@ export function useWorkflowPlace(params: Readonly<{
         : directory ? { kind: 'directory' as const, value: directory, label: formatPathRelativeToHome(directory, machineHomeDir, {
             homeLabel: t('workspacePresentation.homeFolder'),
         }) } : null;
-    const projectFolder = target && typeof target.directory !== 'string' && target.directory.kind === 'devcontainerWorkspace'
+    const projectFolder = target && code === null && startsInContainerProjectFolder(target, params.conversation)
         ? { kind: 'project_folder' as const } : undefined;
     const folderLabel = code?.label ?? (projectFolder ? formatProjectFolderChipLabel(projectFolder) : null);
     const shownFolder = folderLabel ?? (target && (made || typeof target.directory !== 'string') ? t('newSession.folder.noFolder') : null);
@@ -222,6 +226,8 @@ type WorkflowProjectTargetControlProps = Readonly<{
     /** The work waits for a computer of the person: one that is off can be chosen, and nothing that is made for a Run is offered. */
     waitsForOwnComputer?: boolean;
     target: WorkflowAuthoringTarget | null | undefined;
+    /** The definition's conversation, which keeps a Dev Container preset's project folder. */
+    conversation?: WorkflowConversation;
     /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
     pool?: WorkflowPoolProject | null;
     onChangePool?: (target: WorkflowPoolProject) => void;
@@ -288,7 +294,8 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         ? undefined
         : props.machines?.find((candidate) => candidate.id === target.machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? props.machineHomeDir ?? undefined;
-    const place = useWorkflowPlace({ target: props.pool ?? target, machineName: props.machineName, machineHomeDir });
+    const place = useWorkflowPlace({ target: props.pool ?? target, machineName: props.machineName, machineHomeDir,
+        conversation: props.conversation });
     const machineEditable = props.machines !== undefined || props.machineEditable === true;
     const editable = props.onChange !== undefined && (machineEditable || props.directoryEditable === true);
     // Machine and folder are New Session's two chips and pickers (owner 2026-11-12); the checkout follows.
@@ -477,6 +484,8 @@ function WhereChipIcon(): React.ReactElement {
     return <Icon name="desktop" size={14} color={theme.colors.text.secondary} />;
 }
 
+type SessionPlacementProjectFolder = Parameters<typeof SessionPlacementChips>[0]['projectFolder'];
+
 type WorkflowWhereInput = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** `workflow` and `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
@@ -489,6 +498,8 @@ type WorkflowWhereInput = Readonly<{
     machineEditable?: boolean;
     machineName: string | null;
     machineHomeDir: string | null;
+    /** The work starts in the Dev Container's own project folder. */
+    projectFolder?: SessionPlacementProjectFolder;
     /** Absent: the place is decided (an accepted Run) and only shown. */
     onChange?: (target: WorkflowAuthoringTarget) => void;
 }>;
@@ -660,6 +671,8 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
                 ...(filesPlacement.projectFiles.gitHubApp ? { gitHubApp: filesPlacement.projectFiles.gitHubApp } : {}) } : null,
         selectedFolder: filesPlacement.projectFilesSource ?? null,
         noFolderSelected: filesPlacement.projectFiles?.kind === 'none',
+        // Listed while it is the choice, so the open picker says what its field says; choosing it again keeps it.
+        ...(props.projectFolder ? { projectFolderOption: { selected: true, onSelect: () => {} } } : {}),
         onSelectRepository: selected => {
             if (selected.branch) changeFiles({
                 kind: 'git_clone', source: selected.source, branch: selected.branch,
@@ -696,7 +709,6 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
 /** The Machine and folder (New Session's), then the checkout picker, with the workflow rules. */
 function WorkflowWhereChips(props: WorkflowWhereOrPoolInput & Readonly<{
     handleRef: React.Ref<SessionPlacementChipsHandle>;
-    projectFolder?: Parameters<typeof SessionPlacementChips>[0]['projectFolder'];
     currentUiContextCommandScope?: string;
     testIDPrefix: string;
     presentation?: 'chips' | 'fields';

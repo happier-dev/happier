@@ -142,7 +142,10 @@ it('says the saved cloud computer in the machine and folder chips, not the own c
     expect(shown('where-folder')).toContain(t('newSession.folder.noFolder'));
 });
 
-it('names the container project folder in the Run composer', async () => {
+it.each([
+    ['a Dev Container', {}],
+    ['a Dev Container preset', { sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'dev-box', projectFiles: { kind: 'none' as const } } }],
+])('names the container project folder of %s in the Run composer', async (_place, placement) => {
     const definition = createWorkflowDefinitionFixture({
         defaults: { conversation: { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } } },
     });
@@ -150,7 +153,7 @@ it('names the container project folder in the Run composer', async () => {
         onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}}
         definition={definition}
         startPlacement={{ machineName: 'Dev Container', testID: 'where', testIDPrefix: 'where',
-            target: { machineId: 'container', directory: '~' } }} />);
+            target: { machineId: 'container', directory: '~', ...placement } }} />);
     expect(screen.findByTestId('where-folder')?.props.accessibilityLabel).toContain(t('newSession.folder.containerProjectFolder'));
 });
 

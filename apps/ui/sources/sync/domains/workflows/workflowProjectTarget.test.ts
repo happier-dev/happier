@@ -8,6 +8,7 @@ import {
     readWorkflowAuthoringTarget,
     resolveWorkflowProjectWorkspaceRefId,
     selectWorkflowProjectMachine,
+    startsInContainerProjectFolder,
     setWorkflowProjectDirectory,
     setWorkflowProjectFiles,
     setWorkflowProjectFilesSource,
@@ -116,6 +117,17 @@ describe('workflow project target', () => {
             .toEqual({ machineId: 'machine-1', directory: { kind: 'devcontainerWorkspace' } });
         expect(readWorkflowAuthoringTarget(project, { kind: 'fresh', directory: { kind: 'managed' } }))
             .toEqual({ machineId: 'machine-1', directory: { kind: 'managed' } });
+    });
+    it('keeps the container project folder of a saved cloud computer until another place is chosen', () => {
+        const project = { machineId: 'machine-1', directory: '~',
+            sessionPlacement: { kind: 'preset' as const, homeId: 'home-1', presetId: 'dev-box', projectFiles: { kind: 'none' as const } } };
+        const folder = { kind: 'fresh' as const, directory: { kind: 'devcontainerWorkspace' as const } };
+        expect(startsInContainerProjectFolder(project, folder)).toBe(true);
+        expect(startsInContainerProjectFolder(project, { kind: 'fresh', directory: { kind: 'managed' } })).toBe(false);
+        expect(startsInContainerProjectFolder(project, { kind: 'fresh' })).toBe(false);
+        // Another kind of place: the definition's choice says nothing about it.
+        expect(startsInContainerProjectFolder({ machineId: 'machine-1', directory: '/home/dev/repo' }, folder)).toBe(false);
+        expect(startsInContainerProjectFolder(workflowPoolProject({ homeId: 'home-1', poolId: 'pool-1' }), folder)).toBe(false);
     });
     it('drops a binding the edited directory no longer names', () => {
         const next = setWorkflowProjectDirectory({

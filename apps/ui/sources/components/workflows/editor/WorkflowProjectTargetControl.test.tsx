@@ -288,6 +288,35 @@ describe('workflow project target control', () => {
         }
     });
 
+    it('says the container project folder of a Dev Container preset in every presentation and in its open picker', async () => {
+        const label = t('newSession.folder.containerProjectFolder');
+        const target = { machineId: 'machine-1', directory: '~', sessionPlacement: {
+            kind: 'preset', homeId: HOME_ID, presetId: 'dev-box', projectFiles: { kind: 'none' } } };
+        const conversation = { kind: 'fresh', directory: { kind: 'devcontainerWorkspace' } };
+        const renderRow = (_row: string, _label: string, control: React.ReactNode) => control;
+        const renderChip = (chip: { field: string; value: string | null }) => React.createElement('Chip', { key: chip.field }, chip.value);
+        const presentations = [{ presentation: 'rows', renderRow }, { presentation: 'field' }, { presentation: 'chip' },
+            { presentation: 'inline' }, { presentation: 'sentence', renderChip }];
+        for (const presentation of presentations) for (const editing of [{}, { onChange: vi.fn() }]) {
+            const screen = await renderControl({ ...presentation, ...editing, target, conversation });
+            expect(screen.getTextContent(), JSON.stringify([presentation.presentation, Object.keys(editing)])).toContain(label);
+            await screen.unmount();
+        }
+        const onChange = vi.fn();
+        const screen = await renderControl({ target, conversation, onChange });
+        await screen.pressByTestIdAsync('agent-input-path-chip');
+        const { SelectionList } = await import('@/components/ui/selectionList');
+        const picker = await vi.waitFor(() => {
+            const list = screen.findAllByType(SelectionList).find(node => node.props.testID === 'cloud-code-picker');
+            expect(list).toBeDefined();
+            return list!;
+        });
+        expect(picker.props.selectedOptionId).toBe('container-project-folder');
+        await screen.pressByTestIdAsync('cloud-code-picker:cloud-code:option:no-folder');
+        expect(onChange).toHaveBeenLastCalledWith(target);
+        await screen.unmount();
+    });
+
     it.each([false, true])('selects the requester workspace for member placement (shared %s)', async isShared => {
         const memberMachine = createMachineFixture({ ...MACHINES[1], isShared,
             access: { custodian: { accountId: isShared ? 'custodian-account' : 'account-a', displayName: 'Machine owner' },

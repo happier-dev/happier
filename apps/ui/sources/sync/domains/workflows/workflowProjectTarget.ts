@@ -74,7 +74,7 @@ export function readSessionTriggerProject(metadata: Readonly<{ machineId?: strin
     return machineId && directory ? { machineId, directory } : undefined;
 }
 
-type WorkflowConversation = WorkflowStepExecutionSelection['conversation'];
+export type WorkflowConversation = WorkflowStepExecutionSelection['conversation'];
 
 /** The Session chooses its directory at start without an authored path. */
 export function startsWorkflowWithoutFolder(conversation: WorkflowConversation): boolean {
@@ -87,6 +87,17 @@ export function readWorkflowAuthoringTarget<T extends WorkflowTriggerProjectV1 |
     if (project === null || project.machineId === undefined || endsWorkflowWithoutFolder(project)) return project;
     const directory = conversation?.kind === 'fresh' ? conversation.directory : undefined;
     return directory ? { machineId: project.machineId, directory } : project;
+}
+
+/**
+ * The work starts in the Dev Container's own project folder. On a computer the shown place says so itself; on a saved
+ * cloud computer the place keeps its preset and only the definition's conversation holds the choice.
+ */
+export function startsInContainerProjectFolder(target: WorkflowAuthoringTarget | WorkflowPoolProject,
+    conversation: WorkflowConversation): boolean {
+    const directory = typeof target.directory !== 'string' ? target.directory
+        : 'sessionPlacement' in target && target.sessionPlacement?.kind === 'preset' && conversation?.kind === 'fresh' ? conversation.directory : undefined;
+    return directory?.kind === 'devcontainerWorkspace';
 }
 
 /** Choosing a folder or another kind of computer ends the definition's "no folder"; another plain computer keeps it. */

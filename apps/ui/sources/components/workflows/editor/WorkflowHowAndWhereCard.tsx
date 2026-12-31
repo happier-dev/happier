@@ -186,6 +186,7 @@ export function WorkflowHowAndWhereCard(
   });
   const { summary: where } = useWorkflowPlace({
     target: props.projectTarget,
+    conversation: defaults.conversation,
     machineName: props.machineName,
     machineHomeDir:
       props.projectMachines?.find(
@@ -314,6 +315,7 @@ export function WorkflowHowAndWhereCard(
             renderRow={renderWhereRow}
             workspace={workspace}
             target={props.projectTarget}
+            conversation={defaults.conversation}
             machineName={props.machineName}
             {...(props.projectMachines === undefined
               ? {}

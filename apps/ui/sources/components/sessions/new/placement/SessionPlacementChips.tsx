@@ -330,14 +330,15 @@ export function SessionPlacementChips(
     ? props.cloudCode.selectedFolder.directory : props.cloudCode.selectedFolder.workspace.rootPath : undefined;
   const folderState: AgentInputFolderChipState = props.cloudCode
     ? broughtRepository ? { kind: 'code', repository: broughtRepository }
-      : broughtFolder ? { kind: 'folder', path: broughtFolder } : { kind: 'none' }
+      : broughtFolder ? { kind: 'folder', path: broughtFolder } : props.projectFolder ?? { kind: 'none' }
     : !machineKnown
     ? { kind: 'machine_required' }
     : path ? { kind: 'folder', path: formatPathRelativeToHome(path, folderHome) } : props.projectFolder ?? { kind: 'none' };
-  const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? t('newSession.folder.noFolder')
+  const noPathLabel = props.projectFolder ? formatProjectFolderChipLabel(props.projectFolder) : t('newSession.folder.noFolder');
+  const folderLabel = props.cloudCode ? broughtRepository ?? broughtFolder ?? noPathLabel
     : !machineKnown ? t('newSession.folder.chooseMachineFirst')
     : path ? formatPathRelativeToHome(path, folderHome, { homeLabel: t('workspacePresentation.homeFolder') })
-      : props.projectFolder ? formatProjectFolderChipLabel(props.projectFolder) : t('newSession.folder.noFolder');
+      : noPathLabel;
   const machineChoosable = props.onSelectMachine !== undefined;
   const close = React.useCallback(() => setOpen(null), []);
   React.useImperativeHandle(props.handleRef, () => ({ open: (picker) => setOpen(picker), close }), [close]);
@@ -437,7 +438,7 @@ export function SessionPlacementChips(
           label: codeTitle,
           valueLabel: folderLabel,
           icon: <PlacementIcon name="folder" />,
-          muted: props.cloudCode ? !props.cloudCode.selected : !machineKnown || (!path && !props.projectFolder),
+          muted: props.cloudCode ? !props.cloudCode.selected && !props.projectFolder : !machineKnown || (!path && !props.projectFolder),
           disabled: !canChooseCode,
           open: open === 'folder',
           onOpenChange: (next) => setOpen(next ? 'folder' : null),

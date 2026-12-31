@@ -1023,7 +1023,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const machineHomeDir = machines.find((candidate) => candidate.id === projectTarget?.machineId)?.metadata?.homeDir ?? null;
     const defaultConversation = useWorkflowEditorSelector(draftStore, readDefaultConversation);
     const shownTarget = React.useMemo(() => readWorkflowAuthoringTarget(projectTarget, defaultConversation), [defaultConversation, projectTarget]);
-    const { summary: whereSummary } = useWorkflowPlace({ target: shownTarget, machineName, machineHomeDir });
+    const { summary: whereSummary } = useWorkflowPlace({ target: shownTarget, machineName, machineHomeDir, conversation: defaultConversation });
     // Trigger edits are part of the draft (04 §5.4): written after the definition on Save.
     const catalogEventSeed = catalogExample?.eventSeed;
     const initialIncomplete = React.useMemo(() => {

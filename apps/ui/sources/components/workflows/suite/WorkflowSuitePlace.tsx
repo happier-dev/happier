@@ -11,6 +11,7 @@ import { WorkflowProjectTargetControl, type WorkflowProjectTargetControlHandle, 
 import { WorkflowMachinePresetReviewProvider } from '../editor/WorkflowRunEndEffectField';
 
 const readWorkspace = (draft: WorkflowEditorDraft) => draft.defaults.workspace;
+const readConversation = (draft: WorkflowEditorDraft) => draft.defaults.conversation;
 
 /** Where the suite runs, as chips on the page: the workflow's one Where owner, its Workspace choice included. */
 export function WorkflowSuitePlace(props: Readonly<{
@@ -23,13 +24,14 @@ export function WorkflowSuitePlace(props: Readonly<{
 }>): React.ReactElement {
     const { draftStore, editable, onChange } = props;
     const value = useWorkflowEditorSelector(draftStore, readWorkspace);
+    const conversation = useWorkflowEditorSelector(draftStore, readConversation);
     const workspace = React.useMemo((): WorkflowWhereWorkspace => ({
         value, ...(editable ? { onChange: (next) => onChange(setWorkflowDefaultField(draftStore.get(), 'workspace', next)) } : {}),
     }), [draftStore, editable, onChange, value]);
     return (
         <WorkflowMachinePresetReviewProvider draftStore={draftStore}>
             <View style={styles.row}>
-                <WorkflowProjectTargetControl {...props.target} purpose="workflow" presentation="chip" ref={props.whereRef} workspace={workspace} testIDPrefix={props.testIDPrefix} />
+                <WorkflowProjectTargetControl {...props.target} conversation={conversation} purpose="workflow" presentation="chip" ref={props.whereRef} workspace={workspace} testIDPrefix={props.testIDPrefix} />
             </View>
         </WorkflowMachinePresetReviewProvider>
     );

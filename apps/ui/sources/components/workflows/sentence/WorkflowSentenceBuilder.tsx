@@ -24,7 +24,7 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { firstBlockingWorkflowIssue, readWorkflowApprovalProfileId, readWorkflowBlockShape, toWorkflowRunDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { EMPTY_WORKFLOW_EDITOR_VIEW_STATE, selectWorkflowBlock, setWorkflowInspectorGroupExpanded } from '@/sync/domains/workflows/workflowEditorDraft';
-import { isWorkflowTriggerProject, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import { isWorkflowTriggerProject, type WorkflowAuthoringTarget, type WorkflowConversation } from '@/sync/domains/workflows/workflowProjectTarget';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
@@ -68,6 +68,7 @@ const NO_INPUTS: readonly never[] = [];
 const noRunSelection = () => {};
 const readBlocks = (draft: { blocks: readonly WorkflowBlock[] }) =>
   draft.blocks;
+const readConversation = (draft: { defaults: { conversation?: WorkflowConversation } }) => draft.defaults.conversation;
 const readName = (draft: { name: string }) => draft.name;
 const sameRetainedValue = <T,>(left: T, right: T): boolean =>
   retainDeep(left, right) === left;
@@ -220,7 +221,8 @@ function WorkflowSentenceBuilderBody(
     machineId: project?.machineId ?? null, scope: lifetime.scope });
   const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
     [triggers.triggerEvents, triggers.valuesNeedSetup]);
-  const { summary: whereSummary } = useWorkflowPlace({ target: project, machineName });
+  const conversation = useWorkflowEditorSelector(draftStore, readConversation);
+  const { summary: whereSummary } = useWorkflowPlace({ target: project, machineName, conversation });
   const whenClause = (
     <WorkflowTriggerSection
       presentation="sentence"

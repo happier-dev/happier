@@ -511,7 +511,7 @@ export function WorkflowRunComposer(
     hasWhereChip && startPlacement?.onChange !== undefined && startPlacement.machines === undefined, presented);
   const onStartPlacementRecovered = props.onStartPlacementRecovered;
   const startPlace = useWorkflowPlace({ target: startPlacement?.pool ?? startPlacementTarget,
-    machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
+    machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir, conversation });
   // The files are read from their own computer when the Run starts, so its being away is said before the press.
   const copyTarget = startPlacement?.pool ?? startPlacement?.target;
   const copyPlacement = copyTarget && 'sessionPlacement' in copyTarget ? copyTarget.sessionPlacement : undefined;
@@ -525,13 +525,14 @@ export function WorkflowRunComposer(
     ? copyTarget?.machineId ?? reviewedMachineId : null;
   const placeMachineLabel = startPlace.machineName;
   const placeFolderLabel = startPlace.folderLabel;
+  const placeInProjectFolder = startPlace.projectFolder !== undefined;
   const startPlacementChips = React.useMemo(() => {
     if (!startPlacement) return [];
     const chips = createWorkflowStartPlacementChips({
       ...startPlacement,
       target: startPlacementTarget,
       machineName: startPlacement.machineName ?? scopedMachineName,
-      placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel },
+      placeLabels: { machine: placeMachineLabel, folder: placeFolderLabel, projectFolder: placeInProjectFolder },
       machines: startPlacement.machines ?? scopedPlacementMachines ?? undefined,
       ...(canChooseOwnMachine ? {
         ownedMachinesOnly: true,
@@ -548,9 +549,9 @@ export function WorkflowRunComposer(
       } : {}),
     });
     return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
-  }, [startPlacement, startPlacementTarget, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
+  }, [startPlacement, startPlacementTarget, canChooseOwnMachine, onStartPlacementRecovered, placeFolderLabel, placeInProjectFolder, placeMachineLabel, scopedMachineName, scopedPlacementMachines]);
   const whereSummary = useWorkflowPlace({ target: readWorkflowAuthoringTarget(reviewedProject, conversation),
-    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir }).summary
+    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir, conversation }).summary
     ?? t('workflows.page.inspector.whereMissing');
   const reviewedExecutionTarget = retained ? retained.input.executionTarget : props.executionTarget;
   const screenWidth = useWindowWidth();
