@@ -346,7 +346,7 @@ function childChoiceRefusal(agentTargetKey = 'agent:codex', parentModelSelection
     return { ok: false, error: 'Choose a model for this Run', errorCode: 'execution_run_child_choice_required', details: {
         childChoice: projectExecutionRunChildChoiceV1({ agentTargetKey, parentModelSelection }), executionRunStart: { v: 1, runCreation: 'noRunCreated' } } };
 }
-function noRun() { return { ok: false, error: 'not started', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }; }
+function noRun() { return { ok: false, errorCode: 'backend_unavailable', error: 'not started', details: { executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }; }
 /** The round the daemon answers the latest relayed Review start with. */
 function acceptedReviewRound() { return ReviewRoundBindingV1Schema.parse({ reviewId: `review-${relayedReviewStarts.length}`, roundOrdinal: 1 }); }
 function reviewStartResults(request: ReviewStartInput, results: readonly unknown[]) {
@@ -718,6 +718,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // mints the exact authorization, and opens the real sealed requester invocation.
         const detachedStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'execution.run.start', tokenEpoch: 0,
+            failure: readActionFailureEnvelope,
             execute: async (input, context) => {
                 expect(context.target).toEqual({ kind: 'machine', machineId: 'machine_1' });
                 expect(context.invocation).toMatchObject({ caller: { kind: 'host' }, surface: 'ui', authority: 'present_user' });
