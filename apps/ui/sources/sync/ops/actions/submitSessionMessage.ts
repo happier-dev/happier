@@ -86,13 +86,13 @@ function readSendReceipt(result: ActionExecuteResult) {
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     if (options.accountLifetime?.isCurrent() && options.localId && !options.recipient && !options.hostAdmissionOrigin) {
         const { scope } = options.accountLifetime;
-        const draft = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: options.sessionId });
-        if (draft?.localSupplement.undeliveredFirstMessage?.localId === options.localId) {
-            const { finishRetainedTaskTake, readRetainedTaskFirstTurn } = await import('@/sync/ops/sessionDrafts/retainedTaskFirstTurn');
-            const retained = readRetainedTaskFirstTurn(draft);
-            if (retained) {
-                const { take, structuredInput } = retained.taskFirstTurn;
-                const failure = take && await finishRetainedTaskTake({
+        const marker = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId: options.sessionId })
+            ?.localSupplement.undeliveredFirstMessage;
+        if (marker?.localId === options.localId && marker.taskFirstTurn) {
+            const { take, structuredInput } = marker.taskFirstTurn;
+            if (take) {
+                const { finishRetainedTaskTake } = await import('@/sync/ops/sessionDrafts/retainedTaskFirstTurn');
+                const failure = await finishRetainedTaskTake({
                     scope, sessionId: options.sessionId, take,
                     executor: { execute: createFrontDoorActionExecute() }, signal: options.actionContext?.signal,
                 });
@@ -103,10 +103,10 @@ export async function submitUiSessionMessage(port: SessionSubmitPort, options: S
                     ...('requestId' in failure ? { requestId: failure.requestId } : {}),
                     ...('details' in failure ? { details: failure.details } : {}),
                 };
-                const { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: _composerInput, ...metaOverrides } = options.metaOverrides ?? {};
-                options = { ...options, metaOverrides: structuredInput === undefined ? metaOverrides
-                    : { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } };
             }
+            const { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: _composerInput, ...metaOverrides } = options.metaOverrides ?? {};
+            options = { ...options, metaOverrides: structuredInput === undefined ? metaOverrides
+                : { ...metaOverrides, [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } };
         }
     }
     const result = await sendUiSessionMessage(port, options);

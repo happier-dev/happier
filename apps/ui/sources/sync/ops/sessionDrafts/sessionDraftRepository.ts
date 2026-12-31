@@ -2613,7 +2613,6 @@ export class SessionDraftRepository {
         sessionId: string;
         acceptedLocalId?: string;
         emptied?: Readonly<{ text: string; hasFiles: boolean }>;
-        dismissedLocalId?: string;
     }>): void {
         const address = { kind: 'session' as const, sessionId: params.sessionId };
         const replica = this.readReplica(params.scope, address);
@@ -2624,14 +2623,6 @@ export class SessionDraftRepository {
             const retry = replica.localSupplement.sessionMessagingMutationAttempt;
             if (params.acceptedLocalId !== marker.localId
                 && !(retry?.localId === params.acceptedLocalId && retry.intent.kind === 'send' && retry.intent.target === params.sessionId)) return;
-        } else if (params.dismissedLocalId) {
-            const { taskFirstTurn, ...firstTurn } = marker;
-            if (params.dismissedLocalId === firstTurn.localId && taskFirstTurn && !taskFirstTurn.take) {
-                this.writeReplica(params.scope, { ...replica, localSupplement: {
-                    ...replica.localSupplement, undeliveredFirstMessage: firstTurn,
-                } });
-            }
-            return;
         } else {
             const document = replica.localRawDocument;
             const attachments = document && getField(document, { kind: 'composer', field: 'attachments' })?.value;
@@ -2693,11 +2684,14 @@ export class SessionDraftRepository {
         const intent = SessionDraftSessionMessagingValueV1Schema.parse(params.intent);
         const firstMessage = replica.localSupplement.undeliveredFirstMessage;
         const sourceIds = params.attachmentSourceIds ?? [];
+        // Editing the message keeps the identity of a Task take that still needs a reply.
         const isFirstMessage = firstMessage && intent.kind === 'send' && intent.target === params.sessionId
-            && firstMessage.attachmentSourceIds.length === sourceIds.length
-            && firstMessage.attachmentSourceIds.every((sourceId, index) => sourceId === sourceIds[index])
-            && ['composer.text', 'composer.mentions', 'composer.attachments', pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)].every(field =>
-                firstMessage.currentness.mutationIds[field] === currentness.mutationIds[field]);
+            && (firstMessage.taskFirstTurn?.take !== undefined || (
+                firstMessage.attachmentSourceIds.length === sourceIds.length
+                && firstMessage.attachmentSourceIds.every((sourceId, index) => sourceId === sourceIds[index])
+                && ['composer.text', 'composer.mentions', 'composer.attachments', pathKey(FIRST_TURN_REVIEW_COMMENTS_PATH)].every(field =>
+                    firstMessage.currentness.mutationIds[field] === currentness.mutationIds[field])
+            ));
         const retained = replica.localSupplement.sessionMessagingMutationAttempt;
         if (retained && (!firstMessage || (isFirstMessage ? retained.localId === firstMessage.localId : retained.localId !== firstMessage.localId))
             && areSessionDraftCurrentnessCapturesEqual(retained.currentness, currentness)

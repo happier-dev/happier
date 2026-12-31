@@ -653,12 +653,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     it.each([
         { mode: 'Task before caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'caption' },
         { mode: 'Task with unsupported structured input and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'structured' },
-        { mode: 'Task accepted first message after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-committed' },
-        { mode: 'Task accepted first message after reload with edited words', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-committed-edited' },
-        { mode: 'Task accepted first message in the pending queue after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-queued' },
-        { mode: 'Task Send again after reload when the message arrived', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-arrived' },
-        { mode: 'Task Send again after reload when the message did not arrive', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-missing' },
-        { mode: 'Task Send again after reload when the first Take did not arrive', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take' },
+        { mode: 'Task composer retries an unanswered Take after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take' },
+        { mode: 'Task composer retries an unanswered Take after reload with edited words', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-edited' },
+        { mode: 'Task composer keeps its draft when the Take is refused after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-refused' },
+        { mode: 'Task composer keeps its draft when the Take reply is lost again after reload', prompt: 'Do this and show me what came out.', retry: false, taskScenario: 'reload-take-unanswered' },
         { mode: 'Task text after reopening a lost Send reply', prompt: 'Describe the picture', retry: false, taskScenario: 'text-reopen' },
         { mode: 'Task before a first message sent once through overlapping retries', prompt: 'Start on this Task', retry: false, taskScenario: 'text-reopen-overlap' },
         { mode: 'Task refusal followed by reopening its picture draft', prompt: 'Describe the picture', retry: false, taskScenario: 'refused-reopen' },
@@ -705,11 +703,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const { loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } =
             await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
         const { deleteSessionDraft, getSessionComposerDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        const takeWasUnconfirmed = taskScenario === 'reload-take';
-        const sessionReload = taskScenario?.startsWith('reload-') === true;
-        const homeHasCommitted = taskScenario === 'reload-committed' || taskScenario === 'reload-committed-edited';
-        const homeHasQueued = taskScenario === 'reload-queued';
-        const editedPrompt = taskScenario === 'reload-committed-edited' ? 'Keep these new words for later.' : null;
+        const sessionReload = taskScenario?.startsWith('reload-take') === true;
+        const editedPrompt = taskScenario === 'reload-take-edited' ? 'Start with these revised instructions.' : null;
+        const replayFailure = taskScenario === 'reload-take-refused' ? 'task_version_conflict'
+            : taskScenario === 'reload-take-unanswered' ? 'outcome_unknown' : null;
         const sessionId = sessionReload ? `created-session-${taskScenario}` : 'created-session';
         const scope = { serverId: runtime.serverId, accountId: 'account-a' };
         const address = { kind: 'session' as const, sessionId };
@@ -735,7 +732,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const pendingText = new Map<string, unknown>();
         const sendRequests: string[] = [];
         const lostSend = createDeferred<void>();
-        let loseTakeBeforeWrite = takeWasUnconfirmed;
+        let loseTakeBeforeWrite = sessionReload;
         const taskId = sessionReload ? `task-${taskScenario}` : 'task-1';
         const taskKey = `todo.${taskId}`;
         const overlappingTextRetries = taskScenario === 'text-reopen-overlap';
@@ -745,10 +742,6 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let created = false;
         let initialLocalId: string | undefined;
         let initialReceiptReads = 0;
-        let homeReopened = false;
-        const readHomeFirstMessage = () => [...pendingText].map(([localId, content]) => ({
-            localId, content, createdAt: 1, updatedAt: 1,
-        }));
         homePictureHttp = async (url, init) => {
             if (url.pathname === `/v2/sessions/${sessionId}/archive` && init?.method === 'POST') {
                 archives.push(sessionId);
@@ -758,6 +751,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (created && url.pathname === `/v2/sessions/${createdSessionId}`) {
                 const session = createPlainSessionByIdResponseFixture(createSessionFixture({
                     id: createdSessionId, serverId: runtime.serverId, ownerAccountId: scope.accountId,
+                    ...(sessionReload ? { pendingVersion: 0, pendingCount: 0 } : {}),
                     metadata: { path: '', host: '', flavor: 'cursor',
                         runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
                     },
@@ -767,29 +761,23 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (textOnly && url.pathname === `/v2/sessions/${sessionId}/pending` && init?.method === 'POST') {
                 const { localId, content, requestedAction } = JSON.parse(String(init.body));
                 sendRequests.push(localId);
-                const didWrite = !pendingText.has(localId) && !(taskScenario === 'reload-missing' && sendRequests.length === 1);
+                const didWrite = !pendingText.has(localId);
                 if (didWrite) {
                     if (overlappingTextRetries) expect(taskEvents).toEqual(['create', 'take']);
+                    if (sessionReload) {
+                        expect(takeWrites).toBe(1);
+                        expect(content).toMatchObject({ t: 'plain', v: { content: { type: 'text', text: editedPrompt ?? prompt } } });
+                    }
                     pendingText.set(localId, content);
                 }
-                if (sendRequests.length === 1) {
+                if (sendRequests.length === 1 && !sessionReload) {
                     await lostSend.promise;
                     return new Response(null, { status: 502 });
                 }
                 return Response.json({ terminal: true, didWrite, requestedAction, message: { id: localId, localId, seq: 1 } });
             }
-            if (sessionReload && url.pathname === `/v1/sessions/${sessionId}/messages`) {
-                const messages = homeReopened && homeHasCommitted ? readHomeFirstMessage().map(message => ({
-                    ...message, id: 'committed-first-message', seq: 1, messageRole: 'user', sidechainId: null,
-                })) : [];
-                return Response.json({ messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
-            }
             if ((initialConflict || unresolvedStart || textOnly) && url.pathname === `/v2/sessions/${sessionId}/pending`) {
-                const pending = homeReopened && homeHasQueued ? readHomeFirstMessage().map(message => ({
-                    ...message, status: 'queued', deliveryStatus: { status: 'queued' }, position: 0,
-                    discardedAt: null, discardedReason: null, authorAccountId: scope.accountId,
-                })) : [];
-                return Response.json({ pending, discarded: [], pendingVersion: pending.length });
+                return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
             }
             const sent = retries[0];
             const conflictingLocalId = initialConflict ? initialLocalId : conflict ? sent?.localId : undefined;
@@ -834,7 +822,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 if (sessionReload) {
                     sendRequests.push(localId);
                     expect(takeWrites).toBe(1);
-                    expect(request.input).toMatchObject({ message: prompt });
+                    expect(request.input).toMatchObject({ message: editedPrompt ?? prompt });
                     if (!pendingText.has(localId)) pendingText.set(localId, request.input);
                 }
                 const result = messageRefused && retries.length === 1
@@ -1020,6 +1008,13 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                                     loseTakeBeforeWrite = false;
                                     throw new PluginError({ code: 'outcome_unknown' });
                                 }
+                                if (replayFailure === 'outcome_unknown' && takeRequestIds.length === 2) {
+                                    throw new PluginError({ code: 'outcome_unknown' });
+                                }
+                                if (replayFailure === 'task_version_conflict') {
+                                    const task = rows.get(taskKey)!;
+                                    rows.set(taskKey, { ...task, version: task.version + 1 });
+                                }
                                 const execute = new Proxy(context.services.actions.execute, {
                                     apply(target, receiver, args: unknown[]) {
                                         const [actionId, input] = args;
@@ -1092,98 +1087,87 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         let testFailure: unknown;
         try {
             if (sessionReload) {
-                const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+                const { captureSessionDraftCurrentness, flushSessionDraftLocally,
+                    getOrCreateSessionMessagingDraftMutationAttempt, reloadSessionDraftFromLocalPersistence,
+                    resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
                     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+                const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
+                const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+                const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+                const { submitAppSessionComposerMessage } = await import('../../transcript/source/appSessionTranscriptActions');
+                const { sync } = await import('@/sync/sync');
                 const taskChip = expect.objectContaining({ presentation: expect.objectContaining({ label: 'The Task' }) });
                 await vi.waitFor(() => expect(composer.getCurrent().document.captureSubmissionSnapshot()?.attachments)
                     .toEqual([taskChip]));
                 await act(async () => { composer.getCurrent().controller.handleSend(); });
-                if (!takeWasUnconfirmed) {
-                    await vi.waitFor(() => expect(sendRequests).toHaveLength(1));
-                    lostSend.resolve();
-                }
                 await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
-                expect(takeWrites).toBe(takeWasUnconfirmed ? 0 : 1);
-                expect(pendingText.size).toBe(takeWasUnconfirmed || taskScenario === 'reload-missing' ? 0 : 1);
-                const { retryActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
-                await retryActiveServerConnection();
+                expect(takeWrites).toBe(0);
+                expect(sendRequests).toEqual([]);
 
-                if (editedPrompt) writeExistingSessionDraft({ scope, sessionId, patch: { text: editedPrompt } });
                 await flushSessionDraftLocally({ scope, address });
                 await composer.unmount();
                 await creation.unmount();
                 originalUnmounted = true;
                 storage.setState({ sessionPending: {}, sessionMessages: {} });
                 resetSessionDraftRepositoryForTests();
+                await retryActiveServerConnection();
                 await reloadSessionDraftFromLocalPersistence({ scope, address });
 
-                const notice = await renderScreen(React.createElement(Notice), {
-                    wrapper: runtime.Wrapper,
-                    createNodeMock: () => Object.assign(new EventTarget(), {
-                        getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
-                        scrollTop: 0,
-                        scrollLeft: 0,
-                    }),
+                const retained = getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage;
+                expect(retained?.taskFirstTurn?.take).toBeDefined();
+                if (!retained) throw new Error('Expected the retained Task first message');
+                if (editedPrompt) writeExistingSessionDraft({ scope, sessionId, patch: { text: editedPrompt } });
+                const draft = getSessionComposerDraftSnapshot(scope, address);
+                expect(draft?.composer).toMatchObject({
+                    text: { value: editedPrompt ?? prompt },
+                    attachments: { value: [taskChip] },
                 });
-                try {
-                    const retainedLocalId = getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage?.localId;
-                    const localId = sendRequests[0] ?? retainedLocalId;
-                    expect(localId).toBeDefined();
-                    expect(retainedLocalId).toBe(localId);
-                    const retryId = `pendingMessages.retrySend:${localId}`;
-                    if (homeHasCommitted || homeHasQueued) {
-                        expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text?.value).toBe(editedPrompt ?? prompt);
-                        if (!editedPrompt) expect(notice.findByTestId(retryId)).toBeTruthy();
-                        const { sync } = await import('@/sync/sync');
-                        homeReopened = true;
-                        await act(async () => {
-                            if (homeHasCommitted) {
-                                const { serverFetch } = await import('@/sync/http/client');
-                                const { fetchAndApplyMessages } = await import('@/sync/engine/sessions/syncSessions');
-                                await fetchAndApplyMessages({
-                                    sessionId, sessionEncryptionMode: 'plain', getSessionEncryption: () => null,
-                                    request: path => serverFetch(path, { method: 'GET' }),
-                                    sessionReceivedMessages: new Map(),
-                                    applyMessages: storage.getState().applyMessages,
-                                    markMessagesLoaded: storage.getState().applyMessagesLoaded,
-                                    log: { log: () => {} },
-                                });
-                            } else {
-                                await sync.fetchPendingMessages(sessionId, scope);
-                            }
-                        });
-                        if (homeHasCommitted) {
-                            expect(Object.values(storage.getState().sessionMessages[sessionId]?.messagesById ?? {}))
-                                .toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'user-text', localId, text: prompt })]));
-                        } else {
-                            expect(storage.getState().sessionPending[sessionId]?.messages)
-                                .toEqual(expect.arrayContaining([expect.objectContaining({ source: 'server_pending', localId, text: prompt })]));
-                        }
-                        expect(notice.findByTestId(retryId)).toBeNull();
-                        const settled = getSessionComposerDraftSnapshot(scope, address);
-                        expect(settled?.composer.text?.value ?? '').toBe(editedPrompt ?? '');
-                        expect(settled?.localSupplement.undeliveredFirstMessage).toBeUndefined();
-                        expect(sendRequests).toEqual([localId]);
-                        expect(takeRequestIds).toHaveLength(1);
-                        expect(takeWrites).toBe(1);
-                        return;
-                    }
-                    await vi.waitFor(() => expect(notice.findByTestId(retryId)).toBeTruthy());
-                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer).toMatchObject({
-                        text: { value: prompt },
-                        attachments: { value: [taskChip] },
+                const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
+                    intent: { kind: 'send', target: sessionId }, currentness: captureSessionDraftCurrentness({ scope, address }),
+                });
+                expect(attempt?.localId).toBe(retained.localId);
+                const accountLifetime = captureActiveServerAccountScopeLifetime();
+                if (!accountLifetime) throw new Error('Expected the reopened composer Account');
+                const route = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId: scope.serverId, forceRefresh: true, hydrateMessages: false,
+                });
+                if (route.kind !== 'available') throw new Error(`Session unavailable: ${route.kind}`);
+                const submit = () => submitAppSessionComposerMessage(createSyncBackedSubmitPort(sync), {
+                    sessionId, session: storage.getState().sessions[sessionId]!, serverId: scope.serverId, accountLifetime,
+                    text: editedPrompt ?? prompt, localId: attempt?.localId, configuredMode: 'agent_queue',
+                    resumeCapabilityOptions: { accountSettings: storage.getState().settings }, callerSurface: 'session_composer',
+                });
+                const result = await submit();
+
+                expect(takeRequestIds).toHaveLength(2);
+                expect(new Set(takeRequestIds).size).toBe(1);
+                if (replayFailure) {
+                    expect(result).toMatchObject({ type: 'rejected', persistence: 'none',
+                        errorCode: replayFailure === 'outcome_unknown' ? 'plugin_action_outcome_unknown' : replayFailure,
                     });
-                    await notice.pressByTestIdAsync(retryId);
-                    await vi.waitFor(() => expect(notice.findByTestId(retryId)).toBeNull());
-                    expect(sendRequests).toEqual(takeWasUnconfirmed ? [localId] : [localId, localId]);
-                    expect([...pendingText.keys()]).toEqual([localId]);
-                    expect(takeWrites).toBe(1);
-                    expect(takeRequestIds).toHaveLength(takeWasUnconfirmed ? 2 : 1);
-                    expect(new Set(takeRequestIds).size).toBe(1);
-                    expect(received).toHaveLength(1);
-                } finally {
-                    await notice.unmount();
+                    expect(takeWrites).toBe(0);
+                    expect(sendRequests).toEqual([]);
+                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe(prompt);
+                    if (replayFailure === 'task_version_conflict' && result.type === 'rejected') {
+                        const { alertComposerActionResultFailure } = await import('../../composer/alertComposerFailure');
+                        const alert = vi.fn<NonNullable<Parameters<typeof alertComposerActionResultFailure>[2]>>();
+                        alertComposerActionResultFailure(result, undefined, alert);
+                        const { t } = await import('@/text');
+                        const details = alert.mock.lastCall?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+                        expect(details).toBeDefined();
+                        details?.onPress?.();
+                        expect(alert.mock.lastCall?.[1]).toContain(replayFailure);
+                    }
                 }
+                if (replayFailure === 'task_version_conflict') return;
+                const delivered = replayFailure === 'outcome_unknown' ? await submit() : result;
+                expect(delivered, JSON.stringify({ delivered, taskEvents, sendRequests }))
+                    .toMatchObject({ type: 'success', localId: retained.localId });
+                expect(takeRequestIds).toHaveLength(replayFailure === 'outcome_unknown' ? 3 : 2);
+                expect(new Set(takeRequestIds).size).toBe(1);
+                expect(takeWrites).toBe(1);
+                expect(sendRequests).toEqual([retained.localId]);
+                expect([...pendingText.keys()]).toEqual([retained.localId]);
                 return;
             }
             if (textOnly) {

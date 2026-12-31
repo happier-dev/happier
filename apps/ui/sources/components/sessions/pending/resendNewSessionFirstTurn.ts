@@ -17,8 +17,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { finishRetainedTaskTake, projectRetainedTaskFirstTurn, readRetainedTaskFirstTurn } from '@/sync/ops/sessionDrafts/retainedTaskFirstTurn';
-import { captureSessionDraftCurrentness, clearSessionDraftCurrentness, clearUndeliveredFirstMessage, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { captureSessionDraftCurrentness, clearSessionDraftCurrentness, getSessionComposerDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { getSessionInputFailureLabelKey, hasOrdinaryRowForFirstTurn, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn, type RetryableNewSessionFirstTurn } from './pendingMessageVisualState';
@@ -57,9 +56,7 @@ export async function resendNewSessionFirstTurn({ sessionId, scope, localId, exe
 }>): Promise<boolean> {
     const readRow = () => storage.getState().sessionPending[sessionId]?.messages
         .find((row): row is RetryableNewSessionFirstTurn => row.localId === localId && isRetryableNewSessionFirstTurn(row));
-    const snapshot = getSessionComposerDraftSnapshot(scope, { kind: 'session', sessionId });
-    const retainedFirstTurn = projectRetainedTaskFirstTurn(snapshot, scope);
-    const message = readRow() ?? (retainedFirstTurn?.localId === localId ? retainedFirstTurn : undefined);
+    const message = readRow();
     if (!message || isAnotherAccountsUnsentMessage(message, scope)) return false;
     const homePictures = message.pendingLaunch.homePictures;
     const key = homePictures ? sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId })) : null;
@@ -106,17 +103,6 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
     const address = { kind: 'session' as const, sessionId };
     const text = message.text;
     const snapshot = getSessionComposerDraftSnapshot(scope, address);
-    const retainedFirstTurn = readRetainedTaskFirstTurn(snapshot);
-    const retained = retainedFirstTurn?.localId === message.localId ? retainedFirstTurn : null;
-    const taskRefusal = retained?.taskFirstTurn.take && await finishRetainedTaskTake({
-        sessionId, scope, take: retained.taskFirstTurn.take, executor, signal,
-    });
-    if (taskRefusal) {
-        const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-        const fallback = t('newSession.initialInputNotConfirmed');
-        Modal.alert(t('common.error'), resolveActionExecutionFailureMessage(taskRefusal, fallback) ?? fallback);
-        return false;
-    }
     const savedText = snapshot?.composer.text.value;
     const currentness = savedText === text.trim()
         ? captureSessionDraftCurrentness({ scope, address, fieldIds: ['composer.text'] }) : null;
@@ -192,9 +178,7 @@ async function resend({ sessionId, scope, message, executor, drafts, readRow, si
     const row = readRow();
     if (row) storage.getState().removePendingMessage(sessionId, row.id);
     settlePictures();
-    if (retained) {
-        clearUndeliveredFirstMessage({ scope, sessionId, acceptedLocalId: message.localId });
-    } else if (currentness) fireAndForget(clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: ['composer.text'] }),
+    if (currentness) fireAndForget(clearSessionDraftCurrentness({ scope, address, currentness, fieldIds: ['composer.text'] }),
         { tag: 'PendingMessages.clearRetriedFirstMessageDraft' });
     return !unaccepted;
 }

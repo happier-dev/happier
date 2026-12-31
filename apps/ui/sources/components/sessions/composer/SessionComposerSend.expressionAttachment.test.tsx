@@ -165,10 +165,10 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 const { sync } = await import('@/sync/sync');
 const { SessionView } = await import('../shell/SessionView');
 
-async function prepareMainComposer() {
+async function prepareMainComposer(sessionId = 's1') {
     const scope = runtime.accountScope;
     if (!scope) throw new Error('Expected the restored Account');
-    storage.getState().applySessions(['s1', 's2'].map(id => createSessionFixture({
+    storage.getState().applySessions([sessionId, 's2'].map(id => createSessionFixture({
         id, serverId: runtime.serverId, active: true,
         pendingVersion: 2, pendingCount: 0, agentState: { controlledByUser: true },
         metadata: {
@@ -181,12 +181,12 @@ async function prepareMainComposer() {
         access: createPlainMachineRowFixture({ id: 'm1', accountId: 'account-a' }).access,
     })], true, { sourceServerId: runtime.serverId });
     await publishMachineInventoryForTest(scope, [storage.getState().machines.m1!]);
-    expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+    expect((await sync.ensureSessionVisibleForMessageRoute(sessionId, {
         serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
     })).kind).toBe('available');
     storage.getState().applySettingsLocal({ sessionMessageSendMode: 'agent_queue' });
     const openSession = () => renderScreen(
-        <SessionView id="s1" routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
+        <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />,
         { wrapper: runtime.Wrapper },
     );
     return { scope, openSession };
@@ -227,6 +227,83 @@ describe('Main Session composer send', () => {
         } finally {
             refuseSend = false;
             await screen.unmount();
+        }
+    });
+
+    it.each(['committed', 'queued', 'edited'] as const)(
+        'shows a reloaded Task first turn once and settles it when the exact message arrives (%s)', async (arrival) => {
+        const sessionId = `task-first-turn-${arrival}`;
+        const { preserveCreatedSessionDraftAfterUnacceptedFirstTurn } = await import('../new/modules/newSessionDraftLifecycle');
+        const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
+            await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { useSessionPendingMessages } = await import('@/sync/store/hooks');
+        const { PendingMessagesTranscriptBlock } = await import('../pending/PendingMessagesTranscriptBlock');
+        const { scope } = await prepareMainComposer(sessionId);
+        const text = 'Carry the reloaded Task forward';
+        const localId = `task-first-send-${arrival}`;
+        const address = { kind: 'session' as const, sessionId };
+        expect(preserveCreatedSessionDraftAfterUnacceptedFirstTurn({ scope, sessionId,
+            draftText: text, messageLocalId: localId, taskFirstTurn: {} })).toBe(true);
+        const edited = arrival === 'edited' ? 'Keep my later edit' : text;
+        if (edited !== text) writeExistingSessionDraft({ scope, sessionId, patch: { text: edited } });
+        await flushSessionDraftLocally({ scope, address });
+        resetSessionDraftRepositoryForTests();
+        await reloadSessionDraftFromLocalPersistence({ scope, address });
+        function PendingTranscript() {
+            const { messages, discarded } = useSessionPendingMessages(sessionId, undefined, scope);
+            return <PendingMessagesTranscriptBlock sessionId={sessionId} serverId={runtime.serverId}
+                pendingMessages={messages} discardedMessages={discarded} />;
+        }
+        const screen = await renderScreen(<>
+            <SessionView id={sessionId} routeServerId={runtime.serverId} surfaceFocusedOverride surfaceVisibleOverride />
+            <PendingTranscript />
+        </>, {
+            wrapper: runtime.Wrapper,
+            createNodeMock: () => Object.assign(new EventTarget(), {
+                getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
+                measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 400, 100),
+                scrollTop: 0, scrollLeft: 0,
+            }),
+        });
+        const composerText = () => {
+            const value = screen.tree.findAllByType('AgentInput' as React.ElementType).at(-1)?.props.value;
+            return typeof value === 'string' ? value : value?.getPrompt();
+        };
+        try {
+            const bubbleCount = screen.findAllHostsByTestId(`pendingMessages.message:${localId}`)
+                .filter(row => row.props.accessibilityLabel === text).length;
+            expect(Number(composerText() === edited) + bubbleCount).toBe(1);
+            const arrived = (id: string, seq: number) => act(async () => {
+                if (arrival === 'queued') {
+                    storage.getState().upsertPendingMessage(sessionId, {
+                        id, localId: id, text, createdAt: seq, updatedAt: seq,
+                        source: 'server_pending', deliveryStatus: 'queued', messageRole: 'user', authorAccountId: scope.accountId,
+                        localAuthorScope: scope,
+                        rawRecord: { role: 'user', content: { type: 'text', text } },
+                    });
+                } else {
+                    const socket = [...sockets].find(candidate => candidate.connected
+                        && typeof candidate.auth === 'object' && candidate.auth.clientPurpose === 'sync');
+                    if (!socket) throw new Error('Expected the active Home socket');
+                    deliverServerSocketUpdate(socket, { id: `${id}-echo`, seq, createdAt: seq,
+                        body: { t: 'new-message', sid: sessionId, delivery: 'full', message: {
+                            id, seq, localId: id, sidechainId: null, createdAt: seq, updatedAt: seq,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } },
+                        } },
+                    });
+                }
+            });
+            await arrived('another-task-send', 2);
+            expect(composerText()).toBe(edited);
+            await arrived(localId, 3);
+            await vi.waitFor(() => {
+                expect(composerText()).toBe(arrival === 'edited' ? edited : '');
+                expect(getSessionComposerDraftSnapshot(scope, address)?.localSupplement.undeliveredFirstMessage).toBeUndefined();
+            });
+        } finally {
+            await screen.unmount();
+            storage.setState({ sessionPending: {}, sessionMessages: {} });
+            resetSessionDraftRepositoryForTests();
         }
     });
 

@@ -3634,12 +3634,14 @@ export function useSessionComposerController({
     // The view shows the draft's sync status and conflict, not its text: select those, so the
     // repository write behind every keystroke does not re-render the whole view.
     const readUndeliveredFirstMessage = React.useCallback(
-        () => Boolean(getCurrentSessionDraftSnapshot()?.localSupplement.undeliveredFirstMessage),
+        () => getCurrentSessionDraftSnapshot()?.localSupplement.undeliveredFirstMessage ?? null,
         [getCurrentSessionDraftSnapshot],
     );
-    const hasUndeliveredFirstMessage = React.useSyncExternalStore(
+    const undeliveredFirstMessage = React.useSyncExternalStore(
         subscribeCurrentSessionDraft, readUndeliveredFirstMessage, readUndeliveredFirstMessage,
     );
+    const hasUndeliveredFirstMessage = undeliveredFirstMessage !== null;
+    const retainedTaskLocalId = undeliveredFirstMessage?.taskFirstTurn ? undeliveredFirstMessage.localId : null;
     const readCurrentSessionDraftConflict = React.useCallback(
         () => getCurrentSessionDraftSnapshot()?.conflict ?? null,
         [getCurrentSessionDraftSnapshot],
@@ -4142,26 +4144,34 @@ export function useSessionComposerController({
     }, [sessionAccountLifetime, sessionAccountScope, sessionId]);
     const sentDraftAttempt = React.useSyncExternalStore(subscribeCurrentSessionDraft, readSentDraftAttempt, readSentDraftAttempt);
     const sentDraftLocalId = sentDraftAttempt?.localId ?? null;
-    const sentDraftStandsAtHome = useStorage(
-        React.useCallback((state: StorageState) => (
-            selectCanonicalOutboundHandoffForLocalId(state, sessionId, sentDraftLocalId) !== 'absent'
-        ), [sentDraftLocalId, sessionId]),
-        React.useMemo<StorageSubscriptionScope>(() => (sentDraftLocalId
+    const sentDraftLocalIdAtHome = useStorage(
+        React.useCallback((state: StorageState) => {
+            if (sentDraftLocalId && selectCanonicalOutboundHandoffForLocalId(
+                state, sessionId, sentDraftLocalId,
+                sentDraftLocalId === retainedTaskLocalId ? sessionAccountScope ?? undefined : undefined,
+            ) !== 'absent') return sentDraftLocalId;
+            return retainedTaskLocalId && retainedTaskLocalId !== sentDraftLocalId && selectCanonicalOutboundHandoffForLocalId(
+                state, sessionId, retainedTaskLocalId, sessionAccountScope ?? undefined,
+            ) !== 'absent' ? retainedTaskLocalId : null;
+        }, [retainedTaskLocalId, sentDraftLocalId, sessionAccountScope, sessionId]),
+        React.useMemo<StorageSubscriptionScope>(() => (sentDraftLocalId || retainedTaskLocalId
             ? { sessionMessages: [sessionId], sessionPending: [sessionId] }
-            : EMPTY_OUTBOUND_HANDOFF_SCOPE), [sentDraftLocalId, sessionId]),
+            : EMPTY_OUTBOUND_HANDOFF_SCOPE), [retainedTaskLocalId, sentDraftLocalId, sessionId]),
     );
     React.useEffect(() => {
-        if (!sentDraftStandsAtHome || !sentDraftAttempt || !sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return;
+        if (!sentDraftLocalIdAtHome || !sessionAccountScope || !sessionAccountLifetime?.isCurrent()) return;
         const address = { kind: 'session', sessionId } as const;
-        const cleared = clearSessionDraftCurrentnessLocal({ scope: sessionAccountScope, address,
-            currentness: sentDraftAttempt.currentness, clearComposerReferencesWithCurrentText: true,
-            fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments', ...SENT_DRAFT_CHOICE_FIELD_IDS] });
-        fireAndForget(clearAcceptedSessionMessageDraftAttempt({ lifetime: sessionAccountLifetime, sessionId, localId: sentDraftAttempt.localId }),
-            { tag: 'composer.clearAcceptedHomePictures' });
-        if (!cleared) return;
-        if (existingSessionComposerOwner.read().document.text === '') clearTransientInputState();
-        fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address }), { tag: 'composer.clearSentDraft' });
-    }, [clearTransientInputState, existingSessionComposerOwner, sentDraftAttempt, sentDraftStandsAtHome,
+        const cleared = sentDraftAttempt?.localId === sentDraftLocalIdAtHome
+            && clearSessionDraftCurrentnessLocal({ scope: sessionAccountScope, address,
+                currentness: sentDraftAttempt.currentness, clearComposerReferencesWithCurrentText: true,
+                fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments', ...SENT_DRAFT_CHOICE_FIELD_IDS] });
+        fireAndForget(clearAcceptedSessionMessageDraftAttempt({
+            lifetime: sessionAccountLifetime, sessionId, localId: sentDraftLocalIdAtHome,
+        }), { tag: 'composer.clearAcceptedHomePictures' });
+        if ((cleared || sentDraftLocalIdAtHome === retainedTaskLocalId)
+            && existingSessionComposerOwner.read().document.text === '') clearTransientInputState();
+        if (cleared) fireAndForget(flushSessionDraft({ scope: sessionAccountScope, address }), { tag: 'composer.clearSentDraft' });
+    }, [clearTransientInputState, existingSessionComposerOwner, retainedTaskLocalId, sentDraftAttempt, sentDraftLocalIdAtHome,
         sessionAccountLifetime, sessionAccountScope, sessionId]);
     useAbandonedSends(sessionAccountLifetime, sessionDraftAddress);
     const isPendingMessageEditAccountCurrent = React.useCallback((edit: PendingMessageComposerEditState): boolean => {
