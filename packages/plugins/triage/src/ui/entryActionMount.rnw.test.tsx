@@ -1159,7 +1159,7 @@ describe('the entry action controls on the mounted detail header', () => {
         });
     }, 60_000);
 
-    it('leaves placement unset when more than one repository checkout matches', async () => {
+    it('asks where to start with one of the matching folders in the field when more than one matches', async () => {
         const harness = createHarness();
         harness.setActions([{
             actionId: 'compose-ambiguous',
@@ -1192,7 +1192,10 @@ describe('the entry action controls on the mounted detail header', () => {
         expect(harness.startRequests).toEqual([]);
         expect(newSessionSeeds).toHaveLength(1);
         expect(newSessionSeeds[0]).not.toHaveProperty('checkoutIntent');
-        expect(newSessionSeeds[0]).not.toHaveProperty('placement');
+        // The folder and the computer stand in the field, and the person can change both before sending.
+        expect(newSessionSeeds[0]).toHaveProperty('placement', {
+            kind: 'exactTarget', serverId: 'server-a', machineId: 'machine-a', directory: '/checkouts/api',
+        });
     }, 60_000);
 
     it.each(['lost settlement', 'spawn refusal'] as const)('recovers a mounted Session start after %s', async fault => {
