@@ -99,7 +99,7 @@ it.each([
     const account = { service, accountId: 'selected' };
     const base = createBrokerProviderRegistry();
     const providers = [...base.providersByContributionKey.values()].map(provider => ({
-        ...provider, definition: ProviderContributionV1Schema.parse({ ...provider.definition, connectedAccounts: [{ purpose: 'native-models', service, catalogObservation: { agent: identity },
+        ...provider, connectedAccountDeclarations: undefined, definition: ProviderContributionV1Schema.parse({ ...provider.definition, connectedAccounts: [{ purpose: 'native-models', service, catalogObservation: { agent: identity },
             endpointTemplateIds: provider.definition.endpointTemplates.map(endpoint => endpoint.id),
             staticModels: [{ id: 'fallback', name: 'Fallback' }] }] }),
     }));
@@ -162,7 +162,7 @@ it('observes a declared service with zero Agents through the shared catalog owne
   const activationCount = fixture.modulesByPluginId.get(identity.pluginId)!.activationCount;
   if (typeof activationCount !== 'function') throw new Error('Missing fixture activation counter');
   const registry = createResolvedContributionRegistry({ providers: [
-    { ...gateway, definition: ProviderContributionV1Schema.parse({
+    { ...gateway, connectedAccountDeclarations: undefined, definition: ProviderContributionV1Schema.parse({
       ...gateway.definition, connectedAccounts: [{ purpose: 'service-upstream', service, materializationKinds: ['httpHeaders'],
           endpointTemplateIds: gateway.definition.endpointTemplates.map(row => row.id),
           catalogObservation: { provider: identity }, staticModels: [{ id: 'compatibility', name: 'Compatibility' }] }], requestAuthUses: [{ purpose: 'service-upstream', materialization: { kind: 'httpHeaders',

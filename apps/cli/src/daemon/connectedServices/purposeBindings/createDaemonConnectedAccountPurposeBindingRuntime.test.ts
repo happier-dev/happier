@@ -468,7 +468,8 @@ it.each(['account', 'group'] as const)('projects real %s reauthentication throug
   const runtime = createSelectionRuntime(store, 'advertised', api);
   const target = store.current().bindings[0]!.target;
   const providers = [...createBrokerProviderRegistry().providersByContributionKey.values()].map(provider => ({
-      ...provider, definition: ProviderContributionV1Schema.parse({ ...provider.definition, connectedAccounts: [{ purpose: 'openai-upstream', service: openAiService,
+      // The registry works the declarations out again from this definition.
+      ...provider, connectedAccountDeclarations: undefined, definition: ProviderContributionV1Schema.parse({ ...provider.definition, connectedAccounts: [{ purpose: 'openai-upstream', service: openAiService,
           endpointTemplateIds: ['cliproxyapi-openai-responses'],
           catalogObservation: { agent: worker.lease.registry.contributes.agentDefinitionsById.get(worker.agentId)!.identity } }] }),
   }));
@@ -1363,7 +1364,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
   it.each([
     ['temporarily_unavailable', 'plugin_connected_account_direct_material_temporarily_unavailable', true, { kind: 'retry' }],
     ['source_changed', 'plugin_connected_account_direct_material_source_changed', true, { kind: 'retry' }],
-    ['recipient_binding_changed', 'plugin_connected_account_direct_material_recipient_binding_changed', false, { kind: 'openSettings', path: '/settings/account/security' }],
+    ['recipient_binding_changed', 'plugin_connected_account_direct_material_recipient_binding_changed', true, { kind: 'retry' }],
     ['team_seat_required', 'team_seat_required', false, undefined],
     ['access_removed', 'plugin_connected_account_direct_access_removed', false, { kind: 'selectAccount', service: openAiService }],
     ['unsupported_direct_source', 'plugin_connected_account_direct_material_unsupported', false, { kind: 'selectAccount', service: openAiService }],
