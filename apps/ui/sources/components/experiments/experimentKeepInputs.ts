@@ -7,7 +7,7 @@ import { z } from 'zod/mini';
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun } from '@/sync/domains/workflows/experimentRun';
 
 import type { ExperimentView } from './experimentView';
-import { readExperimentAttemptId } from './experimentViewFromRun';
+import { readExperimentAttemptId, readExperimentVersionReadings } from './experimentViewFromRun';
 
 type Inputs = Readonly<Record<string, JsonValue>>;
 
@@ -38,11 +38,11 @@ export function writeExperimentKeepInputs(run: ExperimentRun, view: ExperimentVi
     const item = view.tries.find((candidate) => candidate.id === tryId);
     const attempt = find(tryId);
     const today = toVersion(run.baselineReadings, todayName);
-    const chosen = item && attempt ? toVersion(attempt.readings, item.name, attempt) : null;
+    const chosen = item && attempt ? toVersion(readExperimentVersionReadings(run, attempt), item.name, attempt) : null;
     if (!item || !attempt || !today || !chosen) return null;
     const earlier = view.tries.find((candidate) => candidate.id === item.baseId);
     const built = find(earlier?.id);
-    const before = earlier && built ? toVersion(built.readings, earlier.name, built) : null;
+    const before = earlier && built ? toVersion(readExperimentVersionReadings(run, built), earlier.name, built) : null;
     const rule = ruleSchema.safeParse(attempt.rule?.result);
     return { ...original, ...(rule.success ? rule.data as Inputs : {}), mode: 'compare', versions: [today, ...(before ? [before] : []), chosen], keepVersion: chosen.revision };
 }

@@ -2607,6 +2607,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { target: 'replacement', intent: 'another_round' },
     { target: 'replacement', intent: undefined },
     { target: 'same', intent: 'another_round' },
+    { target: 'same for a comparison with the same and changed command', intent: undefined },
     { target: 'same with a returned file', intent: 'another_round', keepEarlier: false },
     { target: 'same with a confirmed predecessor', intent: 'another_round', keepEarlier: false },
     { target: 'same after explicitly keeping the earlier file', intent: 'another_round', keepEarlier: true },
@@ -2642,10 +2643,11 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     const newMachine = moved ? 'other-machine' : workspace.machineId;
     const observed: Array<{ machineId: string; revision: string; value: number }> = [];
     const fallsBack = target === 'same with a confirmed predecessor';
+    const comparesCommands = target === 'same for a comparison with the same and changed command';
     const priorSamples = [{ revision: today, value: 9 }, { revision: kept, value: fallsBack ? 2 : 3 },
       ...(withReport ? [{ revision: later, value: fallsBack ? 1.8 : keepEarlier ? 2 : 5 }] : []),
       fallsBack ? { revision: later, value: 2.4 }
-        : keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : 3 }];
+        : keepEarlier ? { revision: later, value: 2 } : { revision: kept, value: nothingKept ? 18 : comparesCommands ? 4 : 3 }];
     const sampleQueue = [...priorSamples];
     const realized: string[] = [];
     let projectHead = today;
@@ -2797,6 +2799,32 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     });
     if (fallsBack) {
       expect(oldView.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { source: { revision: later } } });
+    }
+    if (comparesCommands) {
+      expect(oldView.confirmation).toMatchObject({ status: 'held', readings: [{ reading: { value: 4 } }] });
+      const versions = [{ revision: next }, { revision: kept,
+        invocations: oldView.confirmation!.readings.map(({ source }) => source.invocation) }];
+      projectHead = next;
+      for (const [runId, measurement, fresh] of [
+        [newId, inputs.measurement, false],
+        ['00000000-0000-4000-8000-000000000ec2', './other-latency-suite', true],
+      ] as const) {
+        const before = observed.length;
+        sampleQueue.push({ revision: next, value: 2 }, ...(fresh ? [{ revision: kept, value: 7 }] : []));
+        await start({ runId, source, inputs: { ...inputs, measurement, mode: 'compare', versions }, roleOverrides }, firstBirth);
+        await h.store.commitFrontier({ nextBlockOrdinal: 0 });
+        const result = await h.runRetained(runId);
+        expect(result, JSON.stringify(h.store.list().filter(row => row.runId === runId && row.lifecycle !== 'completed')
+          .map(row => ({ blockId: row.blockId, reason: row.reason, issues: row.validationIssues }))))
+          .toMatchObject({ state: 'succeeded' });
+        const compared = await project((await open(runId)).run);
+        expect(compared.attempts.find(attempt => attempt.revision === kept)?.readings).toMatchObject([
+          { reading: { value: fresh ? 7 : 4 }, source: { invocation: { runId: fresh ? runId : priorId } } },
+        ]);
+        expect(observed.slice(before).map(({ revision, value }) => ({ revision, value })))
+          .toEqual(fresh ? [{ revision: next, value: 2 }, { revision: kept, value: 7 }] : [{ revision: next, value: 2 }]);
+      }
+      return;
     }
     if (artifactStore) {
       const expectReturned = async (choice: number, runId: string, revision: string) => {

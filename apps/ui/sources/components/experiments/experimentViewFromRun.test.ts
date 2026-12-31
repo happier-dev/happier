@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -13,7 +14,7 @@ import { t } from '@/text';
 import { describeExperimentEnd, describeExperimentHeadline, describeExperimentMeasurementChanged, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { readExperimentTryBase, readExperimentTryMeasure } from './experimentView';
-import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
+import { readExperimentView, readKeptExperimentVersion, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
 type AdmittedRule = Extract<Awaited<ReturnType<typeof executeWorkflowExperimentV1>>, { samples: unknown }>;
@@ -116,6 +117,8 @@ function occurrence(readChangedPaths?: Parameters<typeof executeWorkflowExperime
             });
             const invocation = { runId: saved.runId, invocationRecordId: saved.id, invocationAttempt: saved.attempt };
             held.set(saved.id, retainedRow(saved, 'measure', [at('repeat-measure', sample)], {
+                execution: { kind: 'action', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+                    localInputId: saved.id, actionRequestId: saved.id, input: { command: recipe(primary, [], 1).measurement } },
                 reading: {
                     source: { invocation, revision, environment: 'bench', runner: 'runner' },
                     reading: { kind: 'value', measure: primary.measure, subject: primary.subject, unit: primary.unit,
@@ -252,7 +255,7 @@ async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unk
     return pending;
 }
 
-async function compare(primary: Measure, values: [number, number, number], confirmation?: number | null, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
+async function compareRun(primary: Measure, values: [number, number, number], confirmation?: number | null, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
     const run = occurrence();
     run.skipOtherWay('improve');
     const prepared = await run.execute({ phase: 'prepare_compare', ...recipe(primary, [], 1),
@@ -271,7 +274,11 @@ async function compare(primary: Measure, values: [number, number, number], confi
         const picked = await run.execute({ phase: 'select', compared: json(compared), compareRule: json(prepared) });
         if (picked && 'selection' in picked && !picked.selection) await finish(run);
     }
-    return run.view();
+    return run;
+}
+
+async function compare(...args: Parameters<typeof compareRun>) {
+    return (await compareRun(...args)).view();
 }
 
 describe('experiment Run page evidence', () => {
@@ -592,6 +599,29 @@ describe('experiment Run page evidence', () => {
         expect(view).toMatchObject({ bestId: 'trials:0', confirmed: 'held', reached: false, end: 'fell_short', tries: [{ outcome: 'kept', value: 1.2 }] });
         expect(describeExperimentEnd(view.end!, view.measure)).toBe(t('experiments.notGoodEnough', { target: view.measure.formatTarget(1) }));
         expect(describeExperimentHeadline(view).sentence).toContain('1.2');
+    });
+
+    it('offers the confirmed number and its two readings when a kept version is measured before', async () => {
+        const primary = { ...speed, unit: 'ms', target: '120', precision: 0 };
+        const run = improve({ primary, repeats: 2, before: samples(primary, 150, 150) });
+        await run.trial(samples(primary, 40, 40));
+        await run.confirm(samples(primary, 99, 101));
+        const projected = run.project();
+
+        expect(projected.confirmation).toMatchObject({ status: 'held' });
+        expect(readKeptExperimentVersion(projected)).toMatchObject({
+            value: '100 ms',
+            invocations: projected.confirmation!.readings.map(({ source }) => source.invocation),
+        });
+    });
+
+    it('offers the second number of a version kept although that number was worse', async () => {
+        const projected = (await compareRun(speed, [3.4, 1.9, 1.8], 2.9, revisions[1])).project();
+        expect(projected.keptVersion).toMatchObject({ status: 'kept', confirmationStatus: 'did_not_hold' });
+        expect(readKeptExperimentVersion(projected)).toMatchObject({
+            value: '2.9 s',
+            invocations: projected.confirmation!.readings.map(({ source }) => source.invocation),
+        });
     });
 
     it('tells the best one by its second number, and a later try by what that one was judged against', async () => {

@@ -1,3 +1,4 @@
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ScmSelectedMutationPathSchema } from '../scm/selectedMutationPath.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -496,6 +497,9 @@ export async function executeWorkflowExperimentV1(
           if (check?.request.revision === revision) checks.set(check.invocation.invocationRecordId, check);
         }
         if (reading?.source.revision !== revision || reading.reading.kind === 'unavailable') continue;
+        const execution = row.progress.execution;
+        if (execution?.kind !== 'action' || execution.actionId !== MACHINES_COMMAND_RUN_ACTION_ID_V1
+          || execution.input.command !== input.measurement) continue;
         const id = JSON.stringify(reading.source.invocation);
         readingById.set(id, reading);
         measured.set(reading.source.invocation, row);

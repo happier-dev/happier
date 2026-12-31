@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
@@ -12,7 +13,13 @@ import { writeExperimentKeepInputs } from './experimentKeepInputs';
 const speed = { kind: 'measure', id: 'speed', name: 'Product page', measure: 'p95', subject: 'product page', unit: 's', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
 const held = new Map<string, WorkflowRevisionAddressedReadingV1>();
 
-const openHeld = (async (address: Readonly<{ invocationRecordId: string }>) => ({ row: { progress: { reading: held.get(address.invocationRecordId) } } })) as unknown as Parameters<typeof executeWorkflowExperimentV1>[1];
+const openHeld = (async ({ invocationRecordId }: Readonly<{ invocationRecordId: string }>) => ({
+    row: { progress: {
+        reading: held.get(invocationRecordId),
+        execution: { kind: 'action', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+            localInputId: invocationRecordId, actionRequestId: invocationRecordId, input: { command: original.measurement } },
+    } },
+})) as unknown as Parameters<typeof executeWorkflowExperimentV1>[1];
 
 function readings(id: string, revision: string, ...values: readonly number[]): readonly WorkflowRevisionAddressedReadingV1[] {
     return values.map((value, index) => {

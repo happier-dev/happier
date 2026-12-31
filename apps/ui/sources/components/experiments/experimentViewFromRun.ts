@@ -239,6 +239,17 @@ function readRule(run: ExperimentRun) {
     return { rule, conditions, primary: findMainCondition(rule?.goodEnough, conditions) };
 }
 
+/** The second measurement replaces the readings of the exact kept try, whether it held or not. */
+export function readExperimentVersionReadings(run: ExperimentRun, attempt: ExperimentAttempt): readonly ExperimentReading[] {
+    const { keptVersion, confirmation } = run;
+    if (keptVersion.status === 'kept' && confirmation && confirmation.status !== 'not_known'
+        && findAddressedAttempt(run, keptVersion.revision, run.best) === attempt
+        && findAddressedAttempt(run, confirmation.revision, confirmation.chosen?.source.invocation) === attempt) {
+        return confirmation.readings;
+    }
+    return attempt.readings;
+}
+
 /** The version an experiment ended with, by its name, its number and the readings that number came from. */
 export function readKeptExperimentVersion(run: ExperimentRun) {
     if (run.keptVersion.status !== 'kept') return undefined;
@@ -246,7 +257,7 @@ export function readKeptExperimentVersion(run: ExperimentRun) {
     const attempt = findAddressedAttempt(run, revision, run.best);
     if (!attempt) return undefined;
     const { primary } = readRule(run);
-    const readings = attempt.readings.filter(({ source }) => source.revision === revision);
+    const readings = readExperimentVersionReadings(run, attempt).filter(({ source }) => source.revision === revision);
     const measured = readings.flatMap(({ reading }) => reading.kind === 'value' && (!primary || reading.measure === primary.measure) ? [reading] : []);
     // Without its rule nobody knows which of several numbers counted.
     const value = new Set(measured.map(({ measure }) => measure)).size === 1 ? middle(readValues(readings, primary)) : null;
@@ -255,7 +266,7 @@ export function readKeptExperimentVersion(run: ExperimentRun) {
         confirmationStatus,
         name: readAttemptName(attempt, run.mode === 'compare', read(buildSchema, attempt.build)?.idea),
         value: value === null ? undefined : createExperimentNumberFormat(primary?.unit ?? measured[0]?.unit).format(value),
-        invocations: attempt.readings.flatMap(({ source }) => source.revision === revision ? [source.invocation] : []),
+        invocations: readings.map(({ source }) => source.invocation),
     };
 }
 

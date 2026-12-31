@@ -441,6 +441,7 @@ async function retainedComparison(
     kept: string,
 ) {
     const { StrictJsonValueSchema } = await import('@happier-dev/protocol/json/strictJsonValue');
+    const { MACHINES_COMMAND_RUN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { WorkflowProgressEnvelopeV1Schema } = await import('@happier-dev/protocol/workflows/workflowProgressV1');
     const { WorkflowRevisionAddressedReadingV1Schema } = await import('@happier-dev/protocol/workflows/workflowReadingV1');
     const { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } = await import('@happier-dev/protocol/workflows/workflowExperimentV1');
@@ -469,6 +470,7 @@ async function retainedComparison(
         rows.push({ index, progress: WorkflowProgressEnvelopeV1Schema.parse({
             kind: 'happier.workflow-progress.v1', blockKind: 'action', attempt: index.attempt, logicalInvocationRecordId: id,
             invocationPath: { blockId: 'compare-measure', scope: [{ kind: 'iteration', blockId: 'compare-trials', index: position }] },
+            execution: { kind: 'action', actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1, localInputId: id, actionRequestId: id, input: { command: './measure.sh' } },
             reading,
         }) });
         return { revision, name: position === 0 ? 'Original checkout' : 'Quicker checkout', invocations: [invocation] };
