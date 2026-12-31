@@ -5694,6 +5694,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.notSaved": "Your change wasn’t saved",
   "plugins.documentPreviews.typing.nowOriginal": "The file is as it was. Your change isn’t in it.",
   "plugins.documentPreviews.typing.nowUnknown": "Couldn’t check whether your change was saved.",
+  "plugins.documentPreviews.typing.readOnly": "Not saved: this computer doesn’t allow changes here",
   "plugins.documentPreviews.typing.save": "Save",
   "plugins.documentPreviews.typing.saveCopy": "Save a copy",
   "plugins.documentPreviews.typing.savedBy": "{name} saved this",

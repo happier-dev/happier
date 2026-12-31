@@ -47,6 +47,7 @@ export type MemoryActionInputById = {
         reviewedTarget?: ActionDtoShape_e200d2480f591ebb;
         duplicateChoice?: ActionDtoShape_75cf77225796f4b8;
         reviewedAudienceDigest?: string | undefined;
+        expectedMemoryScope?: 'bot' | undefined;
     };
     readonly "memory.remember": {
         ref: ActionDtoShape_9b9f60af09b99657;

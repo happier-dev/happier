@@ -5682,6 +5682,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.typing.notSaved": "Sua mudança não foi salva",
   "plugins.documentPreviews.typing.nowOriginal": "O arquivo está como antes. Sua mudança não está nele.",
   "plugins.documentPreviews.typing.nowUnknown": "Não foi possível verificar se sua mudança foi salva.",
+  "plugins.documentPreviews.typing.readOnly": "Não salvo: este computador não permite alterações aqui",
   "plugins.documentPreviews.typing.save": "Salvar",
   "plugins.documentPreviews.typing.saveCopy": "Salvar uma cópia",
   "plugins.documentPreviews.typing.savedBy": "{name} salvou isto",

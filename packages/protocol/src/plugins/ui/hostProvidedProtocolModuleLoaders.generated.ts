@@ -3123,6 +3123,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/creation/sessionProjectFilesSourceV1': () => require('@happier-dev/protocol/sessions/creation/sessionProjectFilesSourceV1'),
     '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1': () => require('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapSchemasV1'),
     '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1': () => require('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1'),
+    '@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1': () => require('@happier-dev/protocol/sessions/creation/sessionRetainedCopyV1'),
     '@happier-dev/protocol/sessions/creation/sessionServerStartV1': () => require('@happier-dev/protocol/sessions/creation/sessionServerStartV1'),
     '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1': () => require('@happier-dev/protocol/sessions/creation/sessionSetupBodyV1'),
     '@happier-dev/protocol/sessions/creation/sessionSpawnBudget': () => require('@happier-dev/protocol/sessions/creation/sessionSpawnBudget'),
