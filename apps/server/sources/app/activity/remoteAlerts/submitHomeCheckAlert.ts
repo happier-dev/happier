@@ -33,6 +33,6 @@ async function environmentKeepsQuiet(automationId: string): Promise<boolean> {
 export async function submitHomeCheckAlert(check: Readonly<{ accountId: string; automationId: string; triggerId: string }>, reason?: string): Promise<void> {
     await submitHomeAlert({ accountId: check.accountId, event: 'service_health',
         body: `A check your Home runs is failing.${reason ? ` ${reason}` : ''}`, logModule: 'home-check-alerts',
-        keepsQuiet: () => environmentKeepsQuiet(check.automationId),
+        keepsQuiet: () => environmentKeepsQuiet(check.automationId), retryRateLimited: true,
         readData: async () => HomeCheckPushDataV1Schema.parse({ v: 1, topic: 'home_check', serverId: await getOrCreateServerIdentityId(process.env), ...check }) });
 }
