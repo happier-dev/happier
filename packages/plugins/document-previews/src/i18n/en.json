@@ -126,6 +126,7 @@
   "plugins.documentPreviews.officePage.undoAll": "Undo all",
   "plugins.documentPreviews.officePage.keep": "Keep",
   "plugins.documentPreviews.officePage.kept": "Kept",
+  "plugins.documentPreviews.officePage.undone": "As it was before",
   "plugins.documentPreviews.officePage.keepAll": "Keep all",
   "plugins.documentPreviews.officePage.font": "{font} isn’t on this computer, so another font stands in.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} aren’t on this computer, so other fonts stand in.",

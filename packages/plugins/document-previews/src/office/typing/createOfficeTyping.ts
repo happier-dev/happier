@@ -310,7 +310,9 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         }
 
         const edition = { bytes: attempt.bytes, revision, ref: latest ?? attempt.request.ref };
-        await adapter.open(edition.bytes);
+        // The viewer already shows a plain save's words: the answer is said at once, and the file is drawn anew after it.
+        const drawn = !approved && !usedComparison && sameDraft(attempt);
+        if (!drawn) await adapter.open(edition.bytes);
         adopt(edition);
         const edits = approved && !usedComparison ? await keepEditsAfterApproval(attempt) : [];
         if (!approved || usedComparison) for (const { draft } of attempt.savedEntries) entries.delete(keyOf(draft.place));
@@ -327,6 +329,8 @@ export function createOfficeTyping({ adapter, host, ref, bytes, revision, locale
         } else {
             const saved = { kind: 'saved' } as const;
             reset(saved);
+            // The file is saved, whatever the viewer makes of it now.
+            if (drawn) await adapter.open(edition.bytes).catch(error => console.warn(`The saved file was not drawn anew: ${documentFailureCode(error, 'office_viewer_unavailable')}`));
             const answer = attempt.following;
             const words = attempt.savedEntries.find(({ draft }) => draft.words)?.draft;
             if (!answer || !words) return;

@@ -31,6 +31,8 @@ const defaultPageMarginTwips = 1440;
 const defaultPageWidthTwips = 12240;
 const defaultColumnSpaceTwips = 720;
 const beforeGap = 14;
+/** What is brought into view keeps this much of the letter around it. */
+const revealAir = 20;
 /** The width below which the page around it is a phone's as well: there the paper is the whole screen. */
 const phoneWidth = 480;
 /** What the viewer keeps free on each side of a paper it fits to the screen. */
@@ -125,6 +127,27 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         layerListeners.add(listener);
         return () => { layerListeners.delete(listener); };
     }
+    /** Brings what is pointed at, or else the change that waits, into view. What is longer than the page stays where any of it shows. */
+    function reveal() {
+        const scroll = active?.element.querySelector<HTMLElement>(scrollSelector);
+        const parts = scroll && [layers.place ? '.office-docx-place' : '[data-current=true]:is(.office-docx-mark, .office-docx-before)'].flatMap(part => [...scroll.querySelectorAll(part)]);
+        if (!scroll || !parts?.length) return;
+        const frame = scroll.getBoundingClientRect();
+        const boxes = parts.map(part => part.getBoundingClientRect());
+        const top = Math.min(...boxes.map(box => box.top)) - revealAir - frame.top;
+        const bottom = Math.max(...boxes.map(box => box.bottom)) + revealAir - frame.top;
+        const fits = bottom - top <= scroll.clientHeight;
+        if (fits ? top < 0 : top > scroll.clientHeight - 2 * revealAir || bottom < 2 * revealAir) scroll.scrollTop += top;
+        else if (fits && bottom > scroll.clientHeight) scroll.scrollTop += bottom - scroll.clientHeight;
+    }
+    // The bar and the card take their room from the letter: what they speak of must not end up behind its edge.
+    let height = 0;
+    const room = new ResizeObserver(() => {
+        const before = height;
+        height = container.clientHeight;
+        if (height < before) reveal();
+    });
+    room.observe(container);
     function updateLayers(value: typeof layers) {
         layers = value;
         for (const listener of layerListeners) listener();
@@ -213,11 +236,19 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             };
             publish({ kind: 'paragraph', place, rects, look, ...(paragraphName && { paragraph: paragraphName }) });
         });
+        const waiting = current ? marks.find(mark => mark.kind === 'change' && mark.current) : undefined;
+        const waitingAt = waiting?.place.paragraph;
+        // Once when the change is marked, and again when its words from before have their room.
+        const withBefore = context.state.some(space => space.paragraph === waitingAt && space.sessionId === sessionId);
+        useLayoutEffect(() => { if (waitingAt !== undefined && !layers.place) reveal(); }, [waitingAt, withBefore]);
         if (!current || !sessionId) return null;
         const changed = marks.filter(mark => mark.kind === 'change' && (mark.beforeText ?? mark.before));
         return [changed.length > 0 && !markLooks ? null : createElement(Befores, {
             key: 'before', context, geometry, sessionId, marks: changed, looks: markLooks ?? new Map(),
-        }), ...marks.flatMap(mark => {
+        }), ...(selected?.ok ? selected.rects : []).map(({ x, y, width, height }, index) => createElement('div', {
+            key: `place:${index}`, className: 'office-docx-place', 'aria-hidden': true,
+            style: { position: 'absolute', pointerEvents: 'none', left: x, top: y, width, height },
+        })), ...marks.flatMap(mark => {
             const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
             if (!located.ok) return [];
             // One mark for the lines of a page, so the bar beside them has no gaps.
@@ -248,6 +279,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         if (disposed) return;
         disposed = true;
         signal.removeEventListener('abort', dispose);
+        room.disconnect();
         edition?.abort();
         if (active) unmount(active);
         active = undefined;

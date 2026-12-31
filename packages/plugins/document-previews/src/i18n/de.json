@@ -75,6 +75,7 @@
   "plugins.documentPreviews.officePage.undoAll": "Alle rückgängig",
   "plugins.documentPreviews.officePage.keep": "Behalten",
   "plugins.documentPreviews.officePage.kept": "Behalten",
+  "plugins.documentPreviews.officePage.undone": "Wie vorher",
   "plugins.documentPreviews.officePage.keepAll": "Alle behalten",
   "plugins.documentPreviews.officePage.font": "{font} fehlt auf diesem Computer, daher steht hier eine andere Schrift.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} fehlen auf diesem Computer, daher stehen hier andere Schriften.",

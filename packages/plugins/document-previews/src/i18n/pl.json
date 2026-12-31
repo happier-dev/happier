@@ -75,6 +75,7 @@
   "plugins.documentPreviews.officePage.undoAll": "Cofnij wszystkie",
   "plugins.documentPreviews.officePage.keep": "Zachowaj",
   "plugins.documentPreviews.officePage.kept": "Zachowano",
+  "plugins.documentPreviews.officePage.undone": "Tak jak wcześniej",
   "plugins.documentPreviews.officePage.keepAll": "Zachowaj wszystkie",
   "plugins.documentPreviews.officePage.font": "Na tym komputerze nie ma czcionki {font}, dlatego zastępuje ją inna.",
   "plugins.documentPreviews.officePage.fonts": "Na tym komputerze nie ma czcionek {fonts}, dlatego zastępują je inne.",

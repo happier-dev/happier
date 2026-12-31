@@ -114,12 +114,12 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const openedPlace = useRef<typeof initialPlace>(null);
     const goTo = office.goTo;
     // The card goes once the answer is in; a short word says so where it stood.
-    const keeping = useRef(false);
+    const answered = useRef<'keep' | 'undo' | null>(null);
     const [said, setSaid] = useState<Readonly<{ text: string; turn: number; stays?: boolean; kept?: boolean }> | null>(null);
     const say = useCallback((text: string, stays = false) => setSaid(last => ({ text, stays, turn: (last?.turn ?? 0) + 1 })), []);
     useEffect(() => {
-        if (review) { setSaid(last => last?.kept ? null : last); keeping.current &&= review.busy === 'keep'; }
-        else if (keeping.current) { keeping.current = false; setSaid({ text: copy('officePage.kept'), turn: 0, kept: true }); }
+        if (review) { setSaid(last => last?.kept ? null : last); if (review.busy !== answered.current) answered.current = null; }
+        else if (answered.current) { setSaid({ text: copy(answered.current === 'keep' ? 'officePage.kept' : 'officePage.undone'), turn: 0, kept: true }); answered.current = null; }
     }, [copy, review]);
     useEffect(() => {
         if (!ready || !initialPlace || initialPlace === openedPlace.current) return;
@@ -146,8 +146,8 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const editing = typed?.editing ?? null;
     const editable = editing?.editable;
     const editingKey = editing?.place ? officePlaceKey(editing.place) : undefined;
-    // On a phone everything is typed under the file: a cell drawn that small has letters too small to type in.
-    const fieldInPlace = typed?.phase.kind === 'ready' && editable?.ok && !narrow
+    // On a phone a cell or a slide's text is typed under the file: drawn that small, its letters are too small to type in. A letter is drawn in its own size.
+    const fieldInPlace = typed?.phase.kind === 'ready' && editable?.ok && (!narrow || file.format === 'docx')
         && pointed !== null && pointed.rects.length > 0 && officePlaceKey(pointed.place) === editingKey;
     // While editing, pressing another place opens that one. The place typed in stays open while its words change.
     useEffect(() => {
@@ -235,7 +235,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
                 ? <LoadingState title={copy('reading')} testID="document-preview-loading" />
                 : <div className="office-quick"><DocumentPreviewContents preview={content.preview} format={file.format}
                     DocumentPage={HostedOfficeQuickDocument} signal={context.signal} /></div>)}
-            {ready && file.format === 'docx' && pointed && (!editing || narrow) ? <OfficeParagraphFrame rects={pointed.rects} /> : null}
+            {ready && file.format === 'docx' && pointed && (!editing || narrow) && !fieldInPlace ? <OfficeParagraphFrame rects={pointed.rects} /> : null}
             <div className="office-selection-place" style={seat} data-floating={seat ? true : undefined}>
                 <OfficeSelectionBar
                     place={ready && pointed && !editing ? officePlaceWords(copy, pointed.place, undefined, pointed.paragraph) : null}
@@ -258,7 +258,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
-        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={narrow || !hostedHead} /> : null}
+        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={narrow || !hostedHead} inPlace={fieldInPlace === true} /> : null}
         <div role="status" className="office-said">{said ? <p key={said.turn} className="office-done" data-testid={said.kept ? 'office-kept' : 'office-said'} data-kept={said.kept} data-stays={said.stays || undefined}
             onAnimationEnd={() => { if (!said.stays) setSaid(null); }}>{said.text}</p> : null}</div>
         {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}
@@ -272,7 +272,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             onPrevious={() => { void office.previousChange(); }} onNext={() => { void office.nextChange(); }}
             onChoose={index => { void office.showChange(index); }}
             onShow={() => { const delta = review.change?.changes[review.index]; if (delta) void office.goTo(delta.place); }}
-            onUndo={() => { void office.undo(); }} onKeep={() => { keeping.current = review.state === 'prepared'; void office.keep(); }}
+            onUndo={() => { answered.current = 'undo'; void office.undo(); }} onKeep={() => { answered.current = review.state === 'prepared' ? 'keep' : null; void office.keep(); }}
             onApplyAgain={() => { void office.applyAgain(); }} onCheckAgain={() => { void office.checkReview(); }} /> : null}
     </div>;
 }

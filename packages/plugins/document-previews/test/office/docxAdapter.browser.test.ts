@@ -310,6 +310,43 @@ test('a changed paragraph is followed by its earlier words, and the rest of the 
     });
 }, 60_000);
 
+test('on a phone a change comes into view with its earlier words, and what is pointed at stays above the bar', async () => {
+    const lines = Array.from({ length: 24 }, (_, index) => `Paragraph ${index} of a letter that is longer than the screen of a phone.`);
+    const letter = await wordFixture(lines.map(text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`).join(''));
+    await withWordBrowser({ 'letter.docx': letter }, async page => {
+        await page.setViewportSize({ width: 390, height: 780 });
+        await page.evaluate(async () => {
+            await window.word.adapter.open(new Uint8Array(await (await fetch('/letter.docx')).arrayBuffer()));
+        });
+        const word = page.locator('#word');
+        const place = { format: 'docx', paragraph: 16, text: lines[16] } as const;
+        await page.evaluate(place => window.word.adapter.mark([{ place, kind: 'change', current: true, before: null, beforeText: 'As it stood in the letter before. '.repeat(4) }]), place);
+        const mark = page.locator('.office-docx-mark[data-current=true]').first();
+        const before = page.getByTestId('office-paragraph-before');
+        const outside = async () => {
+            const [frame, first, last] = await Promise.all([word.boundingBox(), mark.boundingBox(), before.boundingBox()]);
+            return frame && first && last && await before.isVisible()
+                ? Math.max(0, frame.y - first.y, last.y + last.height - frame.y - frame.height) : NaN;
+        };
+        await expect.poll(outside).toBe(0);
+        // The card takes its room from the letter.
+        const { height } = (await word.boundingBox())!;
+        await word.evaluate((element, height) => { element.style.height = `${height}px`; }, height - 150);
+        await expect.poll(outside).toBe(0);
+
+        // The lowest line is pointed at, and the bar comes over it.
+        const frame = (await word.boundingBox())!;
+        await page.evaluate(() => window.word.adapter.mark([]));
+        await page.mouse.click(frame.x + 60, frame.y + frame.height - 12);
+        await expect.poll(() => page.evaluate(() => window.word.selection?.place.format)).toBe('docx');
+        await word.evaluate((element, height) => { element.style.height = `${height}px`; }, frame.height - 64);
+        await expect.poll(() => page.evaluate(() => {
+            const { rects } = window.word.selection!;
+            return Math.max(...rects.map(rect => rect.y + rect.height)) <= document.getElementById('word')!.clientHeight;
+        })).toBe(true);
+    });
+}, 60_000);
+
 test('Word keeps the letter painted at the same scroll position while opening newer bytes', async () => {
     const pages = ['Opening paragraph', 'Second page paragraph', 'Closing paragraph'];
     const documentPages = (values: string[]) => values.map((text, index) =>

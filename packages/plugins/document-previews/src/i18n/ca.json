@@ -75,6 +75,7 @@
   "plugins.documentPreviews.officePage.undoAll": "Desfés-ho tot",
   "plugins.documentPreviews.officePage.keep": "Conserva",
   "plugins.documentPreviews.officePage.kept": "Conservat",
+  "plugins.documentPreviews.officePage.undone": "Torna a ser com abans",
   "plugins.documentPreviews.officePage.keepAll": "Conserva-ho tot",
   "plugins.documentPreviews.officePage.font": "{font} no és en aquest ordinador, i es mostra un altre tipus de lletra.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} no són en aquest ordinador, i es mostren altres tipus de lletra.",

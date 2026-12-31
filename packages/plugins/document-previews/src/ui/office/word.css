@@ -16,6 +16,9 @@
 /* Said before the letter is read: these are not its own letter shapes. */
 .office-page[data-format=docx] [data-testid=office-missing-fonts] { order: -1; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--o-line); }
 
+/* The field takes the place of the frame, in the same line. The dark sheet turns its colours. */
+.office-page[data-format=docx] .office-typing-in-place { border-color: #007aff; border-radius: 6px; }
+
 /* The paragraph as it was, in the letter itself: the bar beside it goes on from the new one. */
 .office-docx-before { box-sizing: border-box; color: var(--w-before); animation: office-fade .42s backwards; }
 .office-docx-before::before { content: ''; position: absolute; top: calc(-1px - var(--w-gap)); bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
@@ -26,6 +29,10 @@
 /* On a phone the paper is the whole screen. */
 @media (max-width: 480px) {
     .office-page[data-format=docx] .office-viewer { background: var(--w-paper); }
+    /* The bar stands under the letter, so the letter ends above it. */
+    .office-page[data-format=docx] .office-document { background: var(--w-paper); }
+    .office-page[data-format=docx] .office-document:has(.office-selection-seat) .office-viewer { bottom: 64px; }
+    .office-page[data-format=docx] .office-typing-seat { border-top: 0; background: var(--w-paper); }
     .office-viewer .docx-editor__scroll-container { scrollbar-gutter: auto !important; scrollbar-width: none !important; }
     .office-viewer .docx-editor__scroll-container div:has(> .docx-plugin-overlays) { padding-top: 0 !important; }
     .office-viewer .docx-editor__scroll-container canvas { box-shadow: none !important; }

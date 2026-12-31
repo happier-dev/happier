@@ -80,12 +80,12 @@ export function OfficeTypingInPlace({ rect, look, ...props }: InPlaceProps) {
 const FIELD_EDGE = 2;
 
 function lineStyle(rect: OfficeRect, look: OfficeTextLook | undefined): CSSProperties {
-    // A slide's box has its own insets; a paragraph has none, so the field gives it some air on the outside.
-    const air = look?.padding ? 0 : 6;
-    const { top = air, right = air, bottom = air, left = air } = look?.padding ?? {};
-    const out = FIELD_EDGE + air;
+    // A slide's box has its own insets; a paragraph has none, so the field stands where the frame of the pointed paragraph stood (word.css).
+    const [above, beside] = look?.padding ? [0, 0] : [5, 14];
+    const { top = above, right = beside, bottom = above, left = beside } = look?.padding ?? {};
+    const [outAbove, outBeside] = [FIELD_EDGE + above, FIELD_EDGE + beside];
     return {
-        left: rect.x - out, top: rect.y - out, width: rect.width + 2 * out, minHeight: rect.height + 2 * out,
+        left: rect.x - outBeside, top: rect.y - outAbove, width: rect.width + 2 * outBeside, minHeight: rect.height + 2 * outAbove,
         padding: `${top}px ${right}px ${bottom}px ${left}px`,
         ...(look ? {
             fontFamily: look.fontFamily, fontSize: look.fontSize, fontWeight: look.fontWeight,
@@ -148,7 +148,7 @@ function Card({ kind, line, small, children }: Readonly<{ kind: string; line: Re
 }
 
 /** Under the file while somebody types, and what became of a save. It never covers the file. */
-export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props & Readonly<{ narrow: boolean; localControls: boolean }>) {
+export function OfficeTypingSeat({ typing, state, narrow, localControls, inPlace }: Props & Readonly<{ narrow: boolean; localControls: boolean; inPlace: boolean }>) {
     const copy = useDocumentPreviewCopy();
     const hint = useHint(state, narrow);
     const { phase } = state;
@@ -196,7 +196,7 @@ export function OfficeTypingSeat({ typing, state, narrow, localControls }: Props
     const { editable } = state.editing;
     return <section className="office-typing-seat" data-testid="office-typing-seat">
         {line}
-        {editable?.ok ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} /> : null}
+        {editable?.ok && !inPlace ? <UnderThumb key={state.editing.place ? officePlaceKey(state.editing.place) : undefined} typing={typing} state={state} editable={editable} /> : null}
         {localControls ? <div className="office-typing-row"><CancelAndSave typing={typing} state={state} saving={phase.kind === 'saving'} /></div> : null}
     </section>;
 }

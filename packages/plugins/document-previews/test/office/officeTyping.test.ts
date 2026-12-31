@@ -798,6 +798,24 @@ it('shows a typed host rejection as refused and retries the newer replacement dr
     expect(file().cells.B6).toBe(21);
 });
 
+it('says saved as soon as the file is, also while it is drawn anew and when that fails', async () => {
+    const { typing, adapter, file, publish } = await setup();
+    await typing.begin(para(1, 'target'));
+    typing.type('We pay the postage');
+    const drawing = Promise.withResolvers<void>();
+    vi.spyOn(adapter, 'open').mockReturnValueOnce(drawing.promise);
+    const saving = typing.save();
+    await vi.waitFor(() => expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] }));
+    expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ revision: revisionOf(encode(file())) }));
+    const recorded = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    drawing.reject(new Error('the viewer is gone, "We pay the postage"'));
+    await saving;
+    expect(recorded.mock.calls.flat().join(' ')).not.toContain('postage');
+    recorded.mockRestore();
+    expect(typing.get()).toMatchObject({ phase: { kind: 'saved' }, drafts: [] });
+    expect(file().paragraphs[1]).toBe('We pay the postage');
+});
+
 it('records where an unexpected failure came from without the words, and keeps them to be saved again', async () => {
     const { typing, adapter, file } = await setup();
     await typing.begin(para(1, 'target'));

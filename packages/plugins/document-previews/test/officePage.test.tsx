@@ -915,9 +915,10 @@ it.each(['newer edition', 'own save'] as const)('handles notification of %s whil
         } else {
             await page.notifyFile();
         }
-        expect(page.view().content).toMatchObject({ status: 'ready', revision: 'rev1' });
-        expect(typing.get().phase.kind).toBe('saving');
-        expect(page.read).toHaveBeenCalledTimes(1);
+        // The save is answered; the page follows the file from here on, whatever is still being drawn.
+        await settle(() => expect(page.view().content).toMatchObject({ status: 'ready', revision: notice === 'newer edition' ? 'rev3' : result.revision }));
+        expect(typing.get().phase.kind).toBe('saved');
+        expect(page.read).toHaveBeenCalledTimes(notice === 'newer edition' ? 2 : 1);
     } finally {
         await act(async () => { releaseOpen.resolve(); await saved; });
         await act(async () => {

@@ -75,6 +75,7 @@
   "plugins.documentPreviews.officePage.undoAll": "Tout annuler",
   "plugins.documentPreviews.officePage.keep": "Conserver",
   "plugins.documentPreviews.officePage.kept": "Conservé",
+  "plugins.documentPreviews.officePage.undone": "Comme avant",
   "plugins.documentPreviews.officePage.keepAll": "Tout conserver",
   "plugins.documentPreviews.officePage.font": "{font} n’est pas sur cet ordinateur ; une autre police la remplace.",
   "plugins.documentPreviews.officePage.fonts": "{fonts} ne sont pas sur cet ordinateur ; d’autres polices les remplacent.",

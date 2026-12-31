@@ -75,6 +75,7 @@
   "plugins.documentPreviews.officePage.undoAll": "全部復原",
   "plugins.documentPreviews.officePage.keep": "保留",
   "plugins.documentPreviews.officePage.kept": "已保留",
+  "plugins.documentPreviews.officePage.undone": "已恢復原樣",
   "plugins.documentPreviews.officePage.keepAll": "全部保留",
   "plugins.documentPreviews.officePage.font": "這部電腦上沒有 {font}，因此以其他字型代替。",
   "plugins.documentPreviews.officePage.fonts": "這部電腦上沒有 {fonts}，因此以其他字型代替。",

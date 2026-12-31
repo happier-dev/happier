@@ -294,6 +294,10 @@ it.each(['wide', 'narrow'] as const)('leaves the field and its cursor alone whil
     expect(page.element('office-typing-field')).toBe(field);
     await page.type('Send us your order. Bye now');
     expect(field.value).toBe('Send us your order. Bye now');
+    // In the letter itself, also on a phone; the answers stand under it there.
+    expect(field.closest('.office-document')).not.toBeNull();
+    expect(page.element('office-typing-seat')?.querySelector('textarea') ?? null).toBeNull();
+    if (width === 'narrow') expect(page.element('office-typing-seat')?.querySelector('[data-testid=office-typing-save]')).not.toBeNull();
 });
 
 it('keeps the local typing controls when the file host has no head methods', async () => {
@@ -369,6 +373,7 @@ it('keeps Find and Edit in the file head while a change waits and while its Undo
     await act(async () => { opened.resolve(); });
     await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing' })));
     expect(setHead.mock.calls.slice(0, -1).every(([head]) => head?.mode === 'view' && head.edit && head.find)).toBe(true);
+    expect(page.element('office-kept')?.textContent).toBe('As it was before');
 });
 
 it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
