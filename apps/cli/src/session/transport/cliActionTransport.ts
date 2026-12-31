@@ -256,6 +256,7 @@ export function createCliSessionActionTransport(
     return {
       ...transport,
       heldSessionOwnerMetadata: ownerMetadata ?? held?.metadata ?? null,
+      ...(held?.keptForReopen ? { heldSessionKeptForReopen: true as const } : {}),
       ...(held?.personStoppedAt === undefined ? {} : { heldSessionPersonStoppedAt: held.personStoppedAt }),
     };
   };
@@ -302,12 +303,13 @@ export function createCliSessionActionTransport(
         serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), ...signal });
     };
     if (input.effectActionId === 'execution.run.start'
-      && readSessionAccessProjectionRoleV1(input.transport.rawSession) === 'recipient') {
-      // Let the Home admit the Session's wake, just as it does for a colleague's message.
+      && (input.transport.heldSessionKeptForReopen || readSessionAccessProjectionRoleV1(input.transport.rawSession) === 'recipient')) {
+      // Use the Home-admitted wake for a scoped Session, so its keeper can reopen the saved conversation.
       const request = { token: credentials.token, sessionId: input.transport.sessionId, localId: input.localId, ...signal };
       await enqueueSessionOpenRequest({ crypto: input.transport, ...request,
         executionAuthority: input.executionAuthority ?? input.context?.authority ?? 'account_automation' });
-      const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId);
+      const machineId = normalizeStringValue(input.transport.rawSession.computerMachineBinding?.machineId)
+        ?? normalizeStringValue(input.transport.heldSessionOwnerMetadata?.machineId);
       const resumed = await waitForRequestedSessionStart({ ...request, ...(machineId ? { machineId, describeOffline: () => describeOffline(machineId) } : {}) });
       if (resumed.ok) return resumed;
       const failure = resumed.details;

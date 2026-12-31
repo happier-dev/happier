@@ -1,4 +1,5 @@
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { RestrictedStartLaunchProfileV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
 import { ProtectedSessionLiveSettingsSchema, type SessionHostRequesterSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
 import type { FeaturesResponse } from '@happier-dev/protocol';
@@ -104,7 +105,7 @@ export type LocalSessionRpcActionContext = Readonly<Pick<RpcLocalActionContext,
   'surface' | 'authority' | 'actionCaller' | 'actionRequestId' | 'actionRequestAttributionV1' | 'callerPermissionMode' | 'causalPermissionAuthority'
   | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1'
   | 'executionRunWorkflowRunId' | 'executionRunWorkflowScope' | 'requesterWorkAttributionV1' | 'authenticatedLocalRootCustody' | 'bypassApprovals'
-  | 'admittedWorkflowRunNativeRequester' | 'reviewedQuestionAnswerDigest'
+  | 'admittedWorkflowRunNativeRequester' | 'admittedWorkflowRunLaunchPreset' | 'reviewedQuestionAnswerDigest'
   | 'admittedSessionRunStarter' | 'executionRunLaunchOrigin' | 'admittedRestrictedSessionRunStart'>> & Readonly<{
     admittedReview?: Readonly<{
       authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding' | 'requesterAccountContext'>;
@@ -650,6 +651,12 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     || (!admittedRunStartWait && unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
       && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
+    return;
+  }
+  const workflowPreset = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedWorkflowRunLaunchPreset;
+  if (workflowPreset !== undefined && (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START
+    || !RestrictedStartLaunchProfileV1Schema.safeParse(workflowPreset).success)) {
+    reply(response, 403, { error: 'Invalid local Workflow Preset', errorCode: 'RPC_FORBIDDEN' });
     return;
   }
   const carrier = (admittedContext as LocalSessionRpcActionContext | undefined)?.admittedReview;

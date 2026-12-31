@@ -1075,6 +1075,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const startCaller = saveAndTakeTask ? { ...originalStartCaller, saveAndTakeTask } : originalStartCaller;
       const crewRow = actionOptions?.startedCrewRow;
       const crewPresetId = parsed.data.launchProfileId;
+      const admittedPreset = caller?.admittedWorkflowRunLaunchPreset;
+      const heldWorkflowPreset = sessionId && admittedPreset?.id === parsed.data.launchProfileId ? admittedPreset : undefined;
       const crewStarts = sessionId && crewRow && crewPresetId
         ? await params.context.readRetainedCrewRunStarts?.(caller?.signal) : undefined;
       const crewStart = crewRow && crewPresetId
@@ -1246,8 +1248,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, crewStart || invocation?.heldStartEnvironment || appliedSessionSelection || directLeadSessionCaller
-        ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment,
+      }, crewStart || heldWorkflowPreset || invocation?.heldStartEnvironment || appliedSessionSelection || directLeadSessionCaller
+        ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment, heldWorkflowPreset,
             appliedSessionSelection, ...(directLeadSessionCaller ? { directLeadSessionCaller: true } : {}) }
         : startCaller);
       return { ok: true, ...started };

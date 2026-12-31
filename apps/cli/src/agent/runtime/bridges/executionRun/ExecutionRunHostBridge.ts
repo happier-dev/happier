@@ -4822,7 +4822,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
     });
     const broughtEnvironment: RunStartEnvironmentV1 | undefined = heldCrewEnvironment ?? selectedEnvironment;
-    const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset;
+    const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset ?? startCaller?.heldWorkflowPreset;
     const requester = resolveExecutionRunRequester(requestedBy);
     const request: ExecutionRunIngressStartParams = { ...ingress,
       ...(presetSecretReferences ? { secretReferenceOverlay: { v: 1, bindings: {

@@ -122,6 +122,7 @@ export function isSessionNamedByHeldWorkflowStart(credentials: StoredCredentials
 type HeldWorkflowStepSession = Readonly<{
   metadata: Record<string, unknown>;
   personStoppedAt?: number;
+  keptForReopen?: true;
 }>;
 
 /** What this computer keeps of a stopped scoped Session. */
@@ -138,7 +139,7 @@ async function readStoppedHeldSession(sessionId: string, accountId: string | nul
       ...(agent?.kind === 'backend' ? { flavor: agent.backendId } : {}),
       ...(permissionMode === undefined ? {} : { permissionMode, permissionModeUpdatedAt }),
     },
-    ...(kept.personStoppedAt === undefined ? {} : { personStoppedAt: kept.personStoppedAt }),
+    ...(kept.personStoppedAt === undefined ? { keptForReopen: true as const } : { personStoppedAt: kept.personStoppedAt }),
   };
 }
 

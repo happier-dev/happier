@@ -49,6 +49,8 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     admittedSessionRunStarter?: Readonly<{ sessionId: string; accountId: string; useSessionSelection?: true }>;
     /** Native requester already qualified for this attached Workflow Start by the local daemon. */
     admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
+    /** Preset already admitted for this attached Workflow Start by the local daemon. */
+    admittedWorkflowRunLaunchPreset?: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedStartLaunchProfileV1;
     /** Exact common-issuer child retained by an in-process execution-run handoff. */
     reviewedChildActionContext?: ActionExecutorContext;
     /** Reviewed answer bound to one Session and response by the peer-admitted daemon. */

@@ -32,7 +32,7 @@ import { isAdmittedReviewStartBindingV1, refuseActionOnSessionWithoutRequesterSi
 import { isOriginalAccountActionCustody, isProvenLimitedTokenReview, readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterReviewKey, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
-import { usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readWorkflowRunLaunchProfileV1, usesManagedControllerExternalActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readCliActionBoundSessionId } from '../cliActionBoundSession';
 import type { SessionResumeRequestV1 } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
@@ -298,6 +298,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   const admitExecutionRunContext = async (
     opts?: ExecutionRunActionTransportOptions,
     sessionId?: string,
+    launchProfileId?: string | null,
   ): Promise<LocalSessionRpcActionContext | null> => {
     const context = opts?.runtimeAccountContext;
     const direct = params.machineActionDirectTargetTransport;
@@ -313,8 +314,12 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         actionContext: context,
         hostHomeServerIdentityId: requester.homeServerIdentityId ?? null,
       }));
+      const heldRun = requester.credentials.heldWorkflowRun;
+      const launchPreset = heldRun?.runId === workflowRunId && launchProfileId
+        ? readWorkflowRunLaunchProfileV1(heldRun.birth, launchProfileId) : undefined;
       return {
         ...projectExecutionRunContext({ ...opts, admittedHostWorkflowRequester: undefined }),
+        ...(launchPreset ? { admittedWorkflowRunLaunchPreset: launchPreset } : {}),
         admittedWorkflowRunNativeRequester: identity.kind === 'isolated' ? identity : null,
       };
     }
@@ -1033,7 +1038,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         );
       }
       const review = readAdmittedAttachedReview(sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_START, request, opts);
-      const localActionContext = review ?? (requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId) : undefined);
+      const localActionContext = review ?? (requiresDirectExecutionRunTransport(opts) ? await admitExecutionRunContext(opts, sessionId, request.launchProfileId) : undefined);
       const unavailable = (reason: ExecutionRunStartTargetUnavailableReason) => ({
         ok: false as const,
         code: 'execution_run_target_unavailable',

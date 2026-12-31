@@ -494,4 +494,5 @@ export type ResolvedSessionTransport = Extract<
   > & Readonly<{
     heldSessionOwnerMetadata?: Record<string, unknown> | null;
     heldSessionPersonStoppedAt?: number;
+    heldSessionKeptForReopen?: true;
   }>;

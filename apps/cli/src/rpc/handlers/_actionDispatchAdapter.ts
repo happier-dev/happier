@@ -57,6 +57,7 @@ export type RpcActionExecutorContext = ActionExecutorContext & HostRequesterCont
     requesterWorkAttributionV1?: RpcLocalActionContext['requesterWorkAttributionV1'];
     admittedSessionRunStarter?: RpcLocalActionContext['admittedSessionRunStarter'];
     admittedWorkflowRunNativeRequester?: RpcLocalActionContext['admittedWorkflowRunNativeRequester'];
+    admittedWorkflowRunLaunchPreset?: RpcLocalActionContext['admittedWorkflowRunLaunchPreset'];
     operationReview?: RpcLocalActionContext['operationReview'];
     /** In-process external-operation authority; not accepted from RPC input. */
     externalSessionOperationAdmission?: ExternalSessionOperationAccountAdmission;
@@ -283,6 +284,8 @@ export function buildActionExecutorContextForRpc(
             ? { admittedRestrictedSessionRunStart: localActionContext.admittedRestrictedSessionRunStart } : {}),
         ...(localActionContext?.admittedWorkflowRunNativeRequester === undefined ? {}
             : { admittedWorkflowRunNativeRequester: localActionContext.admittedWorkflowRunNativeRequester }),
+        ...(localActionContext?.admittedWorkflowRunLaunchPreset
+            ? { admittedWorkflowRunLaunchPreset: localActionContext.admittedWorkflowRunLaunchPreset } : {}),
         ...(localActionContext?.requesterWorkAttributionV1
             ? { requesterWorkAttributionV1: localActionContext.requesterWorkAttributionV1 }
             : {}),
