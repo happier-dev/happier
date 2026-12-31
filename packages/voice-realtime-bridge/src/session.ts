@@ -254,7 +254,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     if (!tts || closed) return;
     const refusal = providerBudgetRefusal(usage, budget);
     if (refusal) return stop(refusal);
-    let allowsSilentContinuation = false;
+    let continuationResults: Map<Message, ToolMessage> | undefined;
     let exactBeforeTool: Message | undefined;
     // Keep an outstanding send paired with a tool result in this model request.
     // The real receipt is inserted into history when the tool group settles.
@@ -281,10 +281,24 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
         return;
       }
       const toolMessages = group.calls.map(call => group.results.get(call.id)!);
-      if (toolMessages.length === 1 && !freshQuestion) {
+      if (toolMessages.length === 1) {
+        const result = toolMessages[0]!;
+        let awaitingReply = false;
         try {
-          allowsSilentContinuation = record(JSON.parse(toolMessages[0]!.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
+          awaitingReply = record(JSON.parse(result.content)).status === VOICE_REALTIME_AWAITING_SESSION_REPLY;
         } catch { /* Ordinary tool outputs do not have to be JSON. */ }
+        if (awaitingReply) {
+          // The wait guidance applies to this continuation. Keep the tool pair in history
+          // as an observation of what was known at the time.
+          const historical = { ...result, content: 'No Session delivery receipt or reply was available at this point.' };
+          toolMessages[0] = historical;
+          const media = turnMedia.get(result);
+          if (media) {
+            turnMedia.delete(result);
+            turnMedia.set(historical, media);
+          }
+          if (!freshQuestion) (continuationResults ??= new Map()).set(historical, result);
+        }
       }
       // The client decides whether to request a reply to the settled result.
       responseReady = true;
@@ -323,7 +337,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const included = (runningResult !== undefined || !pendingTools.has(item)) && hasContext(item);
       itemHasContext[i] = included;
       if (included) {
-        const size = messageJsonBytes(item) + (runningResult ? messageJsonBytes(runningResult) : 0);
+        const size = messageJsonBytes(continuationResults?.get(item) ?? item) + (runningResult ? messageJsonBytes(runningResult) : 0);
         itemBytes[i] = size;
         contextCount += runningResult ? 2 : 1;
         contextBytesSum += size;
@@ -357,7 +371,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     for (const item of history) {
       const runningResult = runningResults.get(item);
       if (runningResult) messages.push(item, runningResult);
-      else if (!pendingTools.has(item) && hasContext(item)) messages.push(item);
+      else if (!pendingTools.has(item) && hasContext(item)) messages.push(continuationResults?.get(item) ?? item);
     }
     if (hasSystem) messages.unshift({ role: 'system', content: session.instructions });
     responseReady = false;
@@ -455,7 +469,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       // The model sometimes ends a reply without a word or a tool call. The person would wait in silence, so ask it once more.
       let answered = false;
       let finish = 'unknown';
-      const finishedSilently = () => allowsSilentContinuation && !answered && finish.split(' ', 1)[0]?.toLowerCase() === 'stop';
+      const finishedSilently = () => continuationResults !== undefined && !answered && finish.split(' ', 1)[0]?.toLowerCase() === 'stop';
       for (let attempt = 1; !exact && !signal.aborted; attempt += 1) {
         if (usage.modelRequestCount !== undefined) usage.modelRequestCount += 1;
         for await (const event of providers.llm(messages, session.tools, signal, outputTokens)) {

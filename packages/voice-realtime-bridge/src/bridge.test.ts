@@ -1639,15 +1639,17 @@ it.each([
   expect(f.closedLeases[0]?.providerUsage.interruptedInputTokens ?? 0).toBe(0);
 });
 
-it('completes a silent continuation of a Session reply wait without retrying', async () => {
+it('completes a silent Session reply wait and gives the next question historical context after Stop', async () => {
   const requests: bridgeModule.Message[][] = [];
   const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
     async *mediaModel(messages) {
       requests.push(structuredClone(messages));
-      if (messages.at(-1)?.role === 'tool') {
+      if (requests.length === 1) {
+        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+      } else if (requests.length === 2) {
         yield { finish: 'stop STOP' };
       } else {
-        yield { calls: [{ id: 'send', function: { name: 'sendSessionMessage', arguments: '{}' } }] };
+        yield { text: 'It is sunny.' };
       }
       yield { usage: { input: 20, output: 0, cached: 0 } };
     },
@@ -1659,13 +1661,27 @@ it('completes a silent continuation of a Session reply wait without retrying', a
   client.send(create);
   const first = await client.event('response.done');
   client.send({ type: 'conversation.item.create', item: {
-    type: 'function_call_output', call_id: 'send', output: JSON.stringify({ status: 'awaiting_reply' }),
+    type: 'function_call_output', call_id: 'send',
+    output: JSON.stringify({ status: 'awaiting_reply', guidance: 'Emit zero text tokens on this continuation.' }),
   } });
   client.send(create);
   const pending = await client.event('response.done', event => event.response.id !== first.response.id);
   expect(pending.response).toMatchObject({ status: 'completed', output: [] });
   expect(requests).toHaveLength(2);
+  expect(requests[1]?.at(-1)).toMatchObject({
+    role: 'tool', content: expect.stringContaining('awaiting_reply'),
+  });
   expect(f.synthesis).toEqual([]);
+
+  client.send({ type: 'response.cancel' });
+  client.send({ ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } });
+  client.send(create);
+  await vi.waitFor(() => expect(requests).toHaveLength(3));
+  expect(requests[2]?.at(-1)).toMatchObject({ role: 'user', content: 'What is the weather like?' });
+  const retainedTool = requests[2]?.find(message => message.role === 'tool' && message.tool_call_id === 'send');
+  expect(retainedTool).toBeDefined();
+  expect(retainedTool?.content).not.toContain('awaiting_reply');
+  expect(retainedTool?.content).not.toContain('Emit zero text tokens');
   client.ws.close();
 });
 
