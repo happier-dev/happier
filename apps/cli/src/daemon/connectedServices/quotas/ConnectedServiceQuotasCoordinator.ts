@@ -1935,6 +1935,8 @@ export class ConnectedServiceQuotasCoordinator {
     const generation = normalizeNullableGeneration(decision.generation);
     const credentialRevisionParsed = ConnectedServiceCredentialRevisionV1Schema.safeParse(decision.credentialRevision);
     const status = readNonEmptyString(decision.status);
+    // No standby was better: the Session already runs on this account.
+    if (status === 'observed_generation' && activeProfileId === input.observedProfileId) return 0;
     if (!activeProfileId || generation === null || ![
       'switched',
       'observed_generation',
@@ -2141,7 +2143,11 @@ export class ConnectedServiceQuotasCoordinator {
         requiredModelIds: this.resolveRequiredModelIds?.(input), nowMs: now, reason: 'soft_threshold',
         allowCurrentProfileRetry: sourceEvidence.status === 'above_threshold',
       });
-      if (!selection.selected || selection.selected.profileId === activeProfileId) {
+      // The switch itself asks an account without a fresh number, before anything moves.
+      const asksForMissingEvidence = !selection.selected && sourceEvidence.status !== 'above_threshold'
+        && switchState.policy.preTurnProbeMode !== 'never'
+        && selection.excluded.some(({ reason }) => reason === 'quota_evidence_unavailable');
+      if (!asksForMissingEvidence && (!selection.selected || selection.selected.profileId === activeProfileId)) {
         return { status: 'no_meaningfully_better_target', decisionTrace: selection.decisionTrace };
       }
       if (sourceEvidence.status === 'above_threshold') {
@@ -2149,7 +2155,7 @@ export class ConnectedServiceQuotasCoordinator {
           && switchState.policy.autoRestorePrimaryWhenReset
           ? resolveConnectedServiceAuthGroupPriorityPrimaryProfileId(switchState.members)
           : null;
-        if (primaryProfileId && primaryProfileId !== activeProfileId && selection.selected.profileId === primaryProfileId) {
+        if (primaryProfileId && primaryProfileId !== activeProfileId && selection.selected?.profileId === primaryProfileId) {
           // Above-threshold backups normally need no soft switch. Primary restoration is the
           // explicit exception: let the canonical selector decide from its existing reset and
           // headroom evidence instead of duplicating that decision in this intake gate.

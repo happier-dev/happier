@@ -2396,9 +2396,14 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 lease.completeResult(result, loaded);
                 return result;
             }
-            if (recovery.retryCurrentProfile) {
+            // An early change that finds nothing better leaves the running Session alone.
+            const keepsObservedProfile = trigger === 'pre_turn' && input.reason === 'soft_threshold'
+                && selected.selected?.profileId === loaded.activeProfileId
+                && normalizeProfileId(input.observedProfileId) === normalizeProfileId(loaded.activeProfileId);
+            if (recovery.retryCurrentProfile || keepsObservedProfile) {
                 const result = { status: 'observed_generation', activeProfileId: loaded.activeProfileId,
-                    generation: loaded.generation, credentialRevision: loaded.credentialRevision ?? null, retryCurrentProfile: true } as const;
+                    generation: loaded.generation, credentialRevision: loaded.credentialRevision ?? null,
+                    ...(recovery.retryCurrentProfile ? { retryCurrentProfile: true as const } : {}) } as const;
                 this.emitSwitchResult({ request: input, loaded, resultStatus: result.status,
                     toProfileId: result.activeProfileId, toGeneration: result.generation, success: true, startedAtMs,
                     decisionTrace: selected.decisionTrace });
