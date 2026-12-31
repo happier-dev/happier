@@ -7177,6 +7177,7 @@ describe('multi-Home Session creation composition', () => {
         </InjectedAuthProvider>);
         try {
             const send = 'new-session-composer-send';
+            await vi.waitFor(() => expect(screen.findHostByTestId('agent-input-agent-chip')).toBeTruthy());
             await screen.pressByTestIdAsync('agent-input-agent-chip');
             const inventoryKey = serverAccountScopedResourceKey(scope, 'machine-agents', 'machine-b');
             await vi.waitFor(() => {
