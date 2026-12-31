@@ -211,7 +211,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     if (!request.confirmedPreview || !matchesConfirmedPreview(current, request.confirmedPreview)) {
       return { ok: true, result: { status: 'preview_changed', preview: current, grantedAccountIds } };
     }
-    const grants = resolveDiscussionSecondOpinionSourceGrantsV1(current);
+    const grants = resolveDiscussionSecondOpinionSourceGrantsV1(current, context.approvedActionReplay?.personDecision === true);
     if (!grants.ok) return current.reviewers.some(isDiscussionReviewerOnForeignMachineRefusedV1)
       ? createPqAccountForeignMachineFailure() : failure(grants.errorCode);
     for (const accountId of grants.accountIds) {
@@ -223,17 +223,23 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
       if (!grant.ok) return pending(grant);
       grantedAccountIds.push(accountId);
     }
+    // The approved question can open a private Discussion without returning it to the asking Session.
+    const publicationContext: ActionExecutorContext = grants.publishWithoutSession ? {
+      ...context, surface: 'ui', actionCaller: { kind: 'host' },
+      externalActionExecutionAuthorization: undefined, externalActionCredential: undefined, rpcSessionAuthorization: undefined,
+      approvalOrigin: undefined, discussionReplyReturn: undefined,
+    } : context;
     stage = 'create';
     const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
       title: request.title, quote, selectedQuote: request.selectedQuote,
       creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
-      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), context);
+      participants: projectConfirmedSecondOpinionParticipantsV1(request) }), publicationContext);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);
     if (!resource.success || !sameHome(resource.data.serverId, context.serverId)) return pending('invalid_action_output');
     discussion = { serverId: resource.data.serverId, discussionId: resource.data.discussion.id };
     stage = 'invite';
-    if (actualPublisher && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
+    if (actualPublisher && !grants.publishWithoutSession && !request.reviewers.some(selected => selected.selection.kind === 'session' && selected.selection.session.sessionId === actualPublisher)) {
       const publisher = await child('discussion.invite', { discussionId: discussion.discussionId,
         participant: { kind: 'session', sessionId: actualPublisher }, answerPolicy: 'when_addressed' }, context);
       if (!publisher.ok) return pending(publisher);
@@ -245,7 +251,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
         ? { kind: 'session', sessionId: selected.selection.session.sessionId }
         : { ...selected.selection, ...(selected.selection.kind === 'model' ? { launch: readDiscussionSecondOpinionReviewerLaunchV1(selected.selection.launch) } : {}),
           participantSlotId: selected.participantSlotId },
-      answerPolicy: 'when_addressed' }, context);
+      answerPolicy: 'when_addressed' }, publicationContext);
     if (!invited.ok) return pending(onReviewerComputer(invited, selected.selection));
     let sessionId: string;
     if (selected.selection.kind === 'session') sessionId = selected.selection.session.sessionId;
@@ -266,7 +272,7 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     const question = prepareSecondOpinionQuestionV1({ discussionId: discussion.discussionId, participants: request.participants,
       ...(workflowTarget ? {} : { sessionIds }), question: request.question,
       questionLocalId: request.retry.questionLocalId, quoteMessageId: resource.data.firstMessage.id });
-    const asked = await child('discussion.post', question, context);
+    const asked = await child('discussion.post', question, publicationContext);
     if (!asked.ok) return pending(asked);
     const message = DiscussionPostResultV1Schema.safeParse(asked.result);
     if (!message.success || !sameStrictJsonValue(message.data.message.messageRef.discussion, discussion)) return pending('invalid_action_output');

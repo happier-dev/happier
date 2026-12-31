@@ -97,14 +97,20 @@ export function isDiscussionReviewerOnForeignMachineRefusedV1(reviewer: Readonly
 }
 
 /** Shared by the preview's Ask gate and execution. This plans real grants; it never commits them. */
-export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: DiscussionSecondOpinionPreviewV1):
-  | Readonly<{ ok: true; accountIds: string[] }>
+export function resolveDiscussionSecondOpinionSourceGrantsV1(
+  preview: DiscussionSecondOpinionPreviewV1,
+  ownerApprovedPublication = false,
+):
+  | Readonly<{ ok: true; accountIds: string[]; publishWithoutSession?: true }>
   | Readonly<{ ok: false; errorCode: 'encryption_material_unavailable' | 'discussion_access_forbidden' }> {
   if (!preview.sourceContentReady) return { ok: false, errorCode: 'encryption_material_unavailable' };
+  let publishWithoutSession = false;
   if (preview.publisher) {
     const discussionAudience = new Set(preview.discussionAudienceAccountIds);
-    if (!preview.publisher.disclosure.ok || !preview.publisher.audienceAccountIds.every(accountId => discussionAudience.has(accountId))) {
-      return { ok: false, errorCode: 'discussion_access_forbidden' };
+    if (!preview.publisher.disclosure.ok) return { ok: false, errorCode: 'discussion_access_forbidden' };
+    if (!preview.publisher.audienceAccountIds.every(accountId => discussionAudience.has(accountId))) {
+      if (!ownerApprovedPublication) return { ok: false, errorCode: 'discussion_access_forbidden' };
+      publishWithoutSession = true;
     }
   }
   const audiences = [{ disclosure: preview.discussionDisclosure,
@@ -115,7 +121,8 @@ export function resolveDiscussionSecondOpinionSourceGrantsV1(preview: Discussion
       return { ok: false, errorCode: 'discussion_access_forbidden' };
     }
   }
-  return { ok: true, accountIds: [...new Set(audiences.flatMap(audience => audience.missingSourceAccountIds))] };
+  return { ok: true, accountIds: [...new Set(audiences.flatMap(audience => audience.missingSourceAccountIds))],
+    ...(publishWithoutSession ? { publishWithoutSession: true as const } : {}) };
 }
 export const DiscussionSecondOpinionPreviewResponseV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), value: DiscussionSecondOpinionPreviewV1Schema }),

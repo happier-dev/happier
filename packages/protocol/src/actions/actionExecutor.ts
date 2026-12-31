@@ -31,7 +31,7 @@ import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js'
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { readWorkflowRunRequesterStartV1 } from '../workflows/workflowDefinitionV1.js';
-import { deriveActionActorV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, isFromAnotherPersonV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1, readOwnerAppRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -589,6 +589,7 @@ import { DiscussionInitialParticipantsV1Schema, DiscussionPreparedInviteResponse
   type DiscussionOwnedSessionV1 } from '../discussions/participants.js';
 import { isDiscussionCrewParticipantLaunch, matchesDiscussionParticipantLaunchReservationV1, modelParticipantLaunchesEqual,
   projectDiscussionModelParticipantLaunchV1, type DiscussionModelParticipantLaunchV1, type DiscussionCrewParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { executeDiscussionSecondOpinionV1 } from './executor/discussionSecondOpinion.js';
 import {
   SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1,
@@ -3223,6 +3224,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const approvedByOwner = request.v === 2 && !request.requesterConfirmation
       && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' && !request.decision.decidedVia
       && origin?.success === true && Boolean(origin.data.accountId) && request.decision.decidingAccountId === origin.data.accountId;
+    const opinionOriginBinding = origin?.success ? origin.data.externalActionExecutionAuthorization?.binding : undefined;
+    const opinionDecisionBinding = args.ctx.externalActionExecutionAuthorization?.binding;
     const approvedProviderAddress = approvedByOwner && actionId === 'providers.connections.endpoint.set'
       ? readShownProviderAddressChangeV1(request.preview) : null;
     const approvedGatewayMove = approvedByOwner && actionId === 'providers.connections.update'
@@ -3478,8 +3481,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               deploymentReview: projectNativeJsonValueForTransport(readRecord(request.preview).deploymentReview),
             } : {}), ...(replayReviewedChildren
             ? { hostReviewedChildren: replayReviewedChildren } : {}),
-          ...(!request.requesterConfirmation
-            && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' ? { personDecision: true as const } : {}) } }
+          ...(!request.requesterConfirmation && request.decision?.kind === 'approve'
+            && request.decision.authority === 'present_user'
+            && (actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 || (approvedByOwner
+              && origin.data.caller.kind === 'session' && origin.data.accountId === args.ctx.runtimeAccountId
+              && !isFromAnotherPersonV1(origin.data.actionRequestAttributionV1, origin.data.accountId)
+              && (!opinionOriginBinding || opinionOriginBinding.custodianAccountId === origin.data.accountId)
+              && (!opinionDecisionBinding || opinionDecisionBinding.custodianAccountId === origin.data.accountId)
+              && origin.data.serverIdentityId && origin.data.serverIdentityId === args.ctx.serverIdentityId
+              && isPresentUserApprovalDecisionForOrigin({ context: args.ctx, artifactId: args.artifactId, origin: origin.data })))
+            ? { personDecision: true as const } : {}) } }
         : fileEditorApproval ? { approvedActionReplay: { artifactId: args.artifactId } } : {}),
       ...(request.actionId === 'workspace.sync.conflict.resolve'
         ? { actionRequestId: args.artifactId }
