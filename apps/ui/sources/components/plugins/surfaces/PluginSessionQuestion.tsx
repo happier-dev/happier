@@ -1,11 +1,11 @@
 import * as React from 'react';
 import type { SessionQuestionProps } from '@happier-dev/plugin-ui/components';
+import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readQuestionTask } from '@happier-dev/session-core/pending';
 
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { SessionViewerSourceAccountScopeProvider, useSessionViewerSourceAccountScope } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
-import { isComposerTrayQuestion } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -79,7 +79,8 @@ function CandidateQuestion({ candidates, serverId }: SessionQuestionProps & Read
         if (!read.pending || read.pending.transcript !== transcript) {
             // Attached Run questions are published in this Session; detached Runs have their own request store.
             const { userActionRequests } = listPendingRequestListsFromSession(session, undefined, () => transcript);
-            read.pending = { transcript, requests: userActionRequests.filter(isComposerTrayQuestion)
+            // Also one its agent doesn't stop for: nothing else on a plugin's page says that it waits.
+            read.pending = { transcript, requests: userActionRequests.filter(({ tool, kind, questionV1 }) => isStructuredAgentQuestion({ toolName: tool, requestKind: kind, questionV1 }))
                 .map(request => ({ request, task: readQuestionTask(request.arguments) })) };
         }
         const waiting = state.sessionPending[normalizeSessionId(session.id)]?.messages;

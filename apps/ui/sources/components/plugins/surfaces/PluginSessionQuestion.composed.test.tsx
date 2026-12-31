@@ -38,9 +38,9 @@ afterEach(() => standardCleanup());
 
 type Task = Readonly<{ taskId: string; ownerAccountId: string }>;
 const basket: Task = { taskId: 'basket', ownerAccountId: 'nora' };
-const ask = (prompt: string, createdAt: number, task?: Task) => ({
+const ask = (prompt: string, createdAt: number, task?: Task, mode: 'wait' | 'continue' = 'wait') => ({
     tool: 'AskUserQuestion', kind: 'user_action', source: SESSION_NEEDS_YOU_RAISE_ACTION_ID_V1, turnId: `turn-${createdAt}`, createdAt,
-    questionV1: { mode: 'wait', type: 'decision', lasting: false },
+    questionV1: { ...(mode === 'wait' ? { mode } : { mode, assumption: 'The delivery texts' }), type: 'decision', lasting: false },
     arguments: { ...(task ? { task } : {}), questions: [{ id: 'answer', required: true, selection: 'single', question: prompt, options: [{ id: 'yes', label: 'Yes' }] }] },
 } as const);
 
@@ -72,6 +72,13 @@ it('draws only the question asked about exactly the Task a candidate names', asy
     expect(shown).toContain('Beside the basket');
     expect(shown).not.toContain('Beside the other');
     expect(shown).not.toContain('Without a Task?');
+});
+
+it('draws a question its agent does not stop for', async () => {
+    publish({ mine: ask('Which key pays?', 1, basket, 'continue') });
+    const screen = await show([{ sessionId: 'shop', task: basket, detail: 'Beside the basket' }]);
+    expect(screen.getTextContent()).toContain('Which key pays?');
+    expect(screen.getTextContent()).toContain('Yes');
 });
 
 it('draws nothing for a Task nobody asks about, the same id under another owner included', async () => {
