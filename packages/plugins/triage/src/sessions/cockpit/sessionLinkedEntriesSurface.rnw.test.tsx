@@ -640,7 +640,8 @@ describe('expanded PR status from the exact linked source observation', () => {
         await expect(fixture.getByText('Completed PR 8')).resolves.toBeDefined();
         await expect(fixture.queryByText('Completed PR 7')).resolves.toBeUndefined();
         expect(reads).toBe(1);
-        expect(calls).toEqual([]);
+        // Each opened merged pull request only reads the Tasks, to find the one it finishes.
+        expect(calls).toEqual([7, 8].map(() => ({ action: 'tasks.internal.list', input: {} })));
     });
     it('keeps Project branch hints cold and links the detected URL only after exact Session choice', async () => {
         const url = 'https://github.com/acme/widgets/pull/42';
