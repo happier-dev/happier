@@ -8,6 +8,8 @@ import { readCurrentGithubPreviewSourceForHost } from '@/plugins/runtime/automat
 import type {
   AccountApiTokensListActionOutputV1,
   ActionExecutorContext,
+  WorkflowAcceptedSnapshotV1,
+  WorkflowRunSummaryV1,
   WorkflowAcceptedAuthorizationV1,
 } from '@happier-dev/protocol';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -18,6 +20,11 @@ import {
 } from '../sessionEncryption/requesterAccountActionContext';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { stopsWorkflowOwnedWork } from './coordinator';
+import type { WorkflowCoordinatorInvocation } from './coordinator';
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { LocalServiceRunDatabaseStopInputV1Schema } from '@happier-dev/protocol/actions/specs/localServices';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 export { buildWorkflowActionContext } from './workflowActionContext';
 import { readActionStartTargetUnavailableDetailsV1, type WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -90,6 +97,7 @@ import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCr
 import { createWorkflowDiscussionResultPublisher } from './workflowDiscussionPublication';
 import { createWorkflowStepReportPreparation, createWorkflowStepReportPublication } from './workflowStepReports';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
+import type { RpcHandlerContext } from '@/api/rpc/types';
 
 import {
   createProductionWorkflowRunCoordinator,
@@ -114,6 +122,61 @@ import { resolveExternalActionMachineTarget } from '@/daemon/externalActions/rec
 
 type MachineAdmissionTransport = NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
 
+
+export async function cleanupTerminalRunLocalServices(input: Readonly<{
+  actionExecutor: Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
+  machineId: string;
+  requesterWorkAttributionV1?: RequesterWorkAttributionV1;
+  machineAdmission?: RpcHandlerContext['machineAdmission'];
+  run: WorkflowRunSummaryV1;
+  accepted: WorkflowAcceptedSnapshotV1;
+  readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  const invocations = await input.readInvocations();
+  const creatingInvocations = invocations.filter(invocation => {
+    if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+      || invocation.execution.actionId !== LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1) return false;
+    const parsed = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(invocation.execution.input);
+    return parsed.success && parsed.data.runDatabase !== undefined;
+  });
+  for (const creatingInvocation of creatingInvocations) {
+    input.signal?.throwIfAborted();
+    const removalFinished = invocations.some(invocation => {
+      if (invocation.lifecycle !== 'completed' || invocation.execution?.kind !== 'action'
+        || invocation.execution.actionId !== LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1) return false;
+      const parsed = LocalServiceRunDatabaseStopInputV1Schema.safeParse(invocation.execution.input);
+      return parsed.success && parsed.data.correlation.runId === input.run.id
+        && parsed.data.correlation.invocationId === creatingInvocation.recordId;
+    });
+    if (removalFinished) continue;
+    const actionContext = {
+      ...buildWorkflowActionContext({
+        ...input.accepted,
+        runId: input.run.id,
+        invocationRecordId: creatingInvocation.recordId,
+        workspace: input.accepted.workspaceTarget.project,
+        ...(input.signal ? { signal: input.signal } : {}),
+      }, input.requesterWorkAttributionV1),
+      ...(input.machineAdmission ? { machineAdmission: input.machineAdmission } : {}),
+      actionRequestId: createWorkflowActionRequestIdV1({
+        runId: input.run.id,
+        logicalInvocationId: creatingInvocation.recordId,
+        attempt: creatingInvocation.attempt,
+      }),
+      bypassApprovals: true as const,
+    };
+    try {
+      const result = await input.actionExecutor.execute(LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, {
+        machineId: input.machineId,
+        correlation: { runId: input.run.id, invocationId: creatingInvocation.recordId },
+      }, actionContext);
+      if (!result.ok) logger.warn('[workflowRecovery] Terminal Run local cleanup refused; recovery continues', { runId: input.run.id });
+    } catch {
+      logger.warn('[workflowRecovery] Terminal Run local cleanup failed; recovery continues', { runId: input.run.id });
+    }
+  }
+}
 
 /** Only the loaded origin input queue can prove that a committed step was withdrawn. */
 export async function withdrawWorkflowOriginSessionInput(params: Readonly<{
@@ -931,6 +994,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
     },
     createRecoveryForMachine(input: Readonly<{
       machineId: string;
+      isRunExecuting?: (runId: string) => boolean;
       restoreWorkflowRunWait?: (request: Parameters<import('./detachedRunRecovery').RestoreWorkflowRunWait>[0] & {
         accountId: string;
       }) => ReturnType<import('./detachedRunRecovery').RestoreWorkflowRunWait>;
@@ -991,6 +1055,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       return createWorkflowRunRecoveryReader({
         accountId: params.accountId,
         machineId: input.machineId,
+        isRunExecuting: input.isRunExecuting,
         serverIdentityId: input.serverIdentityId,
         storage,
         paidWorkActionExecutor: actionExecutor,
@@ -1014,6 +1079,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
             accountId: params.accountId, credentials: params.credentials, machineId: input.machineId, serverId, serverIdentityId: input.serverIdentityId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl(),
           })(publication, signal)),
+        cleanupTerminalRun: async cleanup => await cleanupTerminalRunLocalServices({
+          ...cleanup,
+          actionExecutor,
+          machineId: input.machineId,
+          ...(input.savedSecretOperationContext?.machineAdmission ? { machineAdmission: input.savedSecretOperationContext.machineAdmission } : {}),
+          ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
+        }),
         onInvocationSettled: async ({ run, accepted, invocation, encryption, signal, retryFailedPublications }) => {
           if (accepted.resultDelivery?.kind !== 'originating_discussion') return;
           // Result delivery to the frozen origin Discussion is admitted work: keep the

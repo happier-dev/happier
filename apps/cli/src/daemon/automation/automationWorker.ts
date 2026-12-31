@@ -66,6 +66,7 @@ export type AutomationRunCredentials = Readonly<{ kind: 'installed'; credentials
 
 export type AutomationWorkerHandle = Readonly<{
   liveWorkProducer: LiveWorkProducerV1;
+  isRunExecuting?: (runId: string) => boolean;
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
   /** Rejoin queued work after connection, or for Runs named by the durable feed. */
@@ -1262,6 +1263,7 @@ export function startAutomationWorker(params: {
 
   return {
     liveWorkProducer,
+    isRunExecuting: runId => activeExecutions.has(runId),
     stop: () => stopWorker('manual'),
     refreshAssignments: async () => {
       await refreshAssignments('manual-refresh');

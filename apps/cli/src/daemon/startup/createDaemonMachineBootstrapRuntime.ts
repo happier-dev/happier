@@ -402,6 +402,7 @@ export function createDaemonMachineBootstrapRuntime(
     }>) => ReturnType<typeof createProductionWorkflowRunCoordinator> | Promise<ReturnType<typeof createProductionWorkflowRunCoordinator>>;
     createWorkflowRecoveryForMachine?: (input: Readonly<{
       machineId: string;
+      isRunExecuting?: (runId: string) => boolean;
       requesterCredentials?: StoredCredentials;
       requesterWorkAttributionV1?: RequesterWorkAttributionV1;
       serverIdentityId?: string;
@@ -464,6 +465,7 @@ export function createDaemonMachineBootstrapRuntime(
     await retiring?.runtime.stop();
   };
   let workflowRecovery: WorkflowRecovery | null = null;
+  let runWorker: AutomationWorkerHandle | undefined;
   const workflowRecoveryCancellation = new AbortController();
   const finishCreationSetup = async (machine: ApiMachineClient, homeId: string, machineId: string, requestId: string, signal: AbortSignal, startup?: true) => {
     const { finishOwnCreationSetup } = await import('@/machines/setup/managedCreationSetup');
@@ -797,6 +799,7 @@ export function createDaemonMachineBootstrapRuntime(
               );
               return createWorkflowRecovery({
                 machineId: registeredMachine.id,
+                isRunExecuting: runId => runWorker?.isRunExecuting?.(runId) === true,
                 ...(serverIdentityId ? { serverIdentityId } : {}),
                 ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
                 machineAdmissionTransport: async (request, options) =>
@@ -806,7 +809,7 @@ export function createDaemonMachineBootstrapRuntime(
                   machineServiceAction: request => apiMachine.executeMachineServiceAction(request),
                   invoke: async (method, request, options) => await apiMachine.invokeLocalMachineAction(method, request, {
                     ...options,
-                    ...(requesterWorkAttributionV1 ? { localActionContext: { requesterWorkAttributionV1 } } : {}),
+                    ...(requesterWorkAttributionV1 ? { localActionContext: { ...options?.localActionContext, requesterWorkAttributionV1 } } : {}),
                   }),
                 },
               });
@@ -1230,6 +1233,7 @@ export function createDaemonMachineBootstrapRuntime(
           });
           return withWorkflowClaimRequester(runId, async () => {
             const recover = await params.createWorkflowRecoveryForMachine!({ machineId: runtimeMachineId,
+              isRunExecuting: runId => runWorker?.isRunExecuting?.(runId) === true,
               requesterCredentials: requester.credentials, requesterWorkAttributionV1: requester.attribution,
               ...(homeIdentity ? { serverIdentityId: homeIdentity } : {}),
               machineAdmissionTransport: (request, options) => automationApiMachine.enqueueSessionPendingByMachine(request, options),
@@ -1246,6 +1250,7 @@ export function createDaemonMachineBootstrapRuntime(
             }
           : {}),
       });
+      runWorker = worker;
       params.onAutomationWorkerStarted?.(worker);
       return worker;
     },

@@ -4,9 +4,10 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } from '@happier-dev/protocol/workflows/workflowDocumentV1';
 import { updateWorkflowBlock, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol';
 import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
-import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { validateWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
 // The headless suite fixture does not mount native alert presentation.
@@ -23,9 +24,9 @@ import { prepareProjectCheckoutRemoval } from '@/workspaces/projectSetup/project
 import { createProjectFiniteAction } from '@/workspaces/projectSetup/projectFiniteAction';
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import axios from 'axios';
+import { logger } from '@/ui/logger';
 import { reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { logger } from '@/ui/logger';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { createServer } from 'node:net';
 import { createHash } from 'node:crypto';
@@ -92,7 +93,10 @@ import { createWorkspaceSyncWorkerPreparation, prepareWorkspaceSyncBetween } fro
 import type { WorkspaceSyncHandoffAdapter } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { createActionExecutor, invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { createWorkflowActionRequestIdV1 } from '@happier-dev/protocol/workflows/workflowSessionScopeV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -102,7 +106,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
-import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotResponseV1Schema, LOCAL_SERVICE_LAUNCH_LISTENERS_LOST_CODE_V1, DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema, LocalServiceStartApprovalReviewV1Schema, type DaemonLocalServiceLauncherStartRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createDefaultWorkspaceExecutionSettingsV1, type WorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { createProcessActionOwnerAdapters } from '@/daemon/processes/actions/processActionOwnerAdapters';
 import { createProcessActionExecutor } from '@/daemon/processes/actions/processActionExecutor';
@@ -116,6 +120,16 @@ import type { ProjectServicePlacementV1 } from '@happier-dev/protocol/workspaces
 import type { MachinePoolPrivateViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createCliMachineActionTransport } from '@/session/actions/cliActionDeps/machineTransport';
+import { createCliLocalServiceActionDeps } from '@/session/actions/cliActionDeps/localServices';
+import type { MachineActionDirectTargetTransport } from '@/session/actions/cliActionDeps/types';
+import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createWorkflowRunRecoveryReader } from '@/daemon/workflows/recovery';
+import { cleanupTerminalRunLocalServices } from '@/daemon/workflows/daemonRuntime';
+import { createPlainWorkflowRunKeyCensusFixture } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
+import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { PluginApi, PluginInvocationContext, Disposable } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1, ManagedServiceNativeLogResultV1 } from '@happier-dev/plugin-sdk/managed-services';
 import { createDaemonSpawnToolResolutionContext } from '@/daemon/spawnHooks';
@@ -4329,6 +4343,161 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             .toMatchObject({ ok: false, reasonCode: 'action_forbidden' });
         expect(h.setupProcesses).toEqual([]);
         expect(h.owner.listProjectServices()).toEqual([]);
+    });
+
+    const terminalAcceptedEnvelope = (ownerRunId: string, ownerMachineId: string, actionInput: DaemonLocalServiceLauncherStartRequestV1) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'owner', runId: ownerRunId }, acceptedSnapshot: {
+            startedBy: 'user', definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'database', actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, input: {} }] },
+            authoredDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'database', actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, input: {} }] },
+            workDepth: 0, metadata: null, materializedLeaves: [{ sourceKey: '$root', blockId: 'database', kind: 'action', authoredWorkspace: { kind: 'inherit' }, selection: {}, actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1, actionInput, actionContract: { inputSchema: { type: 'object' }, outputSchema: {} }, executionTarget: { kind: 'session' } }],
+            frozenChildren: {}, source: { kind: 'inline' }, inputs: {}, machineId: ownerMachineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId: ownerMachineId, directory: '/repo', checkoutRootPath: '/repo', workspaceRefId: 'workspace-1' }, originalCommittedRevision: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+            origin: { kind: 'direct', originSessionId: 'session-origin', actionPolicy: { authority: 'account_automation', approvalProfileId: null } }, resultDelivery: { kind: 'originating_session', originSessionId: 'session-origin' },
+            authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+        },
+    }));
+    const terminalCheckpointEnvelope = (ownerRunId: string) => serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId: 'owner', runId: ownerRunId }, checkpoint: {
+            kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'terminal-root', nextSequence: '1', frontier: { nextBlockOrdinal: 1, paused: false },
+        },
+    }));
+
+    it('recovers a terminal Run through the real direct Machine stop owner', async () => {
+        const h = await fixture(false, { kind: 'native', tool: 'compose', file: 'compose.yaml', target: 'worker' });
+        await writeFile(join(h.root, 'compose.yaml'), 'services:\n  worker:\n    image: alpine:3.22\n');
+        h.setNativeTool({ executablePath: '/installed/docker' });
+        const runId = 'terminal-database-run';
+        const rootId = 'terminal-root';
+        const invocationId = 'terminal-database-create';
+        const request = DaemonLocalServiceLauncherStartRequestV1Schema.parse({ ...h.request, runDatabase: { variable: 'DATABASE_URL' } });
+        const correlation = { runId, invocationId };
+        const rootIndex = { id: rootId, runId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0', contentRevision: '0',
+            lifecycle: 'completed' as const, createdAt: '2026-09-08T12:00:00.000Z', updatedAt: '2026-09-08T12:00:01.000Z' };
+        const index = { ...rootIndex, id: invocationId, sequence: '1', parentRecordId: rootId };
+        const progress = { kind: 'happier.workflow-progress.v1' as const, invocationPath: { blockId: 'database', scope: [] }, blockKind: 'action' as const,
+            attempt: '0', logicalInvocationRecordId: invocationId,
+            execution: { kind: 'action' as const, actionId: LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1,
+                input: request, output: { correlation, environmentBindings: { v: 1, bindings: {
+                    DATABASE_URL: { ref: 'happier:shared-secret:v1:terminal-database-secret', revision: 1 },
+                } } },
+                localInputId: invocationId,
+                actionRequestId: createWorkflowActionRequestIdV1({ runId, logicalInvocationId: invocationId, attempt: 0 }) } };
+        const sealProgress = (row: typeof index | typeof rootIndex, content: Parameters<typeof sealWorkflowProgressStoredEnvelopeV1>[0]['progress']) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'owner', runId, recordId: row.id,
+                    sequence: row.sequence, parentRecordId: row.parentRecordId, memberOrdinal: row.memberOrdinal, attempt: row.attempt },
+                progress: content,
+            }));
+        const contentEnvelope = sealProgress(index, progress);
+        const rootEnvelope = sealProgress(rootIndex, { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+            blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootId });
+        const approvals = vi.fn(async () => { throw new Error('terminal cleanup must not open approval'); });
+        const requesterOperation = createInvocationSavedSecretOperationContextV1({
+            credentials: h.runtime.credentials,
+            snapshot: null,
+            machineAdmission: h.ingress.machineAdmission,
+            serverHttpBaseUrl: 'https://home.example',
+            isCurrent: async () => true,
+        });
+        const unsubscribe = () => () => {};
+        const requesterSessionBootstrap: AdmittedRequesterSessionBootstrap = {
+            credentials: h.runtime.credentials,
+            allowNativeAccountCredentials: true,
+            attribution: { serverId: 'home', accountId: 'owner', machineId: h.targetWorkspace.machineId, installationId: 'installation' },
+            serverHttpBaseUrl: 'https://home.example',
+            accountEncryptionMode: 'plain',
+            accountSettingsContext: createWithheldRequesterAccountSettings(h.runtime.credentials, 0),
+            savedSecretOperationContext: requesterOperation,
+            ensureAccountSettingsCurrent: async () => true,
+            refreshAccountSettings: async () => true,
+            subscribeAccountSettings: unsubscribe,
+            subscribeSessionFollowRules: unsubscribe,
+            subscribeConnectedAccounts: unsubscribe,
+            hasCurrentConnectedAccountChangesObserver: () => false,
+            subscribeSessionFollowSources: unsubscribe,
+            isCurrent: async () => true,
+            dispose: async () => {},
+            transferLaunchCleanup: () => {},
+            getBoundSessionId: () => null,
+            bindRuntimeMachineAdmissionCurrentness: () => {},
+            projectExternalActionAuthorization: async () => null,
+            projectRetainedActionAccountContext: async () => null,
+            bindSession: async () => null,
+            bindExistingSession: async () => null,
+        };
+        const runtimeIngress = { ...h.ingress, requesterSessionBootstrap };
+        const homeHttp = vi.spyOn(axios, 'request').mockRejectedValue(new Error('Home HTTP unavailable'));
+        const workflowAction = vi.fn(async ({ actionId }: { actionId: string }) => actionId === 'workflow.run.invocations.get'
+            ? { invocation: { index, progress, parentRevision: 1 } } : { ok: false as const, errorCode: 'not_found', error: 'not_found' });
+        const dockerRun = vi.fn(async (_command: Parameters<ProjectFiniteActionRuntime['environmentIo']['run']>[0]) => {
+            throw new Error('docker removal failed');
+        });
+        Object.assign(h.runtime, { environmentIo: { ...h.runtime.environmentIo, run: dockerRun } });
+        const warn = vi.spyOn(logger, 'warn');
+        onTestFinished(() => { homeHttp.mockRestore(); warn.mockRestore(); });
+        const receiver = createActionExecutor({ ...createCliActionDeps({ token: h.runtime.credentials.token, credentials: h.runtime.credentials,
+            serverId: 'home', serverHttpBaseUrl: 'https://home.example', sessionId: 'recovery', mode: 'plain', ctx: null }),
+            workflowAction, runtimeActionExecute: await h.createRuntimeActionExecutor(undefined, undefined, h.routes, runtimeIngress), approvalsCreate: approvals });
+        const stopInputs: unknown[] = [];
+        const direct: MachineActionDirectTargetTransport = { machineId: h.targetWorkspace.machineId, invoke: async (...[method, raw, options]) => {
+            expect(method).toBe(RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED);
+            const parsed = readMachineTargetedActionRpcInputV1(raw);
+            stopInputs.push(parsed);
+            return await receiver.execute(LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1, parsed,
+                buildActionExecutorContextForRpc({ ...options?.rpcContext, requesterSessionBootstrap,
+                    localActionContext: options?.localActionContext }));
+        } };
+        const machineTransport = createCliMachineActionTransport({ serverId: 'home', serverIdentityId: 'home', machineActionDirectTargetTransport: direct });
+        const localServices = createCliLocalServiceActionDeps({ credentials: h.runtime.credentials, serverId: 'home', machineActionDirectTargetTransport: direct }, {
+            callMachineAction: machineTransport.callMachineAction,
+            projectHomeId: 'home',
+            projectHomeAdmission: async () => null,
+            withProjectHome: operation => operation(),
+            executionRunActionFailure: (code, message) => ({ ok: false, errorCode: code, error: message ?? code }),
+        });
+        const actionExecutor = createCliActionExecutor({
+            ...createCliActionDeps({ token: h.runtime.credentials.token, credentials: h.runtime.credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.example',
+                serverIdentityId: 'home', sessionId: 'recovery', mode: 'plain', ctx: null, requesterSessionBootstrap,
+                workflowAction, machineActionDirectTargetTransport: direct, approvalsCreate: approvals }),
+            token: h.runtime.credentials.token, credentials: h.runtime.credentials, serverId: 'home', serverHttpBaseUrl: 'https://home.example',
+            serverIdentityId: 'home', sessionId: 'recovery', mode: 'plain', ctx: null,
+            requesterSessionBootstrap, machineActionDirectTargetTransport: direct,
+            runtimeActionExecute: localServices.runtimeActionExecute,
+        });
+        const run = { sourceArtifactId: null, ownerAccountId: 'owner', visibleTeamId: null, id: runId, origin: { kind: 'direct' as const },
+            state: 'outcome_uncertain' as const, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+            finishedAt: '2026-09-08T12:00:00.000Z', revision: 1, machineId: h.targetWorkspace.machineId, workflowCustodyState: 'pending' as const, originDeliveryAckRevision: null,
+            availability: { pause: false, resumeBoundary: false, restoreWorkspace: false, cancel: false, inspectExecution: true, disabledReasons: [] },
+            createdAt: '2026-09-08T12:00:00.000Z', updatedAt: '2026-09-08T12:00:00.000Z' };
+        const execute = vi.fn(async (input: Readonly<Record<string, unknown>>) => {
+            if (input.operation === 'recovery.list') return { candidates: [{ run, parentAttempt: 0 }] };
+            if (input.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId, accountId: 'owner' });
+            if (input.operation === 'invocations.list') {
+                const completed = Array.isArray(input.lifecycles) && input.lifecycles.includes('completed');
+                return { invocations: completed ? [index] : [], parentRevision: 1,
+                    progressEnvelopesByInvocationId: completed ? { [invocationId]: contentEnvelope } : {} };
+            }
+            if (input.operation === 'invocations.get') return { invocation: input.invocationId === rootId
+                ? { index: rootIndex, contentEnvelope: rootEnvelope } : { index, contentEnvelope }, parentRevision: 1 };
+            if (input.operation === 'get') return { run, acceptedEnvelope: terminalAcceptedEnvelope(runId, h.targetWorkspace.machineId, request), checkpointEnvelope: terminalCheckpointEnvelope(runId) };
+            if (input.operation === 'transition') return { ...run, workflowCustodyState: 'settled' };
+            throw new Error(`unexpected:${String(input.operation)}`);
+        });
+        const recover = createWorkflowRunRecoveryReader({ accountId: 'owner', machineId: h.targetWorkspace.machineId, storage: { execute },
+            cleanupTerminalRun: input => cleanupTerminalRunLocalServices({
+                ...input, actionExecutor, machineId: h.targetWorkspace.machineId, machineAdmission: h.ingress.machineAdmission,
+                requesterWorkAttributionV1: requesterSessionBootstrap.attribution,
+            }),
+            resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+            reconcileInvocation: vi.fn(async () => ({ kind: 'unresolved' as const })) });
+        await recover('reconnect');
+        expect(stopInputs).toEqual([{ machineId: h.targetWorkspace.machineId, correlation }]);
+        expect(workflowAction).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'workflow.run.invocations.get', input: correlation }));
+        expect(dockerRun).toHaveBeenCalledWith(expect.objectContaining({ command: '/installed/docker',
+            args: expect.arrayContaining(['ps', 'label=com.docker.compose.project']) }));
+        expect(approvals).not.toHaveBeenCalled();
+        expect(execute.mock.calls.filter(([input]) => input.operation === 'transition')).toHaveLength(1);
+        expect(warn).toHaveBeenCalledWith('[workflowRecovery] Terminal Run local cleanup refused; recovery continues', { runId });
     });
 
     it('starts a service with no finite prerequisite when finite admission is off', async () => {

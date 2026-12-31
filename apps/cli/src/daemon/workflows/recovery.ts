@@ -71,6 +71,11 @@ type RecoveredInvocationPublisher = (input: Readonly<{
   invocation: WorkflowCoordinatorInvocation; encryption: WorkflowRunEncryptionV1; signal?: AbortSignal;
   retryFailedPublications?: boolean;
 }>) => Promise<void>;
+type TerminalRunCleanup = (input: Readonly<{
+  run: WorkflowRunSummaryV1; accepted: WorkflowAcceptedSnapshotV1;
+  readInvocations: () => Promise<readonly WorkflowCoordinatorInvocation[]>;
+  signal?: AbortSignal;
+}>) => Promise<void>;
 
 export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: WaitForWorkflowInvocationRecoveryCompletion;
@@ -849,6 +854,7 @@ async function recoverInvocationCustody(params: Readonly<{
       recordWorkingDeadline: (deadline: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']>) => Promise<ReconciledInvocationTransition | null>;
     }>, kind?: 'report') => void;
   completedObservation?: CompletedRecoveryObservation;
+  cleanupTerminalRun?: TerminalRunCleanup;
 }> & WorkflowSessionReviewRecoveryContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
   const reconciled: ReconciledInvocationTransition[] = [];
   let allResolved = true;
@@ -1125,6 +1131,23 @@ async function recoverInvocationCustody(params: Readonly<{
   }
   const reviewOutcome = cancellationRequested ? 'cancelled'
     : isTerminalAutomationRunStateV3(params.run.state) ? readWorkflowReviewEndOutcome(params.run.state) : undefined;
+  const cleanupTerminalRun = async () => {
+    if (!allResolved || !params.cleanupTerminalRun || !isTerminalAutomationRunStateV3(params.run.state) || params.signal?.aborted) return;
+    try {
+      const accepted = await readAcceptedSnapshot();
+      if (!accepted) return;
+      await params.cleanupTerminalRun({ run: params.run, accepted,
+        readInvocations: async () => {
+          const loaded = refreshedLoaded ?? await loadProjectionStore(true);
+          if (!loaded) throw new Error('workflow_root_invocation_missing');
+          return await loaded.store.listByLifecycle({ runId: params.run.id, lifecycles: ['completed'] });
+        },
+        ...(params.signal ? { signal: params.signal } : {}) });
+    } catch {
+      params.signal?.throwIfAborted();
+      logger.warn('[workflowRecovery] Terminal Run local cleanup failed; recovery continues', { runId: params.run.id });
+    }
+  };
   if (allResolved && !params.signal?.aborted && reviewOutcome) {
     const accepted = await readAcceptedSnapshot();
     if (accepted) {
@@ -1162,9 +1185,9 @@ async function recoverInvocationCustody(params: Readonly<{
       if (reviewFailure) return reviewFailure;
     }
   }
-  return allResolved && !params.signal?.aborted
-    ? { invocationTransitions: reconciled, cancellationRequested, publicationFailed, prefetchedRunBody: getCachedRunBody() }
-    : null;
+  await cleanupTerminalRun();
+  if (!allResolved || params.signal?.aborted) return null;
+  return { invocationTransitions: reconciled, cancellationRequested, publicationFailed, prefetchedRunBody: getCachedRunBody() };
 }
 
 async function settleRecoveredRun(params: Readonly<{
@@ -1268,6 +1291,8 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   onReviewEntered?: (entry: WorkflowRunReviewEntry) => Promise<void>;
   onInvocationSettled?: RecoveredInvocationPublisher;
   prepareStepReport?: PrepareWorkflowStepReport;
+  cleanupTerminalRun?: TerminalRunCleanup;
+  isRunExecuting?: (runId: string) => boolean;
 }> & WorkflowSessionReviewRecoveryContext): (trigger: WorkflowRecoveryTrigger, signal?: AbortSignal, workflowRunId?: string) => Promise<void> {
   let inFlight: Promise<ReadonlyMap<string, WorkflowReviewSettlementFailure>> | null = null;
   const requestedRecovery = new Map<string | undefined, Readonly<{ trigger: WorkflowRecoveryTrigger; signal?: AbortSignal }>>();
@@ -1281,6 +1306,8 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
   ): Promise<WorkflowReviewSettlementFailure | undefined> => {
     const { run } = candidate;
     if (signal?.aborted) return;
+    // The local claim still owns ordering. Its unwind wakes recovery after execution ends.
+    if (isTerminalAutomationRunStateV3(run.state) && params.isRunExecuting?.(run.id)) return;
     const census = WorkflowRunRecipientCensusResponseV1Schema.parse(await params.storage.execute({
       operation: 'run-key.census', runId: run.id,
     }, signal ? { signal } : {}));
@@ -1313,6 +1340,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
       ...(params.onInvocationSettled ? { onInvocationSettled: params.onInvocationSettled } : {}),
       ...(params.prepareStepReport ? { prepareStepReport: params.prepareStepReport } : {}),
       ...(completedObservation ? { completedObservation } : {}),
+      ...(params.cleanupTerminalRun ? { cleanupTerminalRun: params.cleanupTerminalRun } : {}),
       onCompletionPending: ({ index, progress }, wait, sessionInput, kind) => {
         // Stop may arrive while a native Session continuation is already being observed.
         const stoppingSession = progress.execution?.kind === 'session'

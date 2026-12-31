@@ -2048,6 +2048,36 @@ describe('workflow Run startup/reconnect recovery', () => {
     expect(execute.mock.calls.some(([operation]) => operation.operation === 'recovery.list' && operation.cursor === 'page-2')).toBe(true);
   });
 
+  it.each([
+    ['outcome_uncertain', false, true], ['outcome_uncertain', true, false],
+    ['interrupted', false, false], ['paused', false, false], ['waiting_for_review', false, false], ['queued', false, false],
+  ] as const)('recovers local resources for Run state %s with local execution active %s', async (state, active, shouldCleanup) => {
+    const run = { sourceArtifactId: null, ownerAccountId: accountId, visibleTeamId: null, id: runId, origin: { kind: 'direct' as const },
+      state, attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null,
+      finishedAt: null, revision: 9, machineId, workflowCustodyState: 'pending' as const, originDeliveryAckRevision: null,
+      availability, createdAt: now, updatedAt: now };
+    const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
+      if (operation.operation === 'recovery.list') return { candidates: [{ run, parentAttempt: 3 }] };
+      if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+      if (operation.operation === 'invocations.list') return { invocations: [], parentRevision: 9 };
+      if (operation.operation === 'invocations.get') return { invocation: null, parentRevision: 9 };
+      if (operation.operation === 'get') return { run, acceptedEnvelope: directAcceptedEnvelope(), checkpointEnvelope: checkpointEnvelope() };
+      if (operation.operation === 'transition') return { ...run, workflowCustodyState: 'settled' };
+      throw new Error(`unexpected:${String(operation.operation)}`);
+    });
+    const cleanupTerminalRun = vi.fn(async () => undefined);
+    const recover = createWorkflowRunRecoveryReader({
+      accountId, machineId, storage: { execute }, cleanupTerminalRun,
+      isRunExecuting: id => active && id === runId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      reconcileInvocation: vi.fn(async () => ({ kind: 'unresolved' as const })),
+    });
+
+    await recover('reconnect');
+
+    expect(cleanupTerminalRun).toHaveBeenCalledTimes(shouldCleanup ? 1 : 0);
+  });
+
   it('opens only lifecycle-selected invocation rows and never coordinates or starts terminal parents', async () => {
     const invocationId = '2aaf1a39-4c48-4904-83a4-7eae318dfc2c';
     const rootId = '33333333-3333-4333-8333-333333333333';
