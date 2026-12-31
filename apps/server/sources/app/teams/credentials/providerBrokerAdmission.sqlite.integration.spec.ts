@@ -794,9 +794,9 @@ describe('Team credential Provider broker admission', () => {
                 const authority = result.routes[0]!.authority;
                 const brokerToken = await auth.createToken(fixture.custodian.id, undefined,
                     { kind: 'account', authority: 'present_user', signIn: 'new' });
-                const admitQuota = (token = brokerToken) => app.inject({
+                const admitQuota = (token = brokerToken, grant = authority) => app.inject({
                     method: 'POST', url: '/v1/teams/credential-resources/broker/admit',
-                    headers: { authorization: `Bearer ${token}` }, payload: { v: 4, authority },
+                    headers: { authorization: `Bearer ${token}` }, payload: { v: 4, authority: grant },
                 });
                 const accepted = await admitQuota();
                 expect(accepted.statusCode, accepted.body).toBe(200);
@@ -815,6 +815,16 @@ describe('Team credential Provider broker admission', () => {
                         kind: 'connected_account', target: expect.objectContaining({ account: { service, accountId } }) }),
                 }))));
                 expect((await admitQuota(token)).json()).toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+
+                const another = ProviderBrokerQuotaOpenResponseV4Schema.parse((await open(fixture.worker.id)).json());
+                if (!another.ok) throw new Error(another.reasonCode);
+                const anotherAuthority = another.routes[0]!.authority;
+                expect(anotherAuthority.payload.grantId).not.toBe(authority.payload.grantId);
+                const swapped = await admitQuota(brokerToken, {
+                    ...authority, payload: { ...authority.payload, sealedAdmission: anotherAuthority.payload.sealedAdmission },
+                });
+                expect(swapped.statusCode, swapped.body).toBe(200);
+                expect(swapped.json()).toEqual({ ok: false, reasonCode: 'invalid_request' });
 
                 const hiddenResourceId = secondResourceId ? first.resource.id : resource.id;
                 await db.teamCredentialResource.update({ where: { id: hiddenResourceId }, data: { quotaVisible: false } });

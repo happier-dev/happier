@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHmac } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -10,7 +11,7 @@ import {
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
 import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
-import { verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
+import { signProviderBrokerQuotaRouteGrantV4, verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -316,6 +317,14 @@ describe('quotaBrokerAdmission query cost', () => {
         };
         const single = await open(sources[0]!.resourceId);
         const shared = await open(root.id);
+        const symmetricKey = createHmac('sha256', homeKey.secretKey.subarray(0, 32))
+            .update('happier-provider-broker-quota-admission-v4').digest();
+        const symmetricBundle = Buffer.from(shared.authority.payload.sealedAdmission, 'base64');
+        const symmetricWitness = tweetnacl.secretbox.open(
+            symmetricBundle.subarray(tweetnacl.secretbox.nonceLength),
+            symmetricBundle.subarray(0, tweetnacl.secretbox.nonceLength), symmetricKey);
+        expect(symmetricWitness).not.toBeNull();
+        expect(JSON.parse(Buffer.from(symmetricWitness!).toString('utf8'))).toMatchObject({ rootRevision: expect.any(Number) });
         const admit = (authority: typeof shared.authority) => admitTeamCredentialQuotaRead({
             authenticatedBrokerAccountId: custodian.id, authority, signingSecretKey: homeKey.secretKey,
             verifyAuthority: candidate => verifyProviderBrokerQuotaRouteGrantSignatureV4({
@@ -345,6 +354,13 @@ describe('quotaBrokerAdmission query cost', () => {
         expect(sealed).not.toBeNull();
         expect(JSON.parse(Buffer.from(sealed!).toString('utf8'))).toEqual(sources.map(source => (
             expect.objectContaining({ resourceId: source.resourceId, source: source.binding }))));
+
+        const tamperedAdmission = Buffer.from(shared.authority.payload.sealedAdmission, 'base64');
+        tamperedAdmission[tamperedAdmission.length - 1] ^= 1;
+        const tamperedAuthority = signProviderBrokerQuotaRouteGrantV4({ signingKey, payload: {
+            ...shared.authority.payload, sealedAdmission: tamperedAdmission.toString('base64'),
+        } });
+        await expect(admit(tamperedAuthority)).resolves.toEqual({ ok: false, reasonCode: 'invalid_request' });
 
         await db.teamCredentialResource.update({
             where: { id: sources[1]!.resourceId }, data: { brokerPoolId: otherPlacement.id },

@@ -1,10 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { z } from 'zod/mini';
+import tweetnacl from 'tweetnacl';
 
-import {
-    deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed,
-    openBoxBundleWithSecretKey, sealBoxBundle,
-} from '@happier-dev/protocol/crypto/boxBundle';
 import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution, type QuotaRefusal } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
@@ -118,8 +115,19 @@ const QuotaAdmissionWitnessSchema = z.strictObject({
     targetXWingPublicKey: z.string().check(z.base64()),
 });
 
-function deriveQuotaAdmissionBoxSeed(signingSecretKey: Uint8Array): Uint8Array {
+function deriveQuotaAdmissionSecretKey(signingSecretKey: Uint8Array): Uint8Array {
     return createHmac('sha256', signingSecretKey.subarray(0, 32)).update('happier-provider-broker-quota-admission-v4').digest();
+}
+
+function sealQuotaAdmission(plaintext: Uint8Array, key: Uint8Array): Uint8Array {
+    const nonce = randomBytes(tweetnacl.secretbox.nonceLength);
+    return Buffer.concat([nonce, tweetnacl.secretbox(plaintext, nonce, key)]);
+}
+
+function openQuotaAdmission(bundle: Uint8Array, key: Uint8Array): Uint8Array | null {
+    if (bundle.length < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) return null;
+    return tweetnacl.secretbox.open(
+        bundle.subarray(tweetnacl.secretbox.nonceLength), bundle.subarray(0, tweetnacl.secretbox.nonceLength), key);
 }
 
 export async function admitTeamCredentialQuotaRead(input: Readonly<{
@@ -133,10 +141,7 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
     if (input.authenticatedBrokerAccountId !== grant.target.custodianAccountId) {
         return { ok: false, reasonCode: 'resource_forbidden' };
     }
-    const plaintext = openBoxBundleWithSecretKey({
-        bundle: Buffer.from(grant.sealedAdmission, 'base64'),
-        recipientSecretKey: deriveBoxSecretKeyFromSeed(deriveQuotaAdmissionBoxSeed(input.signingSecretKey)),
-    });
+    const plaintext = openQuotaAdmission(Buffer.from(grant.sealedAdmission, 'base64'), deriveQuotaAdmissionSecretKey(input.signingSecretKey));
     if (!plaintext) return { ok: false, reasonCode: 'invalid_request' };
     const parsedWitness = QuotaAdmissionWitnessSchema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
     if (!parsedWitness.success) return { ok: false, reasonCode: 'invalid_request' };
@@ -381,11 +386,9 @@ export async function openTeamCredentialQuotaBroker(
                 sources: sources.map(({ resource }) => ({ resourceId: resource.id, revision: resource.revision })),
                 targetXWingPublicKey: Buffer.from(installationXWingPublicKey).toString('base64'),
             } satisfies z.infer<typeof QuotaAdmissionWitnessSchema>;
-            const sealedAdmission = Buffer.from(sealBoxBundle({
-                plaintext: Buffer.from(JSON.stringify(witness)),
-                recipientPublicKey: deriveBoxPublicKeyFromSeed(deriveQuotaAdmissionBoxSeed(signingKey.secretKey)),
-                randomBytes,
-            })).toString('base64');
+            const sealedAdmission = Buffer.from(sealQuotaAdmission(
+                Buffer.from(JSON.stringify(witness)), deriveQuotaAdmissionSecretKey(signingKey.secretKey),
+            )).toString('base64');
             authority = signProviderBrokerQuotaRouteGrantV4({ signingKey, payload: {
                 v: 4, grantId: input.grantId, aud: PROVIDER_BROKER_QUOTA_ROUTE_AUDIENCE_V4,
                 issuedAt: input.nowMs, expiresAt: input.nowMs + DIRECT_ROUTE_GRANT_TTL_MS.directTcpTunnel,

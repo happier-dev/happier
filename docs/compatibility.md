@@ -16327,8 +16327,8 @@ keys from one snapshot. The runner forwards the selection to the same daemon
 owner in one request. Use matching SDK, daemon and runner builds for this method.
 Existing Workbench dismissals use their stored keys and require no migration.
 
-Unreleased 0.3 E2EE quota routes carry an opaque Home admission witness in the
-closed provider broker V4 grant. Use matching Home and daemon builds on this
+Unreleased 0.3 E2EE quota routes carry an authenticated, symmetrically sealed
+Home admission witness in the signed provider broker V4 grant. Use matching Home and daemon builds on this
 cut. The broker calls Home for each read and receives the admitted source
 bindings encrypted to its installation. Reopen quota after updating both
 components. Plain quota reads use the existing Home read snapshot.
