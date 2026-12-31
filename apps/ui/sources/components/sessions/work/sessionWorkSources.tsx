@@ -568,13 +568,25 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         [enabled, params.sessionId],
     );
     const nativeTasksRead = taskItems?.items.nativeTasksRead;
+    // The loaded chat is searched once per list of its lines, never again while a line's text streams in.
+    const readSavedWorkNotice = React.useMemo(() => {
+        let searchedIds: readonly string[] | null = null;
+        let found = false;
+        return (messageIds: readonly string[], messagesById: Readonly<Record<string, Message>>): boolean => {
+            if (searchedIds !== messageIds) {
+                searchedIds = messageIds;
+                found = hasSessionWorkEvent(messageIds, messagesById,
+                    event => event.kind === 'saved_as_tasks' && event.accountId === operationAccountId);
+            }
+            return found;
+        };
+    }, [operationAccountId]);
     const [workerUpdates, transcriptLoaded, guestTranscriptLoaded, savedWorkNotice] = useStorage(useShallow((state) => {
         const transcript = enabled && params.sessionId
             ? readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(params.serverId, params.sessionId)) : null;
         // The committed save notice is evidence of a saved job while the Task owner catches up.
         const hasSavedWorkNotice = !!nativeTasksRead && operationAccountId !== null && transcript !== null
-            && hasSessionWorkEvent(transcript.messageIdsOldestFirst, transcript.messagesById,
-                event => event.kind === 'saved_as_tasks' && event.accountId === operationAccountId);
+            && readSavedWorkNotice(transcript.messageIdsOldestFirst, transcript.messagesById);
         return [transcript?.latestWorkerUpdates?.session,
             enabled && state.sessionMessages[params.sessionId]?.isLoaded === true, transcript?.isLoaded === true,
             hasSavedWorkNotice] as const;
