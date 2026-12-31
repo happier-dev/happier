@@ -2083,7 +2083,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(hook.getCurrent()).toBeNull();
     });
 
-    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt', 'download'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
+    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt', 'download', 'reopen-stop-first', 'reopen-start-first'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
+        const reopening = kind === 'reopen-stop-first' || kind === 'reopen-start-first';
         const frames: FrameRequestCallback[] = [];
         if (kind === 'hover') {
             vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
@@ -2145,34 +2146,114 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 for (const listener of boundary.listeners) listener(envelope);
             } });
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
-        function Probe() {
-            const runtime = useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId });
-            return <BrowserStreamedTarget runtime={runtime} agentName="Agent" testID="input-contract" />;
+        const measured = vi.fn();
+        let current: ReturnType<typeof useBrowserStreamedSurfaceRuntime>;
+        function Probe({ enabled = true }: { enabled?: boolean }) {
+            const runtime = useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId, enabled });
+            current = runtime;
+            return <BrowserStreamedTarget runtime={runtime} agentName="Agent" onPageRectChange={reopening ? measured : undefined} testID="input-contract" />;
         }
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             await created.adapter.dispatchCommand({ kind: 'openView', commandId: 'open', focus: true,
                 browserSessionId: view.browserSessionId, viewId: view.viewId, platform: 'web', target: view.target });
+            if (reopening) emit('Page.frameNavigated', { frame: { id: 'main-frame', loaderId: 'original-page', url: view.currentUrl } });
             const sourceId = browserViewKey(view);
             const source = registry.resolve({ sourceId });
             if (!source.ok) throw new Error('Missing capture');
             boundary.views = [{ ...daemonView(source.source.capabilities), sourceId }];
-            boundary.relaySend = raw => { relay.applyControl(MachineLiveStreamDecodedEnvelopeV1Schema.parse(raw)); };
+            let delayedStop: ReturnType<typeof MachineLiveStreamDecodedEnvelopeV1Schema.parse> | undefined;
+            let holdStop = kind === 'reopen-start-first';
+            const taps: Array<{ streamId: string; result: ReturnType<typeof relay.applyControl> }> = [];
+            boundary.relaySend = raw => {
+                const envelope = MachineLiveStreamDecodedEnvelopeV1Schema.parse(raw);
+                const { message } = envelope;
+                if (holdStop && message.kind === 'control' && message.control.kind === 'stop') {
+                    delayedStop = envelope;
+                    return;
+                }
+                const result = relay.applyControl(envelope);
+                if (message.kind === 'sideband_control' && message.control.kind === 'tap') {
+                    taps.push({ streamId: message.control.streamId, result });
+                }
+            };
+            const starts: Array<Awaited<ReturnType<typeof relay.start>>> = [];
+            if (reopening) boundary.startRelay = async payload => {
+                const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(payload);
+                const result = await relay.start(startRequest, 'present_user');
+                starts.push(result);
+                return { protocolVersion: 1, result };
+            };
             screen = await renderScreen(<Probe />, { createNodeMock: element =>
                 element.props.testID === 'input-contract-input-capture' ? wheelTarget : null });
             await flushHookEffects({ cycles: 6, turns: 6 });
             await waitForStreamAdmission();
             const call = boundary.requests.find(request => (request as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START);
             const { startRequest } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse((call as { payload: unknown }).payload);
-            await act(async () => { expect(await relay.start(startRequest, 'present_user')).toMatchObject({ ok: true }); });
+            if (reopening) {
+                await vi.waitFor(() => expect(starts).toEqual([{ ok: true, streamId: startRequest.streamId }]));
+            } else {
+                await act(async () => { expect(await relay.start(startRequest, 'present_user')).toMatchObject({ ok: true }); });
+            }
             await act(async () => { emit('Page.screencastFrame', { sessionId: 1, data: 'AQID', metadata: { deviceWidth: 400, deviceHeight: 200 } }); });
             await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 800, height: 400 } } }); });
             const capture = () => screen!.findHostByTestId('input-contract-input-capture')!;
-            const click = async () => act(async () => {
+            const click = async (x = 400, y = 200) => act(async () => {
                 capture().props.onFocus();
-                capture().props.onResponderStart({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
-                capture().props.onResponderRelease({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 2 } });
+                capture().props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+                capture().props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
             });
+            if (reopening) {
+                const imageLoaded = (width: number, height: number) => act(async () => {
+                    screen?.findHostByTestId('input-contract-player-frame')?.props.onLoad({
+                        nativeEvent: { source: { width, height } },
+                    });
+                });
+                expect(current?.playerState?.lastFrameUrl).toContain('AQID');
+                await imageLoaded(400, 200);
+                expect(measured.mock.lastCall?.[0]).toMatchObject({ pageSize: { width: 400, height: 200 } });
+                await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 400, height: 200 } } }); });
+                await click(200, 100);
+                await vi.waitFor(() => expect(taps).toMatchObject([{ streamId: startRequest.streamId, result: { ok: true } }]));
+                const releases = () => commands.filter(command => command.method === 'Input.dispatchMouseEvent'
+                    && command.params?.type === 'mouseReleased');
+                await vi.waitFor(() => expect(releases()).toHaveLength(1));
+                const oldEpoch = automation.getStatus(view).controlEpoch;
+                await screen.update(<Probe enabled={false} />);
+                await flushHookEffects();
+                if (holdStop) expect(delayedStop).toBeDefined();
+                else await vi.waitFor(() => expect(automation.getStatus(view).controller).toBe('none'));
+                await screen.update(<Probe />);
+                await vi.waitFor(() => expect(starts).toHaveLength(2));
+                holdStop = false;
+                if (delayedStop) await act(async () => { relay.applyControl(delayedStop!); });
+                expect(starts[1], 'A fresh relay must start even if the old socket stop arrives after its RPC').toMatchObject({ ok: true });
+                await vi.waitFor(() => {
+                    const epoch = automation.getStatus(view).controlEpoch;
+                    expect(epoch).not.toBe(oldEpoch);
+                    expect(current?.input?.viewerInput?.controlEpoch).toBe(epoch);
+                });
+                const newStreamId = current?.input?.streamId;
+                expect(newStreamId).toBeTruthy();
+                expect(newStreamId).not.toBe(startRequest.streamId);
+                await act(async () => { emit('Page.screencastFrame', { sessionId: 2, data: 'BAUG', metadata: { deviceWidth: 300, deviceHeight: 300 } }); });
+                await vi.waitFor(() => expect(current?.playerState?.lastFrameUrl).toContain('BAUG'));
+                await act(async () => { screen?.findHostByTestId('input-contract-live')?.props.onLayout({ nativeEvent: { layout: { width: 300, height: 300 } } }); });
+                await imageLoaded(300, 300);
+                const pageRect = measured.mock.lastCall?.[0];
+                expect(pageRect).toMatchObject({ pageSize: { width: 300, height: 300 } });
+                expect(pageRect.width).toBe(pageRect.height);
+                await click(pageRect.x + pageRect.width / 2, pageRect.y + pageRect.height / 2);
+                await vi.waitFor(() => expect(releases()).toHaveLength(2));
+                await flushHookEffects();
+                expect(releases().at(-1)?.params).toMatchObject({ x: 150, y: 150 });
+                expect(taps).toMatchObject([
+                    { streamId: startRequest.streamId, result: { ok: true } },
+                    { streamId: newStreamId, result: { ok: true } },
+                ]);
+                expect(releases()).toHaveLength(2);
+                return;
+            }
             if (kind === 'download') {
                 const firstViewer = { ...view, viewerId: 'first-interactive-viewer' };
                 await act(async () => {
@@ -2261,6 +2342,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             if (kind === 'hover') vi.unstubAllGlobals();
             finishDialogClick?.();
             boundary.relaySend = null;
+            boundary.startRelay = null;
             await screen?.unmount(); await relay.dispose(); registration.dispose(); await producer.dispose(); automation.dispose(); await created.dispose?.();
         }
     });
@@ -2777,7 +2859,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await hook.rerender(true);
         await flushHookEffects({ cycles: 6, turns: 6 });
         expect(boundary.listeners.size).toBe(1);
-        expect(hook.getCurrent()?.input?.streamId).toBe(input?.streamId);
+        expect(hook.getCurrent()?.input?.streamId).not.toBe(input?.streamId);
         expect(boundary.disconnect).not.toHaveBeenCalled();
         await hook.unmount();
         expect(boundary.listeners.size).toBe(0);

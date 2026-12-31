@@ -205,13 +205,18 @@ export function useBrowserStreamedSurfaceRuntime(input: Readonly<{
         }
         : null), [socket]);
     const viewerSocketId = socket?.socketId ?? '';
-    // Viewer-specific: two tabs watching one view get two logical streams over one capture source. What this
-    // person may do is admitted with the stream, so changed Session access opens a new one.
+    const enabled = input.enabled !== false;
+    const [presentation, setPresentation] = React.useState({ enabled, occurrence: 0 });
+    if (presentation.enabled !== enabled) {
+        setPresentation({ enabled, occurrence: presentation.occurrence + (enabled ? 1 : 0) });
+    }
+    // A resumed presentation needs a new subscription. Its start RPC can reach the daemon
+    // before the socket stop of the previous subscription.
     const streamId = useMachineLiveStreamId(sourceId && socket && viewerSocketId
-        ? `browser-live:${socket.machineId}:${sourceId}:${sourceOccurrenceId ?? ''}:${viewerSocketId}:${input.interactionEnabled === false ? 'watch' : 'drive'}`
+        ? `browser-live:${socket.machineId}:${sourceId}:${sourceOccurrenceId ?? ''}:${viewerSocketId}:${input.interactionEnabled === false ? 'watch' : 'drive'}:${presentation.occurrence}`
         : '');
     const ingestion = useSimulatorRelayIngestion({
-        enabled: input.enabled !== false && Boolean(streamId && transport),
+        enabled: enabled && Boolean(streamId && transport),
         transport,
         serverId,
         ...(sessionRpcSessionId ? { sessionId: sessionRpcSessionId } : {}),
