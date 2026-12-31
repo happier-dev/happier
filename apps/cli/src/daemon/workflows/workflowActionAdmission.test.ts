@@ -66,7 +66,8 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
   const invocationId = 'exact-child';
   const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId: invocationId });
   const requestId = nativeSendArtifactId ? `${localInputId}:execution-run-send` : `${runId}/${invocationId}/0`;
-  const actionId = restoreInput ? DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 : 'deployments.teardown';
+  const actionId: typeof DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 | 'deployments.teardown' = restoreInput
+    ? DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 : 'deployments.teardown';
   const blockId = freshStart ? 'launch' : restoreInput ? 'restore' : 'teardown';
   const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
   const sessionCreationKey = readWorkflowStepSessionCreationKey(runId, invocationId);

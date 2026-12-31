@@ -708,13 +708,14 @@ describe('origin workflow current-state pull', () => {
       ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(publicKey), bindingFingerprint: computeContentPublicKeyFingerprint(publicKey) },
     } });
     if (prepared.runCrypto.mode !== 'e2ee') throw new Error('expected E2EE workflow run crypto');
+    const runCrypto = prepared.runCrypto;
     const ownerEnvelope = prepared.recipientKeyEnvelopes[0]!.encryptedDataKey;
     const census: WorkflowRunRecipientCensusResponseV1 = { ...plainCensus,
       runId: keyState === 'wrong-run' ? 'another-run' : runId,
       encryptionMode: 'e2ee', ownerAccountCurrentness: encryption.witness,
       dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: keyState === 'missing' ? null : ownerEnvelope };
     const sealAccepted = (id: string, originSessionId: string) => sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
-      ...prepared.runCrypto, randomBytes,
+      ...runCrypto, randomBytes,
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: id },
       acceptedSnapshot: { ...frozen, definition, source: { kind: 'inline' },
         inputs: {}, machineId: 'machine', executionTarget: { kind: 'session' },
