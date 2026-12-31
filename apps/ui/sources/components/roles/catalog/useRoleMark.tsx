@@ -10,14 +10,14 @@ import { useRoleEnginePresentation } from './useRoleEnginePresentation';
 /**
  * A role's mark wherever a role is listed or opened: the agent it pins, in the Agent catalog's own
  * identity; a role that pins no engine runs on whichever agent starts it, so it carries the role's own
- * glyph instead (`HappierRoleMark`), never a generic person.
+ * glyph instead (`HappierRoleMark`), never a generic person. With `namesDefault`, an unpinned role shows the default agent.
  */
-export function useRoleMark(serverId?: string | null): (
+export function useRoleMark(serverId?: string | null, options?: Parameters<typeof useRoleEnginePresentation>[1]): (
   role: Pick<RoleArtifactV1, 'engine' | 'runsAs'>,
   size: number,
   roleId?: string,
 ) => React.ReactNode {
-  const presentEngine = useRoleEnginePresentation(serverId);
+  const presentEngine = useRoleEnginePresentation(serverId, options);
   const { theme } = useUnistyles();
   return React.useCallback(
     (role, size, roleId) => {

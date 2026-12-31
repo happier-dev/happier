@@ -115,17 +115,18 @@ async function comparisonText(kind: Kind, document: Readonly<{ header: unknown; 
     const role = readStoredRoleBodyV1(document.body);
     if (role) {
       const { engine, instructions, runsAs } = role;
-      const engineLabel = engine ? await describeComparedEngine(engine, account) : t('roles.settings.engineFollowsDefault');
+      const engineLabel = engine ? await describeComparedEngine(engine, account) : t('roles.settings.engineYourPick');
       const switchLabel = (enabled: boolean) => t(enabled ? 'common.enabled' : 'common.disabled');
       return [
         role.name,
         (await Promise.all(instructions.map(instruction => instruction.kind === 'inline'
           ? instruction.text : namedJson(instruction, account)))).join('\n'),
         [
-          joinHappierFacts(t('roles.settings.engineTitle'), engineLabel),
+          joinHappierFacts(t('profilesPage.agentSection'), engineLabel),
           joinHappierFacts(t('roles.settings.runsAsTitle'), describeRoleRunsAs(runsAs.kind),
             runsAs.kind === 'background_run' ? runsAs.intent : null),
-          joinHappierFacts(t('roles.settings.handsOffTitle'), switchLabel(role.workspaceWrites === 'deny')),
+          joinHappierFacts(t('roles.settings.changeFilesTitle'), t(role.workspaceWrites === 'deny'
+            ? 'roles.settings.changeFilesNever' : 'roles.settings.changeFilesYes')),
           joinHappierFacts(t('roles.settings.secondOpinionTitle'), t(role.secondOpinion === 'off'
             ? 'roles.settings.secondOpinionOff' : 'roles.settings.secondOpinionEncouraged')),
           joinHappierFacts(t('roles.settings.canDelegateToOtherRolesTitle'), switchLabel(role.canDelegateToOtherRoles === true)),

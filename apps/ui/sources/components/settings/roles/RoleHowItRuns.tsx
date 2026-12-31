@@ -12,36 +12,32 @@ import { t } from '@/text';
 
 export type RoleRuntimeChoices = Pick<RoleArtifactV1, 'engine' | 'runsAs' | 'workspaceWrites' | 'secondOpinion' | 'canDelegateToOtherRoles'>;
 
-/** "How it runs": the same choices on a role's page and while a new one is written. */
+/** "How it runs" (lab `settings:a`): what a role runs on and the most it may do, on its page and while a new one is written. */
 export function RoleHowItRuns(props: Readonly<{
   testIDPrefix: string;
   /** What the role runs with now, a reader's own changes included. */
   role: RoleRuntimeChoices;
   /** The stored values an edit starts from. */
   engine: RoleEngineV1 | undefined;
-  runsAs: RoleRunsAsV1;
   onChange: (patch: Partial<RoleRuntimeChoices>) => unknown;
   serverId?: string | null;
-  orchestrator?: boolean;
   migratedFromV0_2?: boolean;
-  /** Rows of this section only a saved role has. */
-  children?: React.ReactNode;
+  /** A role being written says when its own agent counts, before one is chosen. */
+  isNew?: boolean;
 }>) {
-  const { testIDPrefix, role, onChange, orchestrator, migratedFromV0_2 } = props;
-  const engine = useRoleEnginePresentation(props.serverId)(role.engine);
+  const { testIDPrefix, role, onChange, migratedFromV0_2 } = props;
+  const engine = useRoleEnginePresentation(props.serverId, { namesDefault: false })(role.engine);
   return (
     <ItemGroup title={t('roles.settings.howItRunsTitle')}>
       <Item
         testID={`${testIDPrefix}.engine`}
-        title={t('roles.settings.engineTitle')}
+        title={t('profilesPage.agentSection')}
         subtitle={
           engine.unavailable && role.engine
             ? t('roles.settings.engineUnavailable')
-            : role.engine
-              ? t('roles.settings.engineDescription')
-              : migratedFromV0_2
-                ? t('roles.settings.engineChooseMigrated')
-                : t('roles.settings.engineFollowsDefault')
+            : migratedFromV0_2 && !role.engine
+              ? t('roles.settings.engineChooseMigrated')
+              : role.engine || props.isNew ? t('roles.settings.engineDescription') : undefined
         }
         accessoryLayout="adaptive"
         showChevron={false}
@@ -51,6 +47,7 @@ export function RoleHowItRuns(props: Readonly<{
             engine={props.engine}
             serverId={props.serverId}
             label={engine.label}
+            emptyLabel={t('roles.settings.engineYourPick')}
             leading={engine.icon}
             pending={engine.pending}
             onChange={(next: RoleEngineV1) => {
@@ -59,6 +56,51 @@ export function RoleHowItRuns(props: Readonly<{
           />
         }
       />
+      <SegmentedChoiceItem<'never' | 'yes'>
+        testIDPrefix={`${testIDPrefix}.changesFiles`}
+        title={t('roles.settings.changeFilesTitle')}
+        subtitle={t('roles.settings.changeFilesDescription')}
+        value={role.workspaceWrites === 'deny' ? 'never' : 'yes'}
+        options={[
+          { id: 'never', label: t('roles.settings.changeFilesNever') },
+          { id: 'yes', label: t('roles.settings.changeFilesYes') },
+        ]}
+        onChange={(choice) => {
+          onChange({ workspaceWrites: choice === 'never' ? 'deny' : 'allow' });
+        }}
+      />
+      <Item
+        testID={`${testIDPrefix}.canDelegateToOtherRoles`}
+        title={t('roles.settings.canDelegateToOtherRolesTitle')}
+        subtitle={t('roles.settings.canDelegateToOtherRolesDescription')}
+        showChevron={false}
+        rightElement={
+          <Switch
+            value={role.canDelegateToOtherRoles === true}
+            onValueChange={(canDelegateToOtherRoles) => {
+              onChange({ canDelegateToOtherRoles });
+            }}
+          />
+        }
+      />
+    </ItemGroup>
+  );
+}
+
+/** "Advanced": what a role rarely needs changed, last on its page. */
+export function RoleAdvanced(props: Readonly<{
+  testIDPrefix: string;
+  role: RoleRuntimeChoices;
+  /** The stored value an edit starts from. */
+  runsAs: RoleRunsAsV1;
+  onChange: (patch: Partial<RoleRuntimeChoices>) => unknown;
+  orchestrator?: boolean;
+  /** Rows only a saved role has. */
+  children?: React.ReactNode;
+}>) {
+  const { testIDPrefix, role, onChange, orchestrator } = props;
+  return (
+    <ItemGroup title={t('roles.settings.advancedTitle')}>
       {orchestrator ? (
         // An orchestrator is the session it is switched on in: there is no runs-as to choose.
         <Item
@@ -91,20 +133,6 @@ export function RoleHowItRuns(props: Readonly<{
           onChange({ runsAs });
         }}
       />}
-      <Item
-        testID={`${testIDPrefix}.handsOff`}
-        title={t('roles.settings.handsOffTitle')}
-        subtitle={t('roles.settings.handsOffDescription')}
-        showChevron={false}
-        rightElement={
-          <Switch
-            value={role.workspaceWrites === 'deny'}
-            onValueChange={(on) => {
-              onChange({ workspaceWrites: on ? 'deny' : 'allow' });
-            }}
-          />
-        }
-      />
       <SegmentedChoiceItem<'off' | 'encouraged'>
         testIDPrefix={`${testIDPrefix}.secondOpinion`}
         title={t('roles.settings.secondOpinionTitle')}
@@ -120,20 +148,6 @@ export function RoleHowItRuns(props: Readonly<{
         onChange={(secondOpinion) => {
           onChange({ secondOpinion });
         }}
-      />
-      <Item
-        testID={`${testIDPrefix}.canDelegateToOtherRoles`}
-        title={t('roles.settings.canDelegateToOtherRolesTitle')}
-        subtitle={t('roles.settings.canDelegateToOtherRolesDescription')}
-        showChevron={false}
-        rightElement={
-          <Switch
-            value={role.canDelegateToOtherRoles === true}
-            onValueChange={(canDelegateToOtherRoles) => {
-              onChange({ canDelegateToOtherRoles });
-            }}
-          />
-        }
       />
       {props.children}
     </ItemGroup>

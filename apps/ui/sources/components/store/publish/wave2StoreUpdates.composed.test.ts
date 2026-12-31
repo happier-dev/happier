@@ -299,7 +299,7 @@ it('uses the Role detail labels when comparing changed instructions and executio
     }] }));
     const opened = vi.spyOn(Modal, 'show').mockImplementation(config => {
         expect(config.props).toMatchObject({
-            oldText: expect.stringContaining(t('roles.settings.handsOffTitle')),
+            oldText: expect.stringContaining(`${t('roles.settings.changeFilesTitle')} ·\u00A0${t('roles.settings.changeFilesNever')}`),
             newText: expect.stringContaining(t('roles.settings.secondOpinionEncouraged')),
         });
         // A saved Role reads whole, from its name on, wherever its first change is.

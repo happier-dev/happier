@@ -64,6 +64,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { PresetsUsedBy } from '@/components/settings/profiles/PresetsUsedBy';
 import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
 import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -79,7 +80,7 @@ import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDra
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { RoleHowItRuns, type RoleRuntimeChoices } from './RoleHowItRuns';
+import { RoleAdvanced, RoleHowItRuns, type RoleRuntimeChoices } from './RoleHowItRuns';
 import { readRoleInstructionsMarkdown } from './roleInstructionsMarkdown';
 import {
   ROLES_COLLECTION_ROOT,
@@ -213,7 +214,7 @@ const RoleDetail = React.memo(function RoleDetail(
   const router = useRouter();
   const presentEngine = useRoleEnginePresentation();
   const engine = presentEngine(role.engine);
-  const roleMark = useRoleMark();
+  const roleMark = useRoleMark(undefined, { namesDefault: false });
   const sessionCount = useRoleSessionCount(entry.roleId);
   // Your own roles and roles shared with you to edit save to their Artifact; everything else is an override.
   const ownRole =
@@ -401,6 +402,11 @@ const RoleDetail = React.memo(function RoleDetail(
       />
       {notice ? <SurfaceFreshnessLine testID="settings.roles.detail.offline" glyph="cloud-slash" asOf={since}
         reason={t(notice)} /> : null}
+      {entry.source === 'built_in' ? (
+        <View style={styles.builtInNote}>
+          <Text testID="settings.roles.detail.builtInNote" style={styles.builtInNoteText}>{t('roles.settings.builtInNote')}</Text>
+        </View>
+      ) : null}
       <ItemGroup
         title={t('roles.settings.instructionsTitle')}
         description={
@@ -447,9 +453,25 @@ const RoleDetail = React.memo(function RoleDetail(
         testIDPrefix="settings.roles.detail"
         role={role}
         engine={roleForEdits.engine}
+        migratedFromV0_2={entry.migratedFromV0_2 === true}
+        onChange={commit}
+      />
+      {role.runsAs.kind === 'session' ? (
+        <ReusableAutomationsSection
+          testID="settings.roles.detail.automations"
+          description={t('roles.settings.automationsDescription')}
+          automations={roleForEdits.automations}
+          onChange={async (automations) => {
+            if (!(await commit({ automations }))) return false;
+          }}
+        />
+      ) : null}
+      <PresetsUsedBy startsAs={{ kind: 'role', roleId: entry.roleId }} scope={props.scope} testID="settings.roles.detail.usedBy" />
+      <RoleAdvanced
+        testIDPrefix="settings.roles.detail"
+        role={role}
         runsAs={roleForEdits.runsAs}
         orchestrator={entry.roleId === 'orchestrator'}
-        migratedFromV0_2={entry.migratedFromV0_2 === true}
         onChange={commit}
       >
         {ownRole ? (
@@ -468,19 +490,8 @@ const RoleDetail = React.memo(function RoleDetail(
             }
           />
         ) : null}
-      </RoleHowItRuns>
-      {role.runsAs.kind === 'session' ? (
-        <ReusableAutomationsSection
-          testID="settings.roles.detail.automations"
-          automations={roleForEdits.automations}
-          onChange={async (automations) => {
-            if (!(await commit({ automations }))) return false;
-          }}
-        />
-      ) : null}
-      <ItemGroup title={t('roles.settings.advancedTitle')}>
         <RolePreviewDisclosure entry={entry} />
-      </ItemGroup>
+      </RoleAdvanced>
     </ItemList>
   );
 });
@@ -547,8 +558,7 @@ function RoleInstructionsField(
         testID="settings.roles.detail.instructions"
         value={props.value}
         multiline
-        // Nothing written yet has no reading to rest as, so it shows as the box to write in.
-        presentation={props.value.trim().length === 0 ? 'field' : 'document'}
+        presentation="field"
         minLines={4}
         autoFocus={editing && !props.offline}
         editable={!props.offline}
@@ -571,9 +581,8 @@ function RoleInstructionsField(
       onPress={startEditing}
     >
       <HappierFieldTextBox
-        presentation="document"
         multiline
-        colors={resolveFieldBoxColors(theme, 'idle', 'document')}
+        colors={resolveFieldBoxColors(theme, 'idle')}
       >
         {/* The field box centres what it holds; the reading fills its width, left-aligned. */}
         <View style={styles.instructionsRead}>
@@ -602,10 +611,11 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
   const [name, setName] = React.useState('');
   const [instructions, setInstructions] = React.useState('');
   const [runtime, setRuntime] = React.useState<RoleRuntimeChoices>({ runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'off' });
-  const roleMark = useRoleMark(scope?.serverId);
+  const roleMark = useRoleMark(scope?.serverId, { namesDefault: false });
   const [owner, setOwner] = React.useState<ArtifactTeamOwner | undefined>(fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
   const collectionPath = fromTeam ? teamSharedKindPath(fromTeam, 'roles') : ROLES_COLLECTION_ROOT;
   const [saving, setSaving] = React.useState(false);
+  const changeRuntime = (patch: Partial<RoleRuntimeChoices>) => setRuntime(current => ({ ...current, ...patch }));
   React.useEffect(
     () => () => {
       roleDraftTitle.publish('');
@@ -683,13 +693,27 @@ const RoleDraft = React.memo(function RoleDraft({ scope, fromTeam }: Readonly<{
           placeholder={t('roles.settings.instructionsExample')}
         />
       </ItemGroup>
-      <RoleHowItRuns testIDPrefix="settings.roles.draft" serverId={fromTeam?.serverId ?? scope?.serverId} role={runtime}
-        engine={runtime.engine} runsAs={runtime.runsAs} onChange={patch => setRuntime(current => ({ ...current, ...patch }))} />
+      <RoleHowItRuns testIDPrefix="settings.roles.draft" serverId={fromTeam?.serverId ?? scope?.serverId} role={runtime} isNew
+        engine={runtime.engine} onChange={changeRuntime} />
+      <RoleAdvanced testIDPrefix="settings.roles.draft" role={runtime} runsAs={runtime.runsAs} onChange={changeRuntime} />
     </ItemList>
   );
 });
 
 const styles = StyleSheet.create((theme) => ({
+  // One plain sentence on a quiet band, on the page's text edges.
+  builtInNote: {
+    marginTop: theme.space.s12,
+    marginHorizontal: HAPPIER_PAGE_METRICS.pageTextInsetPx,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s10,
+    borderRadius: 12,
+    backgroundColor: theme.colors.surface.inset,
+  },
+  builtInNoteText: {
+    ...Typography.variant('body'),
+    color: theme.colors.text.secondary,
+  },
   // The block sits on the row inset, under its header, inside the Advanced sheet.
   previewBody: {
     paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,

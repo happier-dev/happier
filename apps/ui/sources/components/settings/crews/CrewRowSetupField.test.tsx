@@ -561,20 +561,19 @@ it('lets a row take the preset a copied crew brings, and names its engine before
         await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
         await screen.pressByTestIdAsync(id);
     };
-    // Closed the facts end the title's line; open, where the title is the name's field, they stand beside it.
+    // The closed row's facts end its title's line; the open row leaves them to its Setup.
     const meta = () => {
         const heading = screen.findAllByType(Item).find(item => item.props.testID === row)?.props;
-        return String(heading?.titleMeta ?? heading?.detail ?? '');
+        return String(heading?.titleMeta ?? '');
     };
     const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
 
-    await press(row);
     // With no Setup it says whose Agent it will start on: here the lead's, which is the Account's own.
-    expect(meta()).toBe('Claude');
+    await vi.waitFor(() => expect(meta()).toBe('Claude'));
+    await press(row);
     await press(`${row}.setup.trigger`);
     await press(`${row}.setup:preset:${presetId}`);
     await vi.waitFor(() => expect(field()).toMatch(/^Setup: Careful release.*copied-engine/));
-    expect(meta()).toMatch(/copied-engine.*Careful release/);
     expect(f.presets).toEqual([]);
 
     await press('crew.create');

@@ -304,6 +304,7 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
 
             <ReusableAutomationsSection
                 testID="settings.presets.detail.automations"
+                description={t('profilesPage.automationsDescription')}
                 automations={automations}
                 onChange={setAutomations}
                 machineId={place.machineId}

@@ -540,8 +540,14 @@ describe('Settings › Roles detail', () => {
     });
     it('keeps an existing override when saving another built-in field', async () => {
         const screen = await renderRole('orchestrator');
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:yes');
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ secondOpinion: 'encouraged', workspaceWrites: 'allow' }));
+    });
+    it('lists the presets that start as this role, Happier’s own included, and opens one', async () => {
+        const screen = await renderRole('assistant');
+        await screen.pressByTestIdAsync('settings.roles.detail.usedBy.builtin:work');
+        expect(router.push).toHaveBeenCalledWith('/settings/profiles/builtin%3Awork');
+        expect((await renderRole('orchestrator')).findByTestId('settings.roles.detail.usedBy.builtin:work')).toBeNull();
     });
     it('names the crews that use your role, which deleting it would leave without one', async () => {
         const unused = await createRole({ ...ownRole, name: 'Unused builder' });
@@ -558,7 +564,7 @@ describe('Settings › Roles detail', () => {
         const screen = await renderRole('orchestrator');
         await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.orchestrator')).toBeTruthy());
         const readsBeforeOverride = roleListReads;
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:yes');
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ workspaceWrites: 'allow' }));
         await act(async () => { await Promise.resolve(); await Promise.resolve(); });
         expect(roleListReads).toBe(readsBeforeOverride);
@@ -602,7 +608,7 @@ describe('Settings › Roles detail', () => {
     it('writes the own role against its read revision and preserves other fields', async () => {
         const screen = await renderRole();
         const before = home.artifacts.read(roleId)!;
-        await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(true); });
+        await screen.pressByTestIdAsync('settings.roles.detail.changesFiles:never');
         await vi.waitFor(() => expect(storedRole()).toEqual({ ...ownRole, workspaceWrites: 'deny' }));
         expect(home.artifacts.read(roleId)?.bodyVersion).toBe(before.bodyVersion! + 1);
     });
@@ -851,9 +857,7 @@ describe('Settings › Roles detail', () => {
         const screen = await renderScreen(<RoleDetailScreen target={{ kind: 'draft' }} />);
         expect(screen.findHostByTestId('settings.roles.draft.create')?.props.accessibilityState?.disabled).toBe(true);
         await act(async () => { screen.findByTestId('settings.roles.draft.name')!.props.onChangeText('Payments reviewer'); });
-        const handsOff = screen.findByTestId('settings.roles.draft.handsOff')!
-            .findAll(node => typeof node.props?.onValueChange === 'function')[0]!;
-        await act(async () => { handsOff.props.onValueChange(true); });
+        await screen.pressByTestIdAsync('settings.roles.draft.changesFiles:never');
         await screen.pressByTestIdAsync('settings.roles.draft.secondOpinion:encouraged');
         await screen.pressByTestIdAsync('settings.roles.draft.create');
         const created = await vi.waitFor(() => {

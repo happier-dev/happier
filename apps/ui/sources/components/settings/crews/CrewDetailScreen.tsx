@@ -35,7 +35,7 @@ import { runCrewCopy, showCrewCopyTo } from './copyCrew';
 import { isCrewGone, type CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
-import { CrewUsedBy } from './CrewUsedBy';
+import { PresetsUsedBy } from '@/components/settings/profiles/PresetsUsedBy';
 import { useCrewStoreUpdate } from './useCrewBrowse';
 import { useCrewDetail, useScopedCrewActions } from './useCrewCollection';
 import { useCrewDraftFromSession } from './useCrewDraftFromSession';
@@ -135,7 +135,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, f
         fromSession={fromSession ?? undefined}
         portability={seed?.portability}
         onOpenSession={sessionId => router.push(buildScopedSessionRouteHref({ sessionId, serverId: scope?.serverId ?? serverId }) as never)}
-        usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
+        usedBy={crewId !== null ? <PresetsUsedBy startsAs={{ kind: 'crew', crewId }} scope={scope} testID="crew.usedBy" /> : undefined}
         onCreated={createdId => {
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
         }} onClose={close} /> : null;

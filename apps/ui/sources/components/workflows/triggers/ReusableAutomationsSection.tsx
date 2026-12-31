@@ -6,6 +6,7 @@ import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/tr
 import { SessionAutomationDraftPopover } from '@/components/sessions/new/components/NewSessionTriggersActionChip';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { Item } from '@/components/ui/lists/Item';
+import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
@@ -25,6 +26,8 @@ const EMPTY_AUTOMATIONS: SessionInitialTriggerV1[] = [];
 
 export function ReusableAutomationsSection(props: Readonly<{
     testID: string;
+    /** When these automations run, for the thing that carries them. */
+    description?: string;
     automations?: SessionInitialTriggerV1[];
     onChange: (automations: SessionInitialTriggerV1[]) => void | false | Promise<void | false>;
     machineId?: string | null;
@@ -36,15 +39,14 @@ export function ReusableAutomationsSection(props: Readonly<{
     const workflowReferences = React.useMemo(() => entries.flatMap(({ target }) => target.kind === 'workflow' ? [target.ref] : []), [entries]);
     const { title: resolveWorkflowTitle } = useWorkflowReferenceTitleRead(workflowReferences);
 
-    return <ItemGroup title={t('workflows.triggers.section.title')}>
+    return <ItemGroup title={t('workflows.triggers.section.title')} description={props.description}>
         <View ref={anchorRef} collapsable={false}>
-            <Item testID={`${props.testID}.open`}
-                title={entries.length === 0
-                    ? t('workflows.triggers.composerSentence.add')
-                    : formatTriggerSetSummary(entries.map(({ trigger }) => trigger))}
-                subtitle={entries.length === 0 ? undefined
-                    : joinHappierFacts(...new Set(entries.map(({ target }) => describeTriggerTarget(target, resolveWorkflowTitle))))}
-                onPress={() => setOpen(true)} />
+            {entries.length === 0 ? null : <Item testID={`${props.testID}.open`}
+                title={formatTriggerSetSummary(entries.map(({ trigger }) => trigger))}
+                subtitle={joinHappierFacts(...new Set(entries.map(({ target }) => describeTriggerTarget(target, resolveWorkflowTitle))))}
+                onPress={() => setOpen(true)} />}
+            <ItemAddRow testID={entries.length === 0 ? `${props.testID}.open` : `${props.testID}.add`}
+                title={t('workflows.triggers.composerSentence.addRow')} onPress={() => setOpen(true)} />
         </View>
         {open ? <PlacedAutomationDraftPopover allowWorkflowTarget
             anchorRef={anchorRef}
