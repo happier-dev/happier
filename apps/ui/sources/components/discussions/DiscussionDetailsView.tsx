@@ -238,6 +238,8 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 
 /** The thread's face column (the shared thread message's 28-point face slot). */
 const SPEAKER_FACE_PX = 28;
+/** On an item's page a comment stands on the page's own edge, in the page's text size. */
+const ITEM_SPEAKER_FACE_PX = 24;
 const NO_REACTIONS: NonNullable<DiscussionOpenedMessageV1['reactions']> = [];
 const NO_REACTIONS_PILLS: ReturnType<typeof useMessageReactionToggle>['pills'] = [];
 /** `HappierThreadMessage`'s selection edge (its left border), which offsets the face column. */
@@ -265,6 +267,14 @@ const styles = StyleSheet.create((theme) => ({
     attributionFact: { flexShrink: 0 },
     // A body reads at the Session transcript's step (one reading size across conversations).
     messageText: { ...Typography.default(), color: theme.colors.text.primary },
+    // The row's face column is wider than the face here, so the gap gives the difference back to the words.
+    itemComment: { marginLeft: -THREAD_ROW_SELECTION_EDGE_PX, paddingHorizontal: 0, paddingTop: theme.space.s8,
+        paddingBottom: theme.space.s8, gap: ITEM_SPEAKER_FACE_PX + theme.space.s10 - SPEAKER_FACE_PX },
+    // A step of the item reads as the page's other steps: their mark, their text edge.
+    itemStep: { marginLeft: -THREAD_ROW_SELECTION_EDGE_PX, paddingHorizontal: 0, paddingTop: theme.space.s4, paddingBottom: theme.space.s4, gap: 0 },
+    itemFace: { alignSelf: 'flex-start' },
+    itemStepMark: { width: 18, alignItems: 'center' },
+    itemText: { fontSize: 13, lineHeight: 18 },
     reference: { width: '100%', alignSelf: 'center', paddingRight: theme.space.s16, paddingTop: theme.space.s6 },
     referenceBeforeSpeaker: { paddingBottom: theme.space.s12 },
     selectionToolbar: { position: 'absolute', left: SELECTION_BAR_GAP, right: SELECTION_BAR_GAP, bottom: SELECTION_BAR_GAP },
@@ -2158,6 +2168,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             && (!roster || roster.participants.some(row => discussionParticipantSessionId(row) === earlier.sessionId && discussionParticipantCanAnswerV1(row.answerPolicy)))
             && !messages.some(({ replyTarget }) => replyTarget?.kind === 'message' && replyTarget.messageId === item.message.id);
         const row = <DiscussionMessageRow
+            itemThread={embeddedItemThread}
             askedRequest={asked && isCommittedDisplayMessage(item.message) && !isAnswered(item.message) ? asked : null}
             workflowRetry={workflowRun && invocation ? <DiscussionWorkflowInvocationRetry messageId={item.message.id}
                 run={workflowRun} invocation={invocation} accountLifetime={props.accountLifetime}
@@ -2653,6 +2664,8 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     returnHref: string;
     pendingMutation: DiscussionRepositoryMutation | null;
     pendingMutationLabel: string | null;
+    /** The row is a comment on an item's page. */
+    itemThread?: boolean;
     onRetryMutation: (localId: string) => void;
     onRetryDelivery?: DiscussionRepository['retryDelivery'];
     /** By Session: why a Crew member asked here doesn't answer, and who can start it. */
@@ -2721,7 +2734,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         accountLifetime={isCommittedDisplayMessage(message) ? props.accountLifetime : undefined}
         resolveTaskSource={props.resolveTaskSource} onOpenTaskSource={props.onOpenTaskSource}
         resolveAccountLabel={props.resolveAccountLabel} resolveSessionLabel={props.resolveSessionLabel}
-        textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />;
+        textStyle={[styles.messageText, transcriptTextStyle, props.itemThread ? styles.itemText : null]} profile="transcript" />;
     const actions = props.selectable && notice === null;
     const guestComment = readDiscussionPublicGuest(message) !== null;
     const forwardedGuest = readDiscussionForwardedGuest(message);
@@ -2796,6 +2809,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     {actions || passOn ? messageMenu : null}
                 </View>}
         </RowActionRevealSlot> : null;
+    const facePx = props.itemThread ? ITEM_SPEAKER_FACE_PX : SPEAKER_FACE_PX;
     // A Task's result is as wide as its column: its actions end the speaker's line and take nothing from the card.
     const actionsOnSpeakerLine = returnedTask !== null && props.startsGroup && !selection.isSelectionMode;
     return <SentMessageRise rises={pendingMutation?.status === 'sending'}><HappierThreadMessage
@@ -2804,18 +2818,18 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         selected={selection.isSelected}
         space={theme.space}
         selectionColors={theme.colors.state.active}
-        style={contentWidth}
+        style={props.itemThread ? [contentWidth, changeRequest ? styles.itemStep : styles.itemComment] : contentWidth}
         {...(hasRowActions ? hover.hoverProps : null)}
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
-        face={changeRequest ? <View style={styles.stepMark}><Icon name="check-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
+        face={changeRequest ? <View style={props.itemThread ? [styles.stepMark, styles.itemFace, styles.itemStepMark] : styles.stepMark}><Icon name="check-circle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /></View>
             : props.startsGroup
-                ? forwardedGuest ? <GuestFace name={forwardedGuest.name} size={SPEAKER_FACE_PX} testID={`session-discussion-message-face-guest-${message.id}`} />
+                ? <View style={props.itemThread ? styles.itemFace : undefined}>{forwardedGuest ? <GuestFace name={forwardedGuest.name} size={facePx} testID={`session-discussion-message-face-guest-${message.id}`} />
                 : <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
-                    agentId={props.agentId} agentMachineId={props.agentMachineId} size={SPEAKER_FACE_PX} markSize={ICON_SIZE.md}
-                    testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />
+                    agentId={props.agentId} agentMachineId={props.agentMachineId} size={facePx} markSize={ICON_SIZE.md}
+                    testID={(kind) => `session-discussion-message-face-${kind}-${message.id}`} />}</View>
                 : null}
         attribution={props.startsGroup && !changeRequest ? <View style={styles.attributionLine}>
-                <Text testID={`session-discussion-message-actor-${message.id}`} style={styles.messageAuthor} numberOfLines={1}>{speaker}</Text>
+                <Text testID={`session-discussion-message-actor-${message.id}`} style={[styles.messageAuthor, props.itemThread ? styles.itemText : null]} numberOfLines={1}>{speaker}</Text>
                 {/* An unnamed Run already reads "Workflow run"; the tag would only repeat it. */}
                 {producerLabel ? <Text testID={`session-discussion-message-producer-${message.id}`} style={[styles.meta, styles.attributionFact]} numberOfLines={1}>
                     {producerLabel}</Text> : null}
