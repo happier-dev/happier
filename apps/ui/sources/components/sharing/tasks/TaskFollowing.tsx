@@ -136,6 +136,13 @@ export function readLeaveSentence(followers: readonly TaskFollower[] | null): st
     return able.length === 0 ? t('sessionWork.cameBack.person.leaveAlone') : t('sessionWork.cameBack.person.leaveShared', namesOf(able));
 }
 
+/** The Session's own transcript, only to look at. */
+export function TaskSessionContent({ session: { sessionId, serverId } }: Readonly<{ session: SessionAddress }>) {
+    return <OnTaskPageContext.Provider value>
+        <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
+    </OnTaskPageContext.Provider>;
+}
+
 /** The Task's Session at work, as its own transcript shows it. The whole screen opens the Session. */
 export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label: string; onOpen: () => void; height?: number;
     /** What the screen is headed with instead of the Session's own title. */
@@ -148,9 +155,7 @@ export function TaskLiveScreen(props: Readonly<{ session: SessionAddress; label:
             <ScreenBar agentId={session ? readSessionPresentationAgentId(session) : null} title={props.title ?? sessionDisplayTitle(session ?? null, serverId) ?? t('common.loading')}
                 working={state === 'thinking' || state === 'background_active' ? <ActivitySpinner size="small" animationEnabled={awareness?.freshness === 'live'} /> : undefined} />
             <View style={styles.live} pointerEvents="none" aria-hidden>
-                <OnTaskPageContext.Provider value>
-                    <React.Suspense fallback={null}><SessionInPane sessionId={sessionId} serverId={serverId} active focused={false} composer={false} /></React.Suspense>
-                </OnTaskPageContext.Provider>
+                <TaskSessionContent session={props.session} />
             </View>
         </OpenScreen>
         <HappierPressable testID="task-person:open-session" accessibilityRole="link" accessibilityLabel={props.label} onPress={props.onOpen} style={styles.hit} />

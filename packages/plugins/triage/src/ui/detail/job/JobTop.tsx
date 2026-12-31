@@ -1,7 +1,7 @@
 import * as React from 'react';
 import type { ReturnedTaskMergeFailure } from '../useReturnedTaskMerge.js';
 import { Button, ProgressRing, Row, Stack, Text, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { SessionQuestion, type SessionQuestionProps } from '@happier-dev/plugin-ui/components';
+import { SessionQuestion, TaskWorkerScreens, type SessionQuestionProps } from '@happier-dev/plugin-ui/components';
 import { internalTaskOwnerAccountIdV1 } from '../../../internalTasks/identity.js';
 import { taskMergedSentence } from '../taskMergeFailure.js';
 import { TriageReturnedCard } from '../taskReturned.js';
@@ -23,6 +23,8 @@ const AIR = Object.freeze({ paddingTop: 10 });
 const COLUMNS = Object.freeze({ columnGap: 40, rowGap: 22 });
 const COLUMN = Object.freeze({ flexGrow: 1, flexShrink: 1, flexBasis: 280, minWidth: 0 });
 const COUNTS = Object.freeze({ flexShrink: 1, minWidth: 0, columnGap: 6 });
+/** From here on the blocks and counts say more than a screen for each. */
+const MOST_SCREENS = 5;
 /** Under the words beside the ring. */
 const COUNTS_BELOW = Object.freeze({ paddingLeft: 24 });
 const HIDDEN = Object.freeze({ display: 'none' as const });
@@ -59,10 +61,11 @@ function Shown({ onShown, children }: Readonly<{ onShown: (shown: boolean) => vo
 
 const NOTHING_AROUND = Object.freeze({ group: 'needs_you', column: 0, heldCount: 0, childCount: null, linkedSessionIds: [], after: [], before: [], waitsFor: [] } as const);
 
-/** The Task or phase a question is about, as one row above it. */
-function Asked(props: TriageJobTopProps & Readonly<{ about: TriageJobTask; phaseKey: string; onShown: (shown: boolean) => void }>): React.ReactElement {
+/** The Task or phase a question is about, as one row above it, and how many Tasks wait for that Task. */
+function Asked(props: TriageJobTopProps & Readonly<{ about: TriageJobTask & Partial<Pick<TriageJobPiece, 'heldCount'>>; phaseKey: string; onShown: (shown: boolean) => void }>): React.ReactElement {
   const { about, phaseKey, words } = props;
-  return <Shown onShown={props.onShown}><TriageJobRows title={words.group.needs_you} total={1} pieces={[{ ...about, ...NOTHING_AROUND, phaseKey }]}
+  const piece: TriageJobPiece = { ...about, ...NOTHING_AROUND, phaseKey, heldCount: about.heldCount ?? 0 };
+  return <Shown onShown={props.onShown}><TriageJobRows title={words.group.needs_you} total={1} pieces={[piece]} note={words.pieceReason(piece)}
     model={props.model} words={words} onOpen={props.onOpen} renderWho={props.renderWho} doerOf={props.doerOf} /></Shown>;
 }
 
@@ -98,6 +101,11 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
   const head = model.complete
     ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
+  // One screen for each agent, also when it took several Tasks.
+  const atWork = new Map<string, TriageJobPiece>();
+  for (const piece of model.pieces) {
+    if (piece.group === 'working' && piece.takenBySessionId !== undefined && !atWork.has(piece.takenBySessionId)) atWork.set(piece.takenBySessionId, piece);
+  }
   const now = words.now(model.pieces, props.leadNeedsYou);
   const empty = model.complete && total === 0;
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
@@ -150,6 +158,8 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       ) : null}
     </Stack>
   );
+  const picture = <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
+    {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />;
   return (
     <Stack gap="xlarge" style={narrow ? undefined : AIR} testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
       {/* The empty list below already says that nothing is in it. */}
@@ -168,8 +178,9 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
       </Stack>}
       {props.start === null ? null : <TriageJobStartResults start={props.start} model={model} words={words} onOpen={props.onOpen} />}
       {/* On a phone an opened phase stands alone in its picture, and an empty one would be a gap. */}
-      {narrow && empty ? null : <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head}
-        {...(around == null ? {} : { openPhaseKey: model.root.key })} onOpen={props.onOpen} />}
+      {narrow && empty ? null : phase || !isShortTriageJob(model) || atWork.size === 0 || atWork.size > MOST_SCREENS ? picture
+        // A few agents on a few Tasks: each one's own screen (lab 3). A large job keeps its blocks (lab 13).
+        : <TaskWorkerScreens workers={[...atWork].map(([sessionId, piece]) => ({ key: piece.key, title: piece.title, sessionId, onOpen: () => props.onOpen(piece) }))} otherwise={picture} />}
       {props.start?.computer == null || (!phase && !isShortTriageJob(model)) ? null
         : <TriageJobMissing computer={props.start.computer} chooseComputer={props.start.chooseComputer} words={words} narrow={narrow} />}
       {back === undefined ? null : <Returned {...props} piece={back} last={model.complete && total - done === 1} />}

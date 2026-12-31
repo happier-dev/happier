@@ -539,6 +539,7 @@ export type PluginUiPresentationHost = Readonly<{
    */
   renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
   renderTaskPersonTop?(input: import('../components/TaskPersonTop.js').TaskPersonTopProps): ReactNode;
+  renderTaskWorkerScreens?(input: import('../components/TaskWorkerScreens.js').TaskWorkerScreensProps): ReactNode;
   /** The first readable question a Session waits with, answered through the Session's own card and grants. */
   renderSessionQuestion?(input: import('../components/SessionQuestion.js').SessionQuestionProps): ReactNode;
   /** One incumbent checklist owns selection, disclosure and log-body presentation. */

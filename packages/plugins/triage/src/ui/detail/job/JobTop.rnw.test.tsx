@@ -33,25 +33,29 @@ const list: TaskList = {
 type Address = NonNullable<SessionQuestionProps['candidates'][number]['task']>;
 
 /** Stands in for the App, which knows which of these Sessions waits for an answer. */
-function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void }>) {
+function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; onWorkers?: (names: string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
   return <PluginUiPresentationHostProviderInternal host={{ ...host, renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
     props.onCandidates?.(candidates.filter(candidate => candidate.task === undefined).map(candidate => candidate.sessionId));
     const drawn = candidates.find(({ sessionId, task }) => sessionId === props.answerable
       && (task === undefined || (task.taskId === props.about?.taskId && task.ownerAccountId === props.about.ownerAccountId)));
     return drawn === undefined ? null : <>{drawn.detail}<button type="button" role="button">The question</button></>;
+  }, renderTaskWorkerScreens: ({ workers }) => {
+    props.onWorkers?.(workers.map(worker => `${worker.title}: ${worker.sessionId}`));
+    return null;
   } }}>
     {props.children}
   </PluginUiPresentationHostProviderInternal>;
 }
 
 async function show(sessions: Readonly<Record<string, string>>, answerable: string,
-  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void }> = {}) {
+  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; working?: Readonly<Record<string, string>>; onWorkers?: (names: string[]) => void }> = {}) {
   const tasks = options.tasks ?? list;
   const job = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'))!;
   const built = options.open === undefined ? job : buildTriageJob(tasks, internalTaskRef(options.open, 'owner', 'owner'))!;
   const pieces = built.pieces.map(piece => piece.title in sessions
-    ? { ...piece, group: 'needs_you' as const } : piece);
+    ? { ...piece, group: 'needs_you' as const }
+    : piece.title in (options.working ?? {}) ? { ...piece, group: 'working' as const, takenBySessionId: options.working![piece.title]! } : piece);
   const model = { ...built, pieces };
   const session = (piece: TriageJobPiece) => sessions[piece.title];
   await act(async () => { fixture = await createPluginUiTestkit({
@@ -59,7 +63,7 @@ async function show(sessions: Readonly<Record<string, string>>, answerable: stri
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(function Surface() {
       const words = useTriageJobWords(model);
-      return <QuestionHost answerable={answerable} about={options.about} onCandidates={options.onCandidates}>
+      return <QuestionHost answerable={answerable} about={options.about} onCandidates={options.onCandidates} onWorkers={options.onWorkers}>
         <TriageJobTop model={model} words={words} start={null} questionSessionId={session} around={options.open !== undefined ? job : options.phase === true ? model : null}
           onOpen={() => undefined} onSeeCanStart={() => undefined} renderWho={() => null} />
       </QuestionHost>;
@@ -92,6 +96,7 @@ it('names the Task that holds the most up when one Session works on several', as
 it('asks what the Session that planned the job wants to know, after the agents at work', async () => {
   const planned: TaskList = { ...list, todos: list.todos.map(row => row.id === 'job' ? { ...row, savedLeadSessionId: 'session-lead' } : row) };
   expect(await candidates({}, planned)).toEqual(['session-lead']);
+  await act(async () => { await fixture.dispose(); });
   expect(await candidates({ 'Agree on the texts': 'session-texts' }, planned)).toEqual(['session-texts', 'session-lead']);
 });
 
@@ -129,4 +134,33 @@ it('shows on a phase only what the planner asks about it or a Task in it', async
   }
   await act(async () => { await fixture.dispose(); });
   expect(await show({}, 'session-lead', { ...about('card'), open: 'pay' })).toContain('Waits for your answer');
+});
+
+it('says how many Tasks wait for the one a question is about', async () => {
+  await show({ 'Build the cart': 'session-cart' }, 'session-cart');
+  expect(document.body.textContent).toContain('1 waits for it');
+  await act(async () => { await fixture.dispose(); });
+  await show({ 'Agree on the texts': 'session-texts' }, 'session-texts');
+  expect(document.body.textContent).not.toContain('for it');
+});
+
+const PICTURE = '[data-testid="triage-job-picture"]';
+it('shows each agent of a small job on its own screen, and blocks once there are phases or more than five agents', async () => {
+  let shown: string[] = [];
+  const onWorkers = (names: string[]) => { shown = names; };
+  await show({}, 'nobody', { onWorkers, working: { 'Agree on the texts': 'one', 'Build the cart': 'two', 'Use a gift card': 'two' } });
+  expect(shown).toEqual(['Agree on the texts: one', 'Build the cart: two']);
+  expect(document.querySelector(PICTURE)).toBeNull();
+
+  const many: TaskList = { ...list, todos: [list.todos[0]!, ...Array.from({ length: 6 }, (_, index) => ({ ...task, id: `t${index}`, title: `Task ${index}` }))] };
+  for (const options of [
+    { tasks: phased, working: { 'Pay by card': 'one' } },
+    { tasks: many, working: Object.fromEntries(Array.from({ length: 6 }, (_, index) => [`Task ${index}`, `session-${index}`])) },
+  ]) {
+    shown = [];
+    await act(async () => { await fixture.dispose(); });
+    await show({}, 'nobody', { ...options, onWorkers });
+    expect(shown).toEqual([]);
+    expect(document.querySelector(PICTURE)).not.toBeNull();
+  }
 });

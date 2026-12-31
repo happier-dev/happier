@@ -90,7 +90,7 @@ const APPROVED_CATALOG_VOCABULARY = [
   // Embeddable Happier plan 05: a host-mediated live Session (one controller, composable parts).
   'SessionProvider', 'SessionTranscript', 'SessionComposer', 'SessionChat',
   // Teamwork: who has a Task and what came back, drawn by the App on a Task's page.
-  'TaskPersonTop',
+  'TaskPersonTop', 'TaskWorkerScreens',
   // Pane states and shell columns: existing public adapters over shared presentation owners.
   'FreshnessLine', 'NavigationList', 'NavigationList.Group', 'NavigationList.Row',
   'DetailPage', 'DetailsPane', 'DetailsPaneFooter', 'DetailsPaneOpenAsPageButton', 'PaneHeaderContent', 'Avatar', 'AgentCursor', 'PresenceCapsule', 'StatusCapsule',
@@ -1998,6 +1998,24 @@ const GRADUATED_FAMILIES: readonly GraduatedFamily[] = [
     positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/taskStory.tsx' },
     devMountSymbols: [],
     declarative: { kind: 'not-applicable', reason: 'People and access on a Task are host product composition.' },
+  },
+  {
+    publicName: 'TaskWorkerScreens',
+    propTypeName: 'TaskWorkerScreensProps',
+    family: 'Host-mediated Task workers',
+    disposition: 'required',
+    proofTier: 'behavior-owning',
+    phase: 'in-progress',
+    publiclyExported: true,
+    sharedModule: 'presentationHost/context.ts',
+    sharedSymbol: 'useOptionalPluginUiPresentationHost',
+    pluginOwner: { module: 'components/TaskWorkerScreens.tsx', symbol: 'TaskWorkerScreens' },
+    // The App draws each Session and what a reader may see of it; plugin-ui only shows what the page says instead without it.
+    coreConsumers: ['components/plugins/surfaces/pluginUiPrivatePresentationHost.tsx'],
+    corePresentationMechanism: { module: 'presentationHost/context.ts', symbol: 'renderTaskWorkerScreens' },
+    positiveConsumer: { kind: 'plugin-surface', pathFromRepoRoot: 'packages/plugins/triage/src/ui/detail/job/JobTop.tsx' },
+    devMountSymbols: [],
+    declarative: { kind: 'not-applicable', reason: 'A live Session is host product composition.' },
   },
   {
     publicName: 'ApprovalPendingNotice',
@@ -4815,6 +4833,7 @@ describe('graduated shared presentation families (§8.2)', () => {
       'SessionComposer',
       'SessionChat',
       'TaskPersonTop',
+      'TaskWorkerScreens',
       'ApprovalPendingNotice',
       'ApprovalPrompt',
       'ApprovalFields',

@@ -64,6 +64,8 @@ export function TriageJobRows(props: RowsProps & Readonly<{
   title: string;
   total: number;
   pieces: readonly TriageJobPiece[];
+  /** Said at the end of the line that names them. */
+  note?: string | undefined;
   onOpen: (task: TriageJobTask) => void;
   onSeeAll?: () => void;
 }>): React.ReactElement {
@@ -80,6 +82,7 @@ export function TriageJobRows(props: RowsProps & Readonly<{
       <Row gap="small" align="baseline">
         <Text variant="label" emphasis="semiBold" value={props.title} />
         <Text variant="label" tone="secondary" value={String(props.total)} />
+        {props.note === undefined ? null : <Stack grow align="flex-end"><Text variant="meta" tone="secondary" value={props.note} /></Stack>}
       </Row>
       <Collection model={collection} anatomy={useTriageJobPieceAnatomy(props)} accessibilityLabel={props.title}
         presentation="list" scroll="page" detail="none" withinSection minListWidth={280} minDetailWidth={320} preferredListRatio={1} />
