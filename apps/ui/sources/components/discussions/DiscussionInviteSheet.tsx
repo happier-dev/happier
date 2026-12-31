@@ -430,13 +430,15 @@ function createDiscussionInviteAdapter(
     /** Who can read it, said once under the list; Invite says it in its header instead. */
     notes?: readonly string[];
     namespace?: string;
+    peopleOnly?: boolean;
   }>,
 ): Omit<ShareSheetAdapter, 'levels'> & Readonly<{ levels: Readonly<Record<ResourceAccessLevelV1, ShareLevelPresentation>> }> {
   return {
     namespace: input.namespace ?? 'discussion-invite',
     title: input.title,
     ...(input.principalTags ? { principalTags: input.principalTags } : {}),
-    // The participants panel's roster is its content; its search is how to add.
+    ...(input.peopleOnly ? { rosterOnly: { title: t('session.collaboration.discussion.participants.hereGroup') } } : {}),
+    // The participants popover's roster is its content; its search is how to add.
     ...(input.namespace ? { browseOnlyWhileAdding: true } : {}),
     ...(input.agentSections && input.offersAgents !== false
       ? { searchPlaceholder: t('session.collaboration.discussion.manage.invitePlaceholder') }
@@ -491,6 +493,8 @@ function createDiscussionInviteAdapter(
 type DiscussionRosterComposition = Readonly<{
   afterAccess?: readonly SelectionListSectionDescriptor[];
   notes?: readonly string[];
+  /** The page's People panel says who is in; its header's Invite adds. */
+  peopleOnly?: boolean;
   principalTags?: (principal: SharePrincipalPresentation) => readonly string[];
 }>;
 
@@ -638,7 +642,7 @@ function DiscussionInviteShareSheet(
   const inline = props.presentation === 'inline';
   const adapter = createDiscussionInviteAdapter({
     title: inline
-      ? t('session.collaboration.discussion.participants.title')
+      ? t(props.composition?.peopleOnly ? 'session.collaboration.discussion.participants.peopleGroup' : 'session.collaboration.discussion.participants.title')
       : t('session.collaboration.discussion.invite.title', { title: props.discussionTitle }),
     loading: controller.loading,
     ...(controller.issue ? { issue: controller.issue } : {}),
@@ -653,6 +657,7 @@ function DiscussionInviteShareSheet(
     ],
     ...(props.composition?.notes ? { notes: props.composition.notes } : {}),
     ...(inline ? { namespace: 'discussion-participants' } : {}),
+    ...(props.composition?.peopleOnly ? { peopleOnly: true } : {}),
   });
   return (
     <ShareSheet host={SHARE_SHEET_HOST}
@@ -679,6 +684,7 @@ export function DiscussionParticipantsSheet(
     afterAccess: readonly SelectionListSectionDescriptor[];
     principalTags: (principal: SharePrincipalPresentation) => readonly string[];
     notes: readonly string[];
+    peopleOnly?: boolean;
     onChanged?: () => void;
     onRequestClose: () => void;
     /** A pane's measured height: the roster list scrolls within it instead of running past the pane's foot. */
@@ -687,8 +693,9 @@ export function DiscussionParticipantsSheet(
 ) {
   const noteKey = props.notes.join('\n');
   const composition = React.useMemo(
-    () => ({ afterAccess: props.afterAccess, principalTags: props.principalTags, notes: noteKey.split('\n') }),
-    [noteKey, props.afterAccess, props.principalTags],
+    () => ({ afterAccess: props.afterAccess, principalTags: props.principalTags, notes: noteKey.split('\n'),
+      ...(props.peopleOnly ? { peopleOnly: true } : {}) }),
+    [noteKey, props.afterAccess, props.peopleOnly, props.principalTags],
   );
   return (
     <DiscussionInviteSheet

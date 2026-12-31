@@ -91,6 +91,11 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
      * search field is the way to add, so the Browse entries wait until someone starts adding instead of trailing it.
      */
     browseOnlyWhileAdding?: boolean;
+    /**
+     * A panel that says who is in, where another control invites: the roster under its own heading with each one's part
+     * under their name, the domain's rules as one plain line after it, and no field to add with.
+     */
+    rosterOnly?: Readonly<{ title: string }>;
 }>;
 
 /**

@@ -7,7 +7,7 @@ export const RIGHT_SIDEBAR_DESTINATION_METADATA = [
     { id: 'review', titleKey: 'files.toolbar.review', title: 'Review' },
     { id: 'computer', titleKey: 'computerUse.presentation.sourceComputer', title: 'Computer' },
     { id: 'info', titleKey: 'common.info', title: 'Info' },
-    { id: 'discussionParticipants', titleKey: 'session.collaboration.discussion.participants.title', title: 'Participants' },
+    { id: 'discussionParticipants', titleKey: 'session.collaboration.discussion.participants.peopleGroup', title: 'People' },
     { id: 'discussionAgents', titleKey: 'session.collaboration.discussion.participants.agentsGroup', title: 'Agents' },
     { id: 'discussionDetails', titleKey: 'common.details', title: 'Details' },
     { id: 'git', titleKey: 'session.rightPanel.tabs.git', title: 'Git' },

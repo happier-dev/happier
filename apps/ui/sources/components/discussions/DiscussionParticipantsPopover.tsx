@@ -794,7 +794,7 @@ function DiscussionRosterWithAgents(props: DiscussionRosterProps & Readonly<{ se
 }
 
 function DiscussionRoster(
-  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[] }>,
+  props: DiscussionRosterProps & Readonly<{ afterAccess?: readonly SelectionListSectionDescriptor[]; peopleOnly?: boolean }>,
 ) {
   const { roster } = props;
   const facts = summarizeDiscussionRoster(roster);
@@ -820,6 +820,7 @@ function DiscussionRoster(
       notes={[facts.inherited
         ? t('session.collaboration.discussion.participants.inheritedNote')
         : t('session.collaboration.discussion.participants.privateNote')]}
+      {...(props.peopleOnly ? { peopleOnly: true } : {})}
       {...(props.onChanged ? { onChanged: props.onChanged } : {})}
       onRequestClose={props.onRequestClose}
       {...(props.maxHeight === undefined ? {} : { maxHeight: props.maxHeight })}
@@ -1057,8 +1058,8 @@ function DiscussionAgentMenu(
 }
 
 /**
- * The Discussion page's Participants tab: the same roster sheet as the header's popover, people only
- * (agents have their own tab), with Leave at its foot. The owner's Leave resolves here too.
+ * The Discussion page's People tab: the same roster sheet as the header's popover, people only
+ * (agents have their own tab, Invite is the header's), with Leave at its foot. The owner's Leave resolves here too.
  */
 export function DiscussionParticipantsPanel(
   props: Readonly<{
@@ -1107,7 +1108,8 @@ export function DiscussionParticipantsPanel(
             viewerAccountId={props.viewerAccountId}
             roster={props.roster}
             presentAccountIds={props.presentAccountIds}
-            // This sheet invites people. The Agents tab owns agent invitations.
+            // Who is in, only: the header's Invite adds people, the Agents tab agents.
+            peopleOnly
             management={null}
             {...(props.onChanged ? { onChanged: props.onChanged } : {})}
             onRequestClose={() => undefined}
