@@ -139,6 +139,8 @@ import {
   deploymentHealthFact,
   deploymentEnvironmentAttention,
   deploymentEnvironmentHealthKind,
+  deploymentServingOutage,
+  deploymentServingOutageLabel,
   deploymentAttentionLeaves,
   deploymentPreviewAvailability,
   deploymentReadIssue,
@@ -915,8 +917,11 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deployedServices = !activeId && historyPage && !historyPage.hasPreviousPage && !historyPage.hasNextPage && historyPage.coverage !== 'partial'
       && historyPage.items.length === 0 ? NO_STARTED_SERVICES
       : readDeploymentNativeServiceRoster(detail.environment.id, runtime, activeReceipt);
-    // An address whose Domain needs a look never leads as plainly live; its recovery does.
-    const firstServing = liveUrl !== null && !liveAddress?.attention && historyPage !== null && !historyPage.hasNextPage
+    const servingOutage = platformRef
+      ? deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down' ? 'down' : null
+      : deploymentServingOutage(detail.healthFeed?.members, liveAddress?.domain?.service ?? null);
+    // An address whose Domain needs a look never leads as plainly live; its recovery does. While it is down, Deploy leads.
+    const firstServing = liveUrl !== null && !servingOutage && !liveAddress?.attention && historyPage !== null && !historyPage.hasNextPage
       && historyPage.coverage !== 'partial'
       && historyPage.items.every(receipt => receipt.operation === 'teardown' || receipt.id === activeId);
     // Declared edges only (#23): the page's one Domains read and the stored template, never a per-resource read.
@@ -1690,7 +1695,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         secondaryAction: action ? openRun : null,
         recovery: railpackFix?.editor,
         ...(failedRunningSource ? { caption: {
-          text: `${t('projects.deployments.servingNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
+          text: `${servingOutage ? deploymentServingOutageLabel(servingOutage) : t('projects.deployments.servingNow')} · ${deploymentRevisionLabel(failedRunningSource)}`,
         } } : {}),
       };
     })();
@@ -2032,7 +2037,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                     <DeploymentServingReceipt receipt={fleetServing === 'one' ? activeReceipt ?? null : null}
                       noSingleVersion={noSingleVersion}
                       still={fleetServing === 'one' && attention?.kind === 'latestFailed' && !failedActivation}
-                      down={platformRef !== null && deploymentEnvironmentHealthKind(detail.healthAggregate) === 'down'}
+                      outage={servingOutage}
                       address={liveUrl && failedActivation?.runningDeploymentId !== null ? {
                         text: formatDeploymentLiveAddress(liveUrl),
                         // The Domain's own line, as the Domains tab says it, at the address it is about.
@@ -2040,7 +2045,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                         actions: liveActions(liveUrl),
                       } : null}
                       // Serving on its Machine with no address: the same line and Add address the deploy result shows.
-                      noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun && runningServerNames ? {
+                      noAddress={!liveUrl && !servingOutage && activeReceipt && !platformRef && !cardRun && runningServerNames ? {
                         machine: runningServerNames,
                         healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
                         ...(manage ? { onAddAddress: () => {

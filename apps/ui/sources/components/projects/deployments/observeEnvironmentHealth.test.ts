@@ -22,6 +22,7 @@ import { observeDeploymentSavedChecks } from './observeDeploymentSavedChecks';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import type { DeploymentDomainReadItemV1 } from '@happier-dev/deployments';
 
+import { deploymentServingOutage } from './deploymentPresentation';
 import { domainHealthObserver } from './observeEnvironmentHealth';
 
 it('publishes the metadata read refusal to the domain health row', async () => {
@@ -683,4 +684,88 @@ it('shares one deployments.health.edge binding between Overview and Domains on t
         measureBindings.mockRestore();
         socket.mockRestore();
     }
+});
+
+type NativeRow = 'running' | 'gone' | 'stopped' | 'unread';
+it.each([
+    { says: 'every service lost its containers', machines: [{ app: 'gone', db: 'gone' }], status: 'down', cause: 'notRunning', outage: 'down' },
+    { says: 'the service behind the address was stopped', machines: [{ app: 'stopped', db: 'running' }], status: 'down', cause: 'stopped', outage: 'stopped' },
+    { says: 'only another service is gone', machines: [{ app: 'running', db: 'gone' }], status: 'down', cause: 'notRunning', outage: null },
+    { says: 'Docker did not answer', machines: [{ app: 'unread', db: 'unread' }], status: 'unknown', cause: undefined, outage: null },
+    { says: 'another computer still runs it', machines: [{ app: 'gone', db: 'gone' }, { app: 'running', db: 'running' }],
+        status: 'degraded', cause: 'notRunning', outage: null },
+    { says: 'the only other computer does not answer', machines: [{ app: 'gone', db: 'gone' }, null],
+        status: 'degraded', cause: 'notRunning', outage: null },
+] as const satisfies readonly { machines: readonly ({ app: NativeRow; db: NativeRow } | null)[]; [key: string]: unknown }[])(
+    'reads what an Environment runs from its containers: $says', async ({ machines, status, cause, outage }) => {
+    const actionId = 'machines.services.list';
+    const members = machines.map((_, index) => ({ machineId: `native-${index}`, installationId: 'installation', state: 'active' as const }));
+    const link = createDeploymentTargetLinkHeaderV1({ machines: members.map(member => member.machineId), members, activeDeploymentId: 'serving' });
+    const base = createDeploymentEnvironmentDetailV1();
+    const detail = { ...base, environment: { ...base.environment, serverId, runtimeTargetLinkId: link.id, ingress: undefined },
+        runtimeTargetLink: link, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
+    const environmentId = detail.environment.id;
+    // What the computer's row projection answers for each state (machineServiceRowProjection.ts).
+    const native: Record<NativeRow, Record<string, unknown>> = {
+        running: { state: 'running', runningCopies: 1, health: { status: 'unknown', observedAtMs: 1, freshness: 'current', reason: 'running_unverified' } },
+        gone: { state: 'unhealthy', runningCopies: 0, health: { status: 'unknown', observedAtMs: null, freshness: 'unavailable', reason: 'coverage_unavailable' } },
+        stopped: { state: 'stopped', runningCopies: 0, health: { status: 'down', observedAtMs: 1, freshness: 'current', reason: 'stopped' } },
+        unread: { state: 'unhealthy', health: { status: 'unknown', observedAtMs: null, freshness: 'unavailable', reason: 'coverage_unavailable' } },
+    };
+    const contentOf = (machineId: string) => {
+        const services = Object.entries(machines[Number(machineId.split('-')[1])] ?? {}).map(([name, state]) => ({
+            serviceId: `instance/${name}`, name, authority: 'project', lifecyclePurpose: 'deployment', generation: 'generation', environmentId,
+            deployment: { deploymentId: 'serving', installationId: 'installation', service: { kind: 'deployment', machineId, environmentId,
+                environmentInstanceId: 'instance', composeService: name, serviceId: `instance/${name}` } },
+            capabilities: { start: true, stop: true, restart: true, logs: true, accounting: true }, ...native[state],
+        }));
+        const bytes = Buffer.from(JSON.stringify({ kind: 'snapshot', services }));
+        return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` as const };
+    };
+    const row = { ...createPlainMachineRowFixture({ id: 'native-0', accountId: 'account' }), installationId: 'installation' };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, id => ({ ...row, id })).json(),
+    }) });
+    const machineOf = (body: unknown) => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
+        if (envelope.target?.kind !== 'machine') throw new Error('Expected a Machine Services target');
+        return { envelope, machineId: envelope.target.machineId };
+    };
+    homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
+        const { envelope, machineId } = machineOf(body);
+        return { body: { v: 1, token: 'native-proof', binding: {
+            serverIdentityId: 'srv_current_edge', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+            actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId }, machineId, installationId: 'installation',
+            custodianAccountId: 'account', accountEncryptionMode: 'plain',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } } };
+    } });
+    homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
+        const { envelope, machineId } = machineOf(body);
+        if (envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) throw new Error('Expected a Machine Services read');
+        return { body: { v: 1, actionId, requestId: envelope.requestId, execution: machines[Number(machineId.split('-')[1])] === null
+            ? { ok: false, errorCode: 'machine_unavailable', error: 'machine_unavailable' }
+            : { ok: true, result: { ok: true, resource: envelope.resourceContinuation.params.resource,
+                contentType: 'application/json', ...contentOf(machineId) } } } };
+    } });
+    const socket = installHostResourceWatchSocket(resource => {
+        if (resource.hostRead !== actionId) throw new Error('Expected a Machine Services watch');
+        return { actionId, digest: () => contentOf(resource.input.machineId).digest };
+    });
+    const abort = new AbortController();
+    const scope = { serverId, accountId: 'account' };
+    const publish = vi.fn<Parameters<NonNullable<ReturnType<typeof createDeploymentReadTransport>['observeEnvironmentHealth']>>[2]>();
+    createDeploymentReadTransport({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) })
+        .observeEnvironmentHealth!(scope, detail, publish, { signal: abort.signal });
+    try {
+        await vi.waitFor(() => {
+            const [feed, aggregate] = publish.mock.lastCall!;
+            expect(feed.members.map(member => member.services.length)).toEqual(machines.map(machine => machine ? 2 : 0));
+            expect(feed.members.every(member => member.status !== 'loading')).toBe(true);
+            expect(aggregate).toMatchObject({ status });
+        });
+        const [feed] = publish.mock.lastCall!;
+        expect(feed.leadingCause?.kind === 'service' ? feed.leadingCause.state : undefined).toBe(cause);
+        expect(deploymentServingOutage(feed.members, 'app')).toBe(outage);
+    } finally { abort.abort(); socket.mockRestore(); }
 });

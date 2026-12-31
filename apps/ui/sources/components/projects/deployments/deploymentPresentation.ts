@@ -773,7 +773,30 @@ type EnvironmentHealthPresentationInput = Pick<DeploymentEnvironmentReadDetailV1
 
 export function deploymentServiceHealthTitle(cause: Extract<DeploymentHealthLeadingCauseV1, { kind: 'service' }>) {
   return t(cause.state === 'stopped' ? 'projects.deployments.overviewStatus.serviceStopped'
+    : cause.state === 'notRunning' ? 'projects.deployments.overviewStatus.serviceNotRunning'
     : 'projects.deployments.overviewStatus.serviceUnhealthy', { name: cause.name });
+}
+
+/**
+ * Whether the version an Environment runs is down where it is reached: on every server, the service behind its address
+ * (every service without one). Only services the Health owner found down count, so an offline computer, a pending read
+ * or another service's outage says nothing here.
+ */
+export function deploymentServingOutage(
+  members: NonNullable<DeploymentEnvironmentReadDetailV1['healthFeed']>['members'] | undefined, service: string | null,
+): 'stopped' | 'down' | null {
+  if (!members?.length) return null;
+  let outage: 'stopped' | 'down' = 'stopped';
+  for (const member of members) {
+    const behind = service === null ? member.services : member.services.filter((row) => row.composeService === service);
+    if (behind.length === 0 || behind.some((row) => row.state !== 'down' || !row.cause)) return null;
+    if (behind.some((row) => row.cause?.state !== 'stopped')) outage = 'down';
+  }
+  return outage;
+}
+
+export function deploymentServingOutageLabel(outage: 'stopped' | 'down'): string {
+  return t(outage === 'stopped' ? 'machineServices.state.stopped' : 'projects.deployments.healthDown');
 }
 
 export function deploymentEnvironmentHealthPresentation(

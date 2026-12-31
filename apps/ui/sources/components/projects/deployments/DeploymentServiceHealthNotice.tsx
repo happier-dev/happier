@@ -17,7 +17,8 @@ export function DeploymentServiceHealthNotice({ cause, serverId, testID, tone }:
       testID={testID}
       tone={tone}
       title={deploymentServiceHealthTitle(cause)}
-      description={t('projects.deployments.overviewStatus.serviceCauseBody')}
+      description={t(cause.state === 'notRunning' ? 'projects.deployments.overviewStatus.serviceNotRunningBody'
+        : 'projects.deployments.overviewStatus.serviceCauseBody')}
       action={{
         label: t('projects.deployments.overviewStatus.openService'),
         onPress: () => router.push(machinePageHref({ door: 'rail', target: { machineId: cause.machineId, serverId },

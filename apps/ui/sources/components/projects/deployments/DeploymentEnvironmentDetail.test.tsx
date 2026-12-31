@@ -3948,7 +3948,7 @@ describe('Project deployments page', () => {
           createdByAccountId: 'account-owner', createdAtMs: 1, updatedAtMs: 1 },
         title: 'shop.example.test', content: { hostname: 'shop.example.test', target: { service: 'app', containerPort: 3000 } },
       }], nextCursor: null } });
-    const servingFixture = (earlier: boolean) => {
+    const servingFixture = (earlier: boolean, observeEnvironmentHealth?: DeploymentReadTransportV1['observeEnvironmentHealth']) => {
       const detail = environmentDetailForHome();
       const runtime = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)!.targetLink;
       const serving = createDeploymentReceiptDetailV1({
@@ -3956,7 +3956,7 @@ describe('Project deployments page', () => {
       const older = createDeploymentReceiptDetailV1({
         deployment: createOpenedReceiptHeaderV1({ id: 'earlier-deploy', targetLinkId: runtime.id, state: 'succeeded' }) });
       return controllerFor({ detail, receipt: serving, history: earlier ? [serving, older] : [serving],
-        listDomains: liveDomains(runtime.id) });
+        listDomains: liveDomains(runtime.id), ...(observeEnvironmentHealth ? { observeEnvironmentHealth } : {}) });
     };
     const openButton = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
       const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
@@ -3972,6 +3972,50 @@ describe('Project deployments page', () => {
         await waitForHomeGovernance(async () => expect(await openButton(screen)).toBeDefined());
         expect(screen.getTextContent()).toContain('shop.example.test');
         expect((await openButton(screen))?.props.display ?? 'default').toBe('default');
+      } finally { controller.retire(); }
+    });
+
+    // P03, 31 December: containers removed outside Happier left the card on "Serving now" over services that said Unhealthy.
+    it.each([
+      { gone: ['app', 'db'], label: 'Down', open: 'secondary' },
+      { gone: ['db'], label: 'Serving now', open: 'default' },
+      { gone: null, label: 'Serving now', open: 'default' },
+    ] as const)('never says a version serves when its address has no running container ($gone)', async ({ gone, label, open }) => {
+      const { deploymentHealthServiceCauseV1, projectDeploymentHealthFactsV1, DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 } = await import('@happier-dev/deployments');
+      const { controller, detail } = servingFixture(false, (_scope, opened, publish) => {
+        const targetLink = opened.targetLinks.find(row => row.targetLink.id === opened.environment.runtimeTargetLinkId)!.targetLink;
+        const { machineId, installationId } = targetLink.members[0]!;
+        const services = ['app', 'db'].map(name => ({ serviceId: name, name, composeService: name, observedAt: 1,
+          ...((gone as readonly string[] | null)?.includes(name) ? { state: 'down' as const, reason: DEPLOYMENT_SERVICE_NOT_RUNNING_REASON_V1 }
+            : { state: 'unknown' as const, reason: 'running_unverified' }) }));
+        const facts = projectDeploymentHealthFactsV1({ environment: opened.environment, targetLink, observations: gone === null ? [] : [{
+          environmentId: opened.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision, machineId, installationId,
+          role: 'runtime', source: { kind: 'native' }, observedAtMs: 1,
+          services: services.map(row => ({ serviceId: row.serviceId, name: row.name, observation: { status: row.state, observedAtMs: 1, reason: row.reason } })),
+        }] });
+        publish({ environmentId: opened.environment.id, status: gone === null ? 'unavailable' : 'ready', leadingCause: facts.leadingCause, members: [{
+          machineId, installationId, status: gone === null ? 'unavailable' : 'ready', services: gone === null ? [] : services.map(row => {
+            const cause = deploymentHealthServiceCauseV1(machineId, { ...row, status: row.state });
+            return { ...row, ...(cause ? { cause } : {}) };
+          }) }] }, facts.aggregate);
+        return () => {};
+      });
+      try {
+        const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+          demand={shown} accountId="account-owner" serverId={scope.serverId} phone={false} deploy={null} review={noReview}
+          onOpenReceipt={() => {}} />);
+        await waitForHomeGovernance(async () => expect(await openButton(screen)).toBeDefined());
+        const card = () => screen.findByTestId('project-deployments.environment.serving.card')!
+          .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => node.props.children as string);
+        await waitForHomeGovernance(() => expect(card()).toContain(label));
+        expect(card()).not.toContain(label === 'Down' ? 'Serving now' : 'Down');
+        // The current version and its address stay named, and with nothing to open the way on is Deploy.
+        expect(card()).toContain('shop.example.test');
+        expect(card()).toContain('aaaaaaa');
+        expect((await openButton(screen))?.props.display ?? 'default').toBe(open);
+        const notice = gone === null ? null : gone.length === 2 ? 'app isn’t running' : 'db isn’t running';
+        if (notice) expect(screen.getTextContent()).toContain(notice);
+        else expect(screen.findByTestId('project-deployments.environment.attention.unhealthy')).toBeNull();
       } finally { controller.retire(); }
     });
 
