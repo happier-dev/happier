@@ -53,7 +53,9 @@ describe('shared Team defaults through New Session', () => {
         const scope = { serverId: home.id, accountId: 'member' };
         const sourceProfile = { id: 'project-profile', name: 'Project profile' };
         const machineProfile = { id: 'machine-profile', name: 'Machine profile' };
-        const settings = { ...settingsDefaults, useEnhancedSessionWizard: false,
+        // Somebody who never chose when messages arrive has nothing stored for it.
+        const { sessionMessageCollect: _unset, ...stored } = settingsDefaults;
+        const settings = { ...stored, useEnhancedSessionWizard: false,
             actionsSettingsV1: { ...settingsDefaults.actionsSettingsV1, machineApprovalProfiles: { 'machine-1': machineProfile.id } } };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
         for (const profile of [sourceProfile, machineProfile]) {
@@ -94,7 +96,8 @@ describe('shared Team defaults through New Session', () => {
                 sourceRequested = true;
                 await sourceArrival.promise;
                 return Response.json({ ok: true, source, canManage: false,
-                    sessionDefaults: ProjectSessionDefaultsRowV1Schema.parse({ revision: 1, defaults: { approvalProfileId: sourceProfile.id } }) });
+                    sessionDefaults: ProjectSessionDefaultsRowV1Schema.parse({ revision: 1, defaults: { approvalProfileId: sourceProfile.id,
+                        settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } } }) });
             }
             if (path === '/v1/account/project-rows/list') return Response.json(projectRows);
             if (path === '/v1/account/project-rows/read') return Response.json({ status: 'absent' });
@@ -144,6 +147,26 @@ describe('shared Team defaults through New Session', () => {
                 .toMatchObject({ value: sourceProfile.id, source: 'project', teamOrGroupDerived: true }));
             await vi.waitFor(() => expect(simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')
                 ?.collapsedOptionsPopover?.label).toBe(sourceProfile.name));
+            // The project's own setting counts before the start; a choice in the picker is for this start and stays in it.
+            const options = () => simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedContentPopover;
+            expect(options()?.fieldValue).toBe('leveledSettings.start.set(count=1)');
+            const renderOptions = () => {
+                const render = options()?.renderContent;
+                if (typeof render !== 'function') throw new Error('Expected the Options picker');
+                return <>{render({ requestClose: () => {}, maxHeight: 560 })}</>;
+            };
+            const line = 'before-start.coordinationHelperQuietReport';
+            const picker = await renderScreen(renderOptions());
+            expect(picker.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.source.project');
+            await picker.pressByTestIdAsync(line);
+            // The composer calls the Project what its folder and the lists do, not what its shared source is called.
+            await act(async () => { picker.findByTestId(`${line}.sheets`)?.props.onLayout?.({ nativeEvent: { layout: { width: 408, height: 134, x: 0, y: 0 } } }); });
+            expect(picker.getTextContent()).toContain('repo');
+            expect(picker.getTextContent()).not.toContain('Shared project');
+            await picker.pressByTestIdAsync(`${line}:30`);
+            await picker.update(renderOptions());
+            expect(picker.findByTestId(`${line}.from`)?.props.children).toBe('leveledSettings.place.request');
+            await picker.unmount();
             const menu = simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')?.collapsedOptionsPopover;
             if (menu?.presentation !== 'list') throw new Error('Expected the approval profile choice list');
             const rootStep = menu.buildRootStep?.() ?? menu.rootStep;
@@ -244,7 +267,8 @@ describe('shared Team defaults through New Session', () => {
                 [option.id, option.disabled === true])).toEqual([
                 [`preset:${presetId}`, label !== 'Work'], ['crew:crew-web', false], ['crew:crew-not-shared', true],
             ]), { timeout: 10_000 }); });
-            expect(sections()[0]!.title).toBe('acme/web');
+            // The Project's own name, as the lists and the folder beside it say it; not its shared source's.
+            expect(sections()[0]!.title).toBe('repo');
             // The choice itself says it can't start, before Send refuses it.
             expect([sections()[0]!.options[0]!.subtitle === label, simple().profilePopover?.selectionUnavailable === true])
                 .toEqual([label !== 'Work', label !== 'Work']);

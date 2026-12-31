@@ -2221,6 +2221,72 @@ describe('multi-Home Session creation composition', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps a choice made for one start through a reopened draft and a refused start', async () => {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { buildNewSessionDraftContinueRoute } = await import('@/components/sessions/drafts/newSessionDraftNavigation');
+        const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+        const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { drafts: { enabled: true } } } });
+        const coreHttp = await createDraftSurfaceCoreHttpBoundary();
+        // Not homeA: until the arrangement returns, that still is the Home of the case before.
+        let homeIdentity: string | null = null;
+        sessionHttpBoundary = async (url, init) => {
+            const { pathname } = new URL(url);
+            if (pathname === '/v1/features' || pathname === '/v1/features/authenticated') return Response.json({ ...features,
+                capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: homeIdentity } } });
+            if (pathname === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-a' });
+            if (pathname === '/v2/account/session-drafts/list') return Response.json({ items: [] });
+            if (pathname === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            return coreHttp(pathname) ?? createEmptyAccountBootstrapHttpResponse(pathname, init);
+        };
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('start-settings', { applyConnectionManager: true,
+            beforeActivateHome: async home => { homeIdentity = home.serverIdentityId; } }));
+        const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        const draftId = crypto.randomUUID();
+        const address = { kind: 'newSession' as const, draftId };
+        const startSettings = { coordinationHelperQuietReport: { afterMinutes: 30 } };
+        const mount = () => renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        let screen = await mount();
+        const composer = () => {
+            const current = screen.getCurrent();
+            return current.variant === 'simple' ? current.simpleProps : current.wizardProps.footer;
+        };
+        const options = () => composer().agentInputExtraActionChips?.find(chip => chip.controlId === 'options');
+        try {
+            await vi.waitFor(() => expect(options()?.collapsedContentPopover).toBeDefined());
+            const render = options()?.collapsedContentPopover?.renderContent;
+            if (typeof render !== 'function') throw new Error('Expected the Options picker');
+            const { renderScreen } = await import('@/dev/testkit');
+            const picker = await renderScreen(<>{render({ requestClose: () => {}, maxHeight: 560 })}</>);
+            await picker.pressByTestIdAsync('before-start.all');
+            await picker.pressByTestIdAsync('before-start.coordinationHelperQuietReport');
+            await picker.pressByTestIdAsync('before-start.coordinationHelperQuietReport:30');
+            await picker.unmount();
+            await act(async () => { composer().setSessionPrompt('Watch the deploy'); });
+            await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId })?.startSettings).toEqual(startSettings));
+            await flushSessionDraftLocally({ scope, address });
+            await screen.unmount();
+            await reloadSessionDraftFromLocalPersistence({ scope, address });
+            routeBoundary.params = buildNewSessionDraftContinueRoute(draftId, scope).params;
+
+            screen = await mount();
+            const oneSet = () => expect(options()?.collapsedContentPopover?.fieldValue).toBe('leveledSettings.start.set');
+            await vi.waitFor(oneSet);
+            const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+            await vi.waitFor(() => expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready', stale: false }));
+            await act(async () => { await readProductionCreateAction(screen.getCurrent())(); });
+            await vi.waitFor(() => expect(readStartFailure(screen.getCurrent())).not.toBeNull());
+            expect(sessionSpawnCalls(), readStartFailure(screen.getCurrent())?.text).toMatchObject([{ input: { startSettings } }]);
+            oneSet();
+            expect(readNewSessionDraftFromRepository({ scope, draftId })?.startSettings).toEqual(startSettings);
+
+            await act(async () => { await readProductionCreateAction(screen.getCurrent())(); });
+            await vi.waitFor(() => expect(sessionSpawnCalls()).toHaveLength(2));
+            expect(sessionSpawnCalls()[1]).toMatchObject({ input: { startSettings } });
+        } finally { await screen.unmount(); }
+    });
+
     it.each(['explicit', 'resumePrevious', 'resumeAbsent'] as const)('hydrates only the %s New Session before assigning or mounting its composer', async (entry) => {
         const draftId = '00000000-0000-4000-8000-000000000921';
         const secondId = '00000000-0000-4000-8000-000000000922';
@@ -2767,6 +2833,8 @@ describe('multi-Home Session creation composition', () => {
                 <Pressable testID="c11-close-model" onPress={close} />
                 {agent ? <View testID="c11-picked-model"
                     accessibilityLabel={agent.modelSelection?.ref.modelId ?? agent.modelMode} /> : null}
+                <View testID="c11-options" accessibilityHint={(model.variant === 'wizard' ? model.wizardProps.footer : model.simpleProps)
+                    .agentInputExtraActionChips?.find(chip => chip.controlId === 'options')?.collapsedAction?.({ tint: '#000' } as never)?.subtitle} />
                 {open === 'where' && (typeof where?.renderContent === 'function'
                     ? where.renderContent({ requestClose: close, maxHeight: 420, inline: true }) : where?.renderContent)}
                 {open === 'model' && agent ? <NewSessionModelSelectionContent
@@ -2857,6 +2925,8 @@ describe('multi-Home Session creation composition', () => {
                 const homeInput = { homeCloud: { agentTarget, connectedServices: { v: 2, bindingsByServiceId: {
                     [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: accountId },
                 } } } };
+                // The Home's Cloud can't take a choice for one start: the row says so and opens nothing.
+                expect(screen.findByTestId('c11-options')?.props.accessibilityHint).toBe('leveledSettings.start.cloud');
                 await vi.waitFor(() => expect(requests, screen.getTextContent()).toEqual([homeInput]));
                 expect(screen.findByTestId(`model-picker-overlay-option:${modelKey}`)).toBeNull();
                 expect(screen.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
@@ -2884,6 +2954,9 @@ describe('multi-Home Session creation composition', () => {
             await screen.pressByTestIdAsync(`model-picker-overlay-option:${modelKey}`);
             await vi.waitFor(() => expect(screen.findByTestId('c11-picked-model')?.props.accessibilityLabel).toBe('vendor-cloud-model'));
             if (onHome) {
+                // The list on screen is still current: picking from it asks for nothing.
+                await flushHookEffects({ frames: 2, cycles: 4 });
+                expect(requests).toHaveLength(3);
                 await screen.pressByTestIdAsync('c11-close-model');
                 refusal = 'cloud_credential_missing';
                 await screen.pressByTestIdAsync('c11-open-model');

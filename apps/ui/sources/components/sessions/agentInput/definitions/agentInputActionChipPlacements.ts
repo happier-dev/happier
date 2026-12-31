@@ -25,6 +25,11 @@ export function getConnectedServicesAuthActionChipPlacement(params: Readonly<{ s
     return { id: params.scoped ? 'connectedServices:new-session-connected-services-auth' : 'connectedServices', title: t('connectedServices.authChip.popoverTitle'), icon: 'path' };
 }
 
+/** What counts for this start, beside "Runs through" in the new Session's +. */
+export function getNewSessionOptionsActionChipPlacement(): AgentInputControlPlacement {
+    return { id: 'options', title: t('leveledSettings.start.options'), icon: 'gear' };
+}
+
 export function getReviewCommentsActionChipPlacement(): AgentInputControlPlacement {
     return { id: 'reviewComments:review-comments', title: t('files.reviewComments.durable.headerTitle'), icon: 'chat-dots', defaultPlacement: 'overflow' };
 }

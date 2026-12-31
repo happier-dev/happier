@@ -59,6 +59,7 @@ export type AgentInputHostControlId =
     | 'env'
     | 'server'
     | 'connectedServices'
+    | 'options'
     | 'capabilities'
     | 'checkout'
     | 'organization'

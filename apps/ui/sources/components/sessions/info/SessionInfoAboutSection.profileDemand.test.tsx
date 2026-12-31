@@ -7,7 +7,7 @@ import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionO
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createProfileCatalogHttpResponse, installNewSessionScreenModelCommonModuleMocks } from '@/components/sessions/new/hooks/newSessionScreenModelTestHelpers';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
+import type { SessionStartProvenanceV1, SessionStartSettingsV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import type { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 
@@ -94,7 +94,7 @@ it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset i
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
     }) } as ReturnType<typeof readSessionOwnerMetadataView>;
     const screen = await renderScreen(section === 'Started with'
-        ? <SessionInfoStartedWithSection metadata={metadata} serverId={other.id} />
+        ? <SessionInfoStartedWithSection session={session} metadata={metadata} serverId={other.id} />
         : <SessionInfoAboutSection
             session={session} metadata={metadata} serverId={other.id}
             agentId="codex" agentTitle="Codex" providerDisplayName="Codex" isConnected={false} isCliOutdated={false}
@@ -110,20 +110,25 @@ it.each(['Started with', 'About'] as const)('shows the Session Home’s Preset i
 it('shows what the Session started with in the lines from before Send, and only the values when no source was recorded', async () => {
     storage.setState(storage.getInitialState(), true);
     const session = createSessionFixture({ id: 'started-with', serverId: 'started-with-home' });
+    const settings: SessionStartSettingsV1 = { coordinationHelperQuietReport: { value: { afterMinutes: 30 }, source: 'request' } };
     const tree = (
-        work?: Readonly<{ sessionStartProvenanceV1: SessionStartProvenanceV1 }>,
+        work?: Readonly<{ sessionStartProvenanceV1: SessionStartProvenanceV1; sessionStartSettingsV1?: SessionStartSettingsV1 }>,
         permission: string | null = 'read-only',
         currentAgent: 'codex' | 'claude' = 'codex',
     ) => <SessionInfoStartedWithSection
-        metadata={{ ...session.metadata!, agent: currentAgent, ...(work ? { work } : {}), sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
+        session={session} metadata={{ ...session.metadata!, agent: currentAgent, ...(work ? { work } : {}), sessionCreationCorrespondenceV1: buildSessionCreationCorrespondence({
             identity: { callerCreationNamespace: 'account', creationKey: 'started-with' },
             recipe: { execution: { machineId: 'm1', directory: { kind: 'path', path: '/srv/code/repo' } }, organization: { folderId: null, tagIds: [] },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
                 requestedPermissionMode: permission },
         }) } as ReturnType<typeof readSessionOwnerMetadataView>} serverId="started-with-home" />;
-    const screen = await renderScreen(tree({ sessionStartProvenanceV1: { target: 'project', permission: 'composer', directory: 'none' } }));
+    const screen = await renderScreen(tree({ sessionStartProvenanceV1: { target: 'project', permission: 'composer', directory: 'none' },
+        sessionStartSettingsV1: settings }));
     // Read without opening anything: the section says since when the values counted.
     expect(screen.getTextContent()).toContain(t('newSession.startAs.startedWithHint'));
+    // The settings of that start are rows of the same section.
+    expect(screen.findByTestId('session-info-started-with-setting-coordinationHelperQuietReport')).toBeTruthy();
+    expect(screen.getTextContent()).toContain(t('leveledSettings.place.request'));
     const line = (id: string) => screen.getTextContent(screen.findByTestId(`session-info-started-with:${id}`)!);
     expect(line('agent')).toContain(t('newSession.startAs.source.project'));
     expect(line('permission')).toContain(t('newSession.startAs.source.yours'));
@@ -144,7 +149,15 @@ it('shows what the Session started with in the lines from before Send, and only 
     expect(line('agent')).not.toContain('Claude Code');
     await screen.unmount();
 
-    const unrecorded = await renderScreen(<SessionInfoStartedWithSection metadata={session.metadata as ReturnType<typeof readSessionOwnerMetadataView>}
+    // A Session that kept only its settings shows them.
+    const settingsOnly = await renderScreen(<SessionInfoStartedWithSection session={session}
+        metadata={{ ...session.metadata!, work: { sessionStartSettingsV1: settings } } as ReturnType<typeof readSessionOwnerMetadataView>}
+        serverId="started-with-home" />);
+    expect(settingsOnly.findByTestId('session-info-started-with-setting-coordinationHelperQuietReport')).toBeTruthy();
+    expect(settingsOnly.findByTestId('session-info-started-with:agent')).toBeNull();
+    await settingsOnly.unmount();
+
+    const unrecorded = await renderScreen(<SessionInfoStartedWithSection session={session} metadata={session.metadata as ReturnType<typeof readSessionOwnerMetadataView>}
         serverId="started-with-home" />);
     expect(unrecorded.findByTestId('session-info-started-with.section')).toBeNull();
     await unrecorded.unmount();

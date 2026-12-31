@@ -218,7 +218,10 @@ import type {
 } from '@happier-dev/protocol/teams';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
+import { OFFERED_LEVELED_SETTING_IDS } from '@/components/settings/levels/offeredLeveledSettings';
+import { useLeveledSettingGroupNames } from '@/hooks/settings/useLeveledSettingGroupNames';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { useProjectNameOnPage } from '@/hooks/projects/projectNameOnPage';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
@@ -286,6 +289,7 @@ import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel, PrepareManagedMachinePresetForFirstStart } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
+import { createNewSessionOptionsChip } from '@/components/sessions/new/components/createNewSessionOptionsChip';
 import { createNewSessionInstructionsChip, type NewSessionInstructionsChipBridge } from '@/components/sessions/new/components/NewSessionInstructions';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -2069,6 +2073,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAuthoredProfileId(typeof next === 'function' ? next(selectedProfileId) : next);
     }, [approvalProfileDraftKey, selectedProfileId]);
     const managedProjectRead = managedSessionDefaults.projectRead.data;
+    const launchProjectName = useProjectNameOnPage({ project: launchProjectContext?.projectRef, path: selectedPath, sourceName: managedProjectRead?.source?.name });
     const editableProjectSource = managedProjectRead?.canManageSource ? launchProjectContext?.sourceRef : undefined;
     const editableProjectCheckout = useProjectAccountRows(rows => editableProjectSource && rows
         && areServerAccountScopesEqual(rows.scope, managedSessionDefaults.projectRead.scope)
@@ -2085,7 +2090,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (!launchProjectContext || !managedProjectRead) return null;
         const presetId = startAsProjectPresetId;
         return {
-            name: managedProjectRead.source?.name ?? null,
+            name: launchProjectName ?? null,
             presetId,
             // A winner outside the requester's catalog stays selected, so Send returns its typed refusal.
             unlistedPreset: !presetId || profileMap.has(presetId) ? undefined
@@ -2096,7 +2101,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             crewIds: managedProjectRead.crewAttachments?.map(attachment => attachment.ref.artifactId) ?? [],
             settingsHref: projectSettingsHref,
         };
-    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, projectSettingsHref, startAsProjectPresetId]);
+    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, launchProjectName, projectSettingsHref, startAsProjectPresetId]);
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);
@@ -3541,9 +3546,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ?? (managedDefaultsTeamId ? teamCredentialCatalog.teamNameById[managedDefaultsTeamId] : undefined) ?? null;
     const inheritedSourceNames = React.useMemo(() => ({
         teamName: managedDefaultsTeamName,
-        projectName: managedDefaultsProject?.source?.name ?? null,
+        projectName: launchProjectName ?? null,
         organization: managedSessionDefaults.read.context?.policyDefaults?.organization ?? null,
-    }), [managedDefaultsTeamName, managedDefaultsProject?.source?.name, managedSessionDefaults.read.context?.policyDefaults?.organization]);
+    }), [managedDefaultsTeamName, launchProjectName, managedSessionDefaults.read.context?.policyDefaults?.organization]);
     const permissionModeAttribution = describeInheritedDefaultSource(permissionModeSource, inheritedSourceNames);
     const plainCodeStart = selectedProfileId === null && selectedRoleId === null && selectedCrewId === null;
     const sessionStartComposerSources = React.useMemo(() => plainCodeStart ? ({
@@ -3771,6 +3776,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? canonicalAgentTarget : null;
     const {
         currentAuthoringDraft,
+        startSettings,
+        setStartSettings,
         buildCurrentAuthoringDraft,
         canCreate: canCreateFromAuthoring,
         buildCurrentPersistedDraft,
@@ -3787,6 +3794,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         getInstructionsPromptStack,
         initialSessionFacts: draftInitialSessionFacts,
         memoryEnabled: hydratedTempAuthoringDraft?.memoryEnabled ?? hydratedPersistedAuthoringDraft?.memoryEnabled,
+        startSettingsDraftKey: approvalProfileDraftKey,
+        initialStartSettings: hydratedTempAuthoringDraft?.startSettings ?? hydratedPersistedContentAuthoringDraft?.startSettings,
         isolationOverride,
         sessionPlacement: projectFilesPlacement.localSessionPlacement,
         agentEnvironment: cloudSelected ? cloudAuthoringPlacement : undefined,
@@ -6115,10 +6124,34 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
     }, [approvalProfileDecision, approvalProfileId, approvalProfiles.displayProfiles, approvalProfileMachineDefault, approvalProfiles.ready,
         approvalProfiles.selectedDescriptor, approvalProfiles.requestCatalog, changeApprovalProfile]);
+    // What counts for this one start, beside every place that chose something. A host-bound start gets it from its host.
+    const ownPresetId = preset && launchProfiles.some(row => row.id === preset.id) && !readBuiltInSessionPreset(preset.id) ? preset.id : null;
+    const startScope = managedSessionDefaults.binding.kind === 'bound' ? managedSessionDefaults.binding.scope : null;
+    const startGroupNames = useLeveledSettingGroupNames(startScope, managedSessionDefaults.read.context, OFFERED_LEVELED_SETTING_IDS);
+    const optionsChip = React.useMemo(() => {
+        if (!targetServerId || hostBoundMachineId !== null) return null;
+        const { context } = managedSessionDefaults.read;
+        return createNewSessionOptionsChip({
+            serverId: targetServerId,
+            refusal: cloudHomeSelected ? t('leveledSettings.start.cloud') : null,
+            openPreset: ownPresetId ? () => openProfileEdit({ profileId: ownPresetId }) : undefined,
+            start: {
+                settings: startSettings, onChange: setStartSettings, context, scope: startScope, groupNames: startGroupNames,
+                setup: [{ source: 'preset', settings: preset?.settings }, { source: 'crew-row', settings: crewLeadSetup?.settings }],
+                names: {
+                    projectName: launchProjectName,
+                    teamName: managedProjectRead?.teamName ?? context.teamName, organization: context.policyDefaults?.organization,
+                    presetName: preset && 'name' in preset && typeof preset.name === 'string' ? preset.name : undefined,
+                    crewName: previewCrew?.name,
+                },
+            },
+        });
+    }, [cloudHomeSelected, crewLeadSetup, hostBoundMachineId, launchProjectName, managedProjectRead, managedSessionDefaults.read, openProfileEdit, ownPresetId, preset,
+        previewCrew?.name, setStartSettings, startGroupNames, startScope, startSettings, targetServerId]);
     const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(
-        () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip, ...(hostActionChips ?? [])],
-        [agentInputExtraActionChips, instructionsChip, approvalProfileChip, hostActionChips],
+        () => [...agentInputExtraActionChips, ...(optionsChip ? [optionsChip] : []), ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip, ...(hostActionChips ?? [])],
+        [agentInputExtraActionChips, optionsChip, instructionsChip, approvalProfileChip, hostActionChips],
     );
     const presetEdited = React.useMemo(() => {
         if (!draftPersistenceEnabled || !preset || !('name' in preset) || typeof preset.name !== 'string' || !previewStart?.ok

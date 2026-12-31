@@ -228,7 +228,10 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     );
     const usesHostedCatalog = params.retainedCloudSession === true
         || probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
-    const { homeCloudModels } = params;
+    const suppliedHomeModels = params.homeCloudModels;
+    // Stabilize by semantic identity, like the target above: picking a model hands over the same Agent and account anew.
+    const homeCloudModels = React.useMemo(() => suppliedHomeModels,
+        [backendTargetKey, suppliedHomeModels?.scope, suppliedHomeModels?.connectedAccountId, suppliedHomeModels?.serviceKey]);
     const readHomeCatalog = Boolean(homeCloudModels || borrowedPool);
     const hostedCatalogUnlisted = usesHostedCatalog && !params.selectedMachineId && !homeCloudModels;
     const modelSuccessCacheMaxAgeMs = modelListContext?.modelSuccessCacheMaxAgeMs ?? undefined;

@@ -122,8 +122,10 @@ describe('composer control catalog', () => {
         expect(listingIds).toEqual(['organization:new-session-space', 'organization', 'tags']);
         const startControls = catalog.filter(control => control.menu?.group === 'start').map(control => control.controlId);
         expect(startControls).toEqual(['automation', 'resume']);
-        // fPlus group 2: Runs through, Capabilities, Approval profile, Session type.
+        // fPlus group 2: Runs through, Options, Capabilities, Approval profile, Session type.
         const controls = catalog.map(control => control.controlId);
+        expect(controls.indexOf('options')).toBe(controls.indexOf('connectedServices') + 1);
+        expect(buildAgentInputPlacementCatalog({ context: 'session' }).some(control => control.controlId === 'options')).toBe(false);
         expect(controls).toEqual(expect.arrayContaining(['capabilities', 'approvalProfile', 'storage']));
         expect(controls.indexOf('approvalProfile')).toBeGreaterThan(controls.indexOf('capabilities'));
         expect(controls.indexOf('approvalProfile')).toBeLessThan(controls.indexOf('storage'));
