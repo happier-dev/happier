@@ -804,6 +804,22 @@ describe('workflow Session step executor', () => {
     const execution = WorkflowSessionAuthoringSelectionSchema.parse({ [field]: null });
     await expect(conversations.prepare({ ...conversationPreparation, execution })).resolves.toMatchObject({ existing: { sessionId: 'retained' } });
   });
+  it('continues the same connected account pool after its Session records an applied member', async () => {
+    const binding = { source: 'connected' as const, selection: 'group' as const, groupId: 'work' };
+    const selection = (value: typeof binding & { appliedProfileId?: string }) => WorkflowSessionAuthoringSelectionSchema.parse({
+      connectedServices: { v: 2, bindingsByServiceId: { 'happier.voice.openai/openai': value } },
+    });
+    const existing = { sessionId: 'retained', machineId: 'machine-1', directory: '/repo',
+      runtimeSelection: selection({ ...binding, appliedProfileId: 'own-account' }) };
+    const conversations = createProductionWorkflowConversationOwner({ machineId: 'machine-1',
+      createFreshConversation: async () => { throw new Error('must not create'); },
+      resolveSharedRunConversation: async () => existing, resolveProducerConversation: async () => existing,
+      resolveExistingSessionConversation: async () => existing,
+    });
+    await expect(conversations.prepare({ ...conversationPreparation, execution: selection(binding) })).resolves.toMatchObject({ existing });
+    await expect(conversations.prepare({ ...conversationPreparation, execution: selection({ ...binding, groupId: 'different' }) }))
+      .rejects.toMatchObject({ code: 'workflow_conversation_unavailable', details: { reason: 'connectedServices' } });
+  });
   it('preserves an explicit Session recipe when authored action and transition fields differ', async () => {
     const retained: WorkflowSessionConversation = {
       sessionId: 'retained', machineId: 'machine-1', directory: '/repo', runtimeSelection: {},

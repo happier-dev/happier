@@ -153,21 +153,24 @@ it('reopens a resting detached Run with the replacement controller occurrence', 
   expect(await capture({ ...request, controllerOccurrenceId: 'resuming-controller' })).toBeNull();
 }, 90_000);
 
-it.each([true, false])("gives a guest Workflow's background Agent the accounts of its Run and never this computer's (encrypted: %s)", async encrypted => {
+it.each([
+  { placement: 'encrypted guest', encrypted: true, ownMachine: false, lends: true },
+  { placement: 'plain guest', encrypted: false, ownMachine: false, lends: false },
+  { placement: 'encrypted owner', encrypted: true, ownMachine: true, lends: false },
+])('chooses the account route for a detached Workflow Run of an $placement', async ({ encrypted, ownMachine, lends }) => {
   const { originWorkflowRunId, ...running } = { ...run('running'), originWorkflowRunId: 'workflow-1' };
   const { installationId } = await readOrCreateInstallationIdentity();
   const attribution = { ...running.requesterWorkAttributionV1!, installationId };
   await retainExecutionRunState({ ...running, originWorkflowRunId, requesterWorkAttributionV1: attribution });
   const credentials: StoredCredentials = { token: 'guest-token', encryption: null };
-  const bootstrap = { attribution, isCurrent: async () => true, credentials: encrypted
+  const bootstrap = { attribution, allowNativeAccountCredentials: ownMachine, isCurrent: async () => true, credentials: encrypted
     ? bindHeldWorkflowRun(credentials, { runId: 'workflow-1', birth: { runDataKey: 'unused', dataEncryptionKey: 'unused' } } as never) : credentials };
   const captured = await createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
-    externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
-    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ workflowRunId: 'workflow-1', bootstrap, isCurrent: () => true }),
+    externalActionAccountId: ownMachine ? attribution.accountId : 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({ workflowRunId: 'workflow-1', attribution, bootstrap, isCurrent: () => true }),
       captureExecutionRunResumeMaterialization: () => null }) as unknown as ApiMachineClient })({ runnerPid: process.pid, runId: 'run-b' });
   expect(captured).toMatchObject({ requesterSessionBootstrap: { attribution: { accountId: 'account-b' } } });
-  // A person whose sign-in is here keeps using their own accounts.
-  expect(captured && 'lentConnectedAccounts' in captured).toBe(encrypted);
+  expect(captured && 'lentConnectedAccounts' in captured).toBe(lends);
 });
 
 it.each([

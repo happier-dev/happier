@@ -38,6 +38,7 @@ import type {
 } from '@/rpc/handlers/_actionDispatchAdapter';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readPlainGuestWorkflowStepPools } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import {
   classifyWorkflowAbort,
@@ -532,15 +533,15 @@ function validateConversation(
 /** Admit a new step with the requester's held choices and the active member of any selected pool. */
 async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecutorDeps, 'startHost'>, context: RpcActionExecutorContext,
   chosen: WorkflowRetainedRuntimeSelectionV1, machineId: string, signal?: AbortSignal):
-  Promise<Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1; retainedPoolSelection?: WorkflowRetainedRuntimeSelectionV1 }> | ActionExecuteFailure> {
+  Promise<Readonly<{ ok: true; selection: WorkflowRetainedRuntimeSelectionV1; retainedSelection?: WorkflowRetainedRuntimeSelectionV1 }> | ActionExecuteFailure> {
   const credentials = deps.startHost?.credentials;
   const admission = context.machineAdmission ?? context.admittedHostWorkflowRequester;
   const foreignAdmission = admission && admission.actorAccountId !== admission.custodianAccountId ? admission : undefined;
   const pressed = foreignAdmission ? credentials?.pressedWorkflowRun : undefined;
   const held = credentials?.heldWorkflowRun;
   const start = held?.birth ?? pressed;
-  if (!credentials || !start) return { ok: true, selection: chosen };
-  const provider = selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId);
+  if (!credentials) return { ok: true, selection: chosen };
+  const provider = start ? selectHeldWorkflowStepProvider(credentials, chosen.modelSelection, machineId) : undefined;
   if (provider && !provider.ok) {
     return { ok: false, errorCode: provider.code, error: describeWorkflowStepProviderRefusalV1(provider), effectAttempted: false };
   }
@@ -551,7 +552,16 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
   const carriesRequester = requesterAccountId && requester?.attribution.accountId === requesterAccountId
     && signInAccountId === requesterAccountId;
   const errorCode = 'team_credential_provider_binding_unavailable';
-  let { signIns } = start;
+  let signIns = start?.signIns;
+  const admittedBindings = start ? readHeldWorkflowStepAccounts(credentials, chosen) : chosen.connectedServices;
+  const plainGuestPool = !start && foreignAdmission?.encryptionMode === 'plain' && requester?.accountEncryptionMode === 'plain'
+    && requester.attribution.machineId === machineId && carriesRequester && requesterSignIn
+    && readRestrictedMachineCredentialScope(requesterSignIn.token) === undefined
+    && admittedBindings && Object.values(admittedBindings.bindingsByServiceId)
+      .some(binding => binding.source === 'connected' && binding.selection === 'group')
+    ? { credentials: requesterSignIn, serverHttpBaseUrl: requester.serverHttpBaseUrl, accountMode: 'plain' as const, signal }
+    : undefined;
+  if (!start && !plainGuestPool) return { ok: true, selection: chosen };
   // A retained Full start on its requester's own Machine can hold just the original bearer.
   const heldAccountId = requesterAccountId ?? (held && readAccountIdFromToken(credentials.token));
   const canRefreshHeldPool = held && requester && requesterSignIn && heldAccountId && signInAccountId === heldAccountId
@@ -573,37 +583,79 @@ async function readStepAccounts(deps: Pick<WorkflowDetachedExecutionRunStepExecu
       throw error;
     }
   }
-  const pool = projectWorkflowStepPoolSignInV1(signIns, {
+  let poolSignIns: Pick<NonNullable<typeof signIns>, 'pools'> | undefined = signIns;
+  if (plainGuestPool && admittedBindings) {
+    try {
+      poolSignIns = await readPlainGuestWorkflowStepPools(plainGuestPool, machineId, {
+        agentTarget: chosen.agentTarget, connectedServices: admittedBindings, useAgentDefault: false,
+        modelRef: chosen.modelSelection?.ref,
+      });
+    } catch (error) {
+      if (isActionExecuteFailure(error)) return error;
+      throw error;
+    }
+  }
+  const pool = projectWorkflowStepPoolSignInV1(poolSignIns, {
     agentTarget: chosen.agentTarget,
-    connectedServices: readHeldWorkflowStepAccounts(credentials, chosen),
+    connectedServices: admittedBindings,
     modelRef: chosen.modelSelection?.ref,
   });
   if (!pool.ok) return pool;
-  const { connectedServices, teamCredentialModel, poolName, sharedPoolServiceId } = pool;
+  const { connectedServices, teamCredentialModel, poolName } = pool;
   const teamModel = teamCredentialModel ?? readTeamCredentialProviderModelSelection(chosen);
   // A Full installation can open a direct key with the admitted requester's own Account keys.
   const canOpenDirect = canRefreshHeldPool && requester.allowNativeAccountCredentials && requesterSignIn.encryption !== null;
   const canDeliver = teamModel?.deliveryMode === 'brokered' || (teamModel?.deliveryMode === 'direct' && canOpenDirect);
-  if (poolName && (!canRefreshHeldPool || !teamCredentialModel || !canDeliver)) {
+  if (poolName && (!(canRefreshHeldPool || plainGuestPool) || !teamCredentialModel || !canDeliver)) {
     return nameSharedPoolStartFailureV1(poolName, { ok: false, errorCode, error: errorCode, effectAttempted: false });
   }
   if (teamModel && requesterAccountId && (!carriesRequester || !canDeliver)) {
     return { ok: false, errorCode, error: `The Team model “${teamModel.modelId}” is unavailable for this step.`, effectAttempted: false };
   }
-  const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
-  if (!lent.ok) return { ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent), effectAttempted: false };
-  const selection = connectedServices === undefined ? chosen : { ...chosen, connectedServices };
-  if (!teamCredentialModel) return { ok: true, selection };
-  const { kind: _kind, ...ref } = teamCredentialModel;
-  const modelSelection = { v: 2 as const, updatedAt: chosen.modelSelection?.updatedAt ?? 0,
-    ref: { source: 'team_resource' as const, ...ref } };
-  const sharedPoolBinding = sharedPoolServiceId ? chosen.connectedServices?.bindingsByServiceId[sharedPoolServiceId] : undefined;
-  const retainedPoolSelection = sharedPoolServiceId && sharedPoolBinding?.source === 'connected' && sharedPoolBinding.selection === 'group'
-    ? { ...selection, modelSelection, connectedServices: { v: 2 as const, bindingsByServiceId: {
-        ...connectedServices?.bindingsByServiceId, [sharedPoolServiceId]: sharedPoolBinding,
-      } } }
-    : { ...selection, modelSelection };
-  return { ok: true, selection: { ...selection, modelSelection }, retainedPoolSelection };
+  if (start) {
+    const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
+    if (!lent.ok) return { ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent), effectAttempted: false };
+  }
+  const modelSelection = teamCredentialModel ? (() => {
+    const { kind: _kind, ...ref } = teamCredentialModel;
+    return { v: 2 as const, updatedAt: chosen.modelSelection?.updatedAt ?? 0,
+      ref: { source: 'team_resource' as const, ...ref } };
+  })() : chosen.modelSelection;
+  const selection = { ...chosen, ...(modelSelection !== undefined ? { modelSelection } : {}),
+    ...(connectedServices !== undefined ? { connectedServices } : {}) };
+  if (!admittedBindings) return { ok: true, selection };
+  // Retain the Agent default and any pool member admitted for this Run.
+  const bindingsByServiceId = Object.fromEntries(Object.entries(admittedBindings.bindingsByServiceId)
+    .map(([serviceId, binding]) => {
+      if (binding.source !== 'connected' || binding.selection !== 'group') return [serviceId, binding] as const;
+      const applied = connectedServices?.bindingsByServiceId[serviceId];
+      return [serviceId, { source: 'connected' as const, selection: 'group' as const, groupId: binding.groupId,
+        ...(applied?.source === 'connected' && applied.selection === 'profile' ? { appliedProfileId: applied.profileId } : {}),
+      }] as const;
+    }));
+  return { ok: true, selection, retainedSelection: { ...selection, connectedServices: { v: 2, bindingsByServiceId } } };
+}
+
+function projectRetainedRunStartSelection(
+  selection: WorkflowRetainedRuntimeSelectionV1,
+  allowNativeAccountCredentials: boolean,
+): WorkflowRetainedRuntimeSelectionV1 {
+  const services = selection.connectedServices;
+  if (!services) return selection;
+  const teamModel = readTeamCredentialProviderModelSelection(selection);
+  const entries = Object.entries(services.bindingsByServiceId);
+  const bindingsByServiceId = Object.fromEntries(entries.flatMap<(typeof entries)[number]>(([serviceId, binding]) => {
+    if (binding.source !== 'connected' || binding.selection !== 'group') return [[serviceId, binding]];
+    // A shared member is already carried by its Team model. Native account
+    // resolution keeps a personal pool live; lending uses the admitted member.
+    const { appliedProfileId, ...group } = binding;
+    if (teamModel && !appliedProfileId) return [];
+    if (!allowNativeAccountCredentials && appliedProfileId) {
+      return [[serviceId, { source: 'connected', selection: 'profile', profileId: appliedProfileId }]];
+    }
+    return [[serviceId, group]];
+  }));
+  return { ...selection, connectedServices: { ...services, bindingsByServiceId } };
 }
 
 function refuseWorkflowRunStepSignIn(failure: ActionExecuteFailure): WorkflowStepExecutionResult {
@@ -787,25 +839,11 @@ async function resolveRetainedConversation(
     throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
   }
   if (conversation) {
-    const retainedSelection = conversation.runtimeSelection;
-    // A pool may move its present member when the next step names that same
-    // pool without choosing a model of its own. Every authored choice still
-    // has to match the retained conversation exactly.
-    const retainsNamedPool = readTeamCredentialProviderModelSelection(retainedSelection) !== null && Object.values(
-      retainedSelection?.connectedServices?.bindingsByServiceId ?? {},
-    ).some(binding => binding.source === 'connected' && binding.selection === 'group');
-    const comparableSelections = retainsNamedPool && retainedSelection
-      && requestedRuntimeSelection && requestedRuntimeSelection.modelSelection === undefined
-      ? (() => {
-        const { modelSelection: _retainedModel, ...retainedWithoutModel } = retainedSelection;
-        const { modelSelection: _requestedModel, ...requestedWithoutModel } = requestedRuntimeSelection;
-        return [retainedWithoutModel, requestedWithoutModel] as const;
-      })()
-      : [retainedSelection, requestedRuntimeSelection] as const;
-    if (!requestedRuntimeSelection || !areWorkflowRetainedRuntimeSelectionsEqualV1(
-      comparableSelections[0],
-      comparableSelections[1],
-    )) {
+    const requested = requestedRuntimeSelection && (() => {
+      const connectedServices = readHeldWorkflowStepAccounts(deps.startHost?.credentials, requestedRuntimeSelection);
+      return connectedServices === undefined ? requestedRuntimeSelection : { ...requestedRuntimeSelection, connectedServices };
+    })();
+    if (!requested || !areWorkflowRetainedRuntimeSelectionsEqualV1(conversation.runtimeSelection, requested)) {
       throw new WorkflowExecutionRunCompositionError('workflow_conversation_unavailable');
     }
   }
@@ -892,11 +930,10 @@ export async function prepareWorkflowDetachedExecutionRunStep(
     ...(toolFree ? { allowedTools: [...(params.tools ?? [])], unlistedTools: 'deny' as const } : {}),
   });
   const retainedConversation = await resolveRetainedConversation(deps, params, conversation, runtimeSelection);
-  const startedReport = retainedConversation?.runtimeSelection?.helperQuietReport;
   return {
     kind: 'workflow_detached_execution_run',
     retainedConversation,
-    runtimeSelection: startedReport ? { ...runtimeSelection, helperQuietReport: startedReport } : runtimeSelection,
+    runtimeSelection: retainedConversation?.runtimeSelection ?? runtimeSelection,
   };
 }
 
@@ -1044,17 +1081,13 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
     const roleInstructions = params.input.renderedText === undefined ? await deps.resolveRoleInstructions?.(params) : undefined;
     const renderedText = params.input.renderedText ?? withWorkflowRoleInstructions(params.input.text, roleInstructions);
     const admittedContext = await actionContextFor(deps, params, chosen);
-    const retainedTeamModel = readTeamCredentialProviderModelSelection(retainedConversation?.runtimeSelection);
     let lentSelection: WorkflowRetainedRuntimeSelectionV1 | undefined;
-    let lentFromSharedPool = false;
-    let runtimeSelection = retainedTeamModel && retainedConversation?.runtimeSelection ? retainedConversation.runtimeSelection : chosen;
-    if (!params.observationOnly && (!retainedConversation
-      || !retainedTeamModel && params.invocation.recovery?.conversation !== 'same_conversation')) {
+    let runtimeSelection = chosen;
+    if (!params.observationOnly && !retainedConversation) {
       const lent = await readStepAccounts(deps, admittedContext, chosen, params.workspace.machineId, params.signal);
       if (!lent.ok) return refuseWorkflowRunStepSignIn(lent);
       lentSelection = lent.selection;
-      lentFromSharedPool = lent.retainedPoolSelection !== undefined;
-      if (lent.retainedPoolSelection) runtimeSelection = lent.retainedPoolSelection;
+      runtimeSelection = lent.retainedSelection ?? chosen;
     }
     const context = withRunObservation(deps, params, admittedContext, { localInputId, runtimeSelection });
     const retainApproval = async (actionId: 'execution.run.start' | 'execution.run.send', value: unknown,
@@ -1135,26 +1168,9 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           }
           return failure;
         }
-        let selection = runtimeSelection;
-        if (retainedTeamModel && runtimeSelection.connectedServices) {
-          const services = runtimeSelection.connectedServices;
-          // The named pool remains on the conversation for compatibility checks.
-          // Native start uses its already admitted Team model and concrete accounts.
-          selection = { ...runtimeSelection, connectedServices: { ...services, bindingsByServiceId: Object.fromEntries(
-            Object.entries(services.bindingsByServiceId).filter(([, binding]) => binding.source !== 'connected' || binding.selection !== 'group'),
-          ) } };
-        }
-        if (!retainedTeamModel) {
-          if (lentSelection) {
-            if (lentFromSharedPool) return { kind: 'needs_attention', code: 'workflow_conversation_unavailable' };
-            selection = lentSelection;
-          } else {
-            const lent = await readStepAccounts(deps, context, runtimeSelection, params.workspace.machineId, params.signal);
-            if (!lent.ok) return refuseWorkflowRunStepSignIn(lent);
-            if (lent.retainedPoolSelection) return { kind: 'needs_attention', code: 'workflow_conversation_unavailable' };
-            selection = lent.selection;
-          }
-        }
+        const selection = projectRetainedRunStartSelection(
+          runtimeSelection, context.requesterSessionBootstrap?.allowNativeAccountCredentials === true,
+        );
         const providerResumeIdentity = retainedConversation.providerResumeIdentity;
         if (!selection.agentTarget || !providerResumeIdentity
           || !areExecutionRunBackendTargetsEqual(

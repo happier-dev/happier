@@ -133,12 +133,14 @@ async function readSignInChoices(lender: RunLender, needs: RunSignInNeeds, machi
 async function readRunPoolSignIns(
   lender: Lender, poolModelChoices: RunSignInNeeds['poolModelChoices'],
   defaultsByAgentTargetKey: WorkflowRunSignInsV1['defaultsByAgentTargetKey'],
-  choices: readonly ConnectedServiceBindingsV2[], machineId?: string, readPoolMember = (group: QualifiedConnectedAccountGroupRef) => readRequesterPoolMember(lender, group),
+  choices: readonly ConnectedServiceBindingsV2[], machineId?: string,
+  readPoolMember = (group: QualifiedConnectedAccountGroupRef) => readRequesterPoolMember(lender, group),
+  allowDirect = true,
 ) {
   return resolveWorkflowRunPoolSignInsV1({ choices, poolModelChoices, defaultsByAgentTargetKey, readPoolMember,
     selectBorrowedPoolModel: async (credential, agent, modelId) => {
       const { selectCliPoolTeamModel } = await import('@/session/services/sessionTeamCredentialProviderCatalog');
-      return selectCliPoolTeamModel({ ...lender, machineId, allowDirect: true }, credential,
+      return selectCliPoolTeamModel({ ...lender, machineId, allowDirect }, credential,
         { ...agent, resolvedAgentId: resolveExecutionRunRuntimeBackendId(agent.target) }, modelId === 'default' ? undefined : modelId);
     } });
 }
@@ -174,6 +176,13 @@ function readRequesterPool(
 
 export async function readRequesterPoolMember(lender: Parameters<typeof readRequesterPool>[0], group: QualifiedConnectedAccountGroupRef) {
   return readActiveConnectedAccountPoolMemberV4(await readRequesterPool(lender, group));
+}
+
+/** Resolve an explicit Workflow pool before starting a detached Run without a Session. */
+export async function readPlainGuestWorkflowStepPools(lender: Lender, machineId: string,
+  choice: WorkflowPoolModelChoiceV1 & Readonly<{ connectedServices: ConnectedServiceBindingsV2 }>): Promise<Pick<WorkflowRunSignInsV1, 'pools'>> {
+  const { pools } = await readRunPoolSignIns(lender, [choice], {}, [choice.connectedServices], machineId, undefined, false);
+  return { pools };
 }
 
 /** The pool member and default read during model selection also supply this start's personal sign-ins. */

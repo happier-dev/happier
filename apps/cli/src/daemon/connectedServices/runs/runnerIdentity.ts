@@ -113,7 +113,7 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         return Object.freeze({ identity: params, parentSessionId: null, lentAccountsOwnMachine: !foreign,
           requesterAccountId: attribution?.accountId,
           ...(requester?.bootstrap ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          ...(workflowStart ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
+          ...(workflowStart && !requester?.bootstrap?.allowNativeAccountCredentials ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(workflowStart.signIns ?? { defaultsByAgentTargetKey: {}, accounts: [] }) }
             : requester && !requester.workflowRunId && (!requester.bootstrap || requester.bootstrap.settingsWithheld || requester.runSignIns?.teamConnectedAccount)
               ? { lentConnectedAccounts: createRunLentConnectedAccountsReader(requester.runSignIns) } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });

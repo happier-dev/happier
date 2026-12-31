@@ -9,7 +9,8 @@ import { io } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { bindApiSessionSocketMock, createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
-import { QualifiedConnectedAccountGroupResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountGroupResponseV4Schema, readActiveConnectedAccountPoolMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -2286,15 +2287,20 @@ describe('workflow detached Execution Run step executor', () => {
   );
 
   it.each([
-    'shared', 'personal', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',
+    'shared', 'personal', 'same own pool', 'own to own', 'own to shared', 'shared to own', 'lent Agent default', 'own single account', 'restricted shared Pool', 'direct Plain guest model', 'direct E2EE owner', 'direct keyless E2EE guest',
   ] as const)(
     'uses or refuses the current %s selection at a Workflow native Run step', async current => {
-    const personal = current === 'personal';
-    const ownMachine = current === 'direct E2EE owner';
+    const continues = current === 'same own pool' || current === 'own to own'
+      || current === 'own to shared' || current === 'shared to own' || current === 'lent Agent default'
+      || current === 'own single account';
+    const personal = current === 'personal' || continues && current !== 'shared to own';
+    const ownMachine = current === 'direct E2EE owner' || current === 'own to own';
+    const usesAgentDefault = current === 'lent Agent default';
+    const liveSend = current === 'same own pool';
     const plainGuest = current === 'direct Plain guest model';
     const encryptionMode = plainGuest ? 'plain' : 'e2ee';
     const restricted = current === 'restricted shared Pool';
-    const explicitPool = current === 'shared' || restricted;
+    const explicitPool = current === 'shared' || restricted || continues && current !== 'own single account' && !usesAgentDefault;
     const direct = !personal && !explicitPool;
     const agentTarget = personal ? CLAUDE_TARGET
       : { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
@@ -2304,6 +2310,11 @@ describe('workflow detached Execution Run step executor', () => {
     const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
     const groupId = 'native-work';
     const accountId = 'my-account';
+    const secondAccountId = 'other-account';
+    let activePersonalAccount = personal ? accountId : null;
+    const profile = { v: 2 as const, bindingsByServiceId: {
+      [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId: accountId },
+    } };
     const poolName = 'Native Work';
     const binding = { service, groupId };
     const pool = { v: 2 as const, bindingsByServiceId: {
@@ -2379,6 +2390,16 @@ describe('workflow detached Execution Run step executor', () => {
       }) };
     });
     onTestFinished(() => homeCatalog.mockRestore());
+    const currentGroup = () => QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
+      v: 1, ref: binding, incarnation: 'native-work-incarnation', displayName: poolName, policy: { v: 2 },
+      activeConnectedAccountId: activePersonalAccount,
+      ...(!activePersonalAccount ? { activeTeamCredentialMemberKey: 'shared' } : {}),
+      generation: 2, runtimeStateRevision: 2, state: { v: 1 }, createdAt: 1, updatedAt: 2,
+      members: [{ v: 1, connectedAccountId: accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, connectedAccountId: secondAccountId, state: { v: 1 }, priority: 3, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, memberKey: 'shared', teamCredential: { teamId: activeModel.teamId, resourceId: activeModel.resourceId },
+          state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 }],
+    } });
     const home = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(new URL(url).origin).toBe(serverHttpBaseUrl);
       expect(config?.headers?.Authorization ?? config?.headers?.authorization).toBe(`Bearer ${credentials.token}`);
@@ -2393,16 +2414,8 @@ describe('workflow detached Execution Run step executor', () => {
           contentKeyFingerprint: encryptionMode === 'plain' ? null : '00'.repeat(32) }) };
       }
       if (path !== '/v4/connect/qualified/group') throw new Error(`Unexpected Home GET ${path}`);
-      poolReads.push(personal ? accountId : activeModel.resourceId);
-      return { status: 200, data: QualifiedConnectedAccountGroupResponseV4Schema.parse({ group: {
-        v: 1, ref: binding, incarnation: 'native-work-incarnation', displayName: poolName, policy: { v: 2 },
-        activeConnectedAccountId: personal ? accountId : null,
-        ...(!personal ? { activeTeamCredentialMemberKey: 'shared' } : {}),
-        generation: 2, runtimeStateRevision: 2, state: { v: 1 }, createdAt: 1, updatedAt: 2,
-        members: [{ v: 1, connectedAccountId: accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
-          { v: 1, memberKey: 'shared', teamCredential: { teamId: activeModel.teamId, resourceId: activeModel.resourceId },
-            state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 }],
-      } }) };
+      poolReads.push(activePersonalAccount ?? activeModel.resourceId);
+      return { status: 200, data: currentGroup() };
     });
     onTestFinished(() => home.mockRestore());
     const transport = createWorkflowRunMachineTransport({
@@ -2421,10 +2434,11 @@ describe('workflow detached Execution Run step executor', () => {
 
     const providerResumeIdentity = {
       kind: 'provider_session.v1' as const,
-      backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },
+      backendTarget: { kind: 'backend' as const, backendId: personal ? 'claude' : 'codex', sourceKind: 'built_in' as const },
       providerSessionId: 'held-workflow-provider-conversation',
     };
     const nativeRequests: unknown[] = [];
+    const nativeAccounts: Array<string | undefined> = [];
     const setupHeld = Promise.withResolvers<string>();
     const releaseSetup = Promise.withResolvers<void>();
     const ready = Promise.withResolvers<void>();
@@ -2434,6 +2448,13 @@ describe('workflow detached Execution Run step executor', () => {
     const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request, context) => {
       expect(context?.requesterWorkAttributionV1?.accountId).toBe(requesterAccountId);
       nativeRequests.push(request);
+      if (current === 'own to own') {
+        const binding = ConnectedServiceBindingsV2Schema.parse(request.connectedServices).bindingsByServiceId[serviceId];
+        const member = binding?.source === 'connected' && binding.selection === 'group'
+          ? readActiveConnectedAccountPoolMemberV4(currentGroup().group) : null;
+        nativeAccounts.push(binding?.source === 'connected' && binding.selection === 'profile'
+          ? binding.profileId : member?.kind === 'personal' ? member.accountId : undefined);
+      }
       localInputId = String(request.localInputId);
       runId = deriveExecutionRunIdFromActionRequestId(String(context?.actionRequestId));
       if (current === 'shared' && nativeRequests.length === 1) {
@@ -2452,17 +2473,29 @@ describe('workflow detached Execution Run step executor', () => {
       }
       return { runId, callId: 'call', sidechainId: 'side' };
     };
+    let storedExecution: string | undefined;
+    const readStoredExecution = () => {
+      if (!storedExecution) throw new Error('Expected the accepted Execution Run correspondence');
+      const execution = WorkflowProgressEnvelopeV1Schema.parse(JSON.parse(storedExecution)).execution;
+      if (execution?.kind !== 'detached_run') throw new Error('Expected a detached Run');
+      return execution;
+    };
     const createExecutor = () => createWorkflowDetachedExecutionRunStepExecutor({
       actionExecutor: createActionExecutor({
         executionRunStart,
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
-        detachedExecutionRunSend: async () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'gone' }),
+        detachedExecutionRunSend: async (_sessionId, request) => {
+          if (!liveSend) return { ok: false, errorCode: 'execution_run_not_found', error: 'gone' };
+          expect(request.runId).toBe(runId);
+          localInputId = String(request.localInputId);
+          return { ok: true };
+        },
         executionRunGet: async () => {
           const completed = completedRun(runId, localInputId, { done: true });
-          if (personal) return completed;
+          if (personal && !continues) return completed;
           if (current === 'shared') await ready.promise;
-          return { run: { ...completed.run, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-            ...(current === 'shared' ? { resumeHandle: providerResumeIdentity } : {}) } };
+          return { run: { ...completed.run, backendTarget: { kind: 'builtInAgent', agentId: personal ? 'claude' : 'codex' },
+            ...(current === 'shared' || continues ? { resumeHandle: providerResumeIdentity } : {}) } };
         },
       }),
       workDepth: 0,
@@ -2470,16 +2503,86 @@ describe('workflow detached Execution Run step executor', () => {
         requesterWorkAttributionV1: requesterContext?.requesterSessionBootstrap?.attribution }),
       startHost: { machineId, installation: undefined, serverHttpBaseUrl, credentials },
       resolveSharedRunConversation: async () => null,
-      resolveProducerConversation: async () => null,
+      resolveProducerConversation: async () => {
+        if (!storedExecution) return null;
+        const execution = readStoredExecution();
+        return { ...execution, machineId, directory: '/repo' };
+      },
     });
     const noFallback = { v: 2 as const, bindingsByServiceId: {} };
     const { kind: _kind, ...teamModelRef } = teamModel;
+    const startingModel = { v: 2 as const, updatedAt: 1,
+      ref: { source: 'native' as const, agentTargetKey, modelId: teamModel.modelId } };
     const first = baseParams({
       execution: { agentTarget, permissionMode: 'default', conversation: { kind: 'fresh' },
         ...(explicitPool ? { connectedServices: pool } : {}),
+        ...(continues ? { modelSelection: startingModel,
+          ...(!usesAgentDefault ? { connectedServices: current === 'own single account' ? profile : pool } : {}),
+        } : {}),
         ...(plainGuest ? { connectedServices: noFallback, modelSelection: { v: 2, updatedAt: 1,
           ref: { source: 'team_resource', ...teamModelRef } } } : {}) },
     });
+    if (continues) {
+      const save = (params: ReturnType<typeof baseParams>) => async (execution: Parameters<Parameters<WorkflowStepExecutor>[0]['onInputAccepted']>[0]) => {
+        storedExecution = JSON.stringify({ ...params.invocation, execution });
+      };
+      const record = (params: ReturnType<typeof baseParams>) => ({
+        onInputAccepted: save(params),
+        onExecutionObservation: async ({ execution }: Parameters<NonNullable<Parameters<WorkflowStepExecutor>[0]['onExecutionObservation']>>[0]) => {
+          if (execution?.kind === 'detached_run') await save(params)(execution);
+        },
+      });
+      const exec = createExecutor();
+      await expect(exec({ ...first, ...record(first) })).resolves.toMatchObject({ kind: 'completed' });
+      const previous = readStoredExecution();
+      expect(previous.providerResumeIdentity).toEqual(providerResumeIdentity);
+      expect(nativeRequests[0]).toMatchObject(personal
+        ? { connectedServices: profile, modelId: startingModel.ref.modelId }
+        : { teamCredentialModel: teamModel, modelId: teamModel.modelId });
+      if (current === 'own to own') activePersonalAccount = secondAccountId;
+      if (current === 'own to shared') activePersonalAccount = null;
+      if (current === 'shared to own') activePersonalAccount = accountId;
+
+      const next = baseParams({
+        invocation: { ...first.invocation, logicalInvocationRecordId: 'continue-invocation' },
+        execution: { agentTarget, permissionMode: 'default',
+          ...(!usesAgentDefault ? { connectedServices: current === 'own single account' ? profile : pool } : {}),
+          ...(current === 'shared to own' || usesAgentDefault ? { modelSelection: startingModel } : {}),
+          conversation: { kind: 'from_step', producer: { blockId: first.step.id, scope: { kind: 'current' } } } },
+      });
+      const readsBeforeContinuing = [...poolReads];
+      if (current === 'shared to own') {
+        await expect(createExecutor()({ ...next, execution: { ...next.execution, modelSelection: {
+          ...startingModel, ref: { ...startingModel.ref, modelId: replacementModel.modelId },
+        } } })).resolves.toMatchObject({ kind: 'needs_attention', code: 'workflow_conversation_unavailable' });
+        expect(nativeRequests).toHaveLength(1);
+      }
+      const continueExecution = liveSend ? exec : createExecutor();
+      const result = await continueExecution({ ...next, ...record(next) });
+      expect(result, JSON.stringify({ result, retained: previous.runtimeSelection,
+        requested: projectWorkflowRetainedRuntimeSelectionV1(next.execution), poolReads })).toMatchObject({ kind: 'completed' });
+      const continued = readStoredExecution();
+      expect(continued.runtimeSelection).toEqual(previous.runtimeSelection);
+      if (liveSend) {
+        expect(continued.runId).toBe(previous.runId);
+        expect(nativeRequests).toHaveLength(1);
+        expect(poolReads).toEqual(readsBeforeContinuing);
+        return;
+      }
+      const resumedStart = personal
+        ? { connectedServices: current === 'own to own' ? pool : profile,
+          modelId: startingModel.ref.modelId, resumeHandle: providerResumeIdentity }
+        : { teamCredentialModel: teamModel, modelId: teamModel.modelId, resumeHandle: providerResumeIdentity };
+      expect(nativeRequests[1]).toMatchObject(resumedStart);
+      if (current === 'own to own') expect(nativeAccounts).toEqual([accountId, secondAccountId]);
+
+      await expect(createExecutor()({ ...next, invocation: { ...next.invocation, attempt: '1', logicalInvocationRecordId: 'retry-invocation',
+        recovery: { conversation: 'same_conversation', input: { kind: 'original' } } },
+      recoveryPreviousExecution: continued, recoveryPreviousWorkspace: next.workspace })).resolves.toMatchObject({ kind: 'completed' });
+      expect(nativeRequests[2]).toMatchObject(resumedStart);
+      expect(poolReads).toEqual(readsBeforeContinuing);
+      return;
+    }
     if (personal) {
       await expect(createExecutor()(first)).resolves.toMatchObject({ kind: 'completed', result: { done: true } });
       expect(nativeRequests).toEqual([expect.objectContaining({ connectedServices: { v: 2, bindingsByServiceId: {

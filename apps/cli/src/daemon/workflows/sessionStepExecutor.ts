@@ -23,6 +23,7 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { parseSpecialCommand } from '@happier-dev/protocol/sessions/messages/special-commands';
 import { areSessionCapabilitySelectionsEquivalentV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { formatWorkflowStepSessionTitle } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { SessionInputAttention } from '@/session/services/sessionInputAttention';
 import { cancelSessionInput } from '@/session/services/cancelSessionInput';
@@ -1718,6 +1719,12 @@ function assertWorkflowSessionReuseCompatible(
     if (requestedValue === null) retainedValue = retained ?? null;
     // Every Agent reports the runtime it started with; without a chosen one there is nothing to compare.
     if (field === 'runtimeDescriptorV1' && requestedValue === null) continue;
+    if (field === 'connectedServices') {
+      if (requested.connectedServices) requestedValue = projectConnectedServiceBindingsForChild(requested.connectedServices);
+      if (actual.runtimeSelection?.connectedServices) {
+        retainedValue = projectConnectedServiceBindingsForChild(actual.runtimeSelection.connectedServices);
+      }
+    }
     if (field === 'unlistedTools') retainedValue = retained ?? 'ask';
     if (field === 'acpSessionModeId') {
       requestedValue = resolveSessionModeOverrideValue(requested.acpSessionModeId, actual.sessionModes);

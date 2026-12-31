@@ -1,3 +1,8 @@
+import '../../../../ui/sources/dev/vitestSetup';
+import * as React from 'react';
+import { renderScreen } from '../../../../ui/sources/dev/testkit/render/renderScreen';
+import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/harness/syncSingletonLoader';
+import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -22,6 +27,11 @@ import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, WORKF
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectExternalActionRequesterInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { TeamCredentialResourceDiscoverInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 
@@ -61,6 +71,13 @@ import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 beforeEach(() => { vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity); });
+
+vi.mock('react-native', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('../../../../ui/sources/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('../../../../ui/sources/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+  splitStreamingRevealTextParts: () => { throw new Error('Unexpected vendor Markdown reveal in the Workflow start form'); },
+}));
 
 type Routes = Parameters<typeof startDaemonControlServer>[0];
 const listener = vi.hoisted(() => ({ routes: null as unknown }));
@@ -138,11 +155,13 @@ async function admitEncryptedGuestStart(input: Readonly<{ happyHomeDir: string;
     dispose: async () => { await prepared.cleanupOnFailure(); await opened.dispose(); } };
 }
 
-type WorkflowStart = Readonly<{ kind: 'kept' | 'pressed'; empty?: true; reopened?: true }>;
+type SealedWorkflowStart = Readonly<{ kind: 'kept' | 'pressed'; empty?: true; reopened?: true }>;
+type WorkflowStart = SealedWorkflowStart | Readonly<{ kind: 'full'; selection: 'shared' | 'personal' | 'profile' }>;
+const modelId = 'claude-haiku-4-5';
 const workflowRunId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const agentTarget = { kind: 'agent', identity: { pluginId: service.pluginId, localId: 'claude' } } as const;
 
-async function prepareWorkflowStart(start: WorkflowStart, installation: Parameters<typeof readOwnInstallationRecipient>[0]) {
+async function prepareWorkflowStart(start: SealedWorkflowStart, installation: Parameters<typeof readOwnInstallationRecipient>[0]) {
   const homeId = `srv_${'r'.repeat(32)}`;
   const accountId = 'guest';
   const installed = { homeId, machineId, installationId: installation.installationId };
@@ -199,6 +218,48 @@ async function prepareWorkflowStart(start: WorkflowStart, installation: Paramete
   };
 }
 
+async function pressFullWorkflowStart(selection: 'shared' | 'personal' | 'profile', directory: string) {
+  await loadSyncSingletonForTests();
+  const { WorkflowRunComposer } = await import('../../../../ui/sources/components/workflows/run/WorkflowRunComposer');
+  const { ModalProvider } = await import('../../../../ui/sources/modal/ModalProvider');
+  const { readWorkflowRunStartForNewComputer } = await import('../../../../ui/sources/components/workflows/run/useWorkflowRunNowController');
+  const document = { text: 'Work', references: [], attachments: [] };
+  const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [
+    { kind: 'step', id: 'step', document, input: [], result: { kind: 'text' }, execution: {
+      agentTarget, executionTarget: { kind: 'detached_run' }, permissionMode: 'safe-yolo', conversation: { kind: 'fresh' },
+      modelSelection: { v: 2, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', source: 'native', modelId }, updatedAt: 1 },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        [serviceId]: selection === 'profile'
+          ? { source: 'connected', selection: 'profile', profileId: 'work' }
+          : { source: 'connected', selection: 'group', groupId: 'main' },
+      } },
+    } },
+    { kind: 'wait', id: 'done', document, result: { kind: 'text' } },
+  ] });
+  let submission: ReturnType<typeof readWorkflowRunStartForNewComputer> | undefined;
+  const screen = await renderScreen(React.createElement(ModalProvider, {},
+    React.createElement(WorkflowRunComposer, {
+      definition, inputs: [], values: {}, machineId, directory, onCancel() {}, onChangeValues() {},
+      onRun: (inputs, roleOverrides) => {
+        const { source } = prepareWorkflowRunStartV1({ definition, inputs });
+        submission = readWorkflowRunStartForNewComputer({ runId: workflowRunId, source, inputs,
+          roleOverrides: roleOverrides && [...roleOverrides] });
+      },
+    })));
+  try {
+    await screen.pressByTestIdAsync('workflow-run-inputs-run');
+  } finally { await screen.unmount(); }
+  if (submission?.source.kind !== 'inline') throw new Error('The App form did not submit the reviewed Workflow');
+  const { defaults, blocks } = submission.source.definition;
+  const [step] = blocks;
+  if (step?.kind !== 'step') throw new Error('Expected the first reviewed step');
+  const { executionTarget, selection: execution } = resolveWorkflowStepSelectionV1({ defaults, step: step.execution });
+  if (executionTarget?.kind !== 'detached_run' || !execution.agentTarget
+    || !execution.permissionMode || !execution.conversation) throw new Error('Expected an admitted detached step');
+  return { step, executionTarget, execution: { ...execution, agentTarget: execution.agentTarget,
+    permissionMode: execution.permissionMode, conversation: execution.conversation } };
+}
+
 /** Owner and guest each have a login group "main"; a guest's background Run meets a short limit on theirs. */
 async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'standard' | 'off'>>,
   accessLost?: 'withdrawn' | 'not found' | 'not opened' | 'not known', encryptedStart?: Readonly<{ chooses: string; team?: true; subscription?: true }>, workflowStart?: WorkflowStart,
@@ -225,7 +286,8 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
             revisionSemantics: 'revisioned', credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [] })) }) };
       case '/v4/connect/qualified/group': {
         groupReads.push(account);
-        const shared = account === 'guest' && plainStart === 'shared';
+        const shared = account === 'guest' && (plainStart === 'shared'
+          || workflowStart?.kind === 'full' && workflowStart.selection === 'shared');
         return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: { service, groupId: 'main' },
           incarnation: `${account}-main`, displayName: 'Main', policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, resumePromptMode: choices[account] },
           activeConnectedAccountId: shared ? null : 'work', ...(shared ? { activeTeamCredentialMemberKey: 'shared' } : {}),
@@ -245,6 +307,34 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       default: throw new Error(`Unexpected Home read ${requestUrl.pathname}`);
     }
   });
+  let discoveryError: unknown;
+  if (workflowStart?.kind === 'full' && workflowStart.selection === 'shared') {
+    vi.spyOn(axios, 'request').mockImplementation(async config => {
+      try {
+        expect(new URL(config.url!).pathname).toBe(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1);
+        expect(accountOf(config.headers?.Authorization)).toBe('guest');
+        const request = (typeof config.data === 'string' ? JSON.parse(config.data) : config.data) as TeamCredentialResourceDiscoverInputV1;
+        expect(request).toMatchObject({ teamIds: [teamSelection.teamId], resourceIds: [teamSelection.use.resourceId],
+          executionMachineId: machineId });
+        const applications = request.applications ?? (request.application ? [request.application] : []);
+        const applicationPages = applications.map(application => ({
+          nextCursor: null,
+          resources: 'implementationIdentity' in application ? [{
+            id: teamSelection.use.resourceId, teamId: teamSelection.teamId, displayName: null, resourceRevision: 1,
+            sourceOwnerDisplayName: null, connectedServiceSelections: [],
+            readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            sourcePresentation: { kind: 'connected_service', service },
+            providerModels: [{ application, descriptor: { id: modelId, name: modelId }, sourceRevision: 'fixture',
+              availability: 'available', selection: { kind: 'team_credential_provider_model', teamId: teamSelection.teamId,
+                resourceId: teamSelection.use.resourceId, expectedResourceRevision: 1, deliveryMode: 'brokered',
+                agentTargetKey: application.agentTargetKey, modelId } }],
+          }] : [],
+        }));
+        return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({ resources: applicationPages.flatMap(page => page.resources), applicationPages, nextCursor: null, failures: [] }) };
+      } catch (error) { discoveryError = error; throw error; }
+    });
+  }
   if (encryptedStart) vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
   const channel = encryptedStart ? await createRequesterCurrentnessSocketHarness() : null;
   const guestCredentials = signIn('guest');
@@ -302,7 +392,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
     const attribution = { serverId, accountId: 'guest', machineId, installationId: fixture.installation!.installationId };
     bootstrap = { attribution, credentials: guestCredentials, serverHttpBaseUrl: homeUrl, getBoundSessionId: () => null,
       accountEncryptionMode: 'plain', allowNativeAccountCredentials: false,
-      savedSecretOperationContext: { readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
+      savedSecretOperationContext: { credentials: guestCredentials, readSnapshot: () => ({ settings: {} }), subscribeAccountSettings: () => () => {} },
       isCurrent: async () => guestHere() } as unknown as AdmittedRequesterSessionBootstrap;
     if (encryptedStart) {
       encryptedRun = await admitEncryptedGuestStart({ installation: fixture.installation!, happyHomeDir: join(directory, 'home'), team: encryptedStart.team, subscription: encryptedStart.subscription });
@@ -313,10 +403,13 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
       retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1 } as const;
     const routes = listener.routes as Routes;
     if (workflowStart) {
-      const openStart = await prepareWorkflowStart(workflowStart, fixture.installation!);
+      const openStart = workflowStart.kind === 'full' ? async () => guestCredentials
+        : await prepareWorkflowStart(workflowStart, fixture.installation!);
       const credentials = await openStart();
       bootstrap = { ...bootstrap, credentials };
       let usedLentAccount: boolean | undefined;
+      let personalKey: string | undefined;
+      let providerBinding: Awaited<ReturnType<typeof prepareExecutionRunProviderLaunch>>['providerBinding'];
       let localInputId = '';
       const execute = createWorkflowDetachedExecutionRunStepExecutor({
         workDepth: 0,
@@ -325,7 +418,7 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'workspace_write' }, machineAdmission: {
           actorAccountId: 'guest', custodianAccountId: 'owner', machineId, installationId: attribution.installationId,
           role: 'use', encryptionMode: 'plain',
-        } }),
+        }, ...(workflowStart.kind === 'full' ? { requesterSessionBootstrap: bootstrap! } : {}) }),
         resolveSharedRunConversation: async () => null,
         resolveProducerConversation: async () => null,
         // The Agent launch is the boundary. Its materialization route is the daemon's real route.
@@ -344,10 +437,31 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           localInputId = start.localInputId ?? '';
           const checkpoint = { ...state, originWorkflowRunId: context?.executionRunWorkflowRunId };
           await retainExecutionRunState(checkpoint, undefined, attribution);
-          if (workflowStart.reopened) {
+          if (workflowStart.kind !== 'full' && workflowStart.reopened) {
             await releaseRetainedExecutionRunHost(checkpoint);
             replacementOccurrence = 'replacement-controller';
             bootstrap = { ...bootstrap!, credentials: await openStart() };
+          }
+          if (workflowStart.kind === 'full') {
+            const launch = await prepareExecutionRunProviderLaunch({
+              backendTarget: state.backendTarget, agentId: 'claude', runId, featureEnabled: true, happyHomeDir: directory,
+              teamCredentialModel: start.teamCredentialModel, connectedServices: start.connectedServices,
+              // The remote Team broker is the delivery boundary.
+              prepareTeamCredentialProviderBinding: async ({ selection }) => selection ? {
+                providerBinding: {
+                  source: { kind: 'team_resource', resourceId: selection.resourceId, resourceRevision: selection.expectedResourceRevision },
+                  model: { id: selection.modelId, name: selection.modelId },
+                  upstream: { protocol: 'anthropic', normalizedUrl: 'http://127.0.0.1:43123', credential: 'apiKey' },
+                  materialization: { v: 1, kind: 'spawnEnv' },
+                },
+                environmentOverlay: [], additionalRedactionValues: [], cleanup: async () => {},
+              } : null,
+            });
+            providerBinding = launch.providerBinding;
+            await launch.cleanupOnExit?.();
+            if (providerBinding && !Object.keys(launch.connectedServices?.bindingsByServiceId ?? {}).length) {
+              return { ok: true, result: { runId, callId: state.callId, sidechainId: state.sidechainId } };
+            }
           }
           const materialized = await routes.materializeConnectedServicesForExecutionRun!({
             activationId: randomUUID(), runId, runnerPid: process.pid, agentId: 'claude', cwd: directory,
@@ -356,9 +470,11 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
           if (!materialized.ok) return { ok: false, errorCode: materialized.failureCause?.code ?? 'account_unavailable',
             error: materialized.errorMessage ?? 'Account unavailable', details: { runCreation: 'noRunCreated' } };
           usedLentAccount = materialized.env?.ANTHROPIC_API_KEY === 'lent-fixture-key';
+          personalKey = materialized.env?.ANTHROPIC_API_KEY;
           return { ok: true, result: { runId, callId: state.callId, sidechainId: state.sidechainId } };
         } },
       });
+      const fullStep = workflowStart.kind === 'full' ? await pressFullWorkflowStart(workflowStart.selection, directory) : null;
       const result = await execute({
         runId: workflowRunId, step: { kind: 'step', id: 'step', document: { text: 'Work', references: [], attachments: [] }, input: [] },
         invocation: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'step', scope: [] },
@@ -367,11 +483,13 @@ async function recoverGuestRun(choices: Readonly<Record<'owner' | 'guest', 'stan
         execution: { agentTarget, permissionMode: 'safe-yolo', conversation: { kind: 'fresh' }, connectedServices: { v: 2, bindingsByServiceId: {
           [serviceId]: { source: 'connected', selection: 'group', groupId: 'main' },
         } } },
+        ...fullStep,
         workspace: { machineId, directory, checkoutRootPath: directory },
         authorization: { admittedPermissionCeiling: 'workspace_write', principal: { kind: 'host' } },
         beforeInputAdmission: async () => {}, onInputAccepted: async () => {},
       });
-      return { result, usedLentAccount, groupReads, liveCredentialReads };
+      if (discoveryError) throw discoveryError;
+      return { result, usedLentAccount, groupReads, liveCredentialReads, personalKey, providerBinding };
     }
     if (plainStart === 'shared') {
       const { createDaemonControlApp } = await vi.importActual<typeof import('../controlServer')>('../controlServer');
@@ -525,3 +643,18 @@ it.each(['kept', 'pressed'] as const)("refuses an account missing from a plainte
   expect(outcome).toMatchObject({ result: { kind: 'failed', code: 'connected_account_not_lendable',
     message: 'connected_account_not_lendable' }, groupReads: [], liveCredentialReads: [] });
 }, 120_000);
+
+it.each(['shared', 'personal', 'profile'] as const)(
+  "prepares a Plain guest's first detached Workflow step on Full access with the %s choice",
+  async selection => {
+    const outcome = await recoverGuestRun({ owner: 'standard', guest: 'standard' }, undefined, undefined, { kind: 'full', selection });
+    if (outcome.result.kind === 'outcome_uncertain') throw new Error(JSON.stringify(outcome.result));
+    expect(outcome).toMatchObject({ result: { kind: 'completed', result: 'Done' }, groupReads: selection === 'profile' ? [] : ['guest'] });
+    if (selection === 'shared') {
+      expect(outcome).toMatchObject({ providerBinding: { source: { kind: 'team_resource', resourceId: teamSelection.use.resourceId }, model: { id: modelId } },
+        liveCredentialReads: [] });
+    } else {
+      expect(outcome).toMatchObject({ personalKey: 'guest-api-key', liveCredentialReads: ['guest'] });
+    }
+  }, 120_000,
+);

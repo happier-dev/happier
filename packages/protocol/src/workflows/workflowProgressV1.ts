@@ -53,6 +53,9 @@ import { isWorkflowNotSetUpCodeV1, PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE, WORKF
 import { LegacyAutomationWorkflowConversionReasonV1Schema } from '../automations/automationLegacyWorkflowConversionReasonV1.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { projectConnectedServiceBindingsForChild } from '../connect/connectedServiceBindings.js';
+import { backendTargetKeysMatch } from '../backends/targets/backendTargetRefV2.js';
+import { projectSessionModelRefToExecutionModelSelection } from '../providers/selection/v2.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { WorkflowRunStartedByV1Schema, WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
 export { WORKFLOW_RUN_STATES_V1, WorkflowRunStateV1Schema, type WorkflowRunStateV1 } from './workflowRunStateV1.js';
@@ -473,7 +476,7 @@ export function projectWorkflowRetainedRuntimeSelectionV1(
 }
 
 /**
- * Exact, key-order-independent equality for retained conversation reuse.
+ * Identity comparison for retained conversation reuse.
  * Invalid or missing witnesses fail closed instead of being interpreted as a
  * matching default selection.
  */
@@ -484,11 +487,35 @@ export function areWorkflowRetainedRuntimeSelectionsEqualV1(
   const retainedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(retained);
   const requestedSelection = WorkflowRetainedRuntimeSelectionV1Schema.safeParse(requested);
   if (!retainedSelection.success || !requestedSelection.success) return false;
-  // Whom the lead hears from is no runtime setting; the conversation keeps the choice it started with.
-  const { helperQuietReport: _retainedReport, ...retainedRuntime } = retainedSelection.data;
-  const { helperQuietReport: _requestedReport, ...requestedRuntime } = requestedSelection.data;
+  const { helperQuietReport: _retainedReport, modelSelection: retainedModel, ...retainedRuntime } = retainedSelection.data;
+  const { helperQuietReport: _requestedReport, modelSelection: requestedModel, ...requestedRuntime } = requestedSelection.data;
+  // Pool members are launch facts; the authored binding identifies the pool itself.
+  if (retainedRuntime.connectedServices) {
+    retainedRuntime.connectedServices = projectConnectedServiceBindingsForChild(retainedRuntime.connectedServices);
+  }
+  if (requestedRuntime.connectedServices) {
+    requestedRuntime.connectedServices = projectConnectedServiceBindingsForChild(requestedRuntime.connectedServices);
+  }
   try {
-    return createCanonicalJsonSigningInput(retainedRuntime) === createCanonicalJsonSigningInput(requestedRuntime);
+    if (createCanonicalJsonSigningInput(retainedRuntime) !== createCanonicalJsonSigningInput(requestedRuntime)) return false;
+    const bindings = Object.values(requestedRuntime.connectedServices?.bindingsByServiceId ?? {});
+    if (requestedModel === undefined && bindings.some(binding => binding.source === 'connected')) return true;
+    if (!retainedModel || !requestedModel) return retainedModel === requestedModel;
+    const retainedLaunchModel = projectSessionModelRefToExecutionModelSelection(retainedModel.ref);
+    const requestedLaunchModel = projectSessionModelRefToExecutionModelSelection(requestedModel.ref);
+    const retainedTeamModel = retainedLaunchModel.teamCredentialModel;
+    const requestedPersonalModel = requestedLaunchModel.modelSelection;
+    if (retainedTeamModel && requestedPersonalModel && !('source' in requestedPersonalModel)
+      && requestedPersonalModel.providerConnectionId === null
+      && Object.values(retainedSelection.data.connectedServices?.bindingsByServiceId ?? {}).some(
+        binding => binding.source === 'connected' && binding.selection === 'group' && !binding.appliedProfileId,
+      )) {
+      // The shared pool selector admits an explicit native id against the
+      // exact same catalog id. Keep the Team resource on the stored launch.
+      return retainedTeamModel.modelId === requestedPersonalModel.modelId
+        && backendTargetKeysMatch(retainedTeamModel.agentTargetKey, requestedPersonalModel.agentTargetKey);
+    }
+    return createCanonicalJsonSigningInput(retainedLaunchModel) === createCanonicalJsonSigningInput(requestedLaunchModel);
   } catch {
     // Optional object members may be explicitly present as `undefined` in
     // process-local callers even though that is not strict JSON. Such a witness
