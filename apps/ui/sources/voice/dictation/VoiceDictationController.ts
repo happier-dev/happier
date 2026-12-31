@@ -57,6 +57,7 @@ export type VoiceDictationFailureReason =
     | 'runtime_unavailable'
     | HostedVoiceStopCause
     | HostedVoiceStartFailure
+    | 'too_many_sessions'
     | typeof SERVER_UNREACHABLE_ERROR_CODE
     | 'transcription_credentials_required'
     | 'transcription_machine_unavailable'
@@ -97,6 +98,7 @@ function resolveDictationCaptureFailure(
 ): Pick<VoiceDictationFailure, 'kind' | 'reason'> {
     let reason: VoiceDictationFailureReason = 'capture_failed';
     if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
+        || error.reason === 'too_many_sessions'
         || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible'
         || error.reason === 'runtime_unavailable' || error.reason === 'stt_language_unavailable'
         || error.reason === 'transcription_failed') {

@@ -93,7 +93,9 @@ describe('createBundledHostedConversationService', () => {
           if (running.size) return Response.json({ allowed: false, reason: 'too_many_sessions' }, { status: 429 });
           return Response.json({ allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs, endpointUrl: "wss://bridge.example.test/v1/realtime", reservedSeconds: 12, purpose: mintPurpose });
         }
-        if (path === '/v1/voice/session/release' && refusesRelease) return Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 });
+        if ((path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') && refusesRelease) {
+          return Response.json({ ok: false, reason: 'upstream_error' }, { status: 503 });
+        }
         if (path === '/v1/voice/session/release') running.delete(JSON.parse(String(init?.body)).leaseId);
         if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
         throw new Error(`Unexpected hosted request: ${path}`);
@@ -365,6 +367,9 @@ describe('createBundledHostedConversationService', () => {
       audio.emitInput(new Float32Array(480).fill(0.5));
       await new Promise(resolve => setTimeout(resolve, 100));
 
+      // The App's socket dropped, but the bridge still has the old connection.
+      running.add('lease-1');
+      refusesRelease = true;
       const firstFinish = voiceDictationController.toggle({ controlId: 'composer', transcriptionSessionId: null });
       await expect(firstFinish).resolves.toEqual({ kind: 'cancelled' });
       expect(voiceDictationController.getSnapshot()).toMatchObject({
@@ -379,6 +384,18 @@ describe('createBundledHostedConversationService', () => {
         status: 'idle', failure: { reason: 'server_unreachable', canRetry: true },
       });
 
+      const beforeCapacityRetry = requests.length;
+      await expect(voiceDictationController.retry('composer')).resolves.toEqual({ kind: 'cancelled' });
+      expect(requests.slice(beforeCapacityRetry).map(({ path, body }) => ({ path, body }))).toEqual([
+        { path: '/v1/voice/token', body: { purpose: 'dictation' } },
+        { path: '/v1/voice/session/release', body: { leaseId: 'lease-1' } },
+      ]);
+      expect(voiceDictationController.getSnapshot()).toMatchObject({
+        status: 'idle', failure: { reason: 'too_many_sessions', canRetry: true },
+      });
+
+      running.delete('lease-1');
+      refusesRelease = false;
       const secondRetry = voiceDictationController.retry('composer');
       await vi.waitFor(() => expect(sockets).toHaveLength(2));
       sockets[0]!.lateTranscript('stale words from the first socket');
@@ -393,7 +410,7 @@ describe('createBundledHostedConversationService', () => {
       expect(sockets[0]!.events.filter(event => event.type === 'input_audio_buffer.append')).toHaveLength(1);
       expect(sockets[1]!.events.filter(event => event.type === 'input_audio_buffer.append')).toHaveLength(1);
       expect(sockets[2]!.events.filter(event => event.type === 'input_audio_buffer.append')).toHaveLength(2);
-      expect(requests.filter(request => request.path === '/v1/voice/token')).toHaveLength(4);
+      expect(requests.filter(request => request.path === '/v1/voice/token')).toHaveLength(5);
     } finally {
       await voiceDictationController.cancel();
       browser.restore();

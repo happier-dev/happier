@@ -126,6 +126,16 @@ describe('AgentInputDictationRecovery', () => {
     expect(onRetry).toHaveBeenCalledOnce();
   });
 
+  it('offers Retry and Discard for Hosted capacity without offering Set up', async () => {
+    const host = await render({
+      failure: { id: 1, sessionId: 'dictation-1', kind: 'provider_error', reason: 'too_many_sessions', canRetry: true },
+    });
+    expect(host.textContent).toContain('settingsVoice.local.machineErrors.voice_in_use');
+    expect(isDisabled(button(host, 'agent-input-dictation-recovery-retry'))).toBe(false);
+    expect(isDisabled(button(host, 'agent-input-dictation-recovery-discard'))).toBe(false);
+    expect(host.querySelector('[data-testid="agent-input-dictation-recovery-setup"]')).toBeNull();
+  });
+
   it('names the cause and offers Retry then Discard while the recording is kept', async () => {
     const onRetry = vi.fn(
       async () => ({ ok: true, result: { status: 'completed' } }) as never,

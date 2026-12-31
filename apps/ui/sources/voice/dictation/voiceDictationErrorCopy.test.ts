@@ -20,6 +20,7 @@ const EXPECTED_FAILURE_KEYS = {
     plan_config_unavailable: 'errors.hostedVoicePlanUnavailable',
     voice_bridge_unavailable: 'errors.hostedVoiceBridgeUnavailable',
     misconfigured: 'voice.readiness.hosted_voice_unconfigured',
+    too_many_sessions: 'settingsVoice.local.machineErrors.voice_in_use',
     model_incompatible: 'voice.readiness.model_incompatible',
     stt_language_unavailable: 'voice.readiness.language_unavailable',
     runtime_unavailable: 'voice.readiness.model_incompatible',
