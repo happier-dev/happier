@@ -37,6 +37,10 @@ export type MachineVitalsActionResultById = {
         attention?: ActionDtoShape_e4dcb4612d194ea9;
     };
     readonly "machines.vitals.history.get": {
+        bucketMs: number;
+        range: '1h' | '24h' | '7d';
+        service: ActionDtoShape_83284194745cbe77;
+    } | {
         range: '1h' | '24h' | '7d';
         bucketMs: number;
         points: (null | {
@@ -57,10 +61,6 @@ export type MachineVitalsActionResultById = {
             txBytes: number;
         };
         service?: undefined | ActionDtoShape_83284194745cbe77;
-    } | {
-        range: '1h' | '24h' | '7d';
-        bucketMs: number;
-        service: ActionDtoShape_83284194745cbe77;
     };
     readonly "machines.vitals.summaries.list": {
         machineId: string;

@@ -50,12 +50,12 @@ export type MachinePresetsActionInputById = {
         homeId: string;
         contentEncryptionMode: 'e2ee' | 'plain';
         recipients: ActionDtoShape_a8ee82c47d6ac76f[];
-        lastUsedAt?: number | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
-        setupRevision?: number | undefined;
+        lastUsedAt?: number | undefined;
         retention?: ActionDtoShape_356f021077171815;
         wakeOnAcceptedMessage?: boolean | undefined;
         configurationRevision?: number | undefined;
+        setupRevision?: number | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         workflowRunEndEffect?: 'delete' | 'keep' | 'stop' | undefined;

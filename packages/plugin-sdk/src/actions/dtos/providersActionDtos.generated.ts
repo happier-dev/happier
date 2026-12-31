@@ -63,9 +63,9 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.create_contribution": {
         machineId?: string | undefined;
         displayName: null | string;
+        connectionId: string;
         action: 'createContribution';
         savedSecretId: null | string;
-        connectionId: string;
         contributionKey: string;
         enable: boolean;
         authoringReview?: undefined | {
@@ -79,12 +79,12 @@ export type ProvidersActionInputById = {
         roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
+        connectionId: string;
         action: 'createCustom';
         savedSecretId: null | string;
-        connectionId: string;
         template: ActionDtoShape_606eac3cdd2b56d4;
-        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -104,9 +104,9 @@ export type ProvidersActionInputById = {
     readonly "providers.connections.update": {
         expectedRevision: number;
         displayName?: string | undefined;
+        connectionId: string;
         action: 'update';
         deployment?: ActionDtoShape_8a38464082810d9b;
-        connectionId: string;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
@@ -118,37 +118,37 @@ export type ProvidersActionInputById = {
         scope: 'account' | 'machine';
         expectedRevision: number;
         baseUrl?: null | string | undefined;
-        action: 'setEndpointOverride';
         endpointTemplateId: string;
         connectionId: string;
+        action: 'setEndpointOverride';
         publicHeaders?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.duplicate": {
         mode: 'asCustom' | 'sameSource';
         displayName: string;
-        action: 'duplicate';
         connectionId: string;
+        action: 'duplicate';
         newConnectionId: string;
         machineId?: string | undefined;
     };
     readonly "providers.connections.delete": {
-        action: 'delete';
         connectionId: string;
+        action: 'delete';
         machineId?: string | undefined;
     };
     readonly "providers.connections.enabled.set": {
         scope: 'account' | 'connection' | 'machine';
         enabled: boolean;
-        action: 'setEnabled';
         connectionId: string;
+        action: 'setEnabled';
         machineId?: string | undefined;
     };
     readonly "providers.connections.secrets.bind": {
         scope: 'account' | 'machine';
+        connectionId: string;
         action: 'bindSecret';
         savedSecretId: null | string;
-        connectionId: string;
         credentialSlotId: string;
         machineId?: string | undefined;
     };
@@ -158,9 +158,9 @@ export type ProvidersActionInputById = {
     };
     readonly "providers.models.projection": {
         mode?: 'management' | 'native_inventory' | 'picker' | undefined;
+        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         application?: ActionDtoShape_60aff03e69a6ecab;
         agentTargetKey: string;
-        connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
         includeDirectMaterialization?: true | undefined;
@@ -215,16 +215,16 @@ export type ProvidersActionInputById = {
         forceRefresh: true;
     };
     readonly "providers.models.manual.add": {
+        connectionId: string;
         action: 'manualAdd';
         models: ActionDtoShape_171788ee781709df[];
-        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };
     readonly "providers.models.manual.remove": {
+        connectionId: string;
         action: 'manualRemove';
         modelId: string;
-        connectionId: string;
         expectedConnectionRevision: number;
         machineId?: string | undefined;
     };

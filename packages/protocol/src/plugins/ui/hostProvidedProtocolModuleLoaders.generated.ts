@@ -3494,6 +3494,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowPhases': () => require('@happier-dev/protocol/sessions/work/workflow/sessionWorkflowPhases'),
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunRecordRevision': () => require('@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunRecordRevision'),
     '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1': () => require('@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1'),
+    '@happier-dev/protocol/sessions/workStartPreferencesV1': () => require('@happier-dev/protocol/sessions/workStartPreferencesV1'),
     '@happier-dev/protocol/settings/registry/buildSettingArtifacts': () => require('@happier-dev/protocol/settings/registry/buildSettingArtifacts'),
     '@happier-dev/protocol/settings/registry/settingDefinition': () => require('@happier-dev/protocol/settings/registry/settingDefinition'),
     '@happier-dev/protocol/sharing/cloudDesignPreviewRefresh': () => require('@happier-dev/protocol/sharing/cloudDesignPreviewRefresh'),
