@@ -33,6 +33,7 @@ import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentat
 import { useDetailsTabPresentationField } from '@/components/appShell/panes/details/workspace/detailsTabLifetime';
 import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabels } from './useExecutableParticipantLabel';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { StatusPill } from '@/components/ui/status/StatusPill';
@@ -384,6 +385,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     const short = form === 'short';
     const [presentation, setPresentation] = useParticipantPickerPresentation(short ? 'table' : 'grid');
     const grid = presentation === 'grid';
+    const phone = useDeviceType() === 'phone';
     const [accessoryOpen, setAccessoryOpen] = React.useState(false);
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
@@ -436,15 +438,15 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                 icon: <SessionAgentCatalogIdentityIcon agentId={shown.agentId ?? launch.agentTarget.identity.localId}
                     machineId={launch.executionTarget.machineId} serverId={launch.executionTarget.serverId} size={ICON_SIZE.md} />,
                 label: addedLabels[index] ?? t('session.collaboration.discussion.heldParticipant'),
-                // A list row says its recipe once, in the line that opens it.
-                subtitle: grid ? recipeSummary : undefined,
+                subtitle: recipeSummary, subtitleLines: grid || !phone ? 1 : 2,
                 searchText: recipeSummary,
                 disabled: busy, onSelect: () => onChoose?.(selection),
-                // The tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup).
+                // A tile's fact line is its recipe, and opens it (lab qa-1216: the line opens the setup). A list row keeps the
+                // recipe as its own line (two on a phone), with Change and its box at the row's end (lab dpRev `two`, `twoP`).
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(`who:added:${index}`, node); }}>
                     <WhoFactButton optionId={`who:added:${index}`} testID="second-opinion.change-model"
-                        label={recipeSummary || t('common.change')}
+                        label={(grid && recipeSummary) || t('common.change')}
                         accessibilityLabel={t('common.change')}
                         disabled={busy || openRecipe !== null}
                         onPress={() => { openOptions(`who:added:${index}`); setRecipe('change');
@@ -467,7 +469,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
             const decoration = { ...(grid || short ? {} : compactFact), rightAccessoryOutsidePressable: true,
-                rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
+                rightAccessory: <View collapsable={false} style={styles.factAnchor} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
                         label={fact || t('common.change')} accessibilityLabel={t('common.change')}
                         tone={fixes ? 'attention' : undefined}
@@ -593,7 +595,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, overview, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, added, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, hostAddAgent?.testID, hostAddAgent?.label, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, overview, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery, phone]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
@@ -733,5 +735,7 @@ const styles = StyleSheet.create((theme) => ({
     groupActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, flexShrink: 1, minWidth: 0 },
     groupNote: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
     fieldTrigger: { justifyContent: 'center' },
+    // A long fact ends in "…" instead of pushing the row's box past its edge.
+    factAnchor: { flexShrink: 1, minWidth: 0 },
     rowFact: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1, maxWidth: '50%' },
 }));

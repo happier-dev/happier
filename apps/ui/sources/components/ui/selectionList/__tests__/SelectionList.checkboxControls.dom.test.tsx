@@ -468,7 +468,7 @@ describe('a checkbox list whose options keep their own mark', () => {
     });
 });
 
-it('moves from the second added reviewer to its Change control with ArrowDown and Tab', () => {
+it('says an added reviewer\'s setup on its own row, and moves to its Change control with ArrowDown and Tab', () => {
     const accountLifetime: ServerAccountScopeLifetime = {
         scope: { serverId: 'review-home', accountId: 'owner' },
         isCurrent: () => true,
@@ -494,6 +494,8 @@ it('moves from the second added reviewer to its Change control with ArrowDown an
     const second = dom.must('contextual-start-who:contextual-start-who:option-wrapper:who:added:1');
     const change = second.querySelector('[data-testid="second-opinion.change-model"]');
     expect(change).not.toBeNull();
+    expect(second.querySelector('[role="checkbox"]')!.textContent).toContain('/review');
+    expect(change!.textContent).not.toContain('/review');
     const search = dom.must('contextual-start-who:header:input');
     search.focus();
     expect(dom.key(search, 'ArrowDown').defaultPrevented).toBe(true);
