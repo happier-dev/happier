@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createAccountKvCipher, openAccountKvJsonRow, type AccountKvEncodedSnapshot } from '../crypto/accountKvCipher.js';
+import { admitAccountWritePolicy } from '../crypto/accountScopedCipher.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { bytesToHex } from '@noble/hashes/utils.js';
-import { createTaskResourceClientV1, createTaskResourceSessionLinkPortV1, executeInternalTaskAction, executeInternalTaskReorder, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
+import { createTaskResourceClientV1, createTaskResourceSessionLinkPortV1, executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort, type TaskResourceClientOptionsV1 } from './todoActionOperationsV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceV1Schema, TaskAccessGrantSetRequestV1Schema, TaskAccessRecipientCensusResponseV1Schema, TaskRecipientKeyEnvelopeCommitInputV1Schema, buildTaskAddressKeyV1, TaskResourceDeleteRequestV1Schema, TaskResourceContentV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { signAccountContentKeyBindingV1 } from '../crypto/accountContentKeyBindingV1.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
@@ -13,7 +15,7 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { packSessionDataKeyBundle, readSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
-import { applyTodoSessionLinkV1, createTodoItemV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
+import { applyTodoSessionLinkV1, createTodoItemV1, makeTodoGiveBackTakeKeyV1, updateTodoItemV1, transitionTodoItemV1 } from './todoSessionLinkV1.js';
 import { InternalTaskEditInputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import { createActionExecutor, type ActionExecutorDeps } from '../actions/actionExecutor.js';
 import { listOwedResourceRecipientsV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -114,6 +116,48 @@ const chosen = (audience: Partial<ItemShareAudienceV1> = { accountIds: ['peer'] 
   const record = setItemShareAudiencesV1(emptyItemSharesV1('task'), [{ id: buildTaskAddressKeyV1(address), audience: { ...nobody, ...audience } }]);
   return (id: string) => admitItemRecipientsV1(record, id);
 };
+
+const newerFields = {
+  futureTask: { by: 'newer App' },
+  links: [{ url: 'https://example.com', futureLabel: 'newer reference' }],
+};
+
+async function exerciseStoredTaskEdits(
+  mutate: (actionId: 'tasks.internal.edit' | 'tasks.internal.transition', input: object) => ReturnType<typeof executeInternalTaskAction>,
+  readStored: () => Promise<unknown>,
+) {
+  const expectStored = async (changed: object) => {
+    const value = await readStored();
+    expect(value).toMatchObject({ ...newerFields, ...changed });
+    expect(value).not.toHaveProperty('notes');
+    return value;
+  };
+  const title = 'Edited by older App';
+  const edited = await mutate('tasks.internal.edit', { fields: { title, notes: null } });
+  expect(edited).toMatchObject({ status: 'applied', todo: { title, links: [{ url: 'https://example.com' }] } });
+  expect(edited).not.toHaveProperty('todo.futureTask');
+  expect(edited).not.toHaveProperty('todo.links.0.futureLabel');
+  await expectStored({ title });
+
+  for (const state of ['completed', 'unstarted'] as const) {
+    expect(await mutate('tasks.internal.transition', { state })).toMatchObject({ status: 'applied', todo: { state } });
+    await expectStored({ state, done: state === 'completed' });
+  }
+
+  const attemptBinding = { sessionId: 'worker' };
+  const takeKey = makeTodoGiveBackTakeKeyV1('test-press');
+  const taken = await mutate('tasks.internal.transition', { state: 'started', claim: { kind: 'take', attemptBinding, takeKey } });
+  expect(taken).toMatchObject({ status: 'applied', beforeTake: { takeKey, state: 'unstarted' }, todo: { state: 'started' } });
+  if (!('beforeTake' in taken)) throw new Error('Take did not return the give-back facts');
+  await expectStored({ state: 'started', attemptBinding });
+
+  expect(await mutate('tasks.internal.transition', { state: 'unstarted', claim: {
+    kind: 'release', attemptBinding, beforeTake: taken.beforeTake,
+  } })).toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+  const returned = await expectStored({ state: 'unstarted' });
+  expect(returned).not.toHaveProperty('attemptBinding');
+  expect(returned).not.toHaveProperty('takeReceipt');
+}
 
 describe('resource-aware task operations', () => {
   it.each(['plain', 'e2ee'] as const)('preserves stored fields and redacts inherited pauses when deleting a %s phase', async mode => {
@@ -484,44 +528,83 @@ describe('resource-aware task operations', () => {
     expect(reopened.storedTodo).not.toHaveProperty('howTested');
   });
 
-  it.each(['plain', 'e2ee'] as const)('keeps newer %s Task content through promotion, edit, link and claim', async mode => {
-    const future = { futureTask: { by: 'owner' }, links: [{ url: 'https://example.com', futureLabel: 'reference' }] };
-    const state = fixture(mode, 'current', future);
-    const resources = state.options('owner');
+  it.each(['plain', 'e2ee'] as const)('keeps newer fields through real edits of a shared %s Task', async mode => {
+    const state = fixture(mode, 'current', newerFields);
+    const resources = state.options('peer');
     const address = { ownerAccountId: 'owner', taskId: 'task' };
-    const client = createTaskResourceClientV1(resources);
-    const scope = { serverId: 'home', accountId: 'owner' };
+    const owner = createTaskResourceClientV1(state.options('owner'));
+    const peer = createTaskResourceClientV1(resources);
+    await owner.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
     const readStored = async () => {
-      const current = await client.read(address);
+      const current = await peer.read(address);
       const content = current.resource.content;
-      return content.t === 'plain' ? content.v : 'k' in content
-        ? resources.crypto.open(content.c, current.dataKey!) : (await resources.crypto.openAccount(content.c)).value;
+      if (mode === 'plain' && content.t === 'plain') return content.v;
+      if (mode === 'e2ee' && content.t === 'encrypted' && 'k' in content && current.dataKey) {
+        expect(Object.keys(content).sort()).toEqual(['c', 'k', 't']);
+        return resources.crypto.open(content.c, current.dataKey);
+      }
+      throw new Error('Expected the shared Task in its stored encryption mode');
     };
-    expect(await readStored()).toMatchObject(future);
+    expect(await readStored()).toMatchObject(newerFields);
+    const ownerScope = { serverId: homeId, accountId: 'owner' };
+    await applyTodoSessionLinkV1({ taskId: 'task', scope: ownerScope, session: { ...ownerScope, sessionId: 'link' } },
+      createTaskResourceSessionLinkPortV1(owner, address), { requireCurrent: () => {} });
+    expect(await readStored()).toMatchObject({ ...newerFields, linkedSessions: expect.any(Object) });
+
+    await exerciseStoredTaskEdits(async (actionId, input) => executeInternalTaskAction({
+      actionId, input: { ...address, ...input, expectedVersion: (await peer.read(address)).resource.version },
+      scope: { serverId: homeId, accountId: 'peer' }, resources, requireCurrent: () => {}, createId: () => 'unused',
+      port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
+        mutate: async () => { throw new Error('Peer edits use the resource'); } },
+    }), readStored);
+    if (mode === 'e2ee') expect(JSON.stringify(state.writes)).not.toContain('futureTask');
+  });
+
+  it.each(['plain', 'e2ee'] as const)('keeps newer fields through real edits of a personal %s Task and index', async mode => {
+    const cipher = createAccountKvCipher({
+      mode, material: mode === 'e2ee' ? { type: 'contentRoot', contentRoot: randomBytes(32) } : null,
+      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: 1 }),
+      dataKeyCipher: () => { throw new Error('This fixture uses current Account KV bytes'); },
+    });
+    const futureIndex = { privateIndexNote: 'newer ordering metadata' };
+    const rows = new Map<string, AccountKvEncodedSnapshot>([
+      ['todo.task', { version: 0, value: await cipher.seal({
+        ...createTodoItemV1({ id: 'task', title: 'Original', notes: 'Clear these notes' }, 1), ...newerFields,
+      }) }],
+      ['todo.index', { version: 0, value: await cipher.seal({ undoneOrder: ['task'], completedOrder: [], futureIndex }) }],
+    ]);
+    const requireCurrent = () => {};
+    const read = (key: string) => openAccountKvJsonRow({
+      row: rows.get(key) ?? { value: null, version: -1 }, cipher, requireCurrent,
+    });
+    const port: AccountJsonKvCollectionPort = {
+      read,
+      list: async () => Promise.all([...rows.keys()].map(async key => ({ key, ...await read(key) }))),
+      mutate: async mutations => {
+        const stale = mutations.filter(({ key, version }) => (rows.get(key)?.version ?? -1) !== version);
+        if (stale.length) return { success: false, errors: await Promise.all(stale.map(async ({ key }) => ({ key, ...await read(key) }))) };
+        const results = [];
+        for (const { key, version, value } of mutations) {
+          rows.set(key, { value: await cipher.seal(value), version: version + 1 });
+          results.push({ key, version: version + 1 });
+        }
+        return { success: true, results };
+      },
+    };
+    await exerciseStoredTaskEdits((actionId, input) => executeInternalTaskAction({
+      actionId, input: { taskId: 'task', ...input, expectedVersion: rows.get('todo.task')!.version },
+      scope: { serverId: homeId, accountId: 'owner' }, port, requireCurrent, createId: () => 'unused',
+    }), async () => (await read('todo.task')).value);
+    expect(await read('todo.index')).toMatchObject({
+      version: 2, value: { undoneOrder: ['task'], completedOrder: [], futureIndex },
+    });
     if (mode === 'e2ee') {
-      await client.share(address, { kind: 'account', accountId: 'peer' }, 'edit', chosen());
-      expect.soft(await readStored()).toMatchObject(future);
+      for (const [key, row] of rows) {
+        const envelope: unknown = JSON.parse(new TextDecoder().decode(decodeBase64(row.value!)));
+        expect(envelope).toEqual({ t: 'encrypted', c: expect.any(String) });
+        expect(JSON.stringify(envelope)).not.toContain(key === 'todo.task' ? 'futureTask' : 'futureIndex');
+      }
     }
-    const invoke = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
-      executeInternalTaskAction({ actionId, input, scope, resources, requireCurrent: () => {}, createId: () => 'unused',
-        port: { read: async () => ({ value: null, version: -1 }), list: async () => [],
-          mutate: async () => { throw new Error('Versioned edits use the resource'); } } });
-    const edited = await invoke('tasks.internal.edit', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
-      fields: { title: 'Edited by older App', notes: null } });
-    expect(edited).toMatchObject({ status: 'applied', todo: { title: 'Edited by older App', links: [{ url: 'https://example.com' }] } });
-    if (edited.status !== 'applied' || !('todo' in edited)) throw new Error('Task edit did not apply');
-    expect(edited.todo).not.toHaveProperty('futureTask');
-    expect(edited.todo.links?.[0]).not.toHaveProperty('futureLabel');
-    const session = { ...scope, sessionId: 'worker' };
-    await applyTodoSessionLinkV1({ taskId: 'task', scope, session }, createTaskResourceSessionLinkPortV1(client, address),
-      { requireCurrent: () => {} });
-    expect(await invoke('tasks.internal.transition', { taskId: 'task', expectedVersion: (await client.read(address)).resource.version,
-      state: 'started', claim: { kind: 'take', attemptBinding: { sessionId: 'worker' } } }))
-      .toMatchObject({ status: 'applied', todo: { state: 'started', attemptBinding: { sessionId: 'worker' } } });
-    const reopened = await readStored();
-    expect(reopened).toMatchObject({ ...future, title: 'Edited by older App', attemptBinding: { sessionId: 'worker' },
-      linkedSessions: expect.any(Object) });
-    expect(reopened).not.toHaveProperty('notes');
   });
 
   const linkA = { url: 'https://example.com' };

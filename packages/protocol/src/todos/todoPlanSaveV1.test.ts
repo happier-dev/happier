@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { InternalTaskCreateOutputSchema, InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '../actions/internalTaskActions.js';
 import type { TaskResourceClientOptionsV1 } from './taskResourceClientV1.js';
+import { TaskPlanBatchRequestV1Schema, TaskResourceContentV1Schema } from './taskResourceV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { planTodoRemovalV1 } from './todoRemovalV1.js';
 import { savedWorkRunNameV1 } from './todoPlanSaveV1.js';
@@ -57,10 +58,28 @@ function planHome(options: { ownKey?: Set<string>; rollbackConflict?: boolean } 
   };
   const resources: TaskResourceClientOptionsV1 | undefined = options.ownKey && {
     accountId: scope.accountId, requireCurrent() {},
-    request: async ({ path }) => {
+    request: async ({ method, path, body }) => {
+      if (method === 'POST' && path === '/v1/tasks/batch') {
+        const batch = TaskPlanBatchRequestV1Schema.parse(body);
+        const plain = (content: ReturnType<typeof TaskResourceContentV1Schema.parse>) => {
+          if (content.t !== 'plain') throw new Error('Expected plain storage');
+          return content.v;
+        };
+        const indexContent = TaskResourceContentV1Schema.parse(JSON.parse(Buffer.from(batch.index.value, 'base64').toString()));
+        const result = await port.mutate([
+          ...batch.writes.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: plain(row.content) })),
+          ...batch.removals.map(row => ({ key: `todo.${row.taskId}`, version: row.expectedVersion, value: null })),
+          { key: 'todo.index', version: batch.index.expectedVersion, value: plain(indexContent) },
+        ]);
+        return result.success
+          ? { status: 200, body: result }
+          : { status: 409, body: { error: 'task_version_conflict', key: result.errors[0]?.key } };
+      }
       home.lookUps++;
-      const selection = JSON.parse(new URL(path, 'http://home').searchParams.get('selection')!) as { tasks: { taskId: string }[] };
-      return { status: 200, body: { selectionApplied: true, tasks: selection.tasks.flatMap(({ taskId }) => {
+      const encoded = new URL(path, 'http://home').searchParams.get('selection');
+      const selection = encoded ? JSON.parse(encoded) as { tasks?: { taskId: string }[] } : undefined;
+      const tasks = selection?.tasks ?? [...rows.keys()].filter(key => key !== 'todo.index').map(key => ({ taskId: key.slice(5) }));
+      return { status: 200, body: { selectionApplied: true, tasks: tasks.flatMap(({ taskId }) => {
         const row = rows.get(`todo.${taskId}`);
         return !row || row.value === null ? [] : [{ ownerAccountId: scope.accountId, taskId, version: row.version, access: 'owner',
           encryptionMode: 'plain', encryptedDataKey: null, content: { t: 'plain', v: row.value } }];
@@ -664,6 +683,38 @@ describe('Saving a proposed plan', () => {
     const { jobTaskId, tasks } = await home.saved(plan('a'));
     expect(home.rows.get('todo.index')?.value).toMatchObject({ undoneOrder: ['mine', jobTaskId, ...tasks.map(task => task.taskId)],
       completedOrder: [], later: { kept: true } });
+  });
+
+  it('keeps newer saved-plan fields on the private index when a revision removes a part', async () => {
+    const home = planHome({ ownKey: new Set() });
+    const first = await home.saved(plan('a'));
+    const rootId = first.jobTaskId!;
+    const removedId = first.tasks[2]!.taskId;
+    const indexRow = home.rows.get('todo.index')!;
+    const index = indexRow.value as { savedPlans: Record<string, { parts: { id: string }[] }> };
+    const saved = index.savedPlans[rootId]!;
+    const futurePlan = { label: 'private plan metadata' };
+    const futureIndex = { label: 'private index metadata' };
+    indexRow.value = { ...index, futureIndex, savedPlans: { ...index.savedPlans, [rootId]: {
+      ...saved, futurePlan, parts: saved.parts.map(part => ({ ...part, futurePart: { task: part.id } })),
+    } } };
+
+    const revised = plan('b').slice(0, 2);
+    const preview = await home.check(revised, { compare: true });
+    if (preview.status !== 'refused' || preview.reason !== 'task_plan_changed' || !preview.comparison) {
+      throw new Error(JSON.stringify(preview));
+    }
+    expect(preview.comparison.removable).toContain(removedId);
+    expect(await home.save(revised, { revision: { review: preview.comparison.review, remove: [removedId] } }))
+      .toMatchObject({ status: 'plan_applied', jobTaskId: rootId });
+    expect(home.todo(removedId)).toBeNull();
+
+    const persisted = home.rows.get('todo.index')!.value as typeof index;
+    expect(persisted).toMatchObject({ futureIndex });
+    expect.soft(persisted.savedPlans[rootId]).toMatchObject({ futurePlan });
+    expect.soft(persisted.savedPlans[rootId]?.parts).toMatchObject(first.tasks.slice(0, 2).map(({ taskId }) => ({
+      id: taskId, futurePart: { task: taskId },
+    })));
   });
 
   it('keeps its bookkeeping out of what an Action answers', async () => {

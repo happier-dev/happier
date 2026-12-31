@@ -4,6 +4,7 @@ import type { InternalTaskPlanChangedSchema, InternalTaskPlanCreateAppliedSchema
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
+import { replaceStoredObject } from '../json/storedReadSchema.js';
 import { TaskResourceClientErrorV1, type OpenedTaskResourceV1, type TaskResourceClientV1 } from './taskResourceClientV1.js';
 import type { AccountJsonKvCollectionPort, AccountJsonKvMutation } from './todoActionOperationsV1.js';
 import { bindTodoClaimV1, createTodoItemV1, hasTodoEarlierWorkV1, rememberTodoWorker, resolveTodoStateV1, TodoIndexV1StoredSchema, TodoItemV1StoredSchema, type TodoItemV1 } from './todoSessionLinkV1.js';
@@ -490,11 +491,14 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
     const parts = compared.parts.map(part => {
       const version = rows.get(part.id)?.version;
       const baseline = part.previous && version !== part.previous.version ? part.previous.version : version ?? -1;
-      return { ...recordPart(part, baseline + (writtenIds.has(part.id) ? 1 : 0)), ...compared.authored.get(part.id) };
+      return replaceStoredObject(savedPart.shape, part.previous, {
+        ...recordPart(part, baseline + (writtenIds.has(part.id) ? 1 : 0)), ...compared.authored.get(part.id),
+      });
     });
     const retained = compared.omitted.filter(part => !remove.has(part.id)).map(part => ({ ...part, retained: true as const }));
-    const next: SavedPlan = { digest: proposal, nextTask: compared.nextTask, nextPhase: compared.nextPhase,
-      parts: [...parts, ...retained], replay };
+    const next = replaceStoredObject(savedPlan.shape, saved, {
+      digest: proposal, nextTask: compared.nextTask, nextPhase: compared.nextPhase, parts: [...parts, ...retained], replay,
+    });
     const index = TodoIndexV1StoredSchema.parse(indexRow.value);
     const indexValue = retainStoredFields(indexRow.value, index, {
       undoneOrder: [...index.undoneOrder.filter(id => !remove.has(id)), ...compared.changed.filter(todo => !rows.has(todo.id)).map(todo => todo.id)],
@@ -511,7 +515,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
       });
       const keys = new Set(result.results.map(({ key }) => key));
       return [...writes.map(todo => taskKey(todo.id)), ...[...remove].map(taskKey), INDEX_KEY].every(key => keys.has(key))
-        ? applied(parts.map(({ id }) => id), id => compared.present.has(id), rootId)
+        ? applied(compared.parts.map(({ id }) => id), id => compared.present.has(id), rootId)
         : { status: 'uncertain', reason: 'task_receipt_incomplete' };
     } catch (error) {
       if (!(error instanceof TaskResourceClientErrorV1)) throw error;
