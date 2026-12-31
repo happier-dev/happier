@@ -356,6 +356,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
     const received: Record<string, any>[] = []; // The JSON the Session's Machine receives.
     const receivedByHome: string[] = [];
     let responseAfter: Promise<void> | undefined;
+    const timeouts = new Map<string, () => Promise<unknown>>();
     const sendingHomes = [{ serverId, identityId: 'srv_voice_held', accountId },
         ...(otherServerId ? [{ serverId: otherServerId, identityId: otherIdentityId, accountId: otherAccountId }] : [])];
     for (const destination of sendingHomes) for (const actionId of ['action.spec.get', 'session.message.send'] as const) {
@@ -374,6 +375,8 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                 const message = input as Record<string, any>;
                 received.push(message);
                 receivedByHome.push(destination.serverId);
+                const timeout = timeouts.get(message.sessionId);
+                if (timeout) return await timeout();
                 if (responseAfter) await responseAfter;
                 // What the Home answers when it lost the Session's Machine while it waited.
                 if (answerIsLost) return { ok: false, errorCode: 'action_outcome_unknown', error: 'daemon_acknowledgement_lost' };
@@ -433,6 +436,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
         let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
         const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
+        const settlement = createDeferred<VoiceRealtimeToolResultV1>();
         const controller = createVoiceConversationController({
             adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'held',
                 turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
@@ -449,9 +453,12 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
                 readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
                 ...(afterReply ? {
                     queueSessionReply: read => { const result = read(); if (result) answer([result]); },
-                    beginSessionReply: address => {
-                        const settle = voiceHooks.onSessionReplyAwaited(address);
-                        return result => settle?.(result.status === 'success' ? result.output : undefined);
+                    beginSessionReply: (address, stopSignal) => {
+                        const settle = voiceHooks.onSessionReplyAwaited(address, stopSignal);
+                        return result => {
+                            settle?.(result.status === 'success' ? result.output : undefined);
+                            settlement.resolve(result);
+                        };
                     },
                 } satisfies Pick<Parameters<typeof createRealtimeToolBarrierForVoiceHandlers>[0], 'queueSessionReply' | 'beginSessionReply'> : {}),
                 submitResults: async (_id, results) => { answer(results); }, continueResponse: async () => {} }),
@@ -462,7 +469,11 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         deliver({ type: 'tool_calls', responseId: 'reply', calls: [
             { v: 1, responseId: 'reply', callId: `call-${++effect}`, toolName: name, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
         replies.push(() => controller.stop());
-        return { stop: () => { controller.stopActiveResponse(); void feature.controlSharedWork('stop'); }, answer: answered.then(([result]) => result!) };
+        return {
+            stop: () => { controller.stopActiveResponse(); void feature.controlSharedWork('stop'); },
+            answer: answered.then(([result]) => result!),
+            settlement: settlement.promise,
+        };
     };
     const replies: (() => Promise<void>)[] = [];
     const personSpeaks = async () => { turn = ledger.beginPersonTurn(); await admitVoiceVisualTurn(ledger, turn, scope); };
@@ -541,6 +552,16 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
         scope, serverId, otherServerId, otherTitle, otherIdentityId, otherAccountId, share, started, received, receivedByHome, spoken, told, waiting,
+        holdSessionReplyTimeout(sessionId: string) {
+            const release = createDeferred<void>();
+            const localId = `input-${sessionId}`;
+            timeouts.set(sessionId, async () => {
+                await release.promise;
+                return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout',
+                    details: { admission: { status: 'accepted', localId } } };
+            });
+            return { localId, release: () => release.resolve() };
+        },
         holdSessionAnswer() {
             const release = createDeferred<void>();
             responseAfter = release.promise;
@@ -902,6 +923,82 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         await approving;
         expect(await held.ending()).toEqual({ text: expect.stringContaining('It is the Save button.'), continues: false });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
+    });
+
+    it.each(['ready before timeout', 'stop before timeout', 'stop after timeout', 'ready after timeout'] as const)(
+        'settles a Hosted wait with %s', async order => {
+            await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+            const address = { serverId: held.serverId, sessionId: TARGET };
+            const timeout = held.holdSessionReplyTimeout(TARGET);
+            const path = `/v2/sessions/${TARGET}/messages/by-local-id/${timeout.localId}`;
+            const initialReads = home.requestsFor(path).length;
+            const answer = 'The migration check failed.';
+            const turnId = 'late-turn';
+            home.answer(held.serverId, path, { body: { message: {
+                id: 'late-input', seq: 1, localId: timeout.localId, createdAt: 1, updatedAt: 1, acceptedTurnId: turnId,
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Tell me the result' } } },
+                turn: { turnId, status: 'completed', startedAt: 1, updatedAt: 2, terminalAt: 2,
+                    transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 2, finalAssistantMessageSeq: 2 } },
+            } } });
+            home.answer(held.serverId, `/v1/sessions/${TARGET}/messages`, { body: {
+                hasMore: false, nextAfterSeq: null, messages: [{
+                    id: 'late-answer', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { type: 'text', text: answer } } } },
+                }],
+            } });
+            const reply = await held.inReply('sendSessionMessage', { sessionTitle: null, message: 'Tell me the result', reply: 'wait' }, true);
+            expect(await reply.answer).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            try {
+                if (order === 'ready before timeout') await voiceHooks.onReady(address);
+                if (order === 'stop before timeout') reply.stop();
+                timeout.release();
+                expect(await reply.settlement).toMatchObject({ status: 'error', errorCode: 'session_reply_timeout' });
+                if (order === 'stop after timeout') reply.stop();
+                if (order !== 'ready before timeout') await voiceHooks.onReady(address);
+                if (order.startsWith('stop')) {
+                    expect(home.requestsFor(path)).toHaveLength(initialReads);
+                    expect(held.told).toEqual([]);
+                } else {
+                    await vi.waitFor(() => expect(held.told).toEqual([{ text: expect.stringContaining(answer), continues: false }]));
+                    expect(home.requestsFor(path)).toHaveLength(initialReads + 1);
+                }
+                expect(held.received).toHaveLength(1);
+            } finally {
+                timeout.release();
+            }
+        },
+    );
+
+    it('names each destination when two Hosted sends time out in reverse order', async () => {
+        await held.end();
+        held = await startCall({ unnamed: false });
+        await home.setActionPolicy(held.serverId, 'session.message.send', 'voice', 'allowed');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { settings, applySettingsLocal } = storage.getState();
+        applySettingsLocal(normalizeVoiceSettingsLocalDelta({ voice: { ...settings.voice,
+            privacy: { ...settings.voice.privacy, shareSessionSummary: true } } }, settings));
+        const blue = held.holdSessionReplyTimeout(TARGET);
+        const open = held.holdSessionReplyTimeout(OPEN);
+        try {
+            const first = await held.inReply('sendSessionMessage', { sessionTitle: TARGET_TITLE, message: 'First question', reply: 'wait' }, true);
+            const firstWaiting = await first.answer;
+            expect(firstWaiting, JSON.stringify(firstWaiting)).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            const second = await held.inReply('sendSessionMessage', { sessionTitle: 'Open notes', message: 'Second question', reply: 'wait' }, true);
+            const secondWaiting = await second.answer;
+            expect(secondWaiting, JSON.stringify(secondWaiting)).toMatchObject({ status: 'success', output: { status: 'awaiting_reply' } });
+            open.release();
+            const openResult = await second.settlement;
+            blue.release();
+            const blueResult = await first.settlement;
+            expect(held.received.map(message => message.sessionId)).toEqual([TARGET, OPEN]);
+            expect(openResult.summary, JSON.stringify(openResult)).toContain('Open notes');
+            expect(openResult.summary).not.toContain(TARGET_TITLE);
+            expect(blueResult.summary, JSON.stringify(blueResult)).toContain(TARGET_TITLE);
+            expect(blueResult.summary).not.toContain('Open notes');
+        } finally {
+            blue.release();
+            open.release();
+        }
     });
 
     it.each(['stay on the call', 'hang up'] as const)('sends and settles a late approval for the named Session after changing views (%s)', async next => {

@@ -126,6 +126,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     let beforeDecisionRead: (() => Promise<void>) | undefined;
     let beforeSend: (() => Promise<void>) | undefined;
     let returnReleaseUnavailable = false;
+    let onReplyTimeout: ((localId: string) => void) | undefined;
     let decisionSignal: AbortSignal | null | undefined;
     const sentMessages: Array<{ sessionId: string; message: string; reply?: string; returnToSessionId?: string }> = [];
     const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -136,6 +137,10 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             if (reply === 'return' && returnReleaseUnavailable) {
                 return { ok: false, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
                     details: { admission } };
+            }
+            if (reply === 'wait' && onReplyTimeout) {
+                onReplyTimeout(localId);
+                return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
             }
             return admission;
         },
@@ -274,6 +279,11 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
     return {
         serverId, told, continuingReports, readBacks, continuationReadouts, modelSpeech, requests, sentMessages,
+        timeOutReply: () => {
+            const receipt = createDeferred<string>();
+            onReplyTimeout = localId => receipt.resolve(localId);
+            return receipt.promise;
+        },
         failReplyReturnRelease: () => { returnReleaseUnavailable = true; },
         pauseDecisionRead: (beforeRead: () => Promise<void>) => { beforeDecisionRead = beforeRead; },
         decisionSignal: () => decisionSignal,
@@ -1009,6 +1019,35 @@ describe('What Voice asks aloud before it does something', () => {
         await vi.waitFor(() => expect(call.waiting()).toEqual([]));
         expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
         expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'return', returnToSessionId: SESSION }]);
+    });
+
+    it('says the approved message was queued after a reply timeout and retains its receipt on reopen', async () => {
+        await begin({}, SESSION, { boundSession: true });
+        const receipt = call.timeOutReply();
+        const message = 'How is the review going?';
+        const send = { message, reply: 'wait', sessionTitle: null };
+        const asked = await call.calls('sendSessionMessage', send);
+        expect(asked.output).toMatchObject({ kind: 'approval_request_created' });
+        const { artifactId } = asked.output;
+        expect(call.sentMessages).toEqual([]);
+        await call.reads({ text: asked.summary });
+        call.personSpeaks();
+        const beforeDecision = call.continuationReadouts.length;
+        const decision = await says(artifactId);
+
+        await call.disconnect();
+        const reopened = await captureLazyActionAccountContext(call.serverId);
+        try {
+            const artifact = await reopened.fetchArtifact(artifactId);
+            const request = ApprovalRequestSchema.parse(JSON.parse(artifact!.body as string));
+            const { readApprovalExecutionFailure } = await import('@happier-dev/protocol/approvals/approvalExecutionFailure');
+            expect(readApprovalExecutionFailure(request)).toMatchObject({
+                errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted', localId: await receipt } },
+            });
+        } finally { reopened.dispose(); }
+        expect(decision.summary).toContain(t('voiceSurface.sessionSendQueued', {}));
+        expect([...call.continuationReadouts.slice(beforeDecision), ...call.readBacks, ...call.told]).toEqual([decision.summary]);
+        expect(call.sentMessages).toEqual([{ sessionId: SESSION, message, reply: 'wait', returnToSessionId: undefined }]);
     });
 
     it.each(['disconnect', 'stop'] as const)('handles an accepted spoken yes on %s', async close => {

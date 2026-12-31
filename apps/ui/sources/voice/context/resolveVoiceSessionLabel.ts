@@ -1,6 +1,6 @@
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
 import { storage } from '@/sync/domains/state/storage';
-import type { SessionMetadataLike } from '@/sync/domains/session/listing/sessionListLookupState';
+import { findSessionListLookupSession, type SessionMetadataLike } from '@/sync/domains/session/listing/sessionListLookupState';
 import type { ResolvedVoiceContextFormatterPrefs } from '@/voice/context/contextFormatters';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -34,16 +34,19 @@ export function resolveVoiceSessionLabel(
     fallbackLabel?: string;
   }>,
 ): string {
+  const fallback = options?.fallbackLabel ?? 'the current session';
+  if (prefs?.voiceShareSessionSummary !== true) return fallback;
   const state = storage.getState();
   const sessionId = typeof target === 'string' ? target : target.sessionId;
   const ownerMetadata = readVoiceSessionOwnerMetadataFromState(state, target);
-  const label =
-    resolveVoiceSessionAuthoredLabel(ownerMetadata, prefs)
+  let label = resolveVoiceSessionAuthoredLabel(ownerMetadata, prefs)
     ?? resolveVoiceSessionAuthoredLabel(options?.metadata, prefs);
-
-  if (label === sessionId) {
-    return options?.fallbackLabel ?? 'the current session';
+  if (!label) {
+    // The qualified list may have opened the stored title without hydrating the full Session.
+    const row = findSessionListLookupSession(state, target)?.session;
+    if (row?.metadataUnavailable !== true && row?.metadata?.summaryTextStored === true) {
+      label = resolveVoiceSessionAuthoredLabel({ summary: { text: row.metadata.summaryText } }, prefs);
+    }
   }
-
-  return label ?? options?.fallbackLabel ?? 'the current session';
+  return label && label !== sessionId ? label : fallback;
 }

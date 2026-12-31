@@ -45,6 +45,27 @@ describe('resolveVoiceSessionLabel', () => {
       { ...prefs, voiceShareSessionSummary: false })).toBeNull();
   });
 
+  it('names a stored title on a qualified list row and leaves transient titles private', () => {
+    const target = { serverId: getActiveServerSnapshot().serverId, sessionId: 'listed' };
+    const session = createSessionFixture({ id: target.sessionId, serverId: target.serverId,
+      metadata: { ...createSessionFixture().metadata!, path: '/project' } });
+    const row = buildSessionListRenderableFromSession(session, undefined, [
+      { id: 'dictated', kind: 'user-text', localId: null, createdAt: 1, text: 'A transient request' },
+    ]);
+    const stored = buildSessionListRenderableFromSession({
+      ...session, metadata: { ...session.metadata!, summary: { text: 'Release /home/alice/project', updatedAt: 1 } },
+    });
+    const list = (entry: typeof row) => storage.setState({
+      sessionListRowsByServerId: { [target.serverId]: { [target.sessionId]: entry } },
+    });
+    const prefs = { voiceShareSessionSummary: true, voiceShareFilePaths: false };
+    list(row);
+    expect(resolveVoiceSessionLabel(target, prefs)).toBe('the current session');
+    list(stored);
+    expect(resolveVoiceSessionLabel(target, prefs)).toBe('Release <path_redacted>');
+    expect(resolveVoiceSessionLabel(target, { ...prefs, voiceShareSessionSummary: false })).toBe('the current session');
+  });
+
   it('uses the owner title instead of a projected lookup label', () => {
     storage.setState((state: any) => ({
       ...state,

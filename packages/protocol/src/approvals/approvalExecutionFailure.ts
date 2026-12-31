@@ -6,7 +6,7 @@ import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Sche
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
-import { readSessionReplyReturnFailureDetailsV1, SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { readSessionReplyReturnFailureDetailsV1, readSessionReplyTimeoutFailureDetailsV1, SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { SessionSendMessageInputSchema } from '../actions/specs/session/messages.js';
 import { SessionInputHandoffResultV1Schema } from '../sessions/messages/sessionInputHandoffV1.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
@@ -128,12 +128,17 @@ function parseStrictApprovalFailure(input: Readonly<{
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
   if (input.request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const details = readSessionReplyReturnFailureDetailsV1(input.failure);
+    const timeout = readSessionReplyTimeoutFailureDetailsV1(input.failure);
+    const details = timeout ?? readSessionReplyReturnFailureDetailsV1(input.failure);
     if (details) {
       if (admittedReceipt) return { ...input.failure, details };
       const args = SessionSendMessageInputSchema.safeParse(input.request.actionArgs).data;
-      return args && 'reply' in args && args.reply === 'return'
+      const origin = input.request.executionOriginV1;
+      const session = timeout?.inputMessageRef?.session;
+      return args && 'reply' in args && args.reply === (timeout ? 'wait' : 'return')
         && (args.localId === undefined || args.localId === details.admission.localId)
+        && (!session || (session.sessionId === (args.sessionId ?? origin.sessionId)
+          && isSameApprovalHome(input.request, session.serverId, origin.serverId)))
         ? { ...input.failure, details } : null;
     }
   }

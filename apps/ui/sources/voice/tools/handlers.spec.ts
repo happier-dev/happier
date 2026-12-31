@@ -2708,7 +2708,9 @@ describe('voice tool handlers', () => {
     });
     expect(daemonRpc).toHaveBeenCalledWith(expect.objectContaining({
       serverUrl: homeUrlA, sessionId: 'm1', method: RPC_METHODS.SESSION_SPAWN_NEW,
-      payload: expect.objectContaining({ ...spawnInput, agentTarget: selectedAgentTarget, executionTarget: { serverId: homeA, machineId: 'm1' } }),
+      // The member's work settings travel with the first message, as from the composer.
+      payload: expect.objectContaining({ ...spawnInput, initialInput: expect.objectContaining(spawnInput.initialInput),
+        agentTarget: selectedAgentTarget, executionTarget: { serverId: homeA, machineId: 'm1' } }),
     }));
 
     // The new Session arrives through the ordinary server projection. Global

@@ -4,7 +4,7 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
@@ -1022,6 +1022,14 @@ export function createVoiceToolHandlers(
             }
           }
         }
+      }
+    }
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && !res.ok) {
+      const timeout = readSessionReplyTimeoutFailureDetailsV1(res);
+      const target = timeout?.inputMessageRef?.session ?? actionSessionAddress;
+      if (timeout && target) {
+        const title = readSendRecipientTitle(target);
+        if (title) res = { ...res, details: { ...asPlainObject(res.details), title } };
       }
     }
     res = await includeBrowserReview(actionId, actionInput, res);

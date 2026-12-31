@@ -71,7 +71,7 @@ export type RealtimeToolContinuation = (
   hostText?: string, continueAfterReadout?: true, awaitingSessionReply?: boolean,
 ) => Promise<void>;
 
-export type BeginSessionReply = (target: SessionAddress) => ((result: VoiceRealtimeToolResultV1) => void) | undefined;
+export type BeginSessionReply = (target: SessionAddress, stopSignal?: AbortSignal) => ((result: VoiceRealtimeToolResultV1) => void) | undefined;
 export type QueueSessionReply = (readResult: () => VoiceRealtimeToolResultV1 | null) => void;
 
 type RealtimeToolBarrierDeps = Readonly<{
@@ -441,6 +441,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     responseId: string,
     calls: readonly VoiceRealtimeToolCallV1[],
     record: ResponseRecord,
+    deferredReplyStopSignal?: AbortSignal,
   ): Promise<RetainedBarrierResult> => {
     const controller = record.controller;
     const cancelledResults = (): readonly RetainedToolResult[] => Object.freeze(
@@ -476,7 +477,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
           const awaiting = canDefer ? new Promise<null>(resolve => {
             markAwaited = target => {
               if (controller.signal.aborted) return;
-              settleAwaited = deps.beginSessionReply?.(target);
+              settleAwaited = deps.beginSessionReply?.(target, deferredReplyStopSignal);
               resolve(null);
             };
           }) : undefined;
@@ -542,7 +543,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       input.signal?.removeEventListener('abort', abort);
     };
     try {
-      const result = await executeResponse(responseId, calls, record);
+      const result = await executeResponse(responseId, calls, record, input.deferredReplyStopSignal);
       if (result.status === 'submitted' && record.deferredSessionReply && deps.queueSessionReply) {
         const queueReply = deps.queueSessionReply;
         fireAndForget(record.deferredSessionReply.then(settled => {

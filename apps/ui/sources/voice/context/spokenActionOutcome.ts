@@ -6,8 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readSessionReplyReturnFailureDetailsV1, SessionInputEnqueueResultV1Schema, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { SessionMessageRefV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
+import { readSessionReplyReturnFailureDetailsV1, readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -92,17 +91,8 @@ function readSendPresentation(body: Record<string, unknown>) {
   };
 }
 
-export function readSessionSendReplyTimeout(result: unknown) {
-  const failure = record(result);
-  if (failure?.ok !== false || failure.errorCode !== 'session_reply_timeout') return undefined;
-  const details = record(failure.details);
-  const admission = SessionInputEnqueueResultV1Schema.safeParse(details?.admission).data;
-  if (admission?.status !== 'accepted' && admission?.status !== 'alreadyAccepted') return undefined;
-  return {
-    admission,
-    inputMessageRef: SessionMessageRefV1Schema.safeParse(details?.inputMessageRef).data,
-    waitingBehindBlockedMessage: details?.waitingBehindBlockedMessage === true,
-  };
+function readReplyFailureReceipt(result: unknown) {
+  return readSessionReplyTimeoutFailureDetailsV1(result) ?? readSessionReplyReturnFailureDetailsV1(result);
 }
 
 export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
@@ -140,12 +130,12 @@ function readTurnStopContinuingHelpers(body: Record<string, unknown>): number | 
 
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
-  if (readSessionSendReplyTimeout(result) || readSessionReplyReturnFailureDetailsV1(result)) return 'told';
+  if (readReplyFailureReceipt(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
   const execution = body.execution;
-  if (readTurnStopContinuingHelpers(body) !== undefined || readSessionReplyReturnFailureDetailsV1(execution)) return 'told';
+  if (readTurnStopContinuingHelpers(body) !== undefined || readReplyFailureReceipt(execution)) return 'told';
   const sent = readSendPresentation(record(record(execution)?.result) ?? body).result;
   if (!sent) return readGitReport(result)?.worked === true ? 'told' : undefined;
   if ('kind' in sent) {
@@ -194,7 +184,16 @@ function describeResumeFailure(errorDetail: unknown): string {
   return 'message' in failure ? failure.message : fallback;
 }
 
-function describeReplyReturnFailure(result: unknown): string | undefined {
+function describeReplyFailure(result: unknown): string | undefined {
+  const timeout = readSessionReplyTimeoutFailureDetailsV1(result);
+  if (timeout) {
+    const title = record(record(result)?.details)?.title;
+    const recipient = typeof title === 'string' ? title : undefined;
+    const noAnswer = t('session.askRecord.noAnswerYet');
+    return timeout.inputMessageRef
+      ? `${recipient ? `${t('session.askRecord.sentTo')} ${recipient}` : t('session.askRecord.sent')}. ${noAnswer}`
+      : describeSessionSend(timeout.admission, recipient, timeout.waitingBehindBlockedMessage, false, noAnswer);
+  }
   const receipt = readSessionReplyReturnFailureDetailsV1(result);
   return receipt && describeSessionSend(receipt.admission, undefined);
 }
@@ -301,15 +300,8 @@ export function resolveSpokenActionOutcome(
   }
   let send: ReturnType<typeof readSendPresentation> | undefined;
   if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
-    const returnFailure = describeReplyReturnFailure(entry.result);
-    if (returnFailure) return returnFailure;
-    const timeout = readSessionSendReplyTimeout(entry.result);
-    if (timeout) {
-      const noAnswer = t('session.askRecord.noAnswerYet');
-      return timeout.inputMessageRef
-        ? `${t('session.askRecord.sent')}. ${noAnswer}`
-        : describeSessionSend(timeout.admission, undefined, timeout.waitingBehindBlockedMessage, false, noAnswer);
-    }
+    const replyFailure = describeReplyFailure(entry.result);
+    if (replyFailure) return replyFailure;
     // No answer follows these, so they are said whether or not Voice waited for one.
     if (isVoiceSendRecipientQuestion(entry.result)) {
       return `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;
@@ -416,8 +408,8 @@ export function resolveSpokenActionOutcome(
   }
   if (body.status === 'not_sent') return t('voicePresence.browserWork.notSent');
   // The yes is given; what counts now is how the start or the message itself ended.
-  const returnFailure = describeReplyReturnFailure(body.execution);
-  if (returnFailure) return returnFailure;
+  const replyFailure = describeReplyFailure(body.execution);
+  if (replyFailure) return replyFailure;
   const executed = record(body.execution)?.result;
   const executedBody = record(executed);
   const executedId = SessionSpawnNewActionResultV1Schema.safeParse(executed).success ? SESSION_SPAWN_NEW_ACTION_ID_V1

@@ -1517,7 +1517,7 @@ describe('a Session watched by speaking', () => {
                 } else {
                     call.endReply('waiting');
                 }
-                const pending = `${t('voiceSurface.sessionSendQueued', {})}. ${t('session.askRecord.noAnswerYet')}`;
+                const pending = `${t('voiceSurface.sessionSendQueued', { title: 'Harbour' })}. ${t('session.askRecord.noAnswerYet')}`;
                 await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(pending)));
                 call.beginReply('send_returned');
                 if (spokenReplies === 'always') {

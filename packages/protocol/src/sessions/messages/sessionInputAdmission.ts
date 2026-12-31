@@ -1326,6 +1326,21 @@ export function readSessionReplyReturnFailureDetailsV1(value: unknown) {
   if (admission?.status === 'accepted' || admission?.status === 'alreadyAccepted') return { admission };
 }
 
+/** A timed-out observation can still carry the accepted input receipt. */
+export function readSessionReplyTimeoutFailureDetailsV1(value: unknown) {
+  const failure = readRecord(value);
+  if (failure.ok !== false || failure.errorCode !== 'session_reply_timeout' || failure.effectAttempted === false) return;
+  const details = readRecord(failure.details);
+  const admission = SessionInputEnqueueResultV1Schema.safeParse(details.admission).data;
+  if (admission?.status !== 'accepted' && admission?.status !== 'alreadyAccepted') return;
+  const inputMessageRef = SessionMessageRefV1Schema.safeParse(details.inputMessageRef).data;
+  return {
+    admission,
+    ...(inputMessageRef ? { inputMessageRef } : {}),
+    ...(!inputMessageRef && details.waitingBehindBlockedMessage === true ? { waitingBehindBlockedMessage: true as const } : {}),
+  };
+}
+
 /** An exact Home lookup established that the Session is missing or archived before sending. */
 export function buildUnavailableSessionInputTargetFailureV1() {
   const code = 'session_input_target_unavailable';

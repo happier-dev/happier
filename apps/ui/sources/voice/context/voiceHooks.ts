@@ -17,7 +17,7 @@ import { listPendingSessionRequests } from '@/sync/domains/session/pending/listP
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionReplyTimeoutFailureDetailsV1, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -51,7 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
-import { readDeliveredAnswerSessionAddress, readSessionSendReplyTimeout } from './spokenActionOutcome';
+import { readDeliveredAnswerSessionAddress } from './spokenActionOutcome';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -74,7 +74,7 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
 type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
-type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime }>;
+type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime; stopSignal?: AbortSignal }>;
 type AwaitingSessionAnswer = { ready: boolean; owed?: OwedSessionAnswer };
 /** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
 const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered' | 'told'>();
@@ -361,10 +361,20 @@ function consumeDeliveredSessionAnswer(key: string): boolean {
 }
 
 async function reportOwedSessionAnswer(address: SessionAddress, key: string, owed: OwedSessionAnswer): Promise<boolean> {
+  if (owed.stopSignal?.aborted) {
+    voiceAttemptSessionWatches.delete(key);
+    return true;
+  }
   if (VOICE_CONFIG.DISABLE_READY_EVENTS || !owed.account.isCurrent()
     || !readVoicePrivacySettings(storage.getState().settings).shareRecentMessages) return false;
-  const result = await readSessionInputResultForAction({ sessionId: address.sessionId, localId: owed.localId }, owed.account.scope);
+  const result = await readSessionInputResultForAction({
+    sessionId: address.sessionId, localId: owed.localId, signal: owed.stopSignal,
+  }, owed.account.scope);
   if (voiceAttemptSessionWatches.get(key) !== owed || !owed.account.isCurrent()) return true;
+  if (owed.stopSignal?.aborted) {
+    voiceAttemptSessionWatches.delete(key);
+    return true;
+  }
   if (!result.ok || !('result' in result) || result.result.kind === 'pending') return false;
   if (result.result.kind !== 'final_text') {
     voiceAttemptSessionWatches.delete(key);
@@ -538,7 +548,7 @@ export const voiceHooks = {
     const attemptId = getVoiceSessionAttemptId();
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
-      const admission = readSessionSendReplyTimeout(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
+      const admission = readSessionReplyTimeoutFailureDetailsV1(result)?.admission ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
       const watch = voiceAttemptSessionWatches.get(key);
@@ -551,7 +561,7 @@ export const voiceHooks = {
     };
   },
 
-  onSessionReplyAwaited(address: SessionAddress): ((result: unknown) => void) | undefined {
+  onSessionReplyAwaited(address: SessionAddress, stopSignal?: AbortSignal): ((result: unknown) => void) | undefined {
     const key = voiceSessionWatchKey(address);
     const previous = voiceAttemptSessionWatches.get(key);
     if (previous && previous !== 'answered' && !(typeof previous === 'object' && 'localId' in previous)) return;
@@ -563,9 +573,14 @@ export const voiceHooks = {
       const delivered = readDeliveredAnswerSessionAddress(result);
       const hasAnswer = delivered?.sessionId === address.sessionId
         && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
-      if (hasAnswer && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
-      else if (!hasAnswer && awaiting.owed) voiceAttemptSessionWatches.set(key, awaiting.owed);
-      else voiceAttemptSessionWatches.delete(key);
+      const stopped = stopSignal?.aborted === true;
+      if ((hasAnswer || (stopped && awaiting.owed)) && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
+      else if (!hasAnswer && !stopped && awaiting.owed) {
+        const owed = stopSignal ? { ...awaiting.owed, stopSignal } : awaiting.owed;
+        voiceAttemptSessionWatches.set(key, owed);
+        if (awaiting.ready && stopSignal) fireAndForget(reportOwedSessionAnswer(address, key, owed),
+          { tag: 'voice.owedSessionAnswer', logError: false });
+      } else voiceAttemptSessionWatches.delete(key);
     };
   },
 
