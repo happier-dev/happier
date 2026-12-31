@@ -37,10 +37,13 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
 import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost, type PluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
+import { HappierPageChromeProvider } from '../../../../plugin-ui/src/presentation/layout/pageChrome.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import {
+    buildTriageEntryRouteSegmentV1,
+    TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
     formatTriageTimestampV1,
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -1053,6 +1056,8 @@ async function mountShell(
         localNavigation?: boolean;
         sourcePanelProbe?: boolean;
         subPath?: string;
+        discussionTask?: ReturnType<TaskGraphFixture['ref']>;
+        taskPageChrome?: boolean;
         launchInput?: JsonValue;
         deliveredLaunch?: { current: JsonValue | undefined };
         explicitOpen?: boolean | (() => boolean);
@@ -1195,7 +1200,14 @@ async function mountShell(
             ...(request === undefined ? {} : { request }),
         } }),
     });
-    const admittedSurface = surfaceContext(options);
+    const admittedSurface = {
+        ...surfaceContext(options),
+        ...(options.discussionTask === undefined ? {} : { mount: {
+            kind: 'destination' as const, container: 'detailsTab' as const,
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 },
+            instanceKey: buildTriageEntryRouteSegmentV1(options.discussionTask),
+        } }),
+    };
     // The host retains one delivered launch object until navigation retires it.
     const pageLaunch = { kind: 'explicit' as const };
     const { explicitOpen } = options;
@@ -1230,6 +1242,12 @@ async function mountShell(
                     ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
                     ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
                 };
+                if (options.taskPageChrome) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={{ showsTitle: false, columnMaxWidthPx: 1100 }}>
+                        {root.props.children}
+                    </HappierPageChromeProvider>);
+                }
                 if (Object.keys(own).length === 0 && options.parentMenu === undefined) return shown;
                 // Inside the surface's own provider, which the test host's Action buttons need too.
                 const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
@@ -5559,10 +5577,19 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     activeSurface?: boolean;
     renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
     hostedDetail?: boolean;
+    discussionTask?: ReturnType<TaskGraphFixture['ref']>;
+    taskPageChrome?: boolean;
     parentMenu?: boolean;
     exactPullRequestState?: () => 'open' | 'merged' | 'closed';
 } = {}) {
     return await mountShell({ taskGraph, taskInventory: options.taskInventory ?? (options.query !== undefined), taskPin: options.taskPin, sharedTask: true, hostedDetail: options.hostedDetail, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, activeSurface: options.activeSurface, accountData: true, noScannedEntries: options.exactPullRequestState === undefined,
+        discussionTask: options.discussionTask,
+        taskPageChrome: options.taskPageChrome,
+        launchInput: options.discussionTask === undefined ? undefined : buildTriageEntryDetailLaunchInput({
+            entryRef: options.discussionTask,
+            sourceInstance: { source: options.discussionTask.source,
+                sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId },
+        }) as unknown as JsonValue,
         exactPullRequestState: options.exactPullRequestState,
         automaticDemandOnly: options.query === undefined && options.exactPullRequestState === undefined,
         watchAccountData: options.watchAccountData,
@@ -5588,6 +5615,148 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         }) },
     });
 }
+
+it('preserves stored Task Notes when saving after a width change and fresh detail mount', async () => {
+    const graph = await graphFixture();
+    const notes = 'Keep **these notes**.  \n\n- And this line.\n';
+    const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+    const open = () => openGraphPage(graph, 'old', { executeAction: async ({ action, input }) => {
+        if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+        return undefined; // Delegate to the fixture's real source action and stored Task writer.
+    } });
+    const edit = async (page: Awaited<ReturnType<typeof open>>) => {
+        await pressGraphButton(page, 'Edit title and notes');
+        return document.querySelector<HTMLTextAreaElement>(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"] textarea[aria-label="Notes"]`);
+    };
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
+        const wide = await open();
+        await measureFillRegion(1280);
+        const firstEditor = await edit(wide);
+        expect(firstEditor?.value).toBe(notes);
+        await measureFillRegion(390);
+        // Exercise the fresh-detail case even when the shell happens to retain its detail.
+        await act(async () => { await wide.dispose(); });
+        const narrow = await open();
+        await measureFillRegion(390);
+        const remountedEditor = await edit(narrow);
+        expect(remountedEditor?.value).toBe(notes);
+        expect(remountedEditor).not.toBe(firstEditor);
+        await pressGraphButton(narrow, 'Save changes');
+        expect(edits).toEqual([]);
+        expect(graph.readStored('old').notes).toBe(notes);
+
+        await edit(narrow);
+        const title = document.querySelector<HTMLInputElement>(`[data-testid="${TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1}"] input[aria-label="Title"]`)!;
+        expect(title.value).toBe('Existing task');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(title, 'Renamed task');
+            title.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(narrow, 'Save changes');
+        expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+            .toEqual([{ fields: { title: 'Renamed task' }, expectedVersion: 1 }]);
+        expect(graph.readStored('old')).toMatchObject({ title: 'Renamed task', notes });
+    } finally { await graph.kit.dispose(); }
+});
+
+describe.each(['list', 'address', 'discussion'] as const)('Task Notes resize from the %s', entryPoint => {
+    it.each([
+        { start: 1280, end: 390, operation: 'read' },
+        { start: 390, end: 1280, operation: 'read' },
+        { start: 1280, end: 390, operation: 'cancel' },
+        { start: 390, end: 1280, operation: 'save' },
+    ] as const)('keeps the mounted Notes for $operation from $start to $end', async ({ start, end, operation }) => {
+        const graph = await graphFixture();
+        const notes = 'Stored Task Notes.';
+        const draft = 'Unsaved Task Notes.  \n';
+        const edits: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>[] = [];
+        const nextRead = Promise.withResolvers<void>();
+        let exactReads = 0;
+        let resizing = false;
+        const kit: typeof graph.kit = { ...graph.kit, invokeAction: async (...call: Parameters<typeof graph.kit.invokeAction>) => {
+            if (call[0] === 'internal/tasks/get-v1') {
+                exactReads += 1;
+                if (resizing) await nextRead.promise;
+            }
+            return graph.kit.invokeAction(...call);
+        } };
+        const notesSection = () => document.querySelector(`[data-testid="${TRIAGE_TASK_STORY_TEST_ID_V1}:notes"]`);
+        const editor = () => notesSection()?.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+        try {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes };
+            const page = await openGraphPage({ ...graph, kit }, 'old', {
+                query: entryPoint === 'list' ? 'Existing task' : undefined,
+                discussionTask: entryPoint === 'discussion' ? graph.ref('old') : undefined,
+                taskPageChrome: true,
+                executeAction: async ({ action, input }) => {
+                    if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1) edits.push(TriageEditTaskActionInputV1Schema.parse(input));
+                    return undefined;
+                },
+            });
+            async function measure(width: number) {
+                if (entryPoint !== 'discussion') return measureFillRegion(width);
+                // The qualified launch uses DetailPage's outer layout and has no Collection stage.
+                let node = notesSection()?.parentElement ?? null;
+                let layout: LayoutHandler | undefined;
+                while (node !== null) {
+                    const handler: unknown = Reflect.get(node, '__reactLayoutHandler');
+                    if (typeof handler === 'function') layout = handler as LayoutHandler;
+                    node = node.parentElement;
+                }
+                expect(layout).toBeDefined();
+                await act(async () => { layout!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }); });
+            }
+            if (entryPoint === 'list') {
+                await measure(start);
+                await pressGraphButton(page, 'Existing task');
+            }
+            await vi.waitFor(() => expect(notesSection()?.textContent).toContain(notes));
+            await measure(start);
+            const pinned = () => document.querySelector('[data-testid="triage-detail-footer"]') !== null;
+            expect(pinned()).toBe(start === 390);
+            const sectionBefore = notesSection();
+            let editorBefore: HTMLTextAreaElement | undefined | null;
+            if (operation !== 'read') {
+                await pressGraphButton(page, 'Edit title and notes');
+                editorBefore = editor();
+                expect(editorBefore?.value).toBe(notes);
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editorBefore, draft);
+                    editorBefore!.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                expect(editor()?.value).toBe(draft);
+            }
+            const readsBeforeResize = exactReads;
+            expect(readsBeforeResize).toBeGreaterThan(0);
+            resizing = true;
+            await measure(end);
+            expect(pinned()).toBe(end === 390);
+            if (operation === 'read') expect(notesSection()?.textContent).toContain(notes);
+            else expect(editor()?.value).toBe(draft);
+            expect(notesSection()).toBe(sectionBefore);
+            if (operation !== 'read') expect(editor()).toBe(editorBefore);
+            expect(exactReads).toBe(readsBeforeResize);
+            resizing = false;
+            nextRead.resolve();
+            if (operation === 'cancel') {
+                await pressGraphButton(page, 'Cancel');
+                expect(editor()).toBeNull();
+                expect(notesSection()?.textContent).toContain(notes);
+                await pressGraphButton(page, 'Edit title and notes');
+                expect(editor()?.value).toBe(notes);
+                await pressGraphButton(page, 'Cancel');
+            } else if (operation === 'save') {
+                await pressGraphButton(page, 'Save changes');
+                await vi.waitFor(() => expect(notesSection()?.textContent).toContain(draft.trim()));
+                expect(editor()).toBeNull();
+            }
+            expect(edits.map(({ fields, expectedVersion }) => ({ fields, expectedVersion })))
+                .toEqual(operation === 'save' ? [{ fields: { body: draft }, expectedVersion: 1 }] : []);
+            expect(graph.readStored('old').notes).toBe(operation === 'save' ? draft : notes);
+        } finally { nextRead.resolve(); await graph.kit.dispose(); }
+    });
+});
 
 async function writeWhatIsMissing(page: Awaited<ReturnType<typeof openGraphPage>>) {
     const field = await vi.waitFor(() => {

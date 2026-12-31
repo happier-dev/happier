@@ -236,7 +236,8 @@ export function HappierScrollArea({
   const pageChrome = useHappierPageChrome();
   const columnMaxWidthPx = scrollProps.horizontal === true ? undefined : pageChrome?.columnMaxWidthPx;
   // A scroll inside a column that already draws the edge (a detail's body, a menu on the page) adds none.
-  const edgePx = useHappierColumnEdgePx() === 0 ? HAPPIER_PAGE_METRICS.sheetInsetPx : 0;
+  const columnEdgePx = useHappierColumnEdgePx();
+  const edgePx = columnEdgePx === 0 ? HAPPIER_PAGE_METRICS.sheetInsetPx : 0;
   // The outermost vertical scroll area is the surface's primary body: it drives the pane header's shade.
   const nested = useContext(HappierScrollAreaNestedContext);
   const usePaneHeaderReporter = host?.paneHeaderScroll?.useReporter ?? useNoPaneHeaderReporter;
@@ -367,7 +368,8 @@ export function HappierScrollArea({
     // The column also owns the page's sheet edge, so a plain block (a line of text, Markdown, a button, a
     // banner) stands on it instead of the column's side; sheets, page states and titles keep their own edges.
     <View style={{ alignSelf: 'center', width: '100%', maxWidth: columnMaxWidthPx, paddingHorizontal: edgePx }}>
-      {edgePx === 0 ? node : <HappierColumnEdgeContext.Provider value={edgePx}>{node}</HappierColumnEdgeContext.Provider>}
+      {/* Keep the content mounted when the enclosing detail starts or stops drawing the inset. */}
+      <HappierColumnEdgeContext.Provider value={columnEdgePx + edgePx}>{node}</HappierColumnEdgeContext.Provider>
     </View>
   );
   const area = (
