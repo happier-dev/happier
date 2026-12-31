@@ -7,7 +7,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentStatResultV1Schema } from '@happier-dev/protocol/plugins/openableContent';
-import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
     cleanupWorkspaceFileDetailsActionBoundary,
     getWorkspaceFileDetailsActionBoundary,
@@ -839,4 +839,24 @@ describe('plugin surface openable content', () => {
         }))).resolves.toEqual(expected);
     });
 
+    it.each([
+        ['bytes on disk', WORLD_HASH, { status: 'saved', revision: `workspace-file:5:${WORLD_HASH}` }],
+        ['old bytes on disk', HELLO_HASH, { status: 'unconfirmed', current: 'original', canApplyAgain: false }],
+        ['computer away', null, { status: 'unconfirmed', current: 'unknown', canApplyAgain: false }],
+    ] as const)('looks at the file after a write timed out (%s)', async (_label, contentHash, expected) => {
+        workspaceReadFileMock.mockImplementation(async (call: { method: string }) => {
+            if (call.method === 'daemon.filesystem.writeFile') {
+                return { success: false, error: 'operation has timed out', errorCode: MACHINE_RPC_TIMEOUT_ERROR_CODE };
+            }
+            return { success: true, content: 'aGVsbG8=' };
+        });
+        workspaceStatFileMock.mockResolvedValue(contentHash
+            ? { success: true, exists: true, kind: 'file', sizeBytes: 5, modifiedMs: 101, changedMs: 101, contentHash }
+            : { success: false, error: 'computer away', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'notes/README.md' });
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding });
+        await expect(handlers.saveOpenableContent!(request('saveOpenableContent', {
+            ref: binding.ref, as: 'replace', base64: 'd29ybGQ=', expectedRevision: `workspace-file:5:${HELLO_HASH}`,
+        }))).resolves.toEqual(expected);
+    });
 });

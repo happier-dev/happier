@@ -27,6 +27,7 @@ import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifac
 import { readArtifactHistoryAuthorV1, readArtifactSavedByV1, type ArtifactBodySavedByV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { isFilesystemWriteGuardErrorCode } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
@@ -584,10 +585,13 @@ function createWorkspaceOpenableContentSave(input: Readonly<{
                     copy = 0;
                     continue;
                 }
+                // A write that timed out or lost its connection may be on disk; every other failure proves it is not.
                 const failureReason = classifyTransferFailure(written);
-                if (!recovery && failureReason !== 'carrierInterrupted') {
-                    if (written.kind === 'unreachable') return { status: 'unavailable' };
-                    if (failureReason !== 'unconfirmed') return openableSaveRefusal(written.errorCode, written.approvalArtifactId);
+                const mayBeWritten = failureReason === 'unconfirmed' || failureReason === 'carrierInterrupted'
+                    || written.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE;
+                if (!recovery && !mayBeWritten) {
+                    return written.kind === 'unreachable' ? { status: 'unavailable' }
+                        : openableSaveRefusal(written.errorCode, written.approvalArtifactId);
                 }
                 const result = await compareAfterFinalize(path, original, prepared, recovery, signal, copied);
                 if (recovery && result.status === 'unconfirmed' && result.canApplyAgain) {
