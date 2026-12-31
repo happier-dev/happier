@@ -99,7 +99,7 @@ import { requiresLiveApprovalInput } from '../specs/definition.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
-import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
+import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readApprovalReplayAskingSessionV1, resolveHostStampedAuthority } from '../invocationAuthority.js';
 import { isHomeKeptRunStartV1 } from '../externalActionBindingAuthority.js';
 import { isRestrictedWorkflowStartBindingV1 } from '../externalActionApi.js';
 import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
@@ -2083,11 +2083,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : requestedDiscussion ? undefined : args.context.defaultSessionId ?? undefined;
     // An event or a schedule started this Run without a Session, so a Session's Agent can repeat it like anybody else.
     if (originSessionId && replaySource && !replayDiscussion && args.context.defaultSessionId && args.context.defaultSessionId !== originSessionId) throw workflowError('invalid_input');
-    const approvalOrigin = args.context.approvedActionReplay?.origin;
-    const approvedOriginCaller = approvalOrigin?.surface === 'agent' && approvalOrigin.authority !== 'present_user'
-      && approvalOrigin.caller.kind === 'session' && approvalOrigin.caller.sessionId === originSessionId
-      ? approvalOrigin.caller : undefined;
-    const sessionAsked = approvedOriginCaller !== undefined || (args.context.surface === 'agent'
+    const approvedSessionAsked = readApprovalReplayAskingSessionV1(args.context, originSessionId) !== undefined
+      || args.context.agentAuthoredContent === true && args.context.defaultSessionId === originSessionId
+        && args.context.externalActionExecutionAuthorization?.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
+    const sessionAsked = approvedSessionAsked || (args.context.surface === 'agent'
       && args.context.authority !== 'present_user' && args.context.actionCaller?.kind !== 'workflowRun');
     const resultDelivery = executionAdmission ? undefined : input.onComplete ?? (replaySource?.accepted.resultDelivery
       ? { kind: replaySource.accepted.resultDelivery.kind } : undefined) ?? (sessionAsked && originSessionId
@@ -3022,7 +3021,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const repositoryDigests = reviewedFiles.length > 0
         ? Object.fromEntries(reviewedFiles.map(file => [file.workflow, file.digest])) : (reviewedSnapshot ?? replaySnapshot)?.repositoryDigests;
       const snapshot = { ...materialized.snapshot, ...(repositoryDigests ? { repositoryDigests } : {}),
-        ...(approvedOriginCaller ? { startedBy: resolveWorkflowRunStartedByForActionCallerV1(approvedOriginCaller) } : {}),
+        ...(approvedSessionAsked ? { startedBy: 'agent' as const } : {}),
         ...(executionSeed ? { executionSeed } : {}),
         ...(openedSeed?.triggerEventValues === undefined ? {} : { triggerEventValues: openedSeed.triggerEventValues }) };
       const preparedRun = { kind: 'prepared' as const, snapshot,

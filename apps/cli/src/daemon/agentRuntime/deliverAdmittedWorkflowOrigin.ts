@@ -43,6 +43,9 @@ export async function deliverAdmittedWorkflowOrigin(params: Readonly<{
         return { kind: demand.kind };
       case 'worker_current':
         return { kind: demand.kind, current: await reader.isWorkerCurrent(demand.worker, signal) };
+      case 'worker_acknowledged':
+        await reader.acknowledgeWorker(demand.runId, demand.revision, signal);
+        return { kind: demand.kind };
     }
   })();
   if (!await isCurrent()) return unavailable;

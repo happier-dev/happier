@@ -86,7 +86,7 @@ import { SessionCreationTagV1Schema, type SessionCreationTagV1 } from './session
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { MACHINE_SERVICE_FRONTDOOR_ACTION_IDS } from '../../local/services/actionIdsV1.js';
-import { isAppApprovedAgentSessionInputInvocationV1, isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1, readSessionActionInputAuthorSurfaceV1 } from '../../actions/invocationAuthority.js';
+import { isAppApprovedAgentSessionInputInvocationV1, isPresentUserHostInvocation, isPluginActionInvokeConfirmationV1, readApprovalReplayAskingSessionV1, readSessionActionInputAuthorSurfaceV1 } from '../../actions/invocationAuthority.js';
 import { ActionRequestAttributionV1Schema, materializeActionRequestAttributionV1, type ActionRequestAttributionV1 } from '../../actions/actionRequestAttributionV1.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { resolveActionSurfaceAvailability } from '../../actions/actionSurfaceAvailability.js';
@@ -467,9 +467,11 @@ export function projectExternalActionRequesterInvocationV1(args: RequesterInvoca
   };
   const approval = resolveActionApprovalRouting({ actionId: actionId.data, spec, input, context, settings });
   const sessionApproval = projectRequesterSessionApprovalV1(context);
+  const carriedAsk = approvedAsk ? { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId }
+    : invocation.requesterPolicy?.approvedAsk;
   return { ...invocation, requesterPolicy: { actionId: actionId.data, requestId,
     ...(sessionApproval ? { sessionApproval } : {}),
-    ...(approvedAsk ? { approvedAsk: { artifactId: approvedAsk.artifactId, actionId: approvedAsk.actionId } } : {}),
+    ...(carriedAsk ? { approvedAsk: carriedAsk } : {}),
     approvalRequired: approval.required || approval.uiConfirmationRequired === true,
     ...(settingsWithheld && settingsVersion !== undefined ? { actionChoices: projectRequesterActionChoicesV1(settings, settingsVersion) } : {}),
     ...(projectRows ? { projectRows } : {}), ...(pluginData?.length ? { pluginData: [...pluginData] } : {}) } };
@@ -508,7 +510,17 @@ function projectRequesterInvocation(args: RequesterInvocationProjection): Extern
     accountId: args.account.accountId, serverIdentityId: args.account.serverIdentityId ?? args.account.serverId,
     authentication: args.authentication ?? { kind: 'account' },
   });
-  return attribution.ok ? provenance : null;
+  if (!attribution.ok) return null;
+  const { actionRequestId, approvedActionReplay } = args.context;
+  if (args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && (args.authentication?.kind ?? 'account') === 'account'
+    && provenance.authority === 'present_user' && provenance.caller.kind === 'host'
+    && actionRequestId && approvedActionReplay?.artifactId && readApprovalReplayAskingSessionV1(args.context, provenance.defaultSessionId)) {
+    return { ...provenance, requesterPolicy: {
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId: actionRequestId, approvalRequired: false,
+      approvedAsk: { artifactId: approvedActionReplay.artifactId, actionId: WORKFLOW_RUN_START_ACTION_ID_V1 },
+    } };
+  }
+  return provenance;
 }
 
 /** An Account's private host invocation can retain its own cause, never name another person. */

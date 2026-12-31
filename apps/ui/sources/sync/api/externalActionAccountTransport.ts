@@ -3146,7 +3146,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 try {
                     executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                         ...named.recipient, material: { type: 'dataKey', machineKey }, backgroundStartMode: 'plain',
-                        runSignIns, randomBytes: getRandomBytes });
+                        runSignIns, randomBytes: getRandomBytes,
+                        ...(params.invocation?.requesterPolicy?.approvedAsk?.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+                            ? { invocation: params.invocation } : {}) });
                 } finally {
                     machineKey.fill(0);
                 }

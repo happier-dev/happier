@@ -25,6 +25,13 @@ export function readSessionActionInputAuthorSurfaceV1(
     ? 'agent' : context.surface;
 }
 
+/** An approved start keeps the asking Session for return delivery. */
+export function readApprovalReplayAskingSessionV1(context: ActionExecutorContext, sessionId: string | undefined) {
+  const origin = context.approvedActionReplay?.origin;
+  return origin?.surface === 'agent' && origin.authority !== 'present_user'
+    && origin.caller.kind === 'session' && origin.caller.sessionId === sessionId ? origin.caller : undefined;
+}
+
 /** Read the author's surface carried by an App host in its existing private Machine invocation. */
 export function isAppApprovedAgentSessionInputInvocationV1(
   actionId: string,

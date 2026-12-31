@@ -18,6 +18,7 @@ export const WorkflowOriginDaemonDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('page'), cursor: z.optional(z.string()) }),
   z.strictObject({ kind: z.literal('step_current'), localInputId: z.string(), offer }),
   z.strictObject({ kind: z.literal('step_withdrawn'), localInputId: z.string(), offer }),
+  z.strictObject({ kind: z.literal('worker_acknowledged'), runId: asHostProtocolZod(WorkflowRunIdV1Schema), revision }),
   z.strictObject({ kind: z.literal('worker_current'), worker: z.strictObject({
     runId: asHostProtocolZod(WorkflowRunIdV1Schema), revision,
     state: asHostProtocolZod(WorkflowRunStateV1Schema), attentionRequired: z.boolean(),
@@ -40,6 +41,7 @@ export const WorkflowOriginDaemonResultSchema = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('step_current'), current: z.boolean() }),
   z.strictObject({ kind: z.literal('step_withdrawn') }),
+  z.strictObject({ kind: z.literal('worker_acknowledged') }),
   z.strictObject({ kind: z.literal('worker_current'), current: z.boolean() }),
 ]);
 export type WorkflowOriginDaemonResult = z.infer<typeof WorkflowOriginDaemonResultSchema>;

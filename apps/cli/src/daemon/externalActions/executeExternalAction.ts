@@ -490,12 +490,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const restrictedDeploymentCarrier = executionAuthorization?.success && isRestrictedDeploymentCarrierCodecV1(executionAuthorization.data.binding);
   const plainRestrictedStart = executionAuthorization?.success && isPlainRestrictedBackgroundStartBindingV1(executionAuthorization.data.binding);
   const plainStartCodec = plainRestrictedStart && executionAuthorization.data.requesterAccountContext !== undefined;
-  const heldPlainWorkflowCodec = plainStartCodec && pressedWorkflowStart;
   if (plainStartCodec && envelope.data.v !== 1) {
     return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
   }
   const managedControllerCodec = executionAuthorization?.success
-    && (plainStartCodec && !heldPlainWorkflowCodec || executionAuthorization.data.providerDescribeCodec
+    && (plainStartCodec || executionAuthorization.data.providerDescribeCodec
       || usesManagedControllerExternalActionCodecV1(executionAuthorization.data.binding));
   let envelopeCodecMaterial: Readonly<{ type: 'dataKey'; machineKey: Uint8Array }> | null = null;
   let openedCodec: Parameters<typeof admitOwnAccountAction>[0]['openedCodec'];
@@ -588,12 +587,12 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     }
     controllerInvocation = opened?.invocation;
     restrictedReviewBirth = opened?.restrictedReviewBirth;
-    if (opened && pressedWorkflowStart && !restrictedWorkflowBirth) {
+    if (opened && pressedWorkflowStart && authorization.binding.accountEncryptionMode === 'e2ee' && !restrictedWorkflowBirth) {
       return refuseExternalActionEnvelope(envelope.data, 'managed_controller_codec_unopenable');
     }
     // The managed codec admits sign-ins only on the exact Run or Review start.
     if (opened?.backgroundStartMode === 'plain') {
-      plainStartSignIns = opened.runSignIns;
+      if (!pressedWorkflowStart) plainStartSignIns = opened.runSignIns;
       opened.material.machineKey.fill(0);
     } else if (opened?.runSignIns) {
       if (!input.receivingFullMachine && !scopedDetachedRun && !authorization.binding.restrictedReviewStartCodec) {
@@ -686,7 +685,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const workflowSetupRequester = managedControllerCodec && executionAuthorization?.success
     && input.prepareRequesterAccountContext !== undefined
     && readWorkflowSetupRequesterRunId(executionAuthorization.data.binding) !== null;
-  if ((!managedControllerCodec || workflowSetupRequester) && !heldPlainWorkflowCodec && !restrictedCopy && executionAuthorization?.success
+  if ((!managedControllerCodec || workflowSetupRequester) && !restrictedCopy && executionAuthorization?.success
     && (executionAuthorization.data.requesterAccountContext || prepareOwnAccount)) {
     const authorization = executionAuthorization.data;
     diagnoseSessionInput('requester_prepare', 'started');
@@ -1192,6 +1191,13 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     && !sessionActionOrigin && !workflowActionOrigin
     && isAppApprovedAgentSessionInputInvocationV1(actionId.data,
       ownInvocation ?? (restrictedSessionStart && !envelope.data.managedCreationCodec ? controllerInvocation : undefined));
+  const workflowAsk = ownInvocation?.requesterPolicy;
+  const appApprovedAgentWorkflow = actionId.data === WORKFLOW_RUN_START_ACTION_ID_V1
+    && accountPrincipal?.authentication.kind === 'account' && !sessionActionOrigin && !workflowActionOrigin
+    && root?.actionId === actionId.data && ownInvocation === (requesterContext?.invocation ?? controllerInvocation)
+    && ownInvocation?.caller.kind === 'host' && ownInvocation.authority === 'present_user'
+    && !!ownInvocation.defaultSessionId && workflowAsk?.actionId === actionId.data
+    && workflowAsk.requestId === root.requestId && workflowAsk.approvedAsk?.actionId === actionId.data;
   const actionSurface = sessionActionOrigin || workflowActionOrigin ? 'agent'
     : executionAuthorization?.success && executionAuthorization.data.binding.homeMcp ? 'mcp'
       : patAdmission ? readExternalActionPatAdmissionSurfaceV1(patAdmission.patSurface)
@@ -1851,7 +1857,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     } : {}),
     ...(recordActionStartDiagnostic ? { recordActionStartDiagnostic } : {}),
     surface: pluginCaller ? 'plugin' : actionSurface,
-    ...(appApprovedAgentInput ? { agentAuthoredContent: true as const } : {}),
+    ...(appApprovedAgentInput || appApprovedAgentWorkflow ? { agentAuthoredContent: true as const } : {}),
     // Restore the mounted transport only for the signed, Machine-addressed Computer action.
     ...(actionSurface === 'voice' && !pluginCaller && invocation?.caller.kind === 'host'
       && invocation.authority === 'account_automation' && target.kind === 'machine'

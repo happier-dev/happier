@@ -31,7 +31,6 @@ export type WorkflowOriginOwnerOptions = Readonly<{
 }>;
 
 type WorkflowOriginInputOptions = Readonly<{
-  storage: WorkflowOriginStorage;
   readOriginBinding?: (signal: AbortSignal) => Promise<boolean | undefined>;
   readDispatchFact: (localInputId: string, signal: AbortSignal) => Promise<'dispatched' | 'not_dispatched'>;
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
@@ -68,6 +67,7 @@ export type WorkflowOriginDeliveryReader = Readonly<{
   isStepDeliverable(localInputId: string, offer: Offer, signal: AbortSignal): Promise<boolean>;
   reportStepWithdrawn(localInputId: string, offer: Offer, signal: AbortSignal): Promise<void>;
   isWorkerCurrent(worker: WorkerRevision, signal: AbortSignal): Promise<boolean>;
+  acknowledgeWorker(runId: string, revision: number, signal: AbortSignal): Promise<void>;
 }>;
 
 type OpenRow = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
@@ -264,6 +264,15 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
         && current.run.originDeliveryAckRevision !== null && current.run.originDeliveryAckRevision < worker.revision
         && current.run.state === worker.state && current.run.attentionRequired === worker.attentionRequired;
     },
+    async acknowledgeWorker(runId, revision, signal) {
+      // The daemon acknowledges with Account authority on behalf of exactly one Session.
+      if (options.isCurrent) {
+        const run = WorkflowRunSummaryV1Schema.parse((await execute({ operation: 'get', runId }, signal)).run);
+        if (run.id !== runId || run.ownerAccountId !== options.accountId || run.origin.originSessionId !== options.originSessionId
+          || !await options.isCurrent()) throw new Error('workflow_delivery_binding_mismatch');
+      }
+      await execute({ operation: 'delivery.ack', runId, revision }, signal);
+    },
   };
 }
 
@@ -283,7 +292,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
   const flushAcks = async (signal: AbortSignal) => {
     for (const [runId, revision] of pendingAcks) {
       try {
-        record(await options.storage.execute({ operation: 'delivery.ack', runId, revision }, { signal }));
+        await owner.acknowledgeWorker(runId, revision, signal);
         if (pendingAcks.get(runId) === revision) pendingAcks.delete(runId);
       } catch (error) {
         if (signal.aborted) throw error;

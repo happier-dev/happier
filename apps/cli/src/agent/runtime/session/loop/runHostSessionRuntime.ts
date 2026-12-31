@@ -2374,11 +2374,15 @@ async function runHostedSessionRuntime(
           const result = await deliverWorkflowOrigin({ kind: 'worker_current', worker }, signal);
           return result.kind === 'worker_current' && result.current;
         },
+        async acknowledgeWorker(runId, revision, signal) {
+          await deliverWorkflowOrigin({ kind: 'worker_acknowledged', runId, revision }, signal);
+        },
       };
       const token = protectedOrigin ? runtimeAuthority.sessionCredentials.token : accountCredentials?.token;
       if (!token) return undefined;
       const owner = protectedOrigin ? { admittedOwner } : accountCredentials && workflowAccountId ? {
         accountId: workflowAccountId, originSessionId, machineId,
+        storage: createWorkflowRunStorageClient({ token, machineId }),
         resolveEncryption: async (signal: AbortSignal) => await resolveAutomationWorkerAccountEncryption({
           token, credentials: accountCredentials, signal,
         }),
@@ -2386,7 +2390,6 @@ async function runHostedSessionRuntime(
       if (!owner) return undefined;
       currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
         ...owner,
-        storage: createWorkflowRunStorageClient({ token, machineId }),
         readOriginBinding: (signal) => readSessionWorkflowOriginBinding({ token, sessionId: originSessionId, signal }),
         readDispatchFact: async (localInputId, signal) => {
           if (currentLifecycleSession.sessionId !== originSessionId) throw new Error('workflow_origin_session_changed');

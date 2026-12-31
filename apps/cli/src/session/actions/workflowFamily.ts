@@ -18,6 +18,7 @@ import type { ResolvedSessionPullRequestBindingInputV1 } from './createCliAction
 import type { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { admitHeldWorkflowRunEncryptionV1, resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
@@ -884,9 +885,12 @@ export function createCliWorkflowFamily(
             return result;
           },
           resolveRunReportPolicy: async ({ context }) => {
-            if (pressed) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
-            const [{ readRequesterAccountActionContext }, { createSessionRunReportPolicyReader }] = await Promise.all([import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/api/sessionFollowCreationPreferences")]);
             const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
+            const binding = context.externalActionExecutionAuthorization?.binding;
+            if (!requester && (pressed || binding && binding.accountId !== binding.custodianAccountId)) {
+              return DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1.runReportPolicy;
+            }
+            const { createSessionRunReportPolicyReader } = await import("@/api/sessionFollowCreationPreferences");
             const credentials = requester?.credentials ?? params.credentials;
             const accountId = context.externalActionExecutionAuthorization?.binding.accountId
               ?? (credentials ? readAccountIdFromToken(credentials.token) : null);

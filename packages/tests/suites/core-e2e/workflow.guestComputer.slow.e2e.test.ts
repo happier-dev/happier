@@ -5,7 +5,7 @@ import { mkdir, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { WebSocket } from 'ws';
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished } from 'vitest';
 import { connectUiPersonActionClient, readUiTargetedPluginProjection, installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
@@ -15,6 +15,7 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/pro
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
@@ -57,6 +58,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { startChannelTransportBoundary } from '../../src/testkit/providers/channelTransportBoundary';
 import { pairRecoveryMachineFixture } from '../../src/testkit/recoveryMachinePairing';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { bindSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
@@ -166,6 +168,141 @@ beforeAll(async () => {
 // Every case enrolls computers of its own; kept running, they add up to more memory than one test runner has.
 afterEach(async () => { await fixture?.stopDaemons(); }, 180_000);
 afterAll(async () => { for (const undo of restore) undo(); await fixture?.stop(); }, 180_000);
+
+it.each(modes.flatMap(mode => (['full', 'restricted', 'own'] as const).map(access => ({ mode, access }))))(
+  'handles an Agent Workflow start through the App ($mode, $access)', async ({ mode, access }) => {
+    const { owner, guest, stranger: author } = people[mode];
+    const custodian = access === 'own' ? guest : owner;
+    const usesScopedSend = access === 'restricted' || (mode === 'encrypted' && access === 'full');
+    const fake = await createIsolatedFakeClaudeControlShim({
+      testDir: join(testDir, `app-approved-${mode}-${access}`), scenario: 'echo-user-text-with-session-mcp',
+      captureEnvironmentKeys: [], logFullStdin: usesScopedSend, keepLaunchConfigDir: true,
+    });
+    const pairingIdentity = mode === 'encrypted'
+      ? { ...custodian, uiCredentials: buildTestAccountCliAuthCredentials({ auth: custodian.auth, mode: 'legacy' }) }
+      : custodian;
+    const runnerSignIns = Object.fromEntries(Object.keys(process.env)
+      .filter(name => /^(?:ANTHROPIC|CLAUDE)/u.test(name)).map(name => [name, undefined]));
+    const machine = await fixture.enrollDaemon(pairingIdentity,
+      { env: { ...runnerSignIns, ...FEATURES, HAPPIER_CLAUDE_PATH: fake.executablePath } });
+    if (access !== 'own') {
+      await accept(owner, 'machines.access.grant.set', {
+        ...machine.target, level: 'view', accessClass: access, principal: { kind: 'account', accountId: accountIdOf(guest) },
+      });
+      if (mode === 'encrypted') {
+        expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+      }
+    }
+
+    const marker = `workflow-report-${randomUUID()}`;
+    const definitionId = randomUUID();
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await accept(author, 'workflow.definition.create', {
+      definitionId, metadata: { title: marker }, definition: {
+        version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only' }, blocks: [{
+          kind: 'step', id: 'answer', document: document(marker), input: [],
+          execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' },
+        }],
+      },
+    }));
+    expect(await author.executeReviewed('artifact.access.grants.set', {
+      artifactId: definitionId, principal: { kind: 'account', accountId: accountIdOf(guest) }, accessLevel: 'view',
+    })).toMatchObject({ ok: true });
+
+    const credential = await connectAccount(guest);
+    await accept(guest, 'connectedServices.accounts.default.set', {
+      account: credential.ref, agentId: 'claude', makeDefault: true, machineId: machine.target.machineId,
+    });
+    const directSession = usesScopedSend ? undefined : await fixture.assertKnownGoodSessionControl(guest, machine, {
+      agentTarget, surface: 'person', permissionMode: 'default', connectedServices: credential.choice,
+    });
+    await guest.withPersonActionClient(async (execute, compose, openSession) => {
+      const wakeText = `ready-${randomUUID()}`;
+      const { sessionId } = directSession ?? await (async () => {
+        const started = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
+          await execute('session.spawn_new', {
+            executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+            agentTarget, permissionMode: 'default', approvalProfileId: null, connectedServices: credential.choice,
+            terminal: { mode: 'plain' }, initialInput: { text: wakeText },
+          }));
+        if (!started.ok) throw new Error(`Session start refused: ${JSON.stringify(started)}`);
+        const session = SessionSpawnNewActionResultV1Schema.parse(started.result);
+        if (session.type !== 'success') throw new Error(`Session start: ${JSON.stringify(session)}`);
+        return session;
+      })();
+      if (mode === 'encrypted' && access !== 'own') expect(sessionId).toMatch(/^scoped-start-/u);
+      expect(storedSession(sessionId).accountId).toBe(accountIdOf(guest));
+
+      const page = usesScopedSend ? await openSession(sessionId) : undefined;
+      if (page) {
+        onTestFinished(page.close);
+        const input = await waitForFakeClaudeUserText(fake.logPath, text => text.includes(wakeText));
+        const answer = fakeClaudeEchoResponseText(input);
+        await waitFor(() => page.text().includes(answer), { context: 'the open Session receives the warm-up reply' });
+      }
+      const deliver = usesScopedSend ? async (text: string) => {
+        const sent = await compose(sessionId, text);
+        expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+        expect(sent).not.toHaveProperty('wakeFailureReceipt', expect.anything());
+      } : undefined;
+      const agent = await bindSessionMcpAgent({
+        sessionId, executeAsPerson: execute, logPath: fake.logPath, ...(usesScopedSend ? { alreadyWarmed: true } : {}),
+      });
+      const agentPolicy = { actionId: 'workflow.run.start', audience: 'agent' } as const;
+      expect(await execute('actions.policy.set', { ...agentPolicy, mode: 'ask_first' })).toMatchObject({ ok: true });
+      try {
+        const runId = randomUUID();
+        const asked = await agent.execute('workflow.run.start', {
+          runId, source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
+        }, deliver);
+        if (access === 'restricted') {
+          expect(asked).toMatchObject({ ok: false, errorCode: 'action_disabled', details: {
+            reason: 'disabled_by_policy', authenticatedRuntime: false,
+          } });
+          return;
+        }
+        if (!asked.ok) throw new Error(`The Session could not ask: ${JSON.stringify(asked)}`);
+        const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.result);
+        const approved = await execute('approval.request.decide', { artifactId, decision: 'approve' });
+        expect(approved, JSON.stringify(approved)).toMatchObject({ ok: true });
+        if (approved.ok) expect(approved.result).toMatchObject({ execution: { ok: true } });
+
+        const read = async (actionId: ActionId, input: unknown) => {
+          const response = await execute(actionId, input);
+          if (!response.ok) throw new Error(`${actionId} refused: ${JSON.stringify(response)}`);
+          return response.result;
+        };
+        const readRun = async () => WorkflowRunGetResultV1Schema.parse(await read('workflow.run.get', { runId }));
+        const settled = await read('workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+        expect(settled, JSON.stringify(settled)).toMatchObject({ observation: 'terminal', run: { id: runId, state: 'succeeded' } });
+        const { run, acceptedContext } = await readRun();
+        expect(run.origin).toMatchObject({ kind: 'direct', originSessionId: sessionId });
+        // The persisted acknowledgement starts at zero only when admission selected origin delivery.
+        expect.soft(run.originDeliveryAckRevision).not.toBeNull();
+        expect.soft(acceptedContext.startedBy).toBe('agent');
+        if (run.originDeliveryAckRevision !== null) {
+          let current = run;
+          await waitFor(async () => {
+            ({ run: current } = await readRun());
+            return current.originDeliveryAckRevision === current.revision;
+          }, { context: 'the asking Session acknowledges the terminal report', timeoutMs: 60_000, failFast: true }).catch(error => {
+            expect.soft(current.originDeliveryAckRevision, String(error)).toBe(current.revision);
+          });
+        }
+        const transcript = await read('session.transcript.get', { sessionId, includeEvents: true, includeRaw: true });
+        expect(transcript).toHaveProperty('items');
+        const items = (transcript as { items: { raw?: unknown }[] }).items;
+        const reports = items.filter(({ raw }) => {
+          const body = JSON.stringify(raw);
+          return body?.includes('"workerKind":"workflow_run"') && body.includes(runId);
+        });
+        expect(reports).toHaveLength(1);
+      } finally {
+        await agent.stop();
+        await execute('actions.policy.reset', agentPolicy);
+      }
+    }, { surface: 'coreAction', confirmation: 'direct' });
+  }, 600_000,
+);
 
 it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Workflow with %s access', async accessClass => {
   const { owner, guest } = people.encrypted;

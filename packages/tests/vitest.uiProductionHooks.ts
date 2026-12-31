@@ -201,6 +201,7 @@ export function createUiProductionHooksVitestConfig(): UserConfig {
           // entrypoints. Inline them so the node-safe aliases above see their Flow sources.
           inline: [...vitestWorkletsInlineDependencies, /@react-navigation\/native/, /@react-navigation\/elements/, /@react-navigation\/bottom-tabs/,
             /@legendapp\/list/, /react-native-svg/, /react-native-enriched-markdown/,
+            /react-native-screen-transitions/, /react-native-screens/, /react-native-drawer-layout/, /@react-navigation\/drawer/,
             /expo-secure-store/, /expo-crypto/, /react-native-quick-base64/,
             // Vite must apply the renderer's React alias to Zustand's hook imports.
             /zustand/],

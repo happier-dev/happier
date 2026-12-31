@@ -637,8 +637,11 @@ describe('origin workflow current-state pull', () => {
     }));
     let stepPending = keyState === 'protected-host' || keyState === 'wrong-account';
     let acknowledgedRevision = 0;
+    let reportedOriginSessionId = 'origin';
+    const finishedAt = '2026-09-30T00:01:00.000Z';
     const ownerOptions = { accountId: keyState === 'wrong-account' ? 'another-account' : accountId,
       originSessionId: 'origin', machineId: 'machine',
+      ...(keyState === 'protected-host' ? { isCurrent: async () => true } : {}),
       resolveEncryption: async () => encryption,
       // Only the storage network boundary is replaced; recipient-key opening and all codecs are real.
       storage: { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
@@ -647,7 +650,7 @@ describe('origin workflow current-state pull', () => {
         if (operation.operation === 'delivery.pull' || operation.operation === 'get') {
           const snapshot = {
             run: stepPending ? { ...run, state: 'running', originDeliveryAckRevision: null }
-              : { ...run, finishedAt: '2026-09-30T00:01:00.000Z', originDeliveryAckRevision: acknowledgedRevision },
+              : { ...run, finishedAt, origin: { kind: 'direct', originSessionId: reportedOriginSessionId }, originDeliveryAckRevision: acknowledgedRevision },
             acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(accepted),
             resultEnvelope: stepPending ? null : serializeWorkflowStoredContentEnvelopeV1(final),
             hasOriginInputCandidates: stepPending,
@@ -661,23 +664,24 @@ describe('origin workflow current-state pull', () => {
         }
         if (operation.operation === 'invocations.get') return { invocation: { index: producerIndex,
           contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(producer) } };
+        if (operation.operation === 'delivery.ack' && operation.runId === runId) {
+          acknowledgedRevision = operation.revision;
+          return { acknowledgedRevision };
+        }
         throw new Error('unexpected origin mutation');
        } }, onError: (error: unknown) => { errors.push(error); } };
     const owner = createWorkflowOriginDeliveryReader(ownerOptions);
     const hostAccountReads: string[] = [];
+    const inaccessibleAccountStorage = { execute: async (operation: import('@/daemon/workflows/workflowRunStorageClient').WorkflowRunStorageOperation) => {
+      hostAccountReads.push(operation.operation);
+      throw new Error('protected Session cannot access Account Workflow storage');
+    } };
     const port = createWorkflowOriginContextInputPort({
       ...dispatchBoundary,
       ...ownerOptions,
       ...(keyState === 'protected-host' ? {
         resolveEncryption: async () => ({ kind: 'retry' as const, witness: encryption.witness }),
-        storage: { execute: async operation => {
-          hostAccountReads.push(operation.operation);
-          if (operation.operation === 'delivery.ack' && operation.runId === runId && typeof operation.revision === 'number') {
-            acknowledgedRevision = operation.revision;
-            return { acknowledgedRevision };
-          }
-          throw new Error('protected Session cannot read Account Workflow content');
-        } },
+        storage: inaccessibleAccountStorage,
         admittedOwner: {
           ...owner,
           readPage: async (cursor, signal) => {
@@ -715,11 +719,15 @@ describe('origin workflow current-state pull', () => {
       if (!input) throw new Error('expected current encrypted result');
       expect(await input.recheckAdmission(signal)).toBe(true);
       if (keyState === 'protected-host') {
-        expect(input.finishedAtMs).toBe(Date.parse('2026-09-30T00:01:00.000Z'));
+        expect(input.finishedAtMs).toBe(Date.parse(finishedAt));
+        reportedOriginSessionId = 'another-session-owned-by-the-same-account';
+        await expect(owner.acknowledgeWorker(runId, run.revision, signal)).rejects.toThrow('workflow_delivery_binding_mismatch');
+        expect(acknowledgedRevision).toBe(0);
+        reportedOriginSessionId = 'origin';
         input.acknowledgeAccepted();
         expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
         expect(acknowledgedRevision).toBe(run.revision);
-        expect(hostAccountReads).toEqual(['delivery.ack']);
+        expect(hostAccountReads).toEqual([]);
       }
       expect(errors).toEqual([]);
     } else {
@@ -727,6 +735,6 @@ describe('origin workflow current-state pull', () => {
       expect(errors).toHaveLength(1);
       expect(operations).not.toContain('invocations.get');
     }
-    expect(operations).not.toContain('delivery.ack');
+    expect(operations.filter(operation => operation === 'delivery.ack')).toHaveLength(keyState === 'protected-host' ? 1 : 0);
   });
 });
