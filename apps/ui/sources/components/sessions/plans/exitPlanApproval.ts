@@ -13,7 +13,6 @@ import {
 } from '@happier-dev/protocol/messages/structured/planOutputV1';
 
 import { knownTools } from '@/components/tools/catalog';
-import { Modal } from '@/modal';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { t } from '@/text';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -23,18 +22,16 @@ import { useNativePlanTaskLinks } from './useNativePlanTaskLinks';
 import { usePlanStart } from './usePlanStart';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
-export type ExitPlanInput = Readonly<{ plan: string | null; tasks: PlanOutputTaskV1[] | null; milestones?: PlanOutputMilestoneV1[]; invalidTasks: boolean; checks: readonly PlanOutputCheckV1[]; watchOut: readonly string[] }>;
+export type ExitPlanInput = Readonly<{ plan: string | null; tasks: PlanOutputTaskV1[] | null; milestones?: PlanOutputMilestoneV1[]; checks: readonly PlanOutputCheckV1[]; watchOut: readonly string[] }>;
 
-/** What an Agent's plan request carries: its text when it sent one, and the Tasks it proposes with their phases. */
+/** What an Agent's plan request carries: its text when it sent one, and the Tasks it proposes with their phases. Tasks that can't be read never hold up the plan. */
 export function readExitPlanInput(input: unknown): ExitPlanInput {
     const parsed = knownTools.ExitPlanMode.input.safeParse(input);
     const plan = parsed.success ? parsed.data.plan : null;
-    const tasks = typeof input === 'object' && input !== null && Object.hasOwn(input, 'tasks')
-        ? PlanOutputTasksV1Schema.safeParse(parsed.success ? parsed.data.tasks : undefined)
-        : null;
+    const tasks = PlanOutputTasksV1Schema.safeParse(parsed.success ? parsed.data.tasks : undefined);
     const checks = PlanOutputChecksV1Schema.safeParse(parsed.success ? parsed.data.checks : undefined);
     const { watchOut, milestones } = readRecord(input);
-    const proposed = tasks?.success && tasks.data.length > 0 ? tasks.data : null;
+    const proposed = tasks.success && tasks.data.length > 0 ? tasks.data : null;
     const phases = PlanOutputMilestonesV1Schema.safeParse(milestones).data;
     // A Task that names a phase the plan doesn't have stands in the job itself; the plan stays usable.
     const inPhases = proposed !== null && validPlanMilestoneReferences({ tasks: proposed, milestones: phases });
@@ -44,7 +41,6 @@ export function readExitPlanInput(input: unknown): ExitPlanInput {
         plan: typeof plan === 'string' && plan.trim().length > 0 ? plan : null,
         tasks: inPhases ? proposed : proposed?.map(({ milestoneId: _unknown, ...task }) => task) ?? null,
         ...(inPhases && phases?.length ? { milestones: phases } : {}),
-        invalidTasks: tasks?.success === false,
     };
 }
 
@@ -100,7 +96,7 @@ async function approvalCanReleaseTakes(
 
 export function useExitPlanApproval(
     request: NativePlanRequest,
-    { plan, tasks, milestones, checks, watchOut, invalidTasks }: ExitPlanInput,
+    { plan, tasks, milestones, checks, watchOut }: ExitPlanInput,
     activeRequest: SessionPendingRequest | null,
     presentedAnswer: Partial<Pick<NonNullable<ToolCall['permission']>, 'status' | 'decisionActor'>>,
     storedAnswer: NonNullable<AgentState['completedRequests']>[string] | null,
@@ -127,10 +123,6 @@ export function useExitPlanApproval(
     const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence,
         completion ? { status: completion.status, occurrence: settledOccurrence } : null);
     const { start, state } = usePlanStart(offerKey);
-    const rejectInvalidTasks = () => {
-        Modal.alert(t('tools.names.todoList'), t('errors.invalidFormat'));
-        return false;
-    };
     const answer = (send: SendAnswer, approving: boolean) => start(async () => {
         const prepared = approving && tasks ? await taskSave.prepareStart() : null;
         if (approving && tasks && !prepared) return 'not_released';
@@ -150,7 +142,7 @@ export function useExitPlanApproval(
         return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });
     return {
-        start: async send => invalidTasks ? rejectInvalidTasks() : answer(send, true),
+        start: send => answer(send, true),
         taskSave: tasks ? taskSave : null,
         taskTitles,
         taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),

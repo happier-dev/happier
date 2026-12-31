@@ -785,11 +785,31 @@ it('keeps Run work waiting after each failed save and Takes the Task before deli
     expect(plan.readTasks()).toEqual(tasksAtDelivery);
 });
 
-it('keeps an offered plan with a malformed Task graph open and says so', async () => {
-    const { screen, respondToPermission } = await renderPlan({ graph: [{ id: 'verify' }], offered: true });
+it('shows, saves and starts a plan whose Task waits for one listed later', async () => {
+    const [prepare, verify] = tasks;
+    const { screen, readTasks, respondToPermission } = await renderPlan({ graph: [verify!, prepare!], offered: true });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-save')).toBeTruthy());
+    await screen.pressByTestIdAsync('plan-card-save');
+    await waitForHomeGovernance(() => expect(readTasks()).toHaveLength(3));
+    const row = (title: string) => readTasks().find(task => task.title === title);
+    expect(row(verify!.title)).toMatchObject({ blockedBy: [row(prepare!.title)?.id], planWorker: { baseFromTaskId: row(prepare!.title)?.id } });
+
     await screen.pressByTestIdAsync('plan-card-start');
-    expect(respondToPermission).not.toHaveBeenCalled();
-    expect(collectHostText(screen.tree)).toContain('errors.invalidFormat');
+    await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledTimes(1));
+    expect(row(prepare!.title)?.attemptBinding).toEqual({ sessionId: 'lead-session' });
+    expect(row(verify!.title)?.attemptBinding).toBeUndefined();
+});
+
+it.each([
+    ['wait for each other', [{ ...tasks[0]!, blockedBy: ['verify'] }, tasks[1]!]],
+    ['have no title', [{ id: 'verify' }]],
+])('starts an offered plan without its Tasks when they %s', async (_case, graph) => {
+    const { screen, respondToPermission } = await renderPlan({ graph, offered: true });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-start')).toBeTruthy());
+    expect(screen.findByTestId('plan-card-save')).toBeNull();
+    await screen.pressByTestIdAsync('plan-card-start');
+    await waitForHomeGovernance(() => expect(respondToPermission).toHaveBeenCalledTimes(1));
+    expect(taskWrites()).toHaveLength(0);
 });
 
 it.each([

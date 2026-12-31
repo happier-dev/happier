@@ -45,19 +45,31 @@ export const PlanOutputTasksV1Schema = lazyZodSchema(() => z.array(z.strictObjec
   baseFromTaskId: z.optional(planTaskId()),
   milestoneId: z.optional(planTaskId()),
 })).check(z.superRefine((tasks, ctx) => {
-  const earlierTasks = new Set<string>();
+  // What isn't placed yet. A Task is placed once nothing it waits for is left, wherever the plan lists it.
+  const left = new Map<string, number>();
   for (const [index, task] of tasks.entries()) {
-    if (earlierTasks.has(task.id)) {
+    if (left.has(task.id)) {
       ctx.addIssue({ code: 'custom', path: [index, 'id'], message: 'Task IDs must be unique in the plan' });
     }
-    const blockers = new Set(task.blockedBy);
-    if ([...blockers].some(id => !earlierTasks.has(id))) {
-      ctx.addIssue({ code: 'custom', path: [index, 'blockedBy'], message: 'Blockers must name earlier tasks in the plan' });
-    }
-    if (task.baseFromTaskId !== undefined && !blockers.has(task.baseFromTaskId)) {
+    left.set(task.id, index);
+    if (task.baseFromTaskId !== undefined && !task.blockedBy?.includes(task.baseFromTaskId)) {
       ctx.addIssue({ code: 'custom', path: [index, 'baseFromTaskId'], message: 'The branch predecessor must be a blocker' });
     }
-    earlierTasks.add(task.id);
+  }
+  for (const [index, task] of tasks.entries()) {
+    if (task.blockedBy?.some(id => !left.has(id))) {
+      ctx.addIssue({ code: 'custom', path: [index, 'blockedBy'], message: 'Blockers must name tasks in the plan' });
+    }
+  }
+  let before: number;
+  do {
+    before = left.size;
+    for (const [id, index] of left) {
+      if (!tasks[index]!.blockedBy?.some(blocker => left.has(blocker))) left.delete(id);
+    }
+  } while (left.size > 0 && left.size < before);
+  for (const index of left.values()) {
+    ctx.addIssue({ code: 'custom', path: [index, 'blockedBy'], message: 'Tasks in the plan cannot wait for each other' });
   }
 })));
 export type PlanOutputTaskV1 = z.infer<typeof PlanOutputTasksV1Schema>[number];
