@@ -331,6 +331,10 @@ export function mapOpenCodeRuntimeEvent(
       ...(event.isError === undefined ? {} : { isError: event.isError }),
     };
   }
+  if (event.kind === 'file-edit') {
+    const { sessionId: _sessionId, executionRunId: _executionRunId, emittedAtMs: _emittedAtMs, ...fileEdit } = event;
+    return fileEdit;
+  }
   if (event.kind === 'transcript-user-text') {
     return {
       kind: 'transcript-message-committed',

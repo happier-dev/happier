@@ -29,6 +29,7 @@ import type { ScmDiffSummaryPromptFile } from '@/agent/runtime/bridges/execution
 import { assertReadableGitRepositoryCheckpointTrees, materializeGitRepositoryCheckpoint } from '../checkpoints/materializeGitRepositoryCheckpoint';
 import { groupGitComparisonPatchSections } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
+import { sourceBelongsToTurnEvidenceScope } from '@happier-dev/protocol/sessions/changes/mergeTurnChangeSets';
 import { projectCapturedComparisonIndex } from './projectCapturedComparison';
 import { resolveComparisonScopeSegments, StoredScmComparisonSchema, readStoredScmComparison, writeStoredScmComparison, withStoredScmComparison, resolveStoredScmComparisonPath, resolveStoredScmComparisonEndpointsPath } from './comparisonStorage';
 import type { StoredScmComparison, StoredScmComparisonReader } from './comparisonStorage';
@@ -317,8 +318,10 @@ export async function prepareCapturedScmComparisonInvestigation(requested: Reado
 }
 
 function promptFiles(comparison: ScmComparison): ScmDiffSummaryPromptFile[] {
+  const { source } = comparison;
+  const evidenceSource = source.kind === 'turnCheckpoint' ? source.evidenceMode ?? source.kind : source.kind;
   return comparison.inventory.files.map((file) => ({ path: file.path, changeKind: file.changeKind,
-    source: comparison.source.kind, confidence: file.evidence.state === 'available'
+    source: evidenceSource, confidence: file.evidence.state === 'available'
       && comparison.inventory.state === 'complete' ? 'exact' : 'best_effort',
     ...(file.binary !== null ? { binary: file.binary } : {}), ...(file.evidence.unifiedDiff !== undefined ? { unifiedDiff: file.evidence.unifiedDiff } : {}),
     ...(file.evidence.state === 'unavailable' ? { description: file.evidence.reason } : {}) }));
@@ -750,7 +753,7 @@ async function captureComparison(input: CaptureScmComparisonInput): Promise<Capt
         if (!commit) throw new Error('The triggering turn did not retain a checkpoint commit');
         ({ before, after } = await readCommitComparisonEndpoints(rootPath, commit, undefined, true));
       } else if (evidenceMode === 'agent_reported') {
-        const reported = turn.files.filter((file) => ['provider_native', 'provider_tool', 'canonical_diff_tool', 'canonical_patch_tool'].includes(file.source));
+        const reported = turn.files.filter((file) => sourceBelongsToTurnEvidenceScope(file.source, 'agent_reported'));
         evidenceIdentity = JSON.stringify([turn.provider, turn.seqRange, reported]);
         files = reported.map((file) => ({ path: file.filePath,
           ...(file.previousFilePath ? { previousPath: file.previousFilePath } : {}), changeKind: file.changeKind,

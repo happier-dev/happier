@@ -74,6 +74,8 @@ export type OpenCodeRuntimeEvent =
       output: unknown;
       isError?: boolean;
     }>)
+  | (EventBase & Pick<Extract<AgentSessionRuntimeEvent, { kind: 'file-edit' }>,
+      'kind' | 'turnId' | 'sidechainId' | 'editId' | 'path' | 'diff' | 'oldContent' | 'newContent'>)
   | (EventBase & Readonly<{
       kind: 'transcript-user-text';
       localId: string;

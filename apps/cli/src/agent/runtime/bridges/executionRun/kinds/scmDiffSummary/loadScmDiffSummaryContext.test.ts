@@ -83,6 +83,7 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
     await retain('@@ -2 +2 @@\n-old fragment\n+observed fragment\n');
     const source = { kind: 'turnCheckpoint', sessionId, turnId: 'turn-agent', evidenceMode: 'agent_reported' } as const;
     const first = await captureScmComparison({ cwd, source });
+    expect(first.files[0]).toMatchObject({ source: 'agent_reported' });
     expect(first.files[0]?.unifiedDiff).toContain('+observed fragment');
     expect(first.comparison.endpoints).toEqual({});
     expect(first.comparison.inventory.files[0]?.afterBlobId).toBeUndefined();
@@ -398,6 +399,7 @@ describe('loadScmDiffSummaryContext complete comparison evidence', () => {
           unifiedDiff: '@@ -0,0 +1 @@\n+forged\n', source: 'scm_checkpoint', confidence: 'exact', provider: 'codex' }] },
     } });
     expect(captured.files.map((file) => file.path)).toEqual(['tracked.txt']);
+    expect(captured.files[0]).toMatchObject({ source: 'checkpoint' });
     expect(captured.files[0]?.unifiedDiff).toContain('+trusted');
     const receiptOnly = await captureScmComparison({ cwd, source: { kind: 'turnCheckpoint', sessionId: session.sessionId, checkpointReceiptId: 'checkpoint.diff_computed' } });
     expect(receiptOnly.metadata.turnId).toBe('turn-1');

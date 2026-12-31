@@ -3,6 +3,7 @@ import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cl
 import { readHappierActionToolResultCandidates } from '../../../../../../protocol/src/actions/happierActionToolResult.js';
 import { projectOpenCodeExternalSessionMessage } from '../../surfaces/sessions/external/messages.js';
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
+import { mapOpenCodeRuntimeEvent } from './openCodeRuntimeEvents.js';
 import { normalizeOpenCodeV2Message } from './openCodeV2Wire.js';
 import { createOpenCodeServerRuntimeState, readOpenCodeToolPart } from './state.js';
 import { buildOpenCodeToolResultOutput, publishOpenCodeToolPartRuntimeEvents } from './toolEvents.js';
@@ -31,6 +32,40 @@ async function fixture() {
 }
 
 describe('OpenCode tool-event identity publication', () => {
+  it.each([
+    { tool: 'edit', status: 'completed', reportsFile: true, representation: 'patch' },
+    { tool: 'edit', status: 'completed', reportsFile: true, representation: 'whole file' },
+    { tool: 'edit', status: 'completed', reportsFile: false, representation: 'truncated whole file' },
+    { tool: 'edit', status: 'error', reportsFile: false },
+    { tool: 'bash', status: 'completed', reportsFile: false },
+  ])('publishes exact file evidence from a native $tool result when $status ($representation)', async ({ tool, status, reportsFile, representation }) => {
+    const f = await fixture();
+    const file = '/fixture/tracked.txt';
+    const patch = `Index: ${file}\n--- ${file}\n+++ ${file}\n@@ -1 +1 @@\n-alpha\n+agent\n`;
+    const { callID, messageID, sessionID } = f.args.part;
+    const publishPart = async (state: Record<string, unknown>) => {
+      const part = readOpenCodeToolPart({ type: 'tool', callID, messageID, sessionID, tool, state });
+      if (!part) throw new Error('Expected an OpenCode tool part');
+      await publishOpenCodeToolPartRuntimeEvents({ ...f.args, part });
+    };
+    await publishPart({ status: 'pending', input: {}, raw: '' });
+    const whole = { before: 'alpha\n', after: 'agent\n' };
+    const reportedDiff = representation === 'whole file' || representation === 'truncated whole file' ? whole : { patch };
+    const terminal = { status, input: { filePath: file, oldString: 'alpha', newString: 'agent' },
+      output: 'Edit applied successfully.', metadata: { filediff: { file, ...reportedDiff, additions: 1, deletions: 1 },
+        truncated: representation === 'truncated whole file' } };
+    await publishPart(terminal);
+    await publishPart(terminal);
+
+    const edits = f.events
+      .filter(event => event.kind !== 'model-catalog-observed' && event.kind !== 'mode-catalog-observed')
+      .map(mapOpenCodeRuntimeEvent).filter(event => event?.kind === 'file-edit');
+    expect(edits).toEqual(reportsFile
+      ? [expect.objectContaining({ kind: 'file-edit', editId: callID, path: file, turnId: 'turn-1',
+        ...(representation === 'whole file' ? { oldContent: whole.before, newContent: whole.after } : { diff: patch }) })]
+      : []);
+  });
+
   it.each(['v1', 'v2'] as const)('keeps the first-party Action operand and typed filing receipt from %s tool observations', async (dialect) => {
     const f = await fixture();
     const tool = `${f.server}_action_execute`;

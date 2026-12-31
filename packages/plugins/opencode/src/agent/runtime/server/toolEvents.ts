@@ -155,6 +155,30 @@ export function publishOpenCodeToolPartRuntimeEvents(params: Readonly<{
       emittedAtMs,
       ...(status === 'completed' ? {} : { isError: true }),
     });
+    if (status === 'completed' && params.part.tool === 'edit') {
+      const metadata = asRecord(params.part.state.metadata);
+      const fileDiff = asRecord(metadata?.filediff);
+      const path = normalizeString(fileDiff?.file);
+      const diff = typeof fileDiff?.patch === 'string' && fileDiff.patch.trim() ? fileDiff.patch : undefined;
+      const before = fileDiff?.before;
+      const after = fileDiff?.after;
+      const contents = metadata?.truncated !== true && typeof before === 'string' && typeof after === 'string'
+        ? { oldContent: before, newContent: after }
+        : undefined;
+      if (path && (diff || contents)) {
+        params.publishRuntimeEvent({
+          kind: 'file-edit',
+          ...(params.sidechainId ? { sidechainId: params.sidechainId } : {}),
+          ...projectOpenCodeRuntimeScope(params.scope),
+          ...outputScope,
+          editId: params.part.callID,
+          path,
+          ...(diff ? { diff } : {}),
+          ...contents,
+          emittedAtMs,
+        });
+      }
+    }
   };
   // A terminal result for a published call needs only the local projection, with no second tools/list request.
   if (callPublished) {
