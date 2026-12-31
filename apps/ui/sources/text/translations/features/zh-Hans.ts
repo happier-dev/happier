@@ -20134,6 +20134,17 @@ const zhHans: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `暂停 ${name}`,
         pauseDescription: "暂停新的自动化运行、频道消息和新会话。进行中的工作会完成。恢复后不会补跑已跳过的运行。",
+        pausePreview: {
+            title: ({ name }) => `暂停 ${name}？`,
+            message: "恢复之前，不会自动开始新的工作。跳过的运行不会补跑。",
+            stops: "停止",
+            goesOn: "继续",
+            alreadyOff: "已关闭",
+            alreadyHeld: "已暂缓",
+            unread: "无法检查",
+            staysSo: "已关闭或暂缓的内容，恢复后保持不变。",
+            stillOff: ({ name, items }) => `${name} 已恢复。仍关闭或暂缓：${items}`,
+        },
         suggestions: "建议",
         suggestionsDescription: ({ name }) => `${name} 可以每周检查一次记忆和近期工作。`,
         memoryUpkeep: "记忆维护",

@@ -20258,6 +20258,17 @@ const it: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `Metti in pausa ${name}`,
         pauseDescription: "Sospende le nuove esecuzioni delle automazioni, i messaggi dei canali e le nuove sessioni. Il lavoro in corso termina. Le esecuzioni saltate non ripartono alla ripresa.",
+        pausePreview: {
+            title: ({ name }) => `Mettere in pausa ${name}?`,
+            message: "Nulla di nuovo parte da solo finché non riprendi. Le esecuzioni saltate non vengono recuperate.",
+            stops: "Si ferma",
+            goesOn: "Continua",
+            alreadyOff: "Già disattivato",
+            alreadyHeld: "Già in attesa",
+            unread: "Verifica non riuscita",
+            staysSo: "Ciò che è già disattivato o in attesa resta così alla ripresa.",
+            stillOff: ({ name, items }) => `${name} è di nuovo attivo. Ancora disattivato o in attesa: ${items}`,
+        },
         suggestions: "Suggerimenti",
         suggestionsDescription: ({ name }) => `${name} può rivedere la sua memoria e il lavoro recente una volta alla settimana.`,
         memoryUpkeep: "Manutenzione della memoria",

@@ -66,6 +66,8 @@ export function SessionWorkStatePopover(props: Readonly<{
         face?: SessionBotFaceFacts;
         paused: boolean;
         onTogglePause?: () => void;
+        /** The press is being answered: what it holds is read, or it is being saved. */
+        pausePending?: boolean;
         onOpenWork: () => void;
     }>;
     // UIW3: live workflow activity (headline + loaded run detail). The popover renders the Active
@@ -227,6 +229,7 @@ function SessionWorkStateBotHeader(props: Readonly<{ bot: SessionWorkStateBot }>
                             title={t(bot.paused ? 'sessionWork.botControls.resume' : 'sessionWork.botControls.pause')}
                             // Pause carries its glyph; Resume is the word alone (lab R6 `ph7`).
                             leading={bot.paused ? undefined : <Icon name="pause" size={ICON_SIZE.xs} />}
+                            loading={bot.pausePending}
                             onPress={bot.onTogglePause}
                         />
                     ) : null}

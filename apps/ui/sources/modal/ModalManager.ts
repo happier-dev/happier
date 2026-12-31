@@ -206,6 +206,7 @@ class ModalManagerClass implements IModal {
                 message,
                 messageParagraphs: options?.messageParagraphs,
                 facts: options?.facts,
+                factValues: options?.factValues,
                 people: options?.people,
                 note: options?.note,
                 toggle,

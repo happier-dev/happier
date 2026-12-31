@@ -63,6 +63,8 @@ export interface ConfirmModalConfig extends BaseModalConfig {
     messageParagraphs?: readonly Readonly<{ text: string; irreversible?: boolean; link?: Readonly<{ label: string; onPress: () => void }> }>[];
     /** What the choice changes, as label and value pairs under the message ("Frees" · "186 MB"). */
     facts?: readonly Readonly<{ label: string; value: string }>[];
+    /** `beside`: the values are names or words, one per line next to their label, instead of figures at the end. */
+    factValues?: 'beside';
     /** Who the choice affects: each group says what happens to its people, and lists them one per row. */
     people?: readonly ConfirmModalPeople[];
     /** One quiet line under everything else: when the choice takes effect, or what it can't change. */
@@ -321,6 +323,7 @@ export interface IModal {
         destructive?: boolean;
         messageParagraphs?: ConfirmModalConfig['messageParagraphs'];
         facts?: ConfirmModalConfig['facts'];
+        factValues?: ConfirmModalConfig['factValues'];
         people?: ConfirmModalConfig['people'];
         note?: ConfirmModalConfig['note'];
         beforeConfirm?: ConfirmModalConfig['beforeConfirm'];

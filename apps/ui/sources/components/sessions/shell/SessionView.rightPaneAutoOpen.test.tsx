@@ -211,6 +211,31 @@ describe('SessionView (right pane auto-open)', () => {
         expect(screen.findHostByTestId('session-work-needs-you-prompts:session:worker')).not.toBeNull();
     });
 
+    it.each([true, false])('asks before the Bot in the message field pauses, and writes only when the person agrees (%s)', async agrees => {
+        const { Modal } = await import('@/modal');
+        const { sessionDisplayActions } = await import('@/sync/ops/sessions/sessionDisplayActions');
+        const { t } = await import('@/text');
+        const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async () => agrees as never);
+        const write = vi.spyOn(sessionDisplayActions, 'setBotPausedAt').mockResolvedValue({ ok: true, result: null } as never);
+        try {
+            showComposerInstruments = true;
+            const session = storage.getState().sessions.s1!;
+            storage.getState().applySessions([{ ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } }]);
+            const screen = await renderSessionView();
+            await screen.pressByTestIdAsync('session-work-state-status-badge');
+            await screen.pressByTestIdAsync('session-work-state-bot-toggle-pause');
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+            // This Home doesn't answer for the Bot's automations: the dialog says so, and Pause stays possible.
+            expect(confirm.mock.lastCall?.[2]?.facts).toContainEqual({ label: t('sessionWork.automationsPane.pausePreview.stops'),
+                value: t('sessionWork.automationsPane.pausePreview.unread') });
+            await act(async () => {});
+            expect(write.mock.calls).toEqual(agrees ? [['s1', expect.any(Number), { serverId: account.home.id }]] : []);
+        } finally {
+            confirm.mockRestore();
+            write.mockRestore();
+        }
+    });
+
     it('opens a helper beside the chat from its name in the line above the message field', async () => {
         const now = Date.now();
         storage.getState().applySessions([createSessionFixture({ id: 'worker', serverId: account.home.id, manager: { sessionId: 's1' }, active: true, activeAt: now,

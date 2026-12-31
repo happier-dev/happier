@@ -20281,6 +20281,17 @@ const pl: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `Wstrzymaj bota ${name}`,
         pauseDescription: "Wstrzymuje nowe uruchomienia automatyzacji, wiadomości z kanałów i nowe sesje. Trwające zadania dobiegną końca. Pominięte uruchomienia nie powtórzą się po wznowieniu.",
+        pausePreview: {
+            title: ({ name }) => `Wstrzymać bota ${name}?`,
+            message: "Do wznowienia nic nowego nie zacznie się samo. Pominięte uruchomienia nie zostaną nadrobione.",
+            stops: "Zatrzyma się",
+            goesOn: "Trwa dalej",
+            alreadyOff: "Już wyłączone",
+            alreadyHeld: "Już wstrzymane",
+            unread: "Nie udało się sprawdzić",
+            staysSo: "To, co już wyłączone lub wstrzymane, takie pozostanie po wznowieniu.",
+            stillOff: ({ name, items }) => `Bot ${name} znów działa. Nadal wyłączone lub wstrzymane: ${items}`,
+        },
         suggestions: "Sugestie",
         suggestionsDescription: ({ name }) => `${name} może raz w tygodniu przejrzeć swoją pamięć i ostatnią pracę.`,
         memoryUpkeep: "Porządkowanie pamięci",

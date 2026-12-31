@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { projectComingUp } from '@/components/sessions/work/SessionWorkComingUp';
+import { useBotPause } from '@/components/sessions/work/useBotPause';
 import { SessionHabitsSection, type SessionHabitsFrameProps } from '@/components/sessions/work/SessionSetupSections';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -18,11 +19,9 @@ import { Modal } from '@/modal';
 import { readSessionListRenderableSharedMetadata } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useSessionSelector } from '@/sync/store/hooks';
 import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpEntry';
 import { t } from '@/text';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 
 type Toggle = Readonly<{ value: boolean; disabled?: boolean; change(next: boolean): void }>;
@@ -70,7 +69,6 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     const { session, sessionId, serverId, automations } = props;
     const { accountLifetime, editor, read } = automations;
     const [savingSuggestions, setSavingSuggestions] = React.useState(false);
-    const [savingPause, setSavingPause] = React.useState(false);
     const summary = React.useMemo(() => projectComingUp(automations.selectedRows), [automations.selectedRows]);
     const isBot = session !== null && readSessionBotV1(readSessionListRenderableSharedMetadata(session)?.bot) !== null;
     const paused = useSessionSelector(sessionId, serverId, current => current?.botPausedAt != null);
@@ -79,15 +77,7 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     const offersUpkeep = isBot && automations.session?.status === 'ready' && !automations.session.sets.some(set =>
         set.scopeSessionId === sessionId && sameStrictJsonValue(set.target, upkeep.target)
         && set.triggers.some(trigger => trigger.kind === upkeep.trigger.kind));
-    const changePause = async (next: boolean) => {
-        setSavingPause(true);
-        try {
-            const result = await sessionDisplayActions.setBotPausedAt(sessionId, next ? Date.now() : null, { serverId });
-            if (!result.ok) alertActionFailure({ reason: result.error, code: result.errorCode ?? null });
-        } finally {
-            setSavingPause(false);
-        }
-    };
+    const pause = useBotPause({ sessionId, serverId, name: props.title, accountLifetime });
     const addUpkeep = async (next: boolean) => {
         if (!next || !accountLifetime?.isCurrent()) return;
         setSavingSuggestions(true);
@@ -103,7 +93,7 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     const bot = isBot ? {
         title: props.title,
         waysToHelp: canEdit ? <WaysToHelpEntry sessionId={sessionId} serverId={serverId} /> : null,
-        pause: { value: paused, disabled: !canEdit || savingPause, change: changePause },
+        pause: { value: paused, disabled: !canEdit || pause.pending, change: pause.change },
         suggestions: offersUpkeep ? { value: savingSuggestions, disabled: !canEdit || savingSuggestions, change: addUpkeep } : undefined,
     } : undefined;
     return <SessionAutomationsPaneContent summary={!read.attachedPage?.nextCursor && (read.status === 'ready' || automations.selectedRows.length > 0) ? summary : null}

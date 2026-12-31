@@ -20148,6 +20148,17 @@ const es: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `Pausar a ${name}`,
         pauseDescription: "Detiene nuevas ejecuciones de automatización, mensajes de canales y sesiones nuevas. El trabajo en curso termina. Las ejecuciones omitidas no se repiten al reanudar.",
+        pausePreview: {
+            title: ({ name }) => `¿Pausar a ${name}?`,
+            message: "Nada nuevo empieza por sí solo hasta que reanudes. Las ejecuciones omitidas no se recuperan.",
+            stops: "Se detiene",
+            goesOn: "Continúa",
+            alreadyOff: "Ya desactivado",
+            alreadyHeld: "Ya en espera",
+            unread: "No se pudo comprobar",
+            staysSo: "Lo que ya está desactivado o en espera sigue así al reanudar.",
+            stillOff: ({ name, items }) => `${name} ha vuelto. Sigue desactivado o en espera: ${items}`,
+        },
         suggestions: "Sugerencias",
         suggestionsDescription: ({ name }) => `${name} puede revisar su memoria y su trabajo reciente una vez a la semana.`,
         memoryUpkeep: "Mantenimiento de la memoria",

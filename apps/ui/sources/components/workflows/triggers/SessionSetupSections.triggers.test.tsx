@@ -594,6 +594,90 @@ it('updates the Automations pause switch when another client pauses the Bot', as
   await vi.waitFor(() => expect(pauseValue()).toBe(true));
 });
 
+describe('Pause and Resume of a Bot from its Automations', () => {
+  const PREVIEW = 'sessionWork.automationsPane.pausePreview';
+  const schedule = { kind: 'cron', scheduleExpr: '0 9 * * 1', everyMs: null, timezone: 'UTC' } as const;
+
+  /** Two schedules of the Bot, one of them off, a Run that is going, and its real pane. The write and the dialog are the boundaries. */
+  async function openBotPane(answer: boolean) {
+    const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { sessionDisplayActions } = await import('@/sync/ops/sessions/sessionDisplayActions');
+    const { Modal } = await import('@/modal');
+    const { SessionWorkSourcesProvider, useSessionWorkSourcesOwner } = await import('@/components/sessions/work/sessionWorkSources');
+    const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
+    const [step] = definition.blocks;
+    if (step?.kind !== 'step') throw new Error('fixture definition must start with a step');
+    for (const [name, enabled] of [['Weekly report', true], ['Tidy the changelog', false]] as const) {
+      await addWorkflowTrigger({ lifetimeSession: { sessionId: 'session-1' },
+        target: { kind: 'inline', definition: { ...definition, blocks: [{ ...step, name }] } },
+        trigger: { kind: 'schedule', enabled, schedule } });
+    }
+    workflowRuns = [createWorkflowRunSummaryFixture({ id: 'going' }),
+      createWorkflowRunSummaryFixture({ id: 'over', state: 'succeeded', finishedAt: '2026-09-10T10:00:00.000Z' })];
+    const store = getStorage();
+    const session = store.getState().sessions['session-1']!;
+    const bot = { ...session, metadata: { ...session.metadata!, bot: { kind: 'bot' as const } } };
+    act(() => store.getState().applySessions([bot]));
+    const confirm = vi.spyOn(Modal, 'confirm').mockImplementation(async () => answer as never);
+    const write = vi.spyOn(sessionDisplayActions, 'setBotPausedAt').mockResolvedValue({ ok: true, result: null } as never);
+    let sources: ReturnType<typeof useSessionWorkSourcesOwner> | undefined;
+    function Host() {
+      sources = useSessionWorkSourcesOwner({ sessionId: 'session-1', serverId: home.serverId, ownerMetadata: bot.metadata,
+        accountScope: store.getState().profileScope, agentActivity: useSessionAgentActivity({ sessionId: 'session-1', serverId: home.serverId }) });
+      return <SessionWorkSourcesProvider value={sources}><SessionAutomationsPane sessionId="session-1" serverId={home.serverId} /></SessionWorkSourcesProvider>;
+    }
+    const screen = await renderScreen(<InjectedAuthProvider credentials={workflowHttp.credentials}><AppPaneProvider><Host /></AppPaneProvider></InjectedAuthProvider>);
+    await vi.waitFor(() => expect(['loaded', 'failed']).toContain(sources?.managedRuns.phase));
+    const press = async (paused: boolean) => {
+      const control = screen.findAllByProps({ testID: 'session-automations-pause' }).find(node => typeof node.props.onValueChange === 'function')!;
+      await act(async () => { await control.props.onValueChange(paused); });
+    };
+    const facts = () => Object.fromEntries((confirm.mock.lastCall?.[2]?.facts ?? []).map(({ label, value }) => [label, value]));
+    return { confirm, write, press, facts };
+  }
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('says what stops, goes on and was off already, then pauses once', async () => {
+    const { confirm, write, press, facts } = await openBotPane(true);
+    await press(true);
+    expect(facts()).toMatchObject({
+      [`${PREVIEW}.stops`]: 'Weekly report',
+      [`${PREVIEW}.goesOn`]: 'workflows.run.untitled',
+      [`${PREVIEW}.alreadyOff`]: 'Tidy the changelog',
+    });
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(write.mock.calls).toEqual([['session-1', expect.any(Number), { serverId: home.serverId }]]);
+  });
+
+  it('writes nothing when the person cancels', async () => {
+    const { confirm, write, press } = await openBotPane(false);
+    await press(true);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it('says which part it could not read and still pauses', async () => {
+    failRunReads = true;
+    const { write, press, facts } = await openBotPane(true);
+    await press(true);
+    expect(facts()).toMatchObject({ [`${PREVIEW}.stops`]: 'Weekly report', [`${PREVIEW}.goesOn`]: `${PREVIEW}.unread` });
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it('resumes without asking and names what stays off', async () => {
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const { confirm, write, press } = await openBotPane(true);
+    await press(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(write.mock.calls).toEqual([['session-1', null, { serverId: home.serverId }]]);
+    const notice = readPresentationNotice();
+    expect(notice?.message).toContain('Tidy the changelog');
+    expect(notice?.message).not.toContain('Weekly report');
+    retirePresentationNotice(notice!.key);
+  });
+});
+
 describe('the Session Info page Automations section', () => {
   it('keeps Session Automations accessible while the owner metadata is still loading', async () => {
     const store = getStorage();

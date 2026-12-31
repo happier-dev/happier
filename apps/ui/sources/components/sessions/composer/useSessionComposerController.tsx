@@ -66,7 +66,6 @@ import { SessionReadAlongFooter } from "@/components/sessions/composer/SessionRe
 import { useSessionReadAlong } from "@/components/sessions/composer/useSessionReadAlong";
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
-import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { canStartSession, nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
@@ -345,6 +344,7 @@ import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionR
 import { RestartSessionRunnerResultV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metadata/sessionModelCatalogV1';
 import { readSessionWorkStateFromMetadata } from "@/sync/domains/session/workState/readSessionWorkState";
+import { useBotPause } from "@/components/sessions/work/useBotPause";
 import { SessionWorkStatePopover } from "@/components/sessions/workState/SessionWorkStatePopover";
 import type { SessionWorkStateGoalSetRequest, SessionWorkStateOperationResult } from "@/components/sessions/workState/SessionWorkStateContent";
 import { useSessionGoalEditing } from "@/components/sessions/workState/sessionGoalEditingAvailability";
@@ -2228,20 +2228,19 @@ export function useSessionComposerController({
     }), [openSessionWork, workScheduleAddress, workWorkers]);
     const canPauseBot = botWorkFace !== null && isSessionAccessOwner(session.access, session.accessLevel);
     const botPaused = botWorkFace?.monochrome === true;
+    const { pending: botPausePending, change: changeBotPause } = useBotPause({ sessionId, serverId: sessionRouteServerId,
+        name: botWorkFace ? sessionDisplayTitle(session, sessionRouteServerId) : '', accountLifetime: sessionAccountLifetime });
     const toggleBotPause = React.useCallback(() => {
-        fireAndForget(sessionDisplayActions.setBotPausedAt(sessionId, botPaused ? null : Date.now(), { serverId: sessionRouteServerId })
-            .then(result => {
-                if (!result.ok) alertActionFailure({ reason: result.error, code: result.errorCode ?? null });
-            }), { tag: 'SessionView.botPause' });
-    }, [botPaused, sessionId, sessionRouteServerId]);
+        fireAndForget(changeBotPause(!botPaused), { tag: 'SessionView.botPause' });
+    }, [botPaused, changeBotPause]);
     const botWorkHeader = React.useMemo(() => {
         if (!botWorkFace) return undefined;
         const name = sessionDisplayTitle(session, sessionRouteServerId);
         const summary = ownerMetadata?.summary?.text?.trim();
         return { name, face: botWorkFace, paused: botPaused, onOpenWork: openSessionWork,
             ...(summary && summary !== name ? { purpose: summary } : {}),
-            ...(canPauseBot ? { onTogglePause: toggleBotPause } : {}) };
-    }, [botPaused, botWorkFace, canPauseBot, openSessionWork, ownerMetadata?.summary?.text, session, sessionRouteServerId, toggleBotPause]);
+            ...(canPauseBot ? { onTogglePause: toggleBotPause, pausePending: botPausePending } : {}) };
+    }, [botPausePending, botPaused, botWorkFace, canPauseBot, openSessionWork, ownerMetadata?.summary?.text, session, sessionRouteServerId, toggleBotPause]);
     const hasWorkOverview = botWorkHeader !== undefined || (workSummary?.outstanding ?? 0) > 0;
     // UIW2: the SINGLE compact above-AgentInput badge seam. Goal/task/todo priority is delegated to
     // the protocol resolver inside `resolveSessionActivityStatusBadgePresentation`; workflow headline

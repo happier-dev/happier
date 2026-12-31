@@ -20194,6 +20194,17 @@ const ja: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `${name} を一時停止`,
         pauseDescription: "新しい自動実行、チャンネルのメッセージ、新しいセッションを停止します。進行中の作業は完了まで続きます。再開しても、スキップした実行はやり直しません。",
+        pausePreview: {
+            title: ({ name }) => `${name} を一時停止しますか？`,
+            message: "再開するまで、新しい作業は自動で始まりません。スキップした実行はやり直しません。",
+            stops: "停止",
+            goesOn: "継続",
+            alreadyOff: "すでにオフ",
+            alreadyHeld: "すでに保留中",
+            unread: "確認できませんでした",
+            staysSo: "すでにオフや保留中のものは、再開してもそのままです。",
+            stillOff: ({ name, items }) => `${name} を再開しました。オフまたは保留のまま: ${items}`,
+        },
         suggestions: "提案",
         suggestionsDescription: ({ name }) => `${name} は週に一度、メモリと最近の作業を見直せます。`,
         memoryUpkeep: "メモリの整理",

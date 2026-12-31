@@ -20249,6 +20249,17 @@ const ca: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `Posa ${name} en pausa`,
         pauseDescription: "Atura les noves execucions automàtiques, els missatges de canals i les sessions noves. La feina en curs acaba. Les execucions omeses no es repeteixen quan ho reprens.",
+        pausePreview: {
+            title: ({ name }) => `Vols posar ${name} en pausa?`,
+            message: "Res de nou no comença sol fins que ho reprenguis. Les execucions omeses no es recuperen.",
+            stops: "S’atura",
+            goesOn: "Continua",
+            alreadyOff: "Ja desactivat",
+            alreadyHeld: "Ja en espera",
+            unread: "No s’ha pogut comprovar",
+            staysSo: "El que ja està desactivat o en espera continua així quan ho reprens.",
+            stillOff: ({ name, items }) => `${name} torna a estar actiu. Encara desactivat o en espera: ${items}`,
+        },
         suggestions: "Suggeriments",
         suggestionsDescription: ({ name }) => `${name} pot revisar la seva memòria i la feina recent un cop per setmana.`,
         memoryUpkeep: "Manteniment de la memòria",

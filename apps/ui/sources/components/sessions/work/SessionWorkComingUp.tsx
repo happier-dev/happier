@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -8,7 +10,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
+import { isTerminalWorkflowRunState, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
 import { isSpentOnceSchedule } from '@/components/workflows/triggers/triggerSchedule';
@@ -20,6 +22,8 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
+
+import type { SavedJobPause } from './sessionWorkTaskItems';
 
 /** How many healthy automations the preview lists; a failed one is always listed. */
 const COMING_UP_HEALTHY_ROWS = 3;
@@ -186,3 +190,39 @@ export function projectComingUp(
 }
 
 type ComingUpNextRun = Readonly<{ atMs: number; title: string }>;
+
+export type BotPauseTrigger = Readonly<{
+  set: WorkflowTriggerSetV1;
+  trigger: WorkflowTriggerSetV1['triggers'][number];
+}>;
+
+export type BotPausePreview = Readonly<{
+  affectedTriggers: readonly BotPauseTrigger[] | null;
+  independentOffTriggers: readonly BotPauseTrigger[] | null;
+  admittedRuns: readonly WorkflowRunSummaryV1[] | null;
+  independentTaskHolds: readonly SavedJobPause[] | null;
+}>;
+
+/** Projects the existing owner reads for a Session. Null identifies an unavailable owner read. */
+export function projectBotPausePreview({ sessionId, triggerSets, runs, taskPauses }: Readonly<{
+  sessionId: string;
+  triggerSets: readonly WorkflowTriggerSetV1[] | null;
+  runs: readonly WorkflowRunSummaryV1[] | null;
+  taskPauses: readonly SavedJobPause[] | null;
+}>): BotPausePreview {
+  const affectedTriggers: BotPauseTrigger[] = [];
+  const independentOffTriggers: BotPauseTrigger[] = [];
+  for (const set of triggerSets ?? []) {
+    if (set.scopeSessionId !== sessionId || set.observationOnly) continue;
+    for (const trigger of set.triggers) {
+      if (isSpentOnceSchedule(trigger)) continue;
+      (set.enabled && trigger.enabled ? affectedTriggers : independentOffTriggers).push({ set, trigger });
+    }
+  }
+  return {
+    affectedTriggers: triggerSets === null ? null : affectedTriggers,
+    independentOffTriggers: triggerSets === null ? null : independentOffTriggers,
+    admittedRuns: runs?.filter((run) => !isTerminalWorkflowRunState(run.state)) ?? null,
+    independentTaskHolds: taskPauses?.filter((task) => task.pause === 'held') ?? null,
+  };
+}

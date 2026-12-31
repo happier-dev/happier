@@ -245,7 +245,7 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                         </View>
                     ) : null}
                     {isConfirm && config.facts && config.facts.length > 0 ? (
-                        <FactRows facts={config.facts} style={styles.facts} />
+                        <FactRows facts={config.facts} values={config.factValues} style={styles.facts} />
                     ) : null}
                     {isConfirm && config.people && config.people.length > 0 ? (
                         <View style={styles.people}>

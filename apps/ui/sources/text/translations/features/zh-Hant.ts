@@ -20155,6 +20155,17 @@ const zhHant: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `暫停 ${name}`,
         pauseDescription: "暫停新的自動化執行、頻道訊息和新工作階段。正在進行的工作會完成。繼續後不會補跑已略過的執行。",
+        pausePreview: {
+            title: ({ name }) => `暫停 ${name}？`,
+            message: "繼續之前，不會自動開始新的工作。略過的執行不會補跑。",
+            stops: "停止",
+            goesOn: "繼續進行",
+            alreadyOff: "已關閉",
+            alreadyHeld: "已暫緩",
+            unread: "無法檢查",
+            staysSo: "已關閉或暫緩的內容，繼續後保持不變。",
+            stillOff: ({ name, items }) => `${name} 已繼續。仍關閉或暫緩：${items}`,
+        },
         suggestions: "建議",
         suggestionsDescription: ({ name }) => `${name} 可以每週檢查一次記憶及近期工作。`,
         memoryUpkeep: "記憶維護",

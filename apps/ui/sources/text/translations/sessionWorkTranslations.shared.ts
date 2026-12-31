@@ -240,6 +240,17 @@ export const en = {
     automationsPane: {
         pauseBot: ({ name }: { name: string }) => `Pause ${name}`,
         pauseDescription: "Holds new automation runs, Channel messages and new sessions. Running work finishes. Skipped runs don't replay when you resume.",
+        pausePreview: {
+            title: ({ name }: { name: string }) => `Pause ${name}?`,
+            message: 'Nothing new starts by itself until you resume. Skipped runs aren’t made up for.',
+            stops: 'Stops',
+            goesOn: 'Goes on',
+            alreadyOff: 'Already off',
+            alreadyHeld: 'Already on hold',
+            unread: 'Couldn’t check',
+            staysSo: 'What’s already off or on hold stays so when you resume.',
+            stillOff: ({ name, items }: { name: string; items: string }) => `${name} is back. Still off or on hold: ${items}`,
+        },
         suggestions: 'Suggestions',
         suggestionsDescription: ({ name }: { name: string }) => `${name} can review its memory and recent work once a week.`,
         memoryUpkeep: 'Memory upkeep',

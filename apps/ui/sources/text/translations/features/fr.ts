@@ -20286,6 +20286,17 @@ const fr: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `Mettre ${name} en pause`,
         pauseDescription: "Suspend les nouvelles exécutions d’automatisations, les messages des canaux et les nouvelles sessions. Le travail en cours se termine. Les exécutions ignorées ne sont pas relancées à la reprise.",
+        pausePreview: {
+            title: ({ name }) => `Mettre ${name} en pause ?`,
+            message: "Rien de nouveau ne démarre tout seul avant la reprise. Les exécutions ignorées ne sont pas rattrapées.",
+            stops: "S’arrête",
+            goesOn: "Continue",
+            alreadyOff: "Déjà désactivé",
+            alreadyHeld: "Déjà en attente",
+            unread: "Vérification impossible",
+            staysSo: "Ce qui est déjà désactivé ou en attente le reste à la reprise.",
+            stillOff: ({ name, items }) => `${name} a repris. Toujours désactivé ou en attente : ${items}`,
+        },
         suggestions: "Suggestions",
         suggestionsDescription: ({ name }) => `${name} peut passer en revue sa mémoire et son travail récent une fois par semaine.`,
         memoryUpkeep: "Entretien de la mémoire",

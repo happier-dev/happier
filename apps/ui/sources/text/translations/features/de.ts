@@ -20252,6 +20252,17 @@ const de: typeof en = {
     automationsPane: {
         pauseBot: ({ name }) => `${name} pausieren`,
         pauseDescription: "Hält neue Automatisierungsläufe, Kanalnachrichten und neue Sessions an. Laufende Arbeit wird abgeschlossen. Übersprungene Läufe werden beim Fortsetzen nicht nachgeholt.",
+        pausePreview: {
+            title: ({ name }) => `${name} pausieren?`,
+            message: "Bis du fortsetzt, startet nichts Neues von selbst. Übersprungene Läufe werden nicht nachgeholt.",
+            stops: "Hält an",
+            goesOn: "Läuft weiter",
+            alreadyOff: "Schon aus",
+            alreadyHeld: "Schon angehalten",
+            unread: "Nicht prüfbar",
+            staysSo: "Was schon aus oder angehalten ist, bleibt es auch beim Fortsetzen.",
+            stillOff: ({ name, items }) => `${name} ist wieder da. Weiter aus oder angehalten: ${items}`,
+        },
         suggestions: "Vorschläge",
         suggestionsDescription: ({ name }) => `${name} kann einmal pro Woche sein Gedächtnis und seine jüngste Arbeit überprüfen.`,
         memoryUpkeep: "Erinnerungen pflegen",

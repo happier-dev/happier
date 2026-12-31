@@ -9,6 +9,7 @@ import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderCont
 import { SessionCapabilitiesContent } from '@/components/sessions/capabilities/SessionCapabilitiesContent';
 import type { SessionCapabilitiesModel, SessionCapabilityRowModel } from '@/components/sessions/capabilities/sessionCapabilitiesModel';
 import { SessionAutomationsPaneContent } from '@/components/sessions/panes/SessionAutomationsPane';
+import { confirmBotPause, type BotPauseNames } from '@/components/sessions/work/useBotPause';
 import { WaysToHelpRow } from '@/components/sessions/ways/WaysToHelpRow';
 import { SessionConnectionAccountsContent } from '@/components/sessions/panes/SessionConnectionAccounts';
 import { SessionConnectionsHeader, SessionConnectionsPaneContent } from '@/components/sessions/panes/SessionConnectionsPane';
@@ -39,12 +40,26 @@ const AUTOMATION_ROWS: readonly Readonly<{
     { title: 'Tidy the changelog weekly', qualifier: 'Suggested by the Release captain template', glyph: 'sparkle', off: true },
 ];
 
+/** What Pause says first (`?pause=`): press the pane's pause switch to open it. */
+const PAUSES: Readonly<Record<string, BotPauseNames>> = {
+    several: { stops: ['Check on Apple review', 'Release readiness', 'When a release branch is cut', 'Nightly smoke test'],
+        goesOn: [], alreadyOff: [], alreadyHeld: [] },
+    running: { stops: ['Release readiness'], goesOn: ['Nightly smoke test'], alreadyOff: [], alreadyHeld: [] },
+    off: { stops: ['Release readiness', 'Nightly smoke test'], goesOn: ['Check on Apple review'],
+        alreadyOff: ['Tidy the changelog weekly'], alreadyHeld: ['Rewrite the release notes'] },
+    unread: { stops: ['Release readiness', 'Nightly smoke test'], goesOn: null, alreadyOff: ['Tidy the changelog weekly'], alreadyHeld: [] },
+};
+
 /** The live pane's composition: the shared automations section through the host's own bindings and rows. */
 function AutomationsSpecimen() {
+    const params = useLocalSearchParams<{ pause?: string }>();
     const [paused, setPaused] = React.useState(false);
+    const changePause = async (next: boolean) => {
+        if (!next || await confirmBotPause('Release captain', PAUSES[params.pause ?? ''] ?? PAUSES.several!)) setPaused(next);
+    };
     const [suggestions, setSuggestions] = React.useState(false);
     return <SessionAutomationsPaneContent summary={{ enabledCount: 4, failedCount: 1 }}
-        bot={{ title: 'Release captain', waysToHelp: <WaysToHelpRow onChoose={noop} />, pause: { value: paused, change: setPaused }, suggestions: { value: suggestions, change: setSuggestions } }}>
+        bot={{ title: 'Release captain', waysToHelp: <WaysToHelpRow onChoose={noop} />, pause: { value: paused, change: changePause }, suggestions: { value: suggestions, change: setSuggestions } }}>
         <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} page
             title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.info')}
             controls={{ automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
