@@ -97,11 +97,12 @@ it.each(['surviving', 'other requester', 'stopped'] as const)('settles a grandch
         oldest.complete();
         await bridge.waitForTerminal(grandparent.runId);
         await oldest.whenDisposed();
+        // Drain the old host's checkpoints before installing the foreign requester's record.
+        bridge = await fixture.restartRunHost();
         const retained = await readRetainedExecutionRunRecord(grandparent.runId);
         if (!retained) throw new Error('Missing retained grandparent');
         // This Home fixture has one sign-in. Restore a Run previously owned by a different requester.
         await retainExecutionRunState({ ...retained.state, admittedAccountId: 'computer-custodian' });
-        bridge = await fixture.restartRunHost();
       }
       const activeBridge = bridge;
       const starter = await fixture.start({ ...requester, workerUpdateParentRunId: grandparent.runId });
@@ -158,6 +159,9 @@ it.each(['surviving', 'other requester', 'stopped'] as const)('settles a grandch
           expect((await readRetainedExecutionRunRecord(producer.runId))?.state.latestToolResult)
             .toMatchObject({ summary: 'Answer from the outside source' });
         } else {
+          expect((await readRetainedExecutionRunRecord(grandparent.runId))?.state.admittedAccountId).toBe('computer-custodian');
+          expect(await session.listExecutionRunPendingDeliveryStatuses(grandparent.runId)).toEqual([]);
+          expect(oldest.inputs).toHaveLength(1);
           expect(report?.update.meantFor).toMatchObject({ kind: 'execution_run', runId: starter.runId });
           expect(report?.causalPermissionAuthority).toEqual(outside);
         }
