@@ -2009,6 +2009,23 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
+    it('refuses a shared Pool immediately for an encrypted restricted Workflow on another computer', async () => {
+        const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(47), 1);
+        const { readWorkflowRunSignInNeedsV1 } = await import('@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1');
+        const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+        const pooled = ownCodexPool('pool');
+        answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' }, 'brokered', 'Main');
+        const definition = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'step' as const, id: 'work', input: [],
+            result: { kind: 'text' as const }, document: { text: 'Work', references: [], attachments: [] },
+            execution: { connectedServices: pooled, conversation: { kind: 'fresh' as const } } }] };
+        const needs = readWorkflowRunSignInNeedsV1({ request: { source: definition }, savedSources: [] });
+        await expect(readWorkflowRunSignInsInContext(captured, needs,
+            { machineId: 'machine-1', custodianAccountId: 'other-person' }, undefined, 'restricted')).rejects.toMatchObject({
+            errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',
+            effectAttempted: false,
+        });
+    });
+
     it.each(['named', 'saved', 'withdrawn'] as const)('uses the active shared Pool model for a plain Full Run (%s)', async choice => {
         if (!account) throw new Error('Expected captured Account');
         const captured = account;

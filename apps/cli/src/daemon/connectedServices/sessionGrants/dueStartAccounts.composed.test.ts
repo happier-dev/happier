@@ -33,7 +33,7 @@ import type { WorkflowClaimForCoordination } from '@/daemon/workflows/worker';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
-import { readDueStartSignIns, readKeptWorkflowSignIns } from './lendConnectedAccounts';
+import { readDueStartSignIns, readKeptWorkflowSignIns, readRestrictedWorkflowRunSignIns } from './lendConnectedAccounts';
 
 const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
 const account = { service, accountId: 'picked' };
@@ -93,6 +93,30 @@ it.each(['due', 'kept'] as const)('names an incompatible shared pool in a %s Wor
     details: { poolName: 'Scheduled coding' }, effectAttempted: false,
   });
   expect(signIns?.accounts).toEqual([]);
+});
+
+it('refuses a shared Pool immediately for an encrypted restricted Workflow on another computer', async () => {
+  const pooled = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    source: 'connected' as const, selection: 'group' as const, groupId: 'schedule-pool',
+  } } };
+  const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    expect(new URL(url).pathname).toBe('/v4/connect/qualified/group');
+    return { status: 200, data: { group: {
+      v: 1, ref: { service, groupId: 'schedule-pool' }, incarnation: 'schedule-pool-incarnation',
+      displayName: 'Scheduled coding', policy: { v: 2 }, activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'shared',
+      generation: 1, runtimeStateRevision: 1, state: { v: 1 }, createdAt: 1, updatedAt: 1,
+      members: [
+        { v: 1, connectedAccountId: account.accountId, state: { v: 1 }, priority: 1, enabled: true, createdAt: 1, updatedAt: 1 },
+        { v: 1, memberKey: 'shared', teamCredential: { teamId: 'lender-team', resourceId: 'lender-account' },
+          state: { v: 1 }, priority: 2, enabled: true, createdAt: 1, updatedAt: 1 },
+      ],
+    } } };
+  });
+  onTestFinished(() => home.mockRestore());
+  await expect(readRestrictedWorkflowRunSignIns(lender, { agentTargets: new Map(), connectedServices: [pooled],
+    fixedReadAccount: undefined, providerConnectionIds: new Set(), defaultServiceIdsByAgentTargetKey: new Map() },
+    'computer-of-friend', false)).rejects.toMatchObject({ errorCode: 'hosted_worker_use_not_allowed',
+      error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false });
 });
 
 it.each(['due', 'kept', 'retained fire', 'retained fire with withdrawn share'] as const)('resolves a %s Workflow pool when its step needs it', async kind => {

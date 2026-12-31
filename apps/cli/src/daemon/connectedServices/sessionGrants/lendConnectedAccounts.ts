@@ -3,7 +3,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { readActiveConnectedAccountPoolMemberV4, sameQualifiedConnectedAccountGroupRef, type QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { readKeptWorkflowStartContentProbesV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { prepareCliKeptWorkflowStartContent } from '@/session/creation/restrictedSessionStart';
-import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -16,7 +16,7 @@ import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/prot
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
 import { readDetachedStartProviderConnectionIdsV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { CONNECTED_ACCOUNT_NOT_LENDABLE, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, nameSharedPoolStartFailureV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowPoolModelChoiceV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
@@ -211,10 +211,21 @@ export async function readRestrictedWorkflowRunSignIns(lender: RunLender,
     if (refusal) throw createActionExecuteFailureError(refusal);
     return signIns;
   }
-  const { choices, personal } = await readSignInChoices(lender, personalNeeds, machineId);
+  const hostedWorkerUseRefusal = { ok: false as const,
+    errorCode: 'hosted_worker_use_not_allowed' as const,
+    error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false as const };
+  let choices: Awaited<ReturnType<typeof readSignInChoices>>['choices'];
+  let personal: Awaited<ReturnType<typeof readSignInChoices>>['personal'];
+  try {
+    ({ choices, personal } = await readSignInChoices(lender, personalNeeds, machineId));
+  } catch (error) {
+    if (isActionExecuteFailure(error) && error.errorCode === CONNECTED_ACCOUNT_NOT_LENDABLE) {
+      throw createActionExecuteFailureError(hostedWorkerUseRefusal);
+    }
+    throw error;
+  }
   const [account] = listWorkflowRunLentAccountsV1(choices, personal);
-  if (account) throw createActionExecuteFailureError({ ok: false, errorCode: 'hosted_worker_use_not_allowed',
-    error: 'Choose your own computer with Full access to use this sign-in.', details: { service: account.service }, effectAttempted: false });
+  if (account) throw createActionExecuteFailureError({ ...hostedWorkerUseRefusal, details: { service: account.service } });
   if (needs.providerConnectionIds.size === 0) return undefined;
   const providers = await lendProviders(lender, needs.providerConnectionIds, { kind: 'machine', machineId });
   assertRunProviderPlacementV1(providers);

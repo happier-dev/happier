@@ -3,7 +3,7 @@ import { prepareUiWorkflowStartContent } from '@/sync/ops/actions/readUiStartCon
 import { readQualifiedConnectedAccountConfigurationMaterial, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import type { ReadKeptWorkflowSignInsV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { t } from '@/text';
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -16,7 +16,7 @@ import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentV
 import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { assertRunProviderPlacementV1, lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
 import { readArmedWorkflowSignInNeedsV1, type readWorkflowRunSignInNeedsV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
-import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { CONNECTED_ACCOUNT_NOT_LENDABLE, listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readPressedWorkflowOwnMachineRefusalV1, resolveWorkflowRunPoolSignInsV1, withRunOwnAgentsV1, withWorkflowRunPermissionDefaultsV1, type WorkflowRunSignInsV1, type WorkflowSignInNeeds } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readDetachedStartProviderConnectionIdsV1, readInitialReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import type { ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -268,10 +268,20 @@ export async function readWorkflowRunSignInsInContext(account: LazyActionAccount
         return withWorkflowRunPermissionDefaultsV1(signIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
     }
     if (access === 'restricted') {
-        const chosen = await readSignInChoicesInContext(account, personalNeeds, computer.machineId, signal);
-        if (chosen?.accounts.length) throw createActionExecuteFailureError({ ok: false,
-            errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',
-            details: { service: chosen.accounts[0].service }, effectAttempted: false });
+        const hostedWorkerUseRefusal = { ok: false as const,
+            errorCode: 'hosted_worker_use_not_allowed' as const,
+            error: 'Choose your own computer with Full access to use this sign-in.', effectAttempted: false as const };
+        let chosen: Awaited<ReturnType<typeof readSignInChoicesInContext>>;
+        try {
+            chosen = await readSignInChoicesInContext(account, personalNeeds, computer.machineId, signal);
+        } catch (error) {
+            if (isActionExecuteFailure(error) && error.errorCode === CONNECTED_ACCOUNT_NOT_LENDABLE) {
+                throw createActionExecuteFailureError(hostedWorkerUseRefusal);
+            }
+            throw error;
+        }
+        if (chosen?.accounts.length) throw createActionExecuteFailureError({ ...hostedWorkerUseRefusal,
+            details: { service: chosen.accounts[0].service } });
         const signIns = await lendProvidersInContext(account, needs.providerConnectionIds, computer, signal);
         assertRunProviderPlacementV1(signIns);
         return withWorkflowRunPermissionDefaultsV1(signIns.providers
