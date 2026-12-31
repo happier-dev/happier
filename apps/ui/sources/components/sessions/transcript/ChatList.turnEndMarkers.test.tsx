@@ -77,6 +77,7 @@ const { useHydrateSessionForRoute } =
 const { useSessionViewShellSession } =
   await import('../shell/sessionViewStableSession');
 const { ChatList } = await import('./ChatList');
+const { PresentedSessionTaskItemsContext } = await import('@/components/sessions/work/sessionWorkTaskItems');
 const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
 const { AppSessionTranscriptSourceProvider } =
   await import('./source/appSessionTranscriptSource');
@@ -215,6 +216,20 @@ const messages = [
   } satisfies SessionMessageV1,
   agentText(4, 'Starting on attachments.'),
 ];
+
+const taskWorkedFor = (serverId: string) => ({
+  sessionId, scope: { serverId, accountId: 'reader' }, items: null,
+  links: [{ key: 'task', title: 'Keep every draft', href: '/task', works: true }],
+}) as never;
+/** Everything drawn, in order: the Task's line belongs to the first message's row, not to the list's header above the free room. */
+function expectTaskRightAboveTheFirstMessage(screen: Awaited<ReturnType<typeof renderScreen>>) {
+  const [line, ...doubled] = screen.findAllHostsByTestId('transcript-session-task');
+  expect(doubled).toEqual([]);
+  const row = screen.root.findAll((node) => typeof node.type === 'string' && String(node.props.testID ?? '').startsWith('transcript-item-'))[0]!;
+  const hostParent = (node: typeof row): typeof row => typeof node.parent!.type === 'string' ? node.parent! : hostParent(node.parent!);
+  expect(line && hostParent(line)).toBe(hostParent(row));
+  expect(screen.getTextContent()).toMatch(/Keep every draft\W+Make composer drafts persist/);
+}
 
 type PoolScenario =
   | 'answered continuation' | 'reopened continuation' | 'older page' | 'successive moves'
@@ -445,10 +460,12 @@ describe('Session open → settled turns and read cursor → transcript markers'
             sessionId={sessionId}
             serverId={serverId}
           >
-            <ChatList
-              session={session}
-              sessionSurfaceKey={sessionAddressKey({ sessionId, serverId })}
-            />
+            <PresentedSessionTaskItemsContext.Provider value={taskWorkedFor(serverId)}>
+              <ChatList
+                session={session}
+                sessionSurfaceKey={sessionAddressKey({ sessionId, serverId })}
+              />
+            </PresentedSessionTaskItemsContext.Provider>
           </AppSessionTranscriptSourceProvider>
         ) : null;
       }
@@ -501,14 +518,17 @@ describe('Session open → settled turns and read cursor → transcript markers'
           .includes('marker:transcript-marker:turn-end:turn-a');
         if (olderPage) {
           expect(rendered.getTextContent()).not.toContain('Continue where you left off');
+          expect(rendered.findAllHostsByTestId('transcript-session-task')).toEqual([]);
           await act(async () => { await sync.loadOlderMessages(sessionId); });
           await flushHookEffects({ cycles: 40 });
           expect(rendered.getTextContent()).toContain('Continue where you left off');
           expect(rendered.getTextContent()).not.toContain('Make composer drafts persist per session.');
           expect(stoppedTurn()).toBe(false);
+          expect(rendered.findAllHostsByTestId('transcript-session-task')).toEqual([]);
           await act(async () => { await sync.loadOlderMessages(sessionId); });
           await flushHookEffects({ cycles: 40 });
           expect(rendered.getTextContent()).toContain('Make composer drafts persist per session.');
+          expectTaskRightAboveTheFirstMessage(rendered);
         }
         expect(rendered.findAllHostsByTestId('transcript-event-connected-service-account-switch'))
           .toHaveLength(poolScenario === 'successive moves' ? 2 : 1);
@@ -537,6 +557,7 @@ describe('Session open → settled turns and read cursor → transcript markers'
       );
       const messageRows = rows.filter((row) => !row.startsWith('marker:'));
       expect(messageRows).toHaveLength(4);
+      expectTaskRightAboveTheFirstMessage(screen);
       // Message rows keep transcript order; seq N is the Nth message row.
       const at = (seq: number) => rows.indexOf(messageRows[seq - 1]!);
       const newIndex = rows.indexOf('marker:transcript-marker:new');

@@ -11,7 +11,6 @@ import { BotSetupInConversation } from '@/components/sessions/bots/templates/Bot
 import { BotConversationOpening } from '@/components/sessions/bots/BotConversationOpening';
 import { TranscriptSessionActivityLine } from './TranscriptSessionActivityLine';
 import { SessionReportsChip } from './SessionReportsChip';
-import { SessionTaskOpeningLine } from '@/components/sessions/work/SessionTaskOpeningLine';
 import { SessionWorkHappenedCard } from '@/components/sessions/work/SessionWorkHappened';
 import { ProjectSetupSessionReturn } from '@/components/projects/projectSetup/ProjectSetupReturn';
 import { ProjectSetupSessionReviews } from '@/components/projects/projectSetup/ProjectSetupSessionReview';
@@ -48,7 +47,6 @@ export const ListHeader = React.memo((props: Readonly<{
             <Animated.View testID="transcript-top-gutter" style={gutterStyle} />
             {props.startOf ? <BotConversationOpening {...props.startOf} /> : null}
             {props.startOf ? <SessionGoalOpeningLine {...props.startOf} /> : null}
-            {props.startOf ? <SessionTaskOpeningLine sessionId={props.startOf.sessionId} /> : null}
         </View>
     );
 });

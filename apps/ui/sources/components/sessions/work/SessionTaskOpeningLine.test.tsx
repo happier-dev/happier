@@ -11,7 +11,7 @@ vi.mock('expo-router', () => routerModule);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-const { ListHeader } = await import('@/components/sessions/transcript/ChatListFrameSlots');
+const { SessionTaskOpeningLine } = await import('./SessionTaskOpeningLine');
 const { SessionHeaderTaskLinks, SessionHeaderTaskLinksProvider } = await import('@/components/sessions/shell/view/SessionHeaderTaskLinks');
 const { OnTaskPageContext, PresentedSessionTaskItemsContext, projectSessionTaskLinks } = await import('./sessionWorkTaskItems');
 
@@ -31,7 +31,7 @@ async function open(...tasks: ReturnType<typeof linked>[]) {
 
 function start(items: BoardTaskItems) {
     return <PresentedSessionTaskItemsContext.Provider value={{ sessionId: 'worker', scope: SCOPE, items, links: projectSessionTaskLinks(items, 'worker', 'home') }}>
-        <ListHeader startOf={{ sessionId: 'worker', serverId: 'home' }} />
+        <SessionTaskOpeningLine sessionId="worker" />
     </PresentedSessionTaskItemsContext.Provider>;
 }
 

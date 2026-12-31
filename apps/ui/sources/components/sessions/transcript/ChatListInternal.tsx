@@ -1709,28 +1709,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
             focusNativeAccessibilityTarget(nativeTarget);
         }
     }, [resolveWebScrollMetrics]);
-    const itemRenderer = useTranscriptItemRenderer({
-        buildRowShellSignature,
-        expandedToolCallsAnchorMessageIds,
-        getMessageById: getTurnMessageById,
-        getMessageRevisionById: getTurnMessageRevisionById,
-        handleRowLayoutMutation: handleRowLayoutMutationWithViewportOwnership,
-        handleRowShellMeasured,
-        listData,
-        measurementReconciler,
-        props,
-        resolveRunRowTrailingGapPx,
-        resolveRowInFoldBody,
-        resolveThinkingExpanded,
-        returnFocusToTranscriptViewport,
-        resolveToolCallMessagesForIds,
-        setThinkingExpanded,
-        setToolCallsGroupExpanded,
-        showToolSteps,
-        setPlanStepExpanded,
-        toolRouteCommon: props.toolRouteCommon,
-    });
-    const { renderItem, renderTranscriptItemAtIndex } = itemRenderer;
     // The row renderer reaches mounted cells through the renderer's per-cell subscription; only the selection
     // version is list-wide. (An array, not the bare number, which the renderer would read as a data version.)
     const transcriptListExtraData = React.useMemo(
@@ -1822,6 +1800,32 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // Navigation consumes the pager's result; it does not own another exhaustion cache.
     useCommittedTranscriptRef(observeOlderLoadResultRef, olderPagination.observeLoadResult);
     useCommittedTranscriptRef(hasMoreOlderRef, olderPagination.hasMore);
+    const historyStartReached = !targetWindowActive && !olderPagination.hasMore;
+    const itemRenderer = useTranscriptItemRenderer({
+        buildRowShellSignature,
+        expandedToolCallsAnchorMessageIds,
+        getMessageById: getTurnMessageById,
+        getMessageRevisionById: getTurnMessageRevisionById,
+        handleRowLayoutMutation: handleRowLayoutMutationWithViewportOwnership,
+        handleRowShellMeasured,
+        listData,
+        measurementReconciler,
+        props,
+        resolveRunRowTrailingGapPx,
+        resolveRowInFoldBody,
+        resolveThinkingExpanded,
+        returnFocusToTranscriptViewport,
+        resolveToolCallMessagesForIds,
+        setThinkingExpanded,
+        setToolCallsGroupExpanded,
+        showToolSteps,
+        setPlanStepExpanded,
+        toolRouteCommon: props.toolRouteCommon,
+        beginningItemId: historyStartReached && !olderPagination.isLoadingOlder && !isLoadingOlder
+            ? listData[listOrientation === 'inverted' ? listData.length - 1 : 0]?.id ?? null
+            : null,
+    });
+    const { renderItem, renderTranscriptItemAtIndex } = itemRenderer;
     useCommittedTranscriptRef(
         olderPaginationSnapshotRef,
         olderPagination.getSnapshot(),
@@ -2279,7 +2283,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         olderPaginationIsLoadingOlder: olderPagination.isLoadingOlder,
         olderPaginationLoadFailed: olderPagination.loadFailed,
         olderPaginationCanContinue: canContinueOlderPagination,
-        historyStartReached: !targetWindowActive && !olderPagination.hasMore,
+        historyStartReached,
         onContinuationHeightChange: setContinuationHeight,
         onRetryOlderPagination: olderPagination.retryLoad,
         onContinueOlderPagination: olderPagination.continueOlderLoad,

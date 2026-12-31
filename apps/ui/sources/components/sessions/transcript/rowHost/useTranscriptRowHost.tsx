@@ -114,6 +114,8 @@ export type TranscriptItemRendererDeps = Readonly<{
     /** A person's open or close of a plan step (`useTranscriptExpansionState`). */
     setPlanStepExpanded?: (stepId: string, expanded: boolean) => void;
     toolRouteCommon: ChatListInternalProps['toolRouteCommon'];
+    /** The conversation's first row, once nothing older can come. */
+    beginningItemId?: string | null;
 }>;
 
 type SelectionLeads = Readonly<{ byRowId: ReadonlyMap<string, string>; messageIds: ReadonlySet<string> }>;
@@ -157,6 +159,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         showToolSteps,
         setPlanStepExpanded = NO_PLAN_STEP_DISCLOSURE,
         toolRouteCommon,
+        beginningItemId = null,
     } = deps;
     const selectionEnabled = deps.props.messageDisplayCommon?.transcriptMessageSelectionEnabled === true;
     const selectionLeads = React.useMemo(
@@ -416,6 +419,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 foldBody={resolveRowInFoldBody(item.id)}
                 selectionLeadMessageId={selectionLeads.byRowId.get(item.id)}
                 selectionLeadAbove={item.kind === 'message' && selectionLeads.messageIds.has(item.messageId)}
+                beginsSessionId={item.id === beginningItemId ? sessionId : undefined}
                 onRowLayoutMutation={handleRowLayoutMutation}
                 onRowMeasured={handleRowShellMeasured}
                 signature={signature}
@@ -423,7 +427,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 {node}
             </TranscriptRowShell>
         );
-    }, [buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads]);
+    }, [beginningItemId, buildRowShellSignature, handleRowLayoutMutation, handleRowShellMeasured, measurementReconciler, resolveRowInFoldBody, resolveRunRowTrailingGapPx, selectionLeads, sessionId]);
 
     const renderItemContent = React.useCallback(({ item, index }: { item: ChatTranscriptListItem; index: number }) => {
         if (item.kind === 'transcript-window-gap') {
