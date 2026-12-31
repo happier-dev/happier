@@ -78,4 +78,9 @@ describe('the version a flag gives out', () => {
         expect(given([group, everybody])).toBe('c');
         expect(given([everybody])).toBe('a');
     });
+
+    it('stays the same one after it was turned off, not the first ever made', () => {
+        expect(given([{ ...everybody, versionId: 'c', off: true }])).toBe('c');
+        expect(given([ten, { ...everybody, versionId: 'c', off: true }])).toBe('b');
+    });
 });
