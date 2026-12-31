@@ -342,7 +342,7 @@ function readSubmittedPromptText(msg) {
 
 // Stdin lines in arrival order, except control_responses to this CLI's own control_requests, which settle
 // the waiting request immediately (the real CLI blocks a turn on its hook callbacks while reading stdin).
-function createSdkStdinReader() {
+function createSdkStdinReader(consumeControlRequest) {
   const rl = readline.createInterface({ input: process.stdin });
   const pendingControlResponses = new Map();
   const queuedLines = [];
@@ -351,6 +351,7 @@ function createSdkStdinReader() {
   rl.on('line', (line) => {
     try {
       const parsed = JSON.parse(String(line || '').trim());
+      if (parsed?.type === 'control_request' && consumeControlRequest(parsed.request)) return;
       const requestId = parsed?.type === 'control_response' ? parsed.response?.request_id : null;
       const pending = typeof requestId === 'string' ? pendingControlResponses.get(requestId) : undefined;
       if (pending) {
@@ -394,7 +395,12 @@ function createSdkStdinReader() {
 }
 
 async function runSdkStreamUntilEof() {
-  const stdinReader = createSdkStdinReader();
+  let interruptPoolContinuation;
+  const stdinReader = createSdkStdinReader(request => {
+    if (!interruptPoolContinuation || request?.subtype !== 'interrupt' || request.cancel_queued !== true) return false;
+    interruptPoolContinuation();
+    return true;
+  });
   // Callback ids the host registered for UserPromptSubmit in initialize.hooks.
   let userPromptSubmitCallbackIds = [];
   let initialized = false;
@@ -1006,15 +1012,30 @@ async function runSdkStreamUntilEof() {
         : readNativeOauthAccessToken();
       const account = accessToken === 'pool-continuation-account-a' ? 'a'
         : accessToken === 'pool-continuation-account-b' ? 'b' : 'unexpected';
-      const input = submittedPrompt.trimEnd().split('\n').at(-1);
+      // Resumed dispatch can put the single-line prompt before its input context.
+      const trimmedPrompt = submittedPrompt.trimEnd();
+      const trailingContext = trimmedPrompt.endsWith('</happier_input_context>')
+        ? trimmedPrompt.lastIndexOf('\n<happier_input_context v="1">') : -1;
+      const promptWithoutTrailingContext = trailingContext < 0 ? trimmedPrompt : trimmedPrompt.slice(0, trailingContext).trimEnd();
+      const input = promptWithoutTrailingContext.split('\n').at(-1);
       const refused = account === 'a' && input?.startsWith('pool continuation birch');
       safeAppendJsonl(logPath, { type: 'sdk_pool_input', input, refused, account, model: sdkModel, invocationId, ts: now });
       const continuationSignal = process.env.HAPPIER_E2E_FAKE_CLAUDE_POOL_CONTINUATION_SIGNAL;
       if (account === 'b' && input === 'Continue where you left off' && continuationSignal) {
         const deadline = Date.now() + 30_000;
-        while (!fs.existsSync(continuationSignal)) {
-          if (Date.now() >= deadline) throw new Error('pool_continuation_signal_timeout');
-          await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+        let interrupted = false;
+        interruptPoolContinuation = () => { interrupted = true; };
+        try {
+          while (!interrupted && !fs.existsSync(continuationSignal)) {
+            if (Date.now() >= deadline) throw new Error('pool_continuation_signal_timeout');
+            await new Promise((resolveWait) => setTimeout(resolveWait, 20));
+          }
+        } finally {
+          interruptPoolContinuation = undefined;
+        }
+        if (interrupted) {
+          emitSdk({ ...createResultSuccess(), subtype: 'error_during_execution', is_error: true, errors: ['Interrupted'] });
+          continue;
         }
       }
       if (refused) {

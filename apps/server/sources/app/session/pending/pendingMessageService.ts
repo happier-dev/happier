@@ -87,6 +87,7 @@ import { isSessionCredentialRefusal } from "@/app/session/turns/decideSessionTur
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
 import { projectSessionMessageAccountActors, resolveSessionMessageAccountActor, SESSION_MESSAGE_ACTOR_PROFILE_BATCH_SIZE } from "@/app/session/messages/projectSessionMessageAccountActors";
 import { db, getActivePrismaRuntime } from "@/storage/db";
+import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 import { afterTx, inReadSnapshot, inTx, isTransactionConflictExhaustedError, isTransactionAcquisitionUnavailableError, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -1436,7 +1437,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     if (preparedFirstAdmission && preparedFirstAdmission.authentication.verifiedPresentAccountCredential !== true) {
         return { ok: false, error: 'forbidden', admissionRejectionCode: 'session_input_unauthorized' };
     }
-    const canReleaseUndatedWait = targetExecutionRunId === null && deliveryMode === undefined && !eventKind
+    const canReleaseOrdinaryInputHold = targetExecutionRunId === null && deliveryMode === undefined && !eventKind
         && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active');
     const collectionRequested = params.mayWait === true && targetExecutionRunId === null
         && requestedAction.kind === 'enqueue' && !continuation && !eventKind && !recovery && !params.nextTurnNote
@@ -1476,7 +1477,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingVersion: true,
                     runtimeMachineTarget: true,
                     createdByApiTokenId: true,
-                    ...(canReleaseUndatedWait ? { usageLimitWait: { select: { armed: true, dueAtMs: true } } } as const : {}),
+                    ...(canReleaseOrdinaryInputHold ? { usageLimitWait: { select: { armed: true, dueAtMs: true } } } as const : {}),
                     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
             });
@@ -2685,13 +2686,30 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 },
             });
 
-            // Only a newly admitted message can release an undated hold. Retries and older queued work
-            // never reopen it. The claim owner still sends the ordinary queue in order.
-            if (canReleaseUndatedWait && messageRole === 'user' && !foreignDiscussionHold
+            // A new ordinary Send releases these holds after the idempotency check. Pending
+            // keeps the original queue positions so unread messages can drain before this one.
+            let releasedAfterStop = 0;
+            if (canReleaseOrdinaryInputHold && messageRole === 'user' && !foreignDiscussionHold
                 && inputAdmissionReceipt.verifiedPresentUser && !inputAdmissionReceipt.sentByEmbedVisitor
-                && !inputAdmissionReceipt.nextTurnNote && !inputAdmissionReceipt.followDeliveryV1
-                && session.usageLimitWait?.armed && session.usageLimitWait.dueAtMs === null) {
-                await endSessionUsageLimitWaitInTx(tx, { id: sessionId, accountId: session.accountId }, { undatedOnly: true });
+                && !inputAdmissionReceipt.nextTurnNote && !inputAdmissionReceipt.followDeliveryV1) {
+                if (session.usageLimitWait?.armed && session.usageLimitWait.dueAtMs === null) {
+                    await endSessionUsageLimitWaitInTx(tx, { id: sessionId, accountId: session.accountId }, { undatedOnly: true });
+                }
+                if (session.pendingBlockedCount > 0) {
+                    const released = await tx.sessionPendingMessage.updateMany({
+                        where: {
+                            sessionId, status: 'queued', targetExecutionRunId: null, deliveryState: 'blocked',
+                            deliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+                            AND: [
+                                { deliveryFailure: jsonPathEquals(['code'], INPUT_STOPPED_BEFORE_READ) },
+                                // The exact refused prompt keeps its separate usage-limit hold.
+                                { deliveryFailure: jsonPathEquals(['source'], 'unknown') },
+                            ],
+                        },
+                        data: pendingRequeuedDeliveryData(),
+                    });
+                    releasedAfterStop = released.count;
+                }
             }
 
             if (replyProgress?.discussion && !replyProgress.workflow) await acknowledgeDiscussionFollowInputInTx(tx, {
@@ -2731,7 +2749,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 tx,
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null ? 1 : 0,
-                ...(foreignDiscussionHold ? { pendingBlockedCountDelta: 1 } : {}),
+                pendingBlockedCountDelta: (foreignDiscussionHold ? 1 : 0) - releasedAfterStop,
                 pendingQueueSeq: position,
                 meaningfulActivityAt: created.createdAt,
                 activationTarget,

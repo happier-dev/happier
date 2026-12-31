@@ -155,7 +155,7 @@ describe("explicit machine stop RPC on SQLite", () => {
                     });
                     const activation = await readActivation();
                     expect(activation).toMatchObject({
-                        pendingActivationRequestId: laterLocalId, pendingActivationStatus: "waiting",
+                        pendingActivationRequestId: pendingInput.localId, pendingActivationStatus: "waiting",
                     });
 
                     const replay = await continueAfterStop();
@@ -173,9 +173,12 @@ describe("explicit machine stop RPC on SQLite", () => {
                     expect(conditional).toMatchObject({ ok: true, suppressed: true, didWrite: false });
                     expect(await readActivation()).toEqual(activation);
                 });
-                expect(await readPending()).toEqual([stoppedInput, {
-                    localId: laterLocalId, status: "queued", deliveryState: null, deliveryBlockedReason: null, deliveryFailure: null,
-                }]);
+                expect(await readPending()).toEqual([pendingInput.localId, laterLocalId].map(localId => ({
+                    localId, status: "queued", deliveryState: null, deliveryBlockedReason: null, deliveryFailure: null,
+                })));
+                expect(await db.session.findUniqueOrThrow({
+                    where: { id: session.id }, select: { pendingCount: true, pendingBlockedCount: true },
+                })).toEqual({ pendingCount: 2, pendingBlockedCount: 0 });
             } else {
                 expect(callback).toHaveBeenCalledWith(expect.objectContaining({
                     ok: false, errorCode: "target_unavailable", effectAttempted: false,

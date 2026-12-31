@@ -167,7 +167,8 @@ export const CLAUDE_CODE_E2E_OAUTH_SCOPE =
 type RecoveryTokenServerResponse = Readonly<{ status: number; body: unknown }>;
 
 export async function startConnectedServiceRecoveryTokenServer(params: Readonly<{
-  respond: (request: RecoveryTokenServerRequest) => RecoveryTokenServerResponse | Promise<RecoveryTokenServerResponse>;
+  respond: (request: RecoveryTokenServerRequest & Readonly<{ authorization: string | undefined }>) =>
+    RecoveryTokenServerResponse | Promise<RecoveryTokenServerResponse>;
 }>): Promise<ConnectedServiceRecoveryTokenServer> {
   const requests: RecoveryTokenServerRequest[] = [];
   const server = createServer((req, res) => {
@@ -186,7 +187,7 @@ export async function startConnectedServiceRecoveryTokenServer(params: Readonly<
       };
       requests.push(request);
       try {
-        const response = await params.respond(request);
+        const response = await params.respond({ ...request, authorization: req.headers.authorization });
         res.statusCode = response.status;
         res.setHeader('content-type', 'application/json');
         res.end(JSON.stringify(response.body));

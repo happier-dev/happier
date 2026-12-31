@@ -36,7 +36,6 @@
 // no-fresh-candidate no-storm invariant that the requeue suite does not exercise.
 
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 import { callSessionRpc } from '../../../../apps/cli/src/session/transport/rpc/sessionRpc';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -379,7 +378,6 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     fixture: Awaited<ReturnType<typeof startConnectedServicesClaudeDaemon>>,
     sessionId: string,
     credentials: StoredCredentials = { token: fixture.auth.token, encryption: { type: 'legacy', secret: fixture.accountSecret } },
-    onIssued?: () => void,
   ): Promise<unknown> {
     const { crypto } = await openSessionForRead({
       rawSession: await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId),
@@ -388,7 +386,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     });
     if (crypto?.mode !== 'e2ee') throw new Error('Expected the Session to be encrypted');
     return await runWithServerHttpBaseUrl(fixture.serverBaseUrl, () => callSessionRpc({
-      token: credentials.token, sessionId, method: 'abort', request: { reason: 'Stop the current turn.' }, ctx: crypto.ctx, onIssued,
+      token: credentials.token, sessionId, method: 'abort', request: { reason: 'Stop the current turn.' }, ctx: crypto.ctx,
     }));
   }
 
@@ -402,10 +400,21 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   }>) {
     const groupId = `claude-pool-continuation-${randomUUID()}`;
     const serviceId = creditRefusal ? 'anthropic' as const : CLAUDE_SUBSCRIPTION_SERVICE_ID;
+    let recoveryArmed = false;
     tokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: ({ path }) => answerClaudeVendor(path, 'a', {
-        access: 'pool-continuation-account-a', refresh: 'pool-continuation-refresh-a',
-      }),
+      respond: ({ path, authorization }) => {
+        if (path === '/api/oauth/usage' && stopAt === 'during move') {
+          return { status: 200, body: {
+            five_hour: {
+              utilization: recoveryArmed && authorization === 'Bearer pool-continuation-account-a' ? 100 : 0,
+              resets_at: new Date(Date.now() + 3_600_000).toISOString(),
+            },
+          } };
+        }
+        return answerClaudeVendor(path, 'a', {
+          access: 'pool-continuation-account-a', refresh: 'pool-continuation-refresh-a',
+        });
+      },
     });
     const testDir = run.testDir(groupId);
     const refusalSignal = join(testDir, 'release-pool-refusal');
@@ -430,7 +439,6 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     let continuationPostId: number | undefined;
     let continuationPostStatus: number | null = null;
     const releaseContinuationPost = Promise.withResolvers<void>();
-    let recoveryArmed = false;
     let recoveryEntered = false;
     const releaseRecovery = Promise.withResolvers<void>();
     let creditContinuationSessionId: string | undefined;
@@ -483,8 +491,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             && request.path === `/v2/sessions/${creditContinuationSessionId}/pending`) {
             creditContinuationPostId = request.id;
           }
-          if (recoveryArmed && !recoveryEntered && request.method === 'GET'
-            && request.path.startsWith('/v4/connect/qualified/group?')) {
+          const recoveryBoundaryReached = stopAt === 'during move'
+            ? request.method === 'POST' && request.path === '/v4/connect/qualified/group/active-account'
+            : request.method === 'GET' && request.path.startsWith('/v4/connect/qualified/group?');
+          if (recoveryArmed && !recoveryEntered && recoveryBoundaryReached) {
             recoveryEntered = true;
             await releaseRecovery.promise;
           }
@@ -614,14 +624,18 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         await writeFile(refusalSignal, '');
       }
       const stopResponse = asRecord(stop);
-      expect.soft(stop ?? { ok: true }, `Home Stop returned ${JSON.stringify(stopResponse)}`).toMatchObject({ ok: true });
+      expect.soft(stop == null || stopResponse?.ok === true || stopResponse?.requested === true,
+        `Home Stop returned ${JSON.stringify(stopResponse)}`).toBe(true);
       if (stopCreditRecoveryAt === 'replacement attach' && stopResponse?.ok === false) {
         // Observe what the refused Stop allowed before enqueueing anything that could supersede Continue.
         await waitFor(async () => (await readAnswers()).some(answer => answer?.includes(` replied to ${continuation}`)),
           { timeoutMs: 60_000, context: 'B answers the automatic Continue after Home refuses Stop' });
       }
-      await waitFor(async () => (await readSession()).latestTurnStatus !== 'in_progress',
-        { timeoutMs: 45_000, context: 'the interrupted turn settles' });
+      await waitFor(async () => {
+        const session = await readSession();
+        return session.latestTurnStatus === 'cancelled'
+          && (stopCreditRecoveryAt !== 'replacement attach' || (!session.active && !(await hostedPid(sessionId))));
+      }, { timeoutMs: 45_000, context: 'the interrupted turn settles and a stopped replacement finishes closing' });
       phase('sending next input');
       await send({ ...next, requestedAction: { v: 1, kind: 'enqueue' } });
       if (!(await readSession()).active) {
@@ -672,7 +686,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       if (holdBeforeProvider) expect(answers.filter(answer => answer?.includes(` replied to ${before.text}`))).toHaveLength(1);
       const maximumContinuations = stopCreditRecoveryAt === 'provider continuation' ? 1 : 0;
       expect.soft((await continued()).length).toBeLessThanOrEqual(maximumContinuations);
-      expect.soft(answers.filter(answer => answer?.includes(` replied to ${continuation}`)).length).toBeLessThanOrEqual(maximumContinuations);
+      expect(answers.filter(answer => answer?.includes(` replied to ${continuation}`))).toHaveLength(0);
       expect(answers.filter(answer => answer?.includes(` replied to ${next.text}`))).toHaveLength(1);
       expect((await providerInputs()).filter(event => event.input === next.text).map(event => event.account)).toEqual(['b']);
       return;
@@ -680,7 +694,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
 
     if (stopAt) {
       stopSessionId = sessionId;
-      const stop = (onIssued?: () => void) => stopForegroundTurn(current, sessionId, storedCredentials ?? undefined, onIssued);
+      const stop = () => stopForegroundTurn(current, sessionId, storedCredentials ?? undefined);
       const old = { localId: randomUUID(), text: 'waiting alder before Stop' };
       const sendQueued = (row: typeof old) => send({ ...row, requestedAction: { v: 1, kind: 'enqueue' } });
       const text = 'pool continuation birch after partial output';
@@ -721,23 +735,21 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
         await waitFor(async () => (await providerInputs()).some(event => event.input === text)
           && (await readSession()).latestTurnStatus === 'in_progress',
         { timeoutMs: 30_000, context: 'A is working before the controlled refusal' });
+        if (stopAt === 'during move') {
+          await sendQueued(old);
+          expect((await pending()).map(row => row.localId)).toContain(old.localId);
+        }
         recoveryArmed = true;
         await writeFile(refusalSignal, '');
         await waitFor(async () => recoveryEntered && (await providerInputs()).some(event => event.input === text && event.refused),
           { timeoutMs: 20_000, context: 'the real refusal reaches pool recovery' });
         if (stopAt === 'during move') {
-          await sendQueued(old);
-          expect((await pending()).map(row => row.localId)).toContain(old.localId);
-          const issued = Promise.withResolvers<void>();
-          const stopping = stop(issued.resolve);
-          try {
-            await Promise.race([issued.promise, stopping.then(() => {
-              throw new Error('Stop returned without being issued');
-            })]);
-            await sendQueued(next);
-          } finally {
-            await stopping;
-          }
+          const stopped = await stop();
+          const stopResponse = asRecord(stopped);
+          expect(stopped == null || stopResponse?.ok === true || stopResponse?.requested === true,
+            `Home Stop returned ${JSON.stringify(stopResponse)}`).toBe(true);
+          await waitFor(async () => (await readSession()).latestTurnStatus === 'cancelled',
+            { timeoutMs: 45_000, context: 'Home applies Stop before the pool commits the move' });
         }
         releaseRecovery.resolve();
         if (holdsAdmission) {
@@ -832,9 +844,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
           expect(afterAnswer).toEqual({ queue: [], history: [...expected, ['b', next.text], ['b', afterReopen.text]] });
           return;
         }
-        if (stopAt === 'during move') {
-          expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
-        }
+        expect(await readSession()).toMatchObject({ latestTurnStatus: 'cancelled', lastRuntimeIssue: null });
+        expect(await vendorHistory()).toEqual([['a', 'pool continuation ash'], ['a', text]]);
+        expect(await pending()).toMatchObject([{ localId: old.localId, status: 'queued' }]);
+        await sendQueued(next);
         await expect.poll(async () => {
           const session = await readSession();
           return {
@@ -842,17 +855,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
             queue: await pending(),
             turn: session.latestTurnStatus,
           };
-        }, { timeout: 30_000, message: 'B answers the post-Stop input while the earlier input stays held' }).toMatchObject({
-          answers: [next.text],
-          queue: [{
-            localId: old.localId,
-            status: 'queued',
-            deliveryStatus: {
-              status: 'blocked',
-              reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
-              runtimeIssueV1: { code: INPUT_STOPPED_BEFORE_READ },
-            },
-          }],
+        }, { timeout: 30_000, message: 'the next Send delivers both messages once in order on B' }).toMatchObject({
+          answers: [old.text, next.text],
+          queue: [],
           turn: 'completed',
         });
       } finally {
