@@ -6538,12 +6538,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }>> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const run = this.runs.get(runId);
-    // Count before cancelling: the waiting inputs can advance as soon as the turn ends.
-    const waiting = run?.status === 'running' && run.terminalOccurrenceId
-      ? await this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId) ?? []
-      : [];
-    const queuedPersonMessageCount = waiting.filter(row =>
-      row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length;
+    // Asked before cancelling, because the waiting inputs can advance as soon as the turn ends.
+    // The count only informs the person: a slow or absent Home must not hold up the Stop.
+    const counting = run?.status === 'running' && run.terminalOccurrenceId
+      ? Promise.resolve(this.sessionInteractionHost?.session.listExecutionRunPendingDeliveryStatuses?.(runId)).then(
+        rows => (rows ?? []).filter(row =>
+          row.deliveryStatus.status === 'queued' && row.personMessageAt !== undefined).length,
+        () => 0)
+      : 0;
     const controller = this.controllers.get(runId);
     const inputStore = controller?.kind === 'backend' ? controller.currentInputPermissionRequestStore?.store : undefined;
     let stopWaitedRuns: (() => void) | undefined;
@@ -6559,7 +6561,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       stopWaitedRuns?.();
       if (run && run.sessionId !== null) await this.settleRunRequests(run, inputStore, result);
     }
-    return { result, queuedPersonMessageCount };
+    return { result, queuedPersonMessageCount: await counting };
   }
 
   async stop(

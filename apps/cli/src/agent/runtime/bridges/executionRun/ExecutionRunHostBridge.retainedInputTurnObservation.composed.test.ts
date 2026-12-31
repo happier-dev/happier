@@ -3135,6 +3135,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
+    it('stops the turn of a reopened Run while the Home cannot list its waiting messages', async () => {
+        const homeRead = createDeferred<never>();
+        const { manager, internals, attachment, acceptInput } = composeRetainedRun(
+            undefined, undefined, false, 'sidechain-1', undefined, false,
+            { listExecutionRunPendingDeliveryStatuses: () => homeRead.promise });
+        try {
+            const reopened = { ...internals.runs.get('run-1')!, terminalOccurrenceId: 'earlier-occurrence' };
+            internals.runs.set('run-1', reopened);
+            await acceptInput('current-input', 'current-turn');
+            const controller = internals.controllers.get('run-1');
+            if (controller?.kind !== 'backend') throw new Error('Expected the reopened Run runtime');
+            const cancel = vi.spyOn(controller.backend, 'cancel');
+            const stopped = manager.stop('run-1', reopened, { stoppedByPerson: true });
+            await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce(), { timeout: 1_000 });
+            homeRead.reject(new Error('Home unavailable'));
+            await expect(stopped).resolves.toEqual({ ok: true });
+        } finally {
+            homeRead.promise.catch(() => undefined);
+            homeRead.reject(new Error('Test ended'));
+            await attachment.release();
+        }
+    });
+
     it('retains the cancelled retained input under the canonical occurrence when the Run is stopped', async () => runWithScmAccountScope('retained-input-fixture-account', async () => {
         const { manager, internals, attachment, acceptInput } = composeRetainedRun();
         const comparison = ScmComparisonSchema.parse({ id: 'comparison', source: { kind: 'workingTree' },
