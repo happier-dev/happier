@@ -334,6 +334,19 @@ describe('Git repository worktree status enrichment', () => {
         }
     });
 
+    it.each(['full', 'facts'] as const)('names the fork as the remote when the local branch has the upstream\'s short name (%s)', async (detail) => {
+        const repoRoot = await initRepoWithCommit('git-snap-fork-alias-');
+        cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));
+        await runGit(repoRoot, ['remote', 'add', 'contributor', 'https://example.test/contributor/repo.git']);
+        await runGit(repoRoot, ['update-ref', 'refs/remotes/contributor/main', 'HEAD']);
+        await runGit(repoRoot, ['checkout', '-b', 'contributor/main']);
+        await runGit(repoRoot, ['config', 'branch.contributor/main.remote', 'contributor']);
+        await runGit(repoRoot, ['config', 'branch.contributor/main.merge', 'refs/heads/main']);
+        await runGit(repoRoot, ['config', 'branch.contributor/main.happierPullRequestBaseRemote', 'origin']);
+        const response = await readSnapshot({ context: buildContext(repoRoot), ...(detail === 'facts' ? { request: { detail } } : {}) });
+        expect(response.snapshot?.branch.upstreamTarget).toEqual({ remote: 'contributor', branch: 'main' });
+    });
+
     it('keeps included-only diffs empty for untracked files and reads both areas in an unborn repository', async () => {
         const repoRoot = await makeTempDir('git-diff-unborn-');
         cleanups.push(() => rm(repoRoot, { recursive: true, force: true }));

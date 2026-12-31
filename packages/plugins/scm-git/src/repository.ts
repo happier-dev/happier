@@ -129,9 +129,12 @@ function hasMeaningfulTrackedChange(statusChar: string): boolean {
     return statusChar !== ' ' && statusChar !== '.' && statusChar !== '?';
 }
 
-/** Only a remote name with a slash makes `<remote>/<branch>` ambiguous; every other repository needs no extra read. */
+/** Only a remote name with a slash makes `<remote>/<branch>` ambiguous; every other repository needs no extra read. A fork's checkout
+ *  named `<owner>/<branch>` has its upstream's short name, so Git writes `remotes/<owner>/<branch>`; its own mark says what it follows. */
 async function readAmbiguousUpstreamTarget(context: ScmBackendContext, status: ScmExecResult, remotes: ScmExecResult) {
     const { head, upstream } = parseGitStatusPorcelainV2Z(status.stdout ?? '').branch;
+    const fork = head && upstream?.startsWith('remotes/') ? await readForkCheckoutTarget(context.cwd, head) : null;
+    if (fork?.source) return fork.source;
     if (!head || !upstream || !remotes.success || !parseGitRemoteVerbose(remotes.stdout ?? '').some(({ name }) => name.includes('/'))) return undefined;
     const configured = await runScmCommand({ bin: 'git', cwd: context.cwd, timeoutMs: 10_000,
         args: ['for-each-ref', '--format=%(upstream:remotename)%00%(upstream:remoteref)', `refs/heads/${head}`] });
