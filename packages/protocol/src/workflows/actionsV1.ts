@@ -983,6 +983,7 @@ export type WorkflowRunAcceptedContextV1 = z.infer<typeof WorkflowRunAcceptedCon
 export const WorkflowRunReplayV1Schema = lazyZodSchema(() => z.strictObject({
   sourceRunId: WorkflowRunIdV1Schema,
   reused: z.array(WorkflowInvocationPathV1Schema),
+  reusedFailures: z.optional(z.array(WorkflowInvocationPathV1Schema)),
 }));
 export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{

@@ -2627,7 +2627,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 recordedStatuses={recordedStatuses}
                 invocationStatusContext={invocationStatusContext}
                 notStartedLabel={notStartedLabel}
-                {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
+                {...(replay === undefined ? {} : { reusedInvocations: replay.reused, reusedFailures: replay.reusedFailures })}
                 definition={props.definition} invocations={props.invocations} structure={derivedStructure}
                 flowProjection={flowProjection ?? undefined} flowRunStates={flowRunStates}
                 progressById={structureProgressById}
@@ -2712,7 +2712,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     agentMarkForNode={agentMarkForNode}
                     {...(notStartedLabel === undefined ? {} : { notStartedLabel })}
                     {...(flowRunStates === undefined ? {} : { runStates: flowRunStates })}
-                    {...(replay === undefined ? {} : { reusedInvocations: replay.reused })}
+                    {...(replay === undefined ? {} : { reusedInvocations: replay.reused, reusedFailures: replay.reusedFailures })}
                     runSucceeded={props.run.state === 'succeeded' && props.invocationHistoryComplete === true}
                 /></View>
             </> : <WorkflowInvocationLoading testID={`${testIDPrefix}-invocations-loading`} rowInsetStyle={invocationRowInset} />}

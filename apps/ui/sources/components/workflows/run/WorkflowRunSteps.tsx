@@ -36,7 +36,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 
 import type { WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
-import { listWorkflowReusedFlowNodeIds, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
+import { indexWorkflowReusedFlowNodes, readWorkflowLoopOccurrenceItem, walkWorkflowInvocationAncestry } from './workflowInvocationStructure';
 import { workflowRunStyles as styles } from './workflowRunStyles';
 
 type StepOccurrenceFact = Readonly<{
@@ -52,7 +52,7 @@ type StepPresentation = Readonly<{
     displayedOccurrenceId: string | null;
     frameInputs: Readonly<Record<string, JsonValue>> | undefined;
     notTaken: boolean;
-    reused: boolean;
+    reused: 'completed' | 'failed' | undefined;
     slots: WorkflowDocumentStepSlots;
 }>;
 
@@ -147,6 +147,7 @@ export function WorkflowRunSteps(props: Readonly<{
     notStartedLabel?: string;
     /** Prior results a replay reused from its source Run; they have no occurrence in this Run. */
     reusedInvocations?: readonly WorkflowInvocationPathV1[];
+    reusedFailures?: readonly WorkflowInvocationPathV1[];
     machineId: string | null;
     serverId?: string | null;
     definition: WorkflowDefinitionV1;
@@ -179,7 +180,8 @@ export function WorkflowRunSteps(props: Readonly<{
     const actionFieldRequests = React.useMemo(() => readWorkflowActionFieldRequests(draft), [draft]);
     const resolveActionFieldOptions = useActionFieldOptionsForMachine({ machineId: props.machineId,
         serverId: props.serverId ?? null, enabled: props.machineId !== null && actionFieldRequests.hasActionBlocks, requests: actionFieldRequests.requests });
-    const reusedNodes = React.useMemo(() => listWorkflowReusedFlowNodeIds(props.reusedInvocations), [props.reusedInvocations]);
+    const reusedNodes = React.useMemo(() => indexWorkflowReusedFlowNodes(props.reusedInvocations, props.reusedFailures),
+        [props.reusedInvocations, props.reusedFailures]);
     const notTaken = React.useMemo(() => props.flowProjection === undefined ? undefined
         : listWorkflowFlowNotTakenNodeIds(props.flowProjection, props.flowRunStates, { reusedNodes }),
     [props.flowProjection, props.flowRunStates, reusedNodes]);
@@ -276,7 +278,7 @@ export function WorkflowRunSteps(props: Readonly<{
             const displayedOccurrence = selected ?? only;
             const displayedOccurrenceId = displayedOccurrence?.id ?? null;
             const blockNotTaken = notTaken?.has(nodeId) === true;
-            const blockReused = reusedNodes.has(nodeId);
+            const blockReused = reusedNodes.get(nodeId);
             const leaf = block?.kind === 'step' ? acceptedByBlockId.get(blockId) : undefined;
             const progress = displayedOccurrence === null ? undefined : props.progressById?.get(displayedOccurrence.id);
             const frameInputs = leaf && progress ? props.inputs : undefined;
@@ -375,7 +377,10 @@ export function WorkflowRunSteps(props: Readonly<{
                 state: displayedOccurrence === null
                     ? blockNotTaken
                         ? <Text style={styles.provenance}>{t('workflows.map.notTaken')}</Text>
-                        : blockReused ? <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
+                        : blockReused !== undefined ? <>
+                            {blockReused === 'failed' && <WorkflowLifecycleStatus lifecycle="failed" chrome="plain" />}
+                            <Text style={styles.provenance}>{t('workflows.map.reused')}</Text>
+                        </>
                         : props.notStartedLabel === undefined ? null : <Text style={styles.provenance}>{props.notStartedLabel}</Text>
                     : <>
                     {elapsed === null ? null : <Text style={styles.provenance}>{elapsed}</Text>}

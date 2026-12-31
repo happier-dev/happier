@@ -194,7 +194,7 @@ type FlowNodeInputs = Readonly<{
     unreached: boolean;
     /** That Run came here: a failure path or an end card it went through is drawn stronger. */
     reached: boolean;
-    reused: boolean;
+    reused: 'completed' | 'failed' | undefined;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
     /** The selector names the item on show, so a step inside it doesn't repeat that name. */
@@ -230,14 +230,16 @@ function createNodeSlots(props: FlowNodeInputs) {
         ? (node.observedStatus === undefined ? null : formatWorkflowAgentStatusLabel(node.observedStatus))
         : runState.statusPresentation?.label ?? describeWorkflowInvocationLifecycle(runState.lifecycle, { ...props.invocationStatusContext, blockKind: node.kind }).label;
 
-    const reusedLabel = runState === undefined && props.reused && !props.notTaken
+    const reusedLabel = runState === undefined && props.reused !== undefined && !props.notTaken
         ? t('workflows.map.reused')
         : null;
 
     return {
         accessibilityLabelForNode: (() => {
             const structure = props.structure;
-            const label = reusedLabel ?? stateLabel;
+            const label = reusedLabel !== null && props.reused === 'failed'
+                ? [describeWorkflowInvocationLifecycle('failed').label, reusedLabel].join(' · ')
+                : reusedLabel ?? stateLabel;
             return label === null ? structure : t('workflows.a11y.flowNode', { node: structure, state: label });
         })(),
         renderLeading: (() => {
@@ -360,7 +362,10 @@ function createNodeSlots(props: FlowNodeInputs) {
                             />}
                         </View>
                     ) : reusedLabel !== null ? (
-                        <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
+                        <View style={styles.statusRow}>
+                            {props.reused === 'failed' && <WorkflowLifecycleStatus lifecycle="failed" chrome="plain" />}
+                            <Text testID={`${testIDPrefix}-node-${node.nodeId}-reused`} style={styles.meta}>{reusedLabel}</Text>
+                        </View>
                     ) : stateLabel === null ? (props.notStartedLabel !== undefined && props.hasRunStates && (FLOW_MARKED_KINDS.has(node.kind) || props.hasSlots !== undefined && CANVAS_BLOCK_FRAMES.has(node.kind)) && !node.observed && occurrences.length === 0
                         ? <Text testID={`${testIDPrefix}-node-${node.nodeId}-not-started`} style={styles.meta}>{props.notStartedLabel}</Text> : null) : (
                         <Text testID={`${testIDPrefix}-node-${node.nodeId}-state`} style={styles.meta}>

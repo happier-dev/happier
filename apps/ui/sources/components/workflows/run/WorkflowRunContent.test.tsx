@@ -7380,6 +7380,41 @@ describe('WorkflowRunContent Debug in editor (Plan D UD4)', () => {
     await screen.unmount();
   });
 
+  it.each(['flow', 'steps'] as const)('shows a carried-over failure on its own step in %s', async (view) => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'failed' });
+    const definition = createWorkflowDefinitionFixture({ blocks: [
+      { kind: 'wait', id: 'prior', name: 'Prior result', document: { text: 'Prior', references: [], attachments: [] } },
+      { kind: 'wait', id: 'original-failure', name: 'Original failure', document: { text: 'Failed work', references: [], attachments: [] } },
+      { kind: 'wait', id: 'unreached', name: 'Unreached work', document: { text: 'Unreached', references: [], attachments: [] } },
+    ] });
+    const replay = {
+      sourceRunId: 'original-run',
+      reused: [{ blockId: 'prior', scope: [] }],
+      reusedFailures: [{ blockId: 'original-failure', scope: [] }],
+    };
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' }),
+      definition, view, invocations: [root], invocationHistoryComplete: true, replay,
+      invocationProgressById: new Map([[root.id, WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] },
+        attempt: '0', logicalInvocationRecordId: root.id,
+      })]]),
+    });
+    try {
+      const stepText = (id: string) => {
+        const card = screen.findByTestId(view === 'flow' ? `workflow-run-flow-node-${id}` : `workflow-run-steps-${id}-block`);
+        expect(card).not.toBeNull();
+        return screen.getTextContent(card!);
+      };
+      expect(stepText('prior')).toContain('workflows.map.reused');
+      expect(stepText('original-failure')).toContain('workflows.invocationState.failed');
+      expect(stepText('original-failure')).toContain('workflows.map.reused');
+      expect(stepText('unreached')).not.toContain('workflows.map.reused');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('marks a replayed Run and the prior result it reused without offering a nonexistent destination invocation', async () => {
     const onSelectInvocation = vi.fn();
     const onOpenSourceRun = vi.fn();

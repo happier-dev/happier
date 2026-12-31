@@ -6097,15 +6097,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const replayCut = replaySeed && locateReplay?.(replaySeed.fromOccurrencePath);
       const completedFrames = new Set(replaySource?.facts.filter(fact => fact.index.lifecycle === 'completed'
         && fact.progress.frame !== undefined).map(fact => JSON.stringify(fact.progress.invocationPath)));
-      const reused = replaySource?.facts.filter(fact => {
-        if (fact.index.lifecycle !== 'completed') return false;
-        const path = fact.progress.invocationPath;
-        const occurrence = locateReplay?.(path);
-        return locateReplay !== undefined && occurrence !== undefined && replayCut !== undefined && compareWorkflowReplayOccurrenceV1({
-          path, occurrence, cut: replaySeed!.fromOccurrencePath, cutOccurrence: replayCut, locate: locateReplay,
-          wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
-        }) === 'before';
-      }).map(fact => fact.progress.invocationPath);
+      const reused: WorkflowInvocationPathV1[] = [];
+      const reusedFailures: WorkflowInvocationPathV1[] = [];
+      if (replaySeed && replaySource && locateReplay && replayCut) {
+        for (const { index, progress } of replaySource.facts) {
+          if (index.lifecycle !== 'completed' && index.lifecycle !== 'failed') continue;
+          const path = progress.invocationPath;
+          const occurrence = locateReplay(path);
+          if (!occurrence || compareWorkflowReplayOccurrenceV1({
+            path, occurrence, cut: replaySeed.fromOccurrencePath, cutOccurrence: replayCut, locate: locateReplay,
+            wasFrameCompleted: frame => completedFrames.has(JSON.stringify(frame)),
+          }) !== 'before') continue;
+          (index.lifecycle === 'failed' ? reusedFailures : reused).push(path);
+        }
+      }
       const acceptedOrigin = 'origin' in accepted ? accepted.origin : undefined;
       // Review admission stamps the generated Improve loop's correction steps.
       const improve = acceptedOrigin?.reviewCorrectionStepIds?.length ? accepted.definition.blocks[0] : undefined;
@@ -6120,7 +6125,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return WorkflowActionOutputSchemasV1[args.actionId].parse({
         ...(reviewImproveWithoutRoundLimit === undefined ? {} : { reviewImproveWithoutRoundLimit }),
         ...(replaySeed === undefined ? {} : { replay: {
-          sourceRunId: replaySeed.source.seededFromRunId, reused: reused ?? [],
+          sourceRunId: replaySeed.source.seededFromRunId, reused,
+          ...(reusedFailures.length === 0 ? {} : { reusedFailures }),
         } }),
         ...(testStep === undefined ? {} : { testStep: {
           fromOccurrencePath: testStep.fromOccurrencePath,

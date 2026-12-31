@@ -7382,7 +7382,7 @@ it.each([
     const body: WorkflowDefinitionV1['blocks'] = outcome === 'no_work'
       ? [step('inspect'), { kind: 'finish', id: 'work', outcome: 'no_work',
         summary: { kind: 'result', producer: { blockId: 'inspect', scope: { kind: 'current' } }, path: [] } }, step('after')]
-      : [step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } }
+      : [...(scope === 'root' ? [step('successful-neighbour')] : []), step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } }
         : outcome === 'condition_false' ? { onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 },
           right: { kind: 'literal', value: 2 } } } : {}),
         ...(outcome === 'cancelled' ? [step('after')] : [])];
@@ -7487,6 +7487,15 @@ it.each([
     }
     expect(rowFor(replay, 'work')).toBeUndefined();
     expect(rowFor(replay, 'cleanup')?.lifecycle).toBe(cleanupFails ? 'failed' : 'completed');
+    if (scope === 'root') {
+      await expect(reopen(replay)).resolves.toMatchObject({
+        run: { state: 'failed' },
+        replay: {
+          reused: [{ blockId: 'successful-neighbour', scope: [] }],
+          reusedFailures: [{ blockId: 'work', scope: [] }],
+        },
+      });
+    }
     prior = replay;
   }
 });

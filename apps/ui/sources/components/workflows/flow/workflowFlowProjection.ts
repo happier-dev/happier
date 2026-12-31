@@ -236,7 +236,7 @@ export function listWorkflowFlowNotTakenNodeIds(
   projection: WorkflowFlowProjection,
   runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]> | undefined,
   /** The Run succeeded: a failure-only block it never ran was a path it did not take. */
-  options: Readonly<{ runSucceeded?: boolean; reusedNodes?: ReadonlySet<string> }> = {},
+  options: Readonly<{ runSucceeded?: boolean; reusedNodes?: Pick<ReadonlySet<string>, 'has' | 'size'> }> = {},
 ): ReadonlySet<string> {
   const notTaken = new Set<string>();
   if (!runStates?.size && !options.reusedNodes?.size) return notTaken;

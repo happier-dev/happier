@@ -18,7 +18,7 @@ import { formatHappierWorkMapNodeName, resolveHappierWorkMapNodePosition, type H
 import { useWorkflowFlowLoopScope } from './useWorkflowFlowLoopScope';
 import { useWorkflowFlowNodeSlots, workflowFlowStyles as styles } from './useWorkflowFlowNodeSlots';
 import { WorkMapView } from '@/components/work/map/WorkMapView';
-import { listWorkflowReusedFlowNodeIds } from '../run/workflowInvocationStructure';
+import { indexWorkflowReusedFlowNodes } from '../run/workflowInvocationStructure';
 
 import {
     foldWorkflowFlowNotTaken,
@@ -113,6 +113,7 @@ export function WorkflowFlowView(props: Readonly<{
     onEditStep?: (target: WorkflowFlowEditTarget) => void;
     runStates?: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>;
     reusedInvocations?: readonly WorkflowInvocationPathV1[];
+    reusedFailures?: readonly WorkflowInvocationPathV1[];
     selectedInvocationId?: string | null;
     /** The press event travels so the caller can return focus to this node later. */
     onSelectOccurrence?: (invocationId: string, event?: Parameters<React.ComponentProps<typeof HappierPressable>['onPress']>[0]) => void;
@@ -169,9 +170,9 @@ export function WorkflowFlowView(props: Readonly<{
         onSelectOccurrence: props.onSelectOccurrence,
     });
     const runStates = loopScope.runStates;
-    const reusedNodes = React.useMemo(() => props.reusedInvocations === undefined ? EMPTY_NODE_IDS
-        : listWorkflowReusedFlowNodeIds(props.reusedInvocations, loopId => loopScope.loops.get(loopId)?.selectedIndex),
-    [loopScope.loops, props.reusedInvocations]);
+    const reusedNodes = React.useMemo(() =>
+        indexWorkflowReusedFlowNodes(props.reusedInvocations, props.reusedFailures, loopId => loopScope.loops.get(loopId)?.selectedIndex),
+    [loopScope.loops, props.reusedInvocations, props.reusedFailures]);
     // Authoring edits the definition, so an editable Canvas draws every defined path whatever the inspected Run took.
     const foldsRunPath = canvasEdit === undefined;
     const notTaken = React.useMemo(() => foldsRunPath
@@ -212,7 +213,7 @@ export function WorkflowFlowView(props: Readonly<{
                 ? props.selectedInvocationId ?? null : null,
             invocationStatusContext: props.invocationStatusContext,
             hasRunStates: runStates !== undefined,
-            reused: reusedNodes.has(node.nodeId),
+            reused: reusedNodes.get(node.nodeId),
             selectsOccurrence,
             onSelectOccurrence: occurrences.length > 1 ? props.onSelectOccurrence : undefined,
             agentMarkForNode: props.agentMarkForNode,
@@ -221,7 +222,7 @@ export function WorkflowFlowView(props: Readonly<{
             preview: props.preview === true,
             notStartedLabel: props.notStartedLabel,
             notTaken: notTaken.has(node.nodeId),
-            unreached: unreached.has(node.nodeId),
+            unreached: unreached.has(node.nodeId) && !reusedNodes.has(node.nodeId),
             reached: props.quietsUnreached === true && runStates !== undefined && !unreached.has(node.nodeId),
             loopView: node.kind === 'loop' ? loopScope.loops.get(node.nodeId) : undefined,
             itemNamedBySelector: occurrences.some(state => state.repetitions?.some(repetition =>
