@@ -22760,7 +22760,6 @@ describe('startDaemonSessionControlRuntime', () => {
                 const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
                 const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
                 const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
-                const launchEnvironment = tracked.spawnOptions!.environmentVariables;
                 await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
                     readProcessIdentityByPidFn: async () => observed });
                 const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
@@ -22825,8 +22824,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 const reattached = new Map<SessionTrackingKey, TrackedSession>();
                 await adoptSessionsFromMarkers({
                     markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
-                    happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session',
-                        environmentVariables: launchEnvironment }],
+                    happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session' }],
                     processIdentityByPid: new Map([[tracked.pid, observed]]),
                 });
                 const live = reattached.get(tracked.trackingKey)!;
