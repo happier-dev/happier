@@ -2072,6 +2072,49 @@ describe('private installed Environment secret launch transport', () => {
         }, { authentication: 'real' });
     });
 
+    it('admits a fixed-Environment deployment.version.start approval-scope read before the Run exists', async () => {
+        const f = await admittedTeamDelivery('plain');
+        await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: f.owner.id } });
+        const target = { kind: 'machine' as const, machineId: f.controller.machineId };
+        const input = { workflowId: 'deployment-start-read' };
+        const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+        const authorization = await auth.mintExternalActionExecutionAuthorization({
+            accountId: f.owner.id, serverIdentityId: serverId,
+            authentication: { kind: 'account', tokenEpoch: f.owner.tokenEpoch },
+            actionId: 'workflow.run.start', machineId: target.machineId, target,
+            requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        }, { input });
+        const path = `/v1/deployments/environments/${f.payload.environmentId}?serverId=${serverId}&projection=approvalScope`;
+        const headers = {
+            [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+            [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'deployment.version.start',
+            [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+            [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                authorizationToken: authorization.token, effectActionId: 'deployment.version.start', target,
+                installationId: f.controller.installationId, requestId: authorization.binding.requestId,
+                method: 'GET', path, privateKey: f.keys.secretKey,
+            }),
+        };
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const response = await app.inject({ method: 'GET', url: path, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toEqual({ ok: true, environment: { id: f.payload.environmentId,
+                projectSourceId: f.projectSourceId, purpose: 'standard' } });
+            const foreign = await admittedTeamDelivery('plain');
+            const foreignPath = `/v1/deployments/environments/${foreign.payload.environmentId}?serverId=${serverId}&projection=approvalScope`;
+            const foreignResponse = await app.inject({ method: 'GET', url: foreignPath, headers: {
+                ...headers,
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: 'deployment.version.start', target,
+                    installationId: f.controller.installationId, requestId: authorization.binding.requestId,
+                    method: 'GET', path: foreignPath, privateKey: f.keys.secretKey,
+                }),
+            } });
+            expect(foreignResponse.statusCode, foreignResponse.body).not.toBe(200);
+            expect(foreignResponse.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+        }, { authentication: 'real' });
+    });
+
     it('admits a person-started Workflow Run Machine service step Environment access read under its workflow.run.start root (AUTHZ-FLUSH-176)', async () => {
         // A Run's Machine service and reboot steps (machineResources canReadServiceEnvironments) read the requester's
         // Environment access with the Run's carrier root before disclosing or touching a deployment-owned service.

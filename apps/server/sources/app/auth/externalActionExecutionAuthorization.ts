@@ -193,6 +193,7 @@ import { DATABASE_CONNECTION_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_COLLECTION_I
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, isArtifactCurrentReadParentActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DeploymentEnvironmentListInputV1Schema, DeploymentCancelTransitionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentApprovalEnvironmentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { EnvironmentSecretLaunchAdmissionInputV1Schema, EnvironmentSecretAdmissionRequestV1Schema } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import { DeploymentEnvironmentUpdateStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { isMachineConnectorSecretGrantHttpPurpose } from '@/app/deployments/machineConnectorSecretGrantAuthorization';
@@ -2403,10 +2404,19 @@ function isWorkflowDiscussionPreparationEffect(rootActionId: string, effectActio
  */
 // Not the admitted read-root rule: the read effect differs from its Run root, so it crosses the effect family here.
 function isWorkflowDeploymentApprovalScopeReadEffect(binding: ExternalActionExecutionAuthorizationBindingV1,
-    effectActionId: string): boolean {
-    return binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && 'authentication' in binding
-        && binding.custodianAccountId === binding.accountId
-        && (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 || effectActionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1);
+    effectActionId: string, proof: ExternalActionExecutionRequestProof): boolean {
+    if (binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !('authentication' in binding)
+        || binding.custodianAccountId !== binding.accountId) return false;
+    if (effectActionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 || effectActionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1) return true;
+    if (!isDeploymentApprovalMetadataPreparationActionIdV1(effectActionId)
+        || proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;
+    const approval = DeploymentApprovalEnvironmentInputV1Schema.safeParse(proof.routeInput);
+    if (!approval.success || approval.data.serverId !== binding.serverIdentityId) return false;
+    const transport = getActionSpec(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1).serverTransport;
+    if (!transport) return false;
+    const expected = bindHomeDomainHttpRequestV1({ transport,
+        inputSchema: DeploymentApprovalEnvironmentInputV1Schema, input: approval.data });
+    return expected.path === proof.path;
 }
 
 /** Memory admission inspects existing exposure before proposing or performing a write. */
@@ -2817,7 +2827,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
         docRead: isDocReadEffect(binding.actionId, effectActionId),
         secondOpinion: isSecondOpinionEffect(binding.actionId, effectActionId),
         workflowDiscussion: isWorkflowDiscussionPreparationEffect(binding.actionId, effectActionId),
-        workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId),
+        workflowDeploymentRead: isWorkflowDeploymentApprovalScopeReadEffect(binding, effectActionId, proof),
         memory: isMemoryExposureReadEffect(binding.actionId, effectActionId),
         memoryAttachment: isMemoryAttachmentEffect(binding, effectActionId, target),
         environmentInventory: isRequesterEnvironmentInventoryEffect(binding, effectActionId),
@@ -7179,6 +7189,8 @@ function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (verified.signedChildPurpose.sibling.workflowDeploymentRead) {
         // The route keeps the requester's own Environment and receipt access; no content custody opens.
+        // That exact read was already decided with the child's purpose.
+        if (isDeploymentApprovalMetadataPreparationActionIdV1(verified.effectActionId)) return true;
         if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined
             || !isAccountActionHttpOperation(verified.effectActionId, proof)) return false;
         const operands = proof.routeInput;
