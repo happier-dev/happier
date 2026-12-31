@@ -1521,6 +1521,21 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(result, JSON.stringify({ result, runnerFailure })).toMatchObject({ type: 'success' });
             };
 
+            const reopenPool = async () => {
+              await stopPoolRunner();
+              const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
+              if (!rawSession) throw new Error('Missing committed Session');
+              const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountMode });
+              if (!metadata) throw new Error('Missing committed Session metadata');
+              const resumed = await requestInactiveSessionResume({
+                credentials, sessionId, requestId: crypto.randomUUID(), rawSession, metadata,
+                executionAuthority: 'present_user', spawnSession,
+              });
+              expect(resumed, JSON.stringify(resumed)).toEqual({ ok: true });
+              expect(runner).toBeDefined();
+              await expect(runner).resolves.toBeUndefined();
+            };
+
             phase = 'own-pool:start';
             await makeActive('borrowed');
             await launched();
@@ -1555,18 +1570,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(runner).toBeDefined();
               await expect(runner).resolves.toBeUndefined();
             } else if (bundledAgent) {
-              await stopPoolRunner();
-              const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId });
-              if (!rawSession) throw new Error('Missing committed Session');
-              const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountMode });
-              if (!metadata) throw new Error('Missing committed Session metadata');
-              const resumed = await requestInactiveSessionResume({
-                credentials, sessionId, requestId: crypto.randomUUID(), rawSession, metadata,
-                executionAuthority: 'present_user', spawnSession,
-              });
-              expect(resumed, JSON.stringify(resumed)).toEqual({ ok: true });
-              expect(runner).toBeDefined();
-              await expect(runner).resolves.toBeUndefined();
+              await reopenPool();
             } else {
               await launched();
             }
@@ -1586,8 +1590,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
                   // the external application boundary for this owner-level request.
                   borrowedActive = false;
                   const previousPid = os.pid;
-                  const result = await launchPool();
-                  if (result.type !== 'success') return { ok: false, errorCode: result.errorCode ?? 'spawn_failed', diagnostics: result };
+                  await reopenPool();
                   expect(os.pid).not.toBe(previousPid);
                   return { ok: true, mode: 'restart_resume' };
                 },
@@ -1602,7 +1605,7 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(switched, JSON.stringify(switched)).toMatchObject({ status: 'switched', activeProfileId: 'own-account' });
               expect(await savedAccount()).toEqual([]);
               phase = 'own-pool:owned-reopen';
-              await launched();
+              await reopenPool();
               expect(launchedOn).toEqual(['borrowed', 'borrowed', 'own account', 'own account']);
               expect(await savedAccount()).toEqual([]);
 
@@ -1635,6 +1638,11 @@ describe('Team Pool Session launch through Action/CLI and an external Agent', ()
               expect(homeRequestPaths.filter(path => path === groupRead)).toHaveLength(groupReadsBeforeLaunch);
               expect(launchedOn).toEqual(['borrowed', 'borrowed', 'own account', 'own account', 'own account']);
               expect(await savedAccount()).toEqual([]);
+              phase = 'own-pool:borrowed-reopen-after-owned';
+              await makeActive('borrowed');
+              await reopenPool();
+              expect(launchedOn.at(-1)).toBe('borrowed');
+              expect(await savedAccount()).toEqual(borrowed);
               return;
             }
             if (ownPool === 'native') return;

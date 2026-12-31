@@ -1360,7 +1360,8 @@ export async function executeSpawnSessionRequest(
                                     operationAuthority: managedProviderOperationAuthority.forPurposeBindingOwner(owner) } : null }
                                 : { accountAuthority: null };
                         } } : {}) } : {}),
-                options: { ...options, directory, modelSelection: providerModelSelection },
+                // A pool loan routes this launch through a Provider while the Session retains its native model selection.
+                options: { ...options, directory, modelSelection },
                 effectiveBackendTarget: effectiveBackendTargetV2,
                 catalogAgentId,
                 ...(providerModelSelection ? { modelSelection: providerModelSelection } : {}),
