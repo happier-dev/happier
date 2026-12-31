@@ -77,7 +77,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   narrow: boolean;
   children(top: TriageTaskTopV1): React.ReactElement;
 }>): React.ReactElement {
-  const ask = useAskForChange(task.askForChange);
+  const ask = useAskForChange(task.askForChange, task.changeDraftKey);
   const notes = review?.notes;
   const quotes = React.useMemo(() => readDiscussionTaskBody(notes ?? '').quotes, [notes]);
   // Its Session takes the Task while the person's words are on their way: the card keeps the result until they arrived.

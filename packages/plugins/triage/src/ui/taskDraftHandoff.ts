@@ -106,13 +106,53 @@ function createTaskTextDraft(writes: readonly TaskWrittenField[], base: TaskEdit
 
 export type TaskTextDraft = ReturnType<typeof createTaskTextDraft>;
 
+type TaskChangeDraft = Readonly<{
+  kind: 'changeRequest';
+  about: Readonly<{ kind: 'returned' | 'finished'; edition: string }>;
+  words: string;
+}>;
+
+export function taskChangeDraftKey(
+  mount: SurfaceContext['mount'], entryRef: TriageEntryRefV1, sourceInstanceId: string,
+): string {
+  return JSON.stringify(['changeRequest', mount.kind === 'destination'
+    ? [mount.destination.pluginId, mount.destination.localId, mount.container, mount.instanceKey]
+    : mount.kind, triageEntryRowKey(entryRef), sourceInstanceId]);
+}
+
+
 /** Draft state stays on this client; navigation carries only its address. */
 function acquireDrafts(scope: PluginEphemeralSharedScope | null) {
   // The Action and destination can come from independent artifacts on one Account.
   return scope?.acquireAccountBound?.('tasks/create-draft-handoff/v1', () => {
-    const drafts = new Map<string, ReturnType<typeof createTriageTaskDraftForm> | TaskTextDraft>();
+    const drafts = new Map<string, ReturnType<typeof createTriageTaskDraftForm> | TaskTextDraft | TaskChangeDraft>();
     return { value: drafts, retainWhenIdle: true, dispose: () => drafts.clear() };
   }) ?? null;
+}
+
+export function useTriageTaskChangeDraft(key: string | undefined) {
+  const scope = usePluginUiEphemeralSharedScope();
+  const handoff = React.useMemo(() => {
+    if (key === undefined) return null;
+    const lease = acquireDrafts(scope);
+    const draft = lease?.value.get(key);
+    lease?.release();
+    return draft?.kind === 'changeRequest' ? draft : null;
+  }, [scope, key]);
+  const [local, setLocal] = React.useState<{ key: string | undefined; draft: TaskChangeDraft | null }>();
+  return {
+    draft: local?.key === key && local !== undefined ? local.draft : handoff,
+    update(next: Omit<TaskChangeDraft, 'kind'> | null) {
+      const draft = next === null ? null : { kind: 'changeRequest' as const, ...next };
+      if (key !== undefined) {
+        const lease = acquireDrafts(scope);
+        if (draft !== null) lease?.value.set(key, draft);
+        else lease?.value.delete(key);
+        lease?.release();
+      }
+      setLocal({ key, draft });
+    },
+  };
 }
 
 export function stageTriageTaskDraft(scope: PluginEphemeralSharedScope | null, fields: TriageTaskDraftV1) {

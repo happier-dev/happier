@@ -17725,6 +17725,26 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             expect(admittedMachine.signal.aborted).toBe(false);
             expect(readRenderContext().surface.machineExecutionReady).toBe(false);
 
+            const restartedOccurrence = 'account-optional-machine-after-restart';
+            await act(async () => {
+                pluginSurfaceConnectivity.machineOnlineById.set('machine_1', true);
+                applyPluginSurfaceConnectivity();
+            });
+            await screen.update(render(withMachine(initialPublication, machineUnionFor(restartedOccurrence))));
+            await vi.waitFor(() => expect(readRenderContext().surface.machineExecutionReady).toBe(true));
+            expect(admittedMachine.signal.aborted).toBe(false);
+            expect(readRenderContext().hostApi).toBe(admittedMachine.hostApi);
+            await expect(admittedMachine.hostApi.readStoredImage({ mediaId: 'image-1', mediaKind: 'image',
+                width: 100, height: 60, sizeBytes: 24, file: { sessionId: 'session-1', storage: 'daemon',
+                    path: '.happier/uploads/artifacts/session-1/image.png', sha256: 'a'.repeat(64), mimeType: 'image/png' },
+            })).resolves.toEqual(image);
+            expect(machineImageReads.at(-1)).toEqual({ machineId: 'machine_1', occurrenceId: restartedOccurrence });
+            await act(async () => {
+                pluginSurfaceConnectivity.machineOnlineById.set('machine_1', false);
+                applyPluginSurfaceConnectivity();
+            });
+            await screen.update(render(initialPublication));
+
             // The choice of that Machine has gone. This successor Account caller
             // owns no admitted Machine yet; Auto finding its first candidate
             // must update optional bindings without cancelling Account work.

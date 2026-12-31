@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Button, Form, Row, Stack, Status, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
 
+import { useTriageTaskChangeDraft } from '../taskDraftHandoff.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { TriageReturnedStep } from './returnedStep.js';
 import type { TriageTaskChangeRequestControlV1, TriageTaskChangeRequestResultV1 } from './taskChangeRequest.js';
@@ -18,13 +19,16 @@ export type TriageReopenedV1 = Readonly<{ words: string; recipient: AskChange['r
 /** What the person writes about a returned result, and what became of it. */
 export type TriageAskForChangeV1 = ReturnType<typeof useAskForChange>;
 
-export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined) {
+export function useAskForChange(control: TriageTaskChangeRequestControlV1 | undefined, draftKey: string | undefined) {
   const offer: AskChange | null = control?.offered === true ? control : null;
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  /** The result the words are about. */
-  const [about, setAbout] = React.useState<Pick<AskChange, 'edition' | 'kind'> | null>(null);
-  const [words, setWords] = React.useState('');
+  const draft = useTriageTaskChangeDraft(draftKey);
+  const about = draft.draft?.about ?? null;
+  const words = draft.draft?.words ?? '';
+  const setWords = (next: string) => {
+    if (about !== null) draft.update({ about, words: next });
+  };
   const [answer, setAnswer] = React.useState<'changed' | Extract<TriageTaskChangeRequestResultV1, { kind: 'refused' }> | null>(null);
   // The Session takes the Task before it reads the words: what the person answers stays in view until that is settled.
   const [sending, setSending] = React.useState<ReturnedCardShown | null>(null);
@@ -34,10 +38,13 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const close = () => {
     if (openingPress.current) return;
     offer?.discardRetry?.();
-    setAbout(null);
+    draft.update(null);
     setAnswer(null);
   };
-  const start = () => { setAbout(offer); setAnswer(null); };
+  const start = () => {
+    if (offer !== null) draft.update({ about: { kind: offer.kind, edition: offer.edition }, words });
+    setAnswer(null);
+  };
   const reopening = about?.kind === 'finished';
   // The Task is no longer the one the words were about: they stay, and the next press is about what stands there now.
   const moved = reopening && !opening && (offer === null ? control?.offered === false && control.moved === true : offer.edition !== about.edition);
@@ -59,9 +66,9 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
       if (offer === null || openingPress.current) return;
       if (reopening && offer.kind !== 'finished') return;
       // What a finished Task moved to is on screen already, with the name the words go to now.
-      if (reopening) setAbout(offer);
+      if (reopening) start();
       else if (offer.edition !== about?.edition) {
-        setAbout(offer);
+        start();
         setAnswer('changed');
         return;
       }
@@ -81,7 +88,6 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
         return;
       }
       close();
-      if (result.kind === 'sent') setWords('');
       if (result.kind === 'sent' && reopens) setReopened({ words: said, recipient: offer.recipient, ...(result.undo === undefined ? {} : { undo: result.undo }) });
       const toPerson = reopens && offer.recipient === 'person';
       // The Task is with the Session by now and the card has gone, so the App says it.

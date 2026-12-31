@@ -2341,11 +2341,10 @@ export function useBoundPluginSurfaceController(input: Readonly<{
         current: currentMachineAuthority, origin: facts.executionOrigin, admitted: false, key: { authority: currentMachineAuthority },
     });
     const committedMachineAuthority = machineAuthorityLifetime.current;
-    // The Account renderer can keep its document while Administration
-    // revalidates the same Machine source. Live transport still consumes the
-    // current facts in updateMountedBindings.
+    // An Account renderer keeps its document while the same Machine supply
+    // is absent or republishes. updateMountedBindings owns its exact live occurrence.
     const retainsMachinePresentation = facts.accountExecutionOrigin && committedMachineAuthority.admitted
-        && isMachineSupplyOutOfReach(facts, committedMachineAuthority.origin);
+        && isSameMachineSupply(facts, committedMachineAuthority.origin);
     // Initial binding delivery keeps the same controller. A changed or
     // removed admitted source retires it only when that render commits.
     const renderedMachineAuthority = committedMachineAuthority.current === currentMachineAuthority || retainsMachinePresentation

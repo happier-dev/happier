@@ -1122,6 +1122,7 @@ async function mountShell(
         archivedSessionId?: string;
         hostedDetail?: boolean;
         graphPageScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
+        pluginVersion?: string;
         detailTab?: ReturnType<typeof createSurfaceContextFixture>['mount'];
         holdGraphDelete?: () => boolean | void;
         offerPrimaryWrite?: boolean;
@@ -1247,7 +1248,7 @@ async function mountShell(
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
-            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: '0.0.0' },
+            authorPlugin: { id: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, version: options.pluginVersion ?? '0.0.0' },
             ...(options.subPath === undefined ? {} : { subPath: options.subPath }),
             ...(options.launchInput === undefined ? {} : { launchInput: options.launchInput }),
             // The semantic host omits activity. This page is presented unless
@@ -5922,6 +5923,7 @@ function declinedGraphDelete() {
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     selection?: ReturnType<TaskGraphFixture['ref']>;
     readSession?: PluginUiTestkitHostHandlers['readSession'];
+    pluginVersion?: string;
     renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
     renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
     query?: string;
@@ -5962,6 +5964,7 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         renderSessionQuestion: options.renderSessionQuestion,
         renderSessionPart: options.renderSessionPart,
         graphPageScope: options.scope,
+        pluginVersion: options.pluginVersion,
         explicitOpen: options.explicitOpen,
         holdGraphDelete: options.holdDelete === true ? () => undefined : options.holdDelete,
         subPath: options.subPath ?? buildTriageRouteSubPathV1({
@@ -7491,6 +7494,55 @@ function returnGraphTask(graph: TaskGraphFixture, report: string, edition: numbe
             attempt, returnVersion: edition, prRef: { url: 'https://example.test/pull/61' },
             ...(handoff.merged ? { mergeCommitSha: 'a'.repeat(40) } : {}) } }) } });
 }
+it('sends the same Task draft after its plugin version remounts the page', async () => {
+    const graph = await graphFixture();
+    const shared = createTriageEphemeralSharedScopeOriginFixture();
+    const sent = vi.fn();
+    const post = vi.fn();
+    const mount = (version: string, taskId = 'old') => openGraphPage(graph, taskId, {
+        pluginVersion: version,
+        scope: shared.forExecutionOrigin(version),
+        readSession: graphPiSession(),
+        executeAction: async ({ action, input }) => {
+            if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                sent(TriageStartEntrySessionInputV1Schema.parse(input));
+                return { v: 1, type: 'linked', sessionId: 'session', disposition: 'existing', finalOpen: 'suppressed',
+                    delivery: 'accepted' };
+            }
+            if (action === 'discussion.post') {
+                post(input);
+                return { status: 'posted' };
+            }
+            return undefined;
+        },
+    });
+    const field = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="What should change?"]');
+    try {
+        returnGraphTask(graph, 'The first draft is ready.', 3);
+        const first = await mount('0.0.1');
+        await pressGraphButton(first, 'Ask for a change');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), missingWords);
+            field()?.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(field()?.value).toBe(missingWords);
+        await act(async () => { await first.dispose(); });
+        const other = await mount('0.0.2', 'other');
+        await other.getByRole('heading', { name: 'Existing job' });
+        expect(field()).toBeNull();
+        await act(async () => { await other.dispose(); });
+        const replacement = await mount('0.0.2');
+        await vi.waitFor(() => expect(field()?.value).toBe(missingWords));
+        await pressGraphButton(replacement, 'Send it to Pi');
+        await vi.waitFor(() => expect(post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            content: { v: 1, parts: [{ t: 'text', text: missingWords }], taskChangeRequest: true },
+        })));
+        expect(sent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            delivery: expect.objectContaining({ text: missingWords }),
+        }));
+    } finally { await graph.kit.dispose(); }
+});
+
 it.each(['returned', 'finished'] as const)('presents the Session’s computer when a $0 Task send is refused', async kind => {
     const graph = await graphFixture();
     const machineId = 'tasks-own-computer';

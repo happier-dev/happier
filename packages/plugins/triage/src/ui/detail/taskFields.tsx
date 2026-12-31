@@ -43,7 +43,7 @@ import { useTriagePluralCount } from '../pluralCount.js';
 import { TriageTaskDraftCrumbSlotContext } from './taskDraftCrumb.js';
 import {
   createTriageTaskDraftForm, readTriageTaskDraftForm, TASK_TEST_FIELDS, TASK_TEXT_FIELDS, TASK_WRITTEN_FIELDS,
-  type TaskTextDraft, type TaskWrittenField, useTriageTaskTextDraft,
+  taskChangeDraftKey, type TaskTextDraft, type TaskWrittenField, useTriageTaskTextDraft,
 } from '../taskDraftHandoff.js';
 import { TRIAGE_FOOT_ROOM_STYLE_V1 } from './body.js';
 import { isTaskVersionConflict, taskTransitionFieldsUnconfirmed, taskWriteNoticeMessage, taskSourceLinkLabel } from '../taskWriteMessage.js';
@@ -1116,6 +1116,7 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   /** An open Happier Task's "Mark as done" in the menu: the Status menu's own choice. `null` while the page already offers it. */
   markDone?: Readonly<{ label: string; disabled: boolean; action: PluginUiActionBinding<string> }> | null;
   askForChange?: TriageTaskChangeRequestControlV1;
+  changeDraftKey?: string;
 }>;
 
 const NO_RELATION_CANDIDATES: ReturnType<typeof triageTaskRelationCandidatesV1> = new Map();
@@ -1793,10 +1794,11 @@ export function TriageEditTaskScope(props: Readonly<{
         return undone;
       } };
     } };
-  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange }, null);
+  const changeDraftKey = canAskForChange ? taskChangeDraftKey(context.mount, address.entryRef, address.sourceInstanceId) : undefined;
+  if (!storyPlacement) return place({ lead, controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey }, null);
   // The story placement keeps the same row (polish-1130 §2, owner-approved 11-30 (5)): the state leads the pills on
   // both routes; only the transition's fields and the write's outcome move into the story's first step.
-  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange },
+  return place({ lead, controls: factsClaimed || props.reading === true ? null : controls, relations, edit, form, tested, complete, reopen, markDone, askForChange, changeDraftKey },
     { facts: controls, claim: claimFacts });
 }
 
