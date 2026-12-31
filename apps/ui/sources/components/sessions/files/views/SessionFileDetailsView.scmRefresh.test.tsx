@@ -184,4 +184,19 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
         const hydratedScope = screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope;
         expect(hydratedScope).toMatchObject(fixture.scope);
     });
+
+    it('shows a file loading while its Session is being read, and opens it once the Session is there', async () => {
+        const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+        const serverId = fixture.scope.serverId;
+        fixture.storage.setState((state) => ({ sessions: {}, sessionListRowsByServerId: {}, sessionListIndexByServerId: {},
+            ordinarySessionListMembershipByServerId: {}, concurrentSessionListCacheByServerId: {},
+            machines: {}, machineListByServerId: { [serverId]: [] },
+            machineListStatusByServerId: { ...state.machineListStatusByServerId, [serverId]: 'idle' } }));
+        const screen = await fixture.render(<SessionFileDetailsView sessionId="s1" serverId={serverId} scopeId="session:s1" filePath="src/a.txt" />);
+        expect(screen.findByTestId('file-details-loading')).not.toBeNull();
+        expect(screen.findByTestId('file-details-scope-unavailable')).toBeNull();
+        await act(async () => { fixture.storage.getState().applySessions([fixture.session]); });
+        expect(screen.findByTestId('file-details-scope-unavailable')).toBeNull();
+        expect(screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope).toMatchObject({ rootPath: fixture.scope.rootPath });
+    });
 });

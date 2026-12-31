@@ -1,6 +1,7 @@
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
-import { useSessionWorkspaceNotShared } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionWorkspaceNotShared, useSessionWorkspacePreviewTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { FileLoadingState } from '@/components/workspaces/files/file/FileScreenState';
 import { t } from '@/text';
 import { useSessionFilePaneNavigation } from '@/components/sessions/panes/useSessionFileDetailsOpener';
 import type { ReviewCommentAnchor, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
@@ -34,9 +35,12 @@ export type SessionFileDetailsViewProps = Readonly<{
     openableContentViewer?: WorkspaceFileOpenableContentViewerHost;
 }>;
 
-function SessionFileScopeUnavailable(props: Pick<SessionFileDetailsViewProps, 'sessionId' | 'serverId'>) {
+/** No folder to read from: either the Session and its computer are still being read, or the file can't be reached. */
+function SessionFileWithoutScope(props: Pick<SessionFileDetailsViewProps, 'sessionId' | 'serverId' | 'filePath'>) {
+    const loading = useSessionWorkspacePreviewTarget(props.sessionId, props.serverId)?.status === 'loading';
     const notShared = useSessionWorkspaceNotShared(props.sessionId, props.serverId);
     const { machineReachability } = useSessionMachineReachability(props.sessionId, props.serverId);
+    if (loading && !notShared) return <FileLoadingState filePath={props.filePath} />;
     return <SurfaceStateCard
         testID="file-details-scope-unavailable"
         kind={notShared ? 'denied' : 'unavailable'}
@@ -51,7 +55,7 @@ export function SessionFileDetailsView(props: SessionFileDetailsViewProps) {
     const scope = useSessionFileScope(sessionId, props.serverId, props.initialView?.rootPath);
     const navigation = useSessionFilePaneNavigation({ scopeId: props.scopeId, sessionId, serverId: scope?.serverId ?? props.serverId });
 
-    if (!scope) return <SessionFileScopeUnavailable sessionId={sessionId} serverId={props.serverId} />;
+    if (!scope) return <SessionFileWithoutScope sessionId={sessionId} serverId={props.serverId} filePath={props.filePath} />;
 
     return (
         <WorkspaceFileDetailsView
