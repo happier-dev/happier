@@ -117,7 +117,7 @@ export function useNewSessionProjectFilesPlacement(input: Readonly<{
     }> | null>(null);
     const hydrated = input.hydratedPlacement;
     const hydratedSource = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
-    const hydratedManagedSource = hydratedSource?.kind === 'managed' ? hydratedSource : undefined;
+    const hydratedManagedSource = hydratedSource && 'kind' in hydratedSource ? hydratedSource : undefined;
     const originalWorkspace = hydrated?.kind === 'in_place' ? hydrated.workspace : hydratedManagedSource?.workspace;
     const poolId = input.executionTarget?.kind === 'machine' && input.executionTarget.selectionOrigin?.kind === 'machine_pool'
         ? input.executionTarget.selectionOrigin.poolId : undefined;

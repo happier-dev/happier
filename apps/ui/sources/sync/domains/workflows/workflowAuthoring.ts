@@ -14,6 +14,7 @@ import {
   type WorkflowStepExecutionSelection,
   type WorkflowValidationIssue,
   type WorkflowValidationResult,
+  type WorkflowValueReference,
   workflowChildLists,
   workflowDefinitionInvocationBlocksV1,
   workflowGroupInvocationBlocksV1,
@@ -464,7 +465,8 @@ export function resolveWorkflowItemsReference(
   consumerBlockId: WorkflowReferenceConsumerTarget,
   consumer?: WorkflowReferenceConsumer,
 ): WorkflowValueReference | undefined {
-  const scope = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer)?.findLast(level => level.loop?.kind === 'items');
+  const scope = locateWorkflowConsumerLevels(draft, consumerBlockId, consumer)
+    ?.filter((level) => level.loop?.kind === 'items').at(-1);
   if (scope?.loop === undefined) return undefined;
   const loop = getWorkflowDraftBlockIndex(draft).blocksById.get(scope.loop.blockId);
   return loop?.kind === 'loop' && loop.repetition.kind === 'items' ? loop.repetition.items : undefined;
