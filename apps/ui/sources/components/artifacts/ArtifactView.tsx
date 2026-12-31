@@ -440,7 +440,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
         {unreachable}
         {content}
         <ResultAccepted acceptance={acceptance} bodyVersion={openedVersion} actionsFollow={!pinned} />
-        {pinned ? null : resultActions}
+        {!pinned ? resultActions : acceptance ? null : <View style={styles.factsUnderWork} />}
         <ArtifactResultFacts {...facts} earlier={earlier !== null} openThreadList={openThreadList} />
         {openedVersion === undefined ? null : <ResultChecks checks={artifact.provenance?.checks} bodyVersion={openedVersion}
             serverId={fileSourceServerId} />}
@@ -1036,6 +1036,8 @@ const stylesheet = StyleSheet.create((theme) => ({
     phoneRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s8 },
     phoneAsk: { flex: 1 },
     phoneGap: { flex: 1 },
+    // With the buttons at the phone's foot, the facts keep the distance those would bring.
+    factsUnderWork: { height: theme.space.s12 },
     resultFactRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s4 },
     resultAudience: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 1 },
     resultFacts: { color: theme.colors.text.secondary },
