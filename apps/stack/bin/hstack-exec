@@ -346,8 +346,11 @@ run_here() {
 # that is not in a temporary folder. Names of test files say nothing about it.
 writes_sources() { # command
   case " $1" in *[\ /]sh\ *|*[\ /]bash\ *) ;; *) return 1 ;; esac
-  printf '%s\n' "$1" | sed -E "s/[^ \"']+\.(test|spec)\.[cm]?[jt]sx?//g; s,[0-9&]?>>? *[\"']?(&[0-9]|/dev/|/tmp/|[$]\{?TMPDIR),,g" \
-    | grep -Eq '[<>]|generate|install|build|prepare|update|[.]sh|(^|[^[:alnum:]_/.-])(node|python3?|perl|tee|cp|mv|dd|ln|git|patch|sed|tar|truncate|-u|-e)([[:space:]]|$)'
+  edits "$(sed -E 's/node [a-z./]*run-vitest-with-heartbeat\.mjs//g' <<<"$1")" 'generate|install|build|prepare|update|'
+}
+edits() { # command, more words that count
+  sed -E "s/[^ \"']+\.(test|spec)\.[cm]?[jt]sx?//g; s,[0-9&]?>>? *[\"']?(&[0-9]|/dev/|/tmp/|[$]\{?TMPDIR),,g" <<<"$1" \
+    | grep -Eq "$2"'[<>]|[.]sh|(^|[^[:alnum:]_/.-])(node|python3?|perl|tee|cp|mv|dd|ln|git|patch|sed|tar|truncate|-u|-e)([[:space:]]|$)'
 }
 
 # Every file of every checkout is kept once on a worker, by the name of its content in Git. This puts those a run needs into
@@ -597,10 +600,21 @@ serve() { # checkout-id folder size places needs command...
   esac
   # Tests need the JavaScript of the packages they build, not the types (scripts/workspaces/ensureWorkspacePackagesBuilt.mjs).
   # The tests of the build scripts themselves run with node --test and expect every build in full.
-  if [[ $* =~ vitest|playwright|test:|\.(test|spec)\. && ! $* =~ --test\ |typecheck|runTypeScriptCli|tsc|landed/ ]]; then export HAPPIER_WORKSPACE_BUILD_FOR_TESTS=1; fi
+  if [[ $* =~ vitest|playwright|test:|\.(test|spec)\. && ! $* =~ --test\ |typecheck|runTypeScriptCli|tsc|landed/ ]]; then for_tests=1; export HAPPIER_WORKSPACE_BUILD_FOR_TESTS=1; else for_tests=''; fi
+  # Only the published command line needs its declarations, and writing them takes half an hour. What publishes says so itself.
+  [ -z "$for_tests" ] && [[ ! "$*" =~ apps/cli\ (run\ )?build(\ |\;|$) ]] || export HAPPIER_WORKSPACE_BUILD_MODE="${HAPPIER_WORKSPACE_BUILD_MODE:-source-dev}"
   run=$base/runs/$place
   # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
-  [ "${copied:0:1}" != '^' ] || run=$run.own
+  if [ "${copied:0:1}" = '^' ]; then
+    run=$run.own; export HAPPIER_WORKSPACE_CHECKOUT_ONCE=1
+    # A build writes its output, and of the code only what generators make. The other code comes as read-only links, as test
+    # files do: 0.6 of the 0.95 GB that a run copied at its start on 31 December 2026.
+    # A script of the repository counts as a build here; a command that edits by itself still gets copies.
+    if [[ $* = *[Bb]uil* || $* = *generate* ]] && ! edits "$(sed -E 's,(^|[^[:alnum:]_/.-])node (--?[a-z][^ ]* )*[[:alnum:]_/.-]+\.mjs,,g' <<<"$*")"; then
+      test_files='\.[cm]?[jt]sx?$'
+      copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|(?!.*(generated|index\.browser\.ts$)).*'$test_files')'
+    fi
+  fi
   [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
   if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
@@ -798,7 +812,7 @@ run_there() {
   # Launchers that wait share what a worker answered.
   answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks cpu_room probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -p needed_memory needed_disk test_files; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources edits kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks cpu_room probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

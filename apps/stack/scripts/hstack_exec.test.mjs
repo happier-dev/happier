@@ -311,6 +311,18 @@ test('a place keeps the sources for its next run, and nothing that the last one 
   const tests = run('--target=w', '--', 'sh', '-c', `pwd; stat -c %h probe.test.mjs; node -e 'require("fs").appendFileSync("probe.test.mjs", "changed")' 2>&1
     echo own >new; mv new probe.test.mjs; cat probe.test.mjs`);
   assert.match(tests.stdout, /\.own\n[2-9]\n[^]*EACCES[^]*\nown\n$/, tests.stderr);
+  // So is all code of a run that only builds, except what generators write.
+  write('packages/a/src/x.generated.js', 'old'); write('packages/a/list.json', 'old');
+  write('packages/a/make.mjs', `import { appendFileSync, readFileSync, statSync } from 'node:fs';
+    for (const path of ['packages/a/src/index.js', 'packages/a/src/x.generated.js', 'packages/a/list.json']) {
+      try { appendFileSync(path, '+'); } catch (error) { console.log(error.code, statSync(path).nlink > 1); continue; }
+      console.log(readFileSync(path, 'utf8'));
+    }
+    console.log(process.env.HAPPIER_WORKSPACE_CHECKOUT_ONCE, process.cwd());`);
+  const built = run('--target=w', '--', 'sh', '-c', 'node packages/a/make.mjs build 2>&1 | tail -n 9');
+  assert.match(built.stdout, /^EACCES true\nold\+\nold\+\n1 \S+\.own\n$/, built.stderr);
+  // A command that also edits by itself keeps its copies.
+  assert.equal(run('--target=w', '--', 'sh', '-c', 'echo build >packages/a/src/index.js; cat packages/a/src/index.js').stdout, 'build\n');
   assert.deepEqual(probe().texts, third.texts);
 });
 
@@ -954,6 +966,10 @@ test('package builds of a run know whether it only executes tests', { skip }, t 
   assert.equal(told('pnpm --dir apps/cli build:shared; pnpm exec vitest run src/a.test.ts'), '1');
   // The types of a package, a package build of its own and the tests of the build scripts read the declarations too.
   for (const command of ['pnpm --dir packages/b typecheck; vitest run a.test.ts', 'pnpm --dir packages/b build', 'node --test scripts/a.test.mjs']) assert.equal(told(command), '', command);
+  // Only the published command line needs its declarations. A caller that asks for them gets them.
+  const mode = (command, ...options) => run('--worker', ...options, '--', 'sh', '-c', `echo "mode: $HAPPIER_WORKSPACE_BUILD_MODE."; : ${command}`).stdout.match(/mode: ([\w-]*)\./)?.[1];
+  assert.deepEqual([mode('pnpm --dir apps/cli run build; echo'), mode('vitest run a.test.ts'), mode('pnpm --dir packages/b build')], ['source-dev', 'source-dev', '']);
+  assert.equal(mode('pnpm --dir apps/cli run build', '--env=HAPPIER_WORKSPACE_BUILD_MODE=strict'), 'strict');
 });
 
 test('a worker with memory for it takes one more large run, however many it has', { skip, timeout: 60_000 }, async t => {
@@ -1738,7 +1754,9 @@ test('a run shares the files it cannot write in place: pictures always, sources 
   const inShell = script => shared('sh', '-c', `vitest() { :; }; ${script}; ${count}`);
   assert.deepEqual(shared(...count.split(' ')), [false, true]);
   assert.deepEqual(inShell('X=1 vitest run >"$TMPDIR/log" 2>&1; rm -f "$TMPDIR/log"; vitest run src/build.test.js'), [true, true]);
-  for (const writes of ['vitest run; echo 1 >>packages/a/new.js', ': generate:all; vitest run', 'vitest run; cp packages/a/logo.png packages/a/new.png']) {
+  // A build gets the sources as read-only links: see the test of what a place keeps.
+  assert.deepEqual(inShell(': generate:all; vitest run'), [true, true]);
+  for (const writes of ['vitest run; echo 1 >>packages/a/new.js', 'vitest run; cp packages/a/logo.png packages/a/new.png']) {
     assert.deepEqual(inShell(writes), [false, true], writes);
   }
 });

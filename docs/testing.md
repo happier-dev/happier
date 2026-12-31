@@ -51,7 +51,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
   `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
   Repeat `--patch` for several. `--base` alone shows whether a failure was there before.
 - To move a patch to a newer commit, without a copy of the code (about 2 GB each, and many at once have filled the disk):
-  `export GIT_INDEX_FILE=<new file in your own folder>; git read-tree <commit>; git apply --cached --3way <patch>; git diff --cached <commit>` prints the moved patch.
+  `export GIT_INDEX_FILE=<new file in your own folder>; git read-tree <commit>; git apply --cached --3way <patch>; git diff --cached <commit>; rm "$GIT_INDEX_FILE"` prints the moved patch.
   Run it in a shell of its own, so that the variable doesn't reach other Git commands. Read another commit with `git show <commit>:<path>` and `git grep <word> <commit>`.
 - `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
 - To check the types of one package before you land: `apps/stack/bin/hstack-exec -- pnpm --dir packages/<name> run typecheck`, without `--worker`: it runs at once on this computer, in about a minute. `packages/tests` needs `--worker`. Don't check `apps/cli`, `apps/ui` or `apps/server` whole: they are checked after each landing, read `LANDED-types.txt` in `.project/tmp/P03-ASSESS-1223`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
