@@ -7,7 +7,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { captureVoiceAttemptRecoveryTarget } from './voiceAttemptRecoveryTarget';
 import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, retireVoiceSessionAttempt, type VoiceSessionEndReason } from './voiceSessionStore';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
-import type { VoiceCaptureHold, VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
+import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import type { Message } from '@happier-dev/session-core/messages';
 import type {
     VoiceOutputFocusApplication,

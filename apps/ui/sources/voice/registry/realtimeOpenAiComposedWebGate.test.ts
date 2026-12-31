@@ -3272,7 +3272,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const fromHeldReply = replies.length;
       await expect(submit(holdAnswer)).resolves.toMatchObject({ ok: true, disposition: 'settled' });
       await waitForModelRequest(holdAnswer, fromHold);
-      const heldReply = replies.slice(fromHeldReply).findLast(reply => reply.type === 'response.created');
+      const heldReply = replies.slice(fromHeldReply).filter(reply => reply.type === 'response.created').at(-1);
       const heldResponseId = (heldReply?.fields as { response?: { id?: string } } | undefined)?.response?.id;
       expect(heldResponseId).toBeTypeOf('string');
       shared.marks.update(picture, 'person', [{ id: 'updated-mark', kind: 'step', color: 'blue', size: 's', at: { x: 65, y: 30 } }]);
@@ -4351,7 +4351,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           super.send(frame);
           disposeBridge ??= openVoiceSession(this.wire as Parameters<typeof openVoiceSession>[0], 'live-14', 'conversation', {
             async *llm(messages) {
-              const question = messages.findLast(message => message.role === 'user')?.content;
+              const question = messages.filter(message => message.role === 'user').at(-1)?.content;
               if (question === live.send) {
                 yield { calls: [{ id: 'copper-send', type: 'function', function: {
                   name: live.tool, arguments: JSON.stringify({ sessionTitle: 'Willow Plan', message: 'Copper note' }),
