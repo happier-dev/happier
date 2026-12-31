@@ -343,7 +343,6 @@
 | `.` | `PluginWorkItemsRuntime` | type | any |
 | `.` | `PluginWorkItemsWatchRequestV1` | type | any |
 | `.` | `PluginWorkflowContributionV1` | type | any |
-| `.` | `PluginWorktreeDatabaseMemberV1` | type | any |
 | `.` | `ProjectDefinitionDetectionV1` | type | any |
 | `.` | `ProjectNativeAdapterRoleV1` | type | any |
 | `.` | `ProjectNativeRefV1` | type | any |
@@ -2332,6 +2331,7 @@
 | `./database` | `DatabaseWriteStatementInputV1` | type | any |
 | `./database` | `DatabaseWriteStatementInputV1Schema` | value | any |
 | `./database` | `DatabaseWriteValueV1` | type | any |
+| `./database` | `PluginWorktreeDatabaseMemberV1` | type | any |
 | `./database` | `SavedDatabaseQueryReadResultV1` | type | any |
 | `./database` | `SavedDatabaseQueryReadResultV1Schema` | value | any |
 | `./database` | `SavedDatabaseQueryRefV1` | type | any |
@@ -3365,7 +3365,9 @@
 | `./protocol` | `TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1` | value | any |
 | `./protocol` | `TRANSCRIPT_ANNOTATION_ATTACHMENT_IDENTITY_V1` | value | any |
 | `./protocol` | `TRIAGE_COMPOSITE_IDENTIFIER_PATTERN_V1` | value | any |
+| `./protocol` | `TRIAGE_DEFAULT_FIX_ACTION_ID_V1` | value | any |
 | `./protocol` | `TRIAGE_INTERNAL_TASK_GET_ACTION_LOCAL_ID_V1` | value | any |
+| `./protocol` | `TRIAGE_SESSION_HANDOFF_ACTION_REF_V1` | value | any |
 | `./protocol` | `TRIAGE_SINGLE_LINE_STRING_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_SOURCE_INSTANCE_ID_PATTERN_V1` | value | any |
 | `./protocol` | `TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1` | value | any |
@@ -3438,6 +3440,7 @@
 | `./protocol` | `growthPlacementHasCloudHistory` | value | any |
 | `./protocol` | `growthRowKindSchema` | value | any |
 | `./protocol` | `growthRowSchema` | value | any |
+| `./protocol` | `hasCompleteTodoMembershipV1` | value | any |
 | `./protocol` | `hasTodoEarlierWorkV1` | value | any |
 | `./protocol` | `internalTaskLocalRefV1` | value | any |
 | `./protocol` | `internalTaskOwnerAccountIdV1` | value | any |
@@ -4266,6 +4269,7 @@
 | `./sessions` | `SessionMessageRole` | type | daemon |
 | `./sessions` | `SessionMessageSendFailureCauseV1` | type | any |
 | `./sessions` | `SessionMessageSendResultV1ProtocolSchema` | value | any |
+| `./sessions` | `SessionMessageSendResultV1Schema` | value | any |
 | `./sessions` | `SessionModeCatalog` | type | daemon |
 | `./sessions` | `SessionPage` | type | daemon |
 | `./sessions` | `SessionPermissionDecision` | type | daemon |
@@ -4362,6 +4366,7 @@
 | `./sessions` | `readSessionRuntimeIssueCode` | value | daemon |
 | `./sessions` | `readSessionStartupFailurePreview` | value | daemon |
 | `./sessions` | `readSlashCommandNames` | value | any |
+| `./sessions` | `readSpawnSessionRefusalCode` | value | any |
 | `./sessions` | `readStructuredInputMentionSourcesV1` | value | any |
 | `./sessions` | `readTranscriptPeerSenderV1` | value | any |
 | `./sessions` | `renderSessionInputContextPromptV1` | value | any |
