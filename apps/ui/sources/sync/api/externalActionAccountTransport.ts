@@ -2917,8 +2917,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 }
             } catch (error) {
                 if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
-                return parseActionExecuteFailure(error) ?? failure(error instanceof AccountScopedContentRootRequiredError
-                    ? error.code : 'requester_account_material_unavailable');
+                return parseActionExecuteFailure(error) ?? {
+                    ...failure(readActionErrorCodeV1(error) ?? 'requester_account_material_unavailable'),
+                    effectAttempted: false,
+                };
             }
         }
         if (foreignSessionSpawn) {

@@ -7902,6 +7902,7 @@ it.each([
     { title: 'continues a live Run with only the invocation', kind: 'send', own: false, recipient: 'verified' },
     { title: 'continues a live Run through a Restricted grant on Full', kind: 'send', own: false, recipient: 'verified-full' },
     { title: 'starts a guest Review with its own Discussion key', kind: 'review', own: false, recipient: 'verified' },
+    { title: 'reports why the Home refuses to seal a guest Review', kind: 'review', own: false, recipient: 'verified', sealRefused: true },
     { title: 'starts a custodian Review with its own Discussion key', kind: 'review', own: true, recipient: 'verified' },
     { title: 'starts a Review on a signed Full installation through a Restricted grant', kind: 'review', own: false, recipient: 'verified-full' },
     { title: 'preflights the guest Run provider', kind: 'start', own: false, recipient: 'verified', provider: 'unshared' },
@@ -7937,8 +7938,11 @@ it.each([
     if (kind === 'review') {
         const { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } = await import('@happier-dev/protocol/account/encryptionMode');
         const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
-        homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body:
-            await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: captured.accountId }) });
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret, homeId, accountId: captured.accountId });
+        const { signedXWingRecipient: _signedXWingRecipient, ...withoutRecipient } = currentness;
+        homes.answer(serverId, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, { body: 'sealRefused' in scenario
+            ? { ...withoutRecipient, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'encryption_setup_required' } }
+            : currentness });
         await answerChangedReviewer(secret, { reviewer: changedReviewer });
     }
     const profileId = 'restricted-run-selected-preset';
@@ -8109,6 +8113,11 @@ it.each([
     });
 
     expect(homes.requestsFor(mintPath), JSON.stringify(result)).toHaveLength(1);
+    if ('sealRefused' in scenario) {
+        expect(result).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', effectAttempted: false });
+        expect(homes.requestsFor(actionPath)).toHaveLength(0);
+        return;
+    }
     if (modelSelection && !sharedProvider) {
         expect(result).toMatchObject({ ok: false, errorCode: 'placement_cannot_use_provider',
             details: { connectionId }, effectAttempted: false });
