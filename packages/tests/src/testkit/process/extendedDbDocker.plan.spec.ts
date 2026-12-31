@@ -165,7 +165,8 @@ describe('extended db docker plan', () => {
       }
     }
     expect(serverDbContractConfig.test?.fileParallelism).not.toBe(false);
-    expect(serverDbContractConfig.test?.setupFiles?.[0]).toBe(
+    // Before every file that loads the Server; the stand-in for an older SQLite only registers itself.
+    expect([serverDbContractConfig.test?.setupFiles ?? []].flat().filter(file => !file.endsWith('/sqliteMacos13Setup.ts'))[0]).toBe(
       fileURLToPath(new URL('../../../scripts/dbContractDatabase.mjs', import.meta.url)),
     );
   });
