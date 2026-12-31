@@ -232,6 +232,7 @@ import { decodeStoredCredentials, type StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readRequesterAgentStartPolicyV1 } from '../sessionEncryption/requesterAgentStartPolicy';
+import { readTrackedRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { resolveSessionMemoryCeilingBytes } from '../platform/linux/sessionMemoryCeiling';
 import { projectRequesterHomeReadFailure, readRequesterHomeWithinActionLifetime, rethrowUnavailableRestrictedHomeRead } from '../sessionEncryption/requesterCurrentness';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -2603,8 +2604,10 @@ export async function executeSpawnSessionRequest(
             }
             const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
-                requesterWorkAttributionV1: requesterAttribution
-                    ?? (scopedSession ? undefined : params.readDaemonRequesterWorkAttribution?.()) ?? undefined,
+                // A signed start names its Home by the Home's own id; this computer's records use its own name for it.
+                requesterWorkAttributionV1: scopedSession
+                    ? readTrackedRequester({ scopedSessionRequester }, configuration.activeServerId)
+                    : requesterAttribution ?? params.readDaemonRequesterWorkAttribution?.() ?? undefined,
                 delivery: brokerCredentialDelivery,
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),

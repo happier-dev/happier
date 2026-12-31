@@ -116,6 +116,7 @@ import { classifyPendingActivationSpawnResult } from '@/daemon/sessions/activate
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveTrackedSessionTerminalPresentation } from '../sessions/resolveTrackedSessionTerminalPresentation';
 import { readSessionMarker } from '../sessionRegistry';
+import { readTrackedSessionRequester } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { projectResolvedAgentBackendTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { requireCatalogEntry } from '@/agent/catalog/registry';
 import { buildHappySessionControlArgs } from '../sessionSpawnArgs';
@@ -6788,7 +6789,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
         replacementResourceId: home?.replacementSelection.ref.resourceId, deliveryFailure: await home?.readDeliveryFailure(),
         teamModelMaterial: [...prepared.trackedSessionsByKey.values()][0]?.lentTeamModelMaterial,
         lentAccounts: [...prepared.trackedSessionsByKey.values()][0]?.lentConnectedAccounts,
-        secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody };
+        secretCustody: [...prepared.trackedSessionsByKey.values()][0]?.commandSecretCustody,
+        requester: readTrackedSessionRequester(prepared.trackedSessionsByKey.values(), sessionId, configuration.activeServerId),
+        keptMarker: await readSessionMarker([...prepared.trackedSessionsByKey.keys()][0] ?? legacyPidSessionTrackingKey(process.pid)) };
     } finally {
       runner?.emit('exit', 0, null);
       if (input.memberCustomAcp) {
@@ -6900,6 +6903,23 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const key = await launchWithPickedAccount({ grant: 'served' });
     expect(key.launched).toBeDefined();
     expect(key.launched).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY);
+  });
+
+  it.each([
+    { person: 'with an encrypted Account and Restricted access', start: { restricted: true } },
+    { person: 'with a plain Account', start: { plainAccount: true } },
+  ] as const)("names the Session of a person $person by this computer's name for the Home, so that they may stop it", async ({ start }) => {
+    const { result, requester, keptMarker } = await launchWithPickedAccount({ grant: 'served', teamModel: 'direct', runs: true, ...start });
+    expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
+    // The start is signed for `srv_df38_owner`. Stop compares this record with the computer's own name for that Home.
+    const named = { serverId: configuration.activeServerId, accountId: 'another-person', machineId: 'df38-machine' };
+    expect(named.serverId).not.toBe('srv_df38_owner');
+    expect(requester).toMatchObject(named);
+    // A restarted daemon reads it from the process record.
+    const { buildTrackedSessionFromMarker } = await import('../sessions/trackedSessionFromMarker');
+    if (!keptMarker) throw new Error('Expected the process record of the running Session');
+    const restarted = buildTrackedSessionFromMarker({ marker: keptMarker, startedByFallback: 'reattached' });
+    expect(readTrackedSessionRequester([restarted], 'cmemberpickedaccount00001', configuration.activeServerId)).toMatchObject(named);
   });
 
   it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
