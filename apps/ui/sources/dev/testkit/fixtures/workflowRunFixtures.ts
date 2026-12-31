@@ -1,3 +1,4 @@
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -224,7 +225,7 @@ export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 
         finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: [] },
         observationFingerprint: { kind: 'input', name: 'revision' },
         homeViewCheck: {
-            automationId: 'source-automation', triggerId: 'source-trigger',
+            automationId: 'source-automation', triggerId: AutomationTriggerIdSchema.parse('source-trigger'),
             viewRef: { artifactId: 'owner-view', revision: { headerVersion: 4, bodyVersion: 3 } }, granularity: 'day',
         },
     });
