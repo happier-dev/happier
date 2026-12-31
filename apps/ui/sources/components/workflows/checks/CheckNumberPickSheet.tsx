@@ -14,6 +14,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { t } from '@/text';
 
 import { CheckDiscussionRows } from './CheckDiscussionRows';
+import { CheckEventRows } from './CheckEventRows';
 import { CheckScriptRows } from './CheckScriptRows';
 import { CheckSourceGroup, CheckSourceRow } from './CheckSourceRows';
 
@@ -26,6 +27,7 @@ type CheckNumberPickSheetProps = Readonly<{
     onPick: (view: HostedDataViewSelection) => void;
     onPickScript: React.ComponentProps<typeof CheckScriptRows>['onPick'];
     onPickDiscussion: React.ComponentProps<typeof CheckDiscussionRows>['onPick'];
+    onPickEvent: React.ComponentProps<typeof CheckEventRows>['onPick'];
     onPickReading?: undefined;
 }> | Readonly<{
     /** Only saved numbers that can be read for any period, with what reads them. */
@@ -33,6 +35,7 @@ type CheckNumberPickSheetProps = Readonly<{
     onPick?: undefined;
     onPickScript?: undefined;
     onPickDiscussion?: undefined;
+    onPickEvent?: undefined;
 }>);
 
 /** "What should I look at?": the person's saved numbers; picking one goes on to its check. */
@@ -43,13 +46,14 @@ export function showCheckNumberPickSheet(props: CheckNumberPickSheetProps): stri
 }
 
 export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomModalInjectedProps) {
-    const { lifetime, onClose, onPick, onPickReading, onPickScript, onPickDiscussion, setChrome } = props;
+    const { lifetime, onClose, onPick, onPickReading, onPickScript, onPickDiscussion, onPickEvent, setChrome } = props;
     const gutter = useFlowSheetGutterPx();
     const { views, nextCursor, failed, loading, loadPage } = useSavedDataViews({ accountLifetime: lifetime, readings: onPickReading !== undefined });
     const [query, setQuery] = React.useState('');
     const [scripts, setScripts] = React.useState(0);
     const [discussions, setDiscussions] = React.useState(0);
-    const others = scripts + discussions;
+    const [events, setEvents] = React.useState(0);
+    const others = scripts + discussions + events;
     // Searching needs all of them, so the pages follow each other by themselves.
     React.useEffect(() => {
         if (!loading && !failed && (views === null || nextCursor)) loadPage(nextCursor);
@@ -86,6 +90,8 @@ export function CheckNumberPickSheet(props: CheckNumberPickSheetProps & CustomMo
             {failed ? <SurfaceStateCard testID={`${TEST_ID}.failed`} kind="error" size="line" title={t(`${n}.pickFailed`)}
                 action={{ label: t('common.retry'), onPress: () => loadPage(nextCursor), testID: `${TEST_ID}.retry` }} />
                 : views === null || loading ? <SkeletonRows rows={3} testID={`${TEST_ID}.loading`} /> : null}
+            {onPickEvent ? <CheckEventRows lifetime={lifetime} wanted={wanted} onCount={setEvents}
+                onPick={event => { onClose(); onPickEvent(event); }} /> : null}
             {onPickScript ? <CheckScriptRows lifetime={lifetime} wanted={wanted} onCount={setScripts}
                 onPick={(source, once) => { onClose(); onPickScript(source, once); }} /> : null}
             {onPickDiscussion ? <CheckDiscussionRows lifetime={lifetime} wanted={wanted} onCount={setDiscussions}

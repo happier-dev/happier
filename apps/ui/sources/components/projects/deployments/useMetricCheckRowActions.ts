@@ -92,7 +92,8 @@ export function useMetricCheckRowActions(row: MetricCheckListRow | null, onLook?
     if (result.receipt) publishWorkflowTriggerPostWriteFailure(result.receipt);
   };
   const { kind } = metric.state;
-  const { pause } = actions;
+  // Only a check with times of its own can wait for a day; an event's is paused in its window.
+  const pause = metric.trigger.kind === 'schedule' ? actions.pause : undefined;
   const pausedUntil = metricCheckPausedUntil(metric);
   return {
     busy,

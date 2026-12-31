@@ -6627,6 +6627,43 @@ describe('WorkflowEditorHostScreen composition', () => {
         await reopened.unmount();
     });
 
+    it('saves one paused Event check from the MCP catalogue and reopens its chosen watcher and notice', async () => {
+        const { createSourceProducedMcpEventFixture } = await import('../events/workflowMcpEvent.composed.testSupport');
+        const { buildConfiguredPluginEventAutomationTriggerInput } = await import('@/components/automations/editor/pluginEventAutomationDraft');
+        const { buildEventCheckWrite, readEventCheck } = await import('../checks/eventCheck');
+        const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const source = await createSourceProducedMcpEventFixture({ serverId: 'incident-events', serverTitle: 'Incidents' });
+        if (!source.entry.event.payloadSchema) throw new Error('Expected the projected event payload schema');
+        const boundary = await serveMountedDraftActionHome(undefined, false, undefined, undefined, 'plain',
+            [{ event: source.eventRef, payloadSchema: source.entry.event.payloadSchema }]);
+        await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition();
+        const project = { machineId: 'machine-a', directory: '/repo' };
+        const watcher = { machineId: 'machine-b', pluginId: source.eventRef.pluginId, materializationId: 'watcher' };
+        setEditorMachines([project.machineId, watcher.machineId].map(id => createMachineFixture({ id, activeAt: Date.now() })));
+        const chosen = buildConfiguredPluginEventAutomationTriggerInput({
+            eventRef: source.entry.event.identity, enabled: true,
+            source: { v: 1, sourceInstanceId: source.sourceInstanceId, sourceContractVersion: 1,
+                sourceConfig: source.sourceConfig, displayLabel: 'Incidents' },
+            filter: null, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher },
+        });
+        expect(chosen).not.toBeNull();
+        const then = { kind: 'notifyMe', title: '', message: 'A new incident opened', channels: [] } as const;
+        const request = buildEventCheckWrite({ when: { kind: 'pluginEvent', value: chosen }, then, project, enabled: false });
+        if (!request) throw new Error('Expected the chosen Event to be ready to save');
+        const saved = await addDirectTrigger(request);
+
+        const sets = await runDirectWorkflowAction(() => listWorkflowTriggerSets({ scope: 'account_inline' }));
+        const reopened = sets.find(set => set.automationId === saved.set.automationId);
+        if (!reopened) throw new Error('Expected to reopen the saved Event check');
+        expect(boundary.automationCreates).toHaveLength(1);
+        expect(reopened.triggers).toHaveLength(1);
+        expect(readEventCheck(reopened)).toMatchObject({
+            enabled: false, project, then, when: { kind: 'pluginEvent', eventRef: source.eventRef, watcherMachineId: watcher.machineId },
+            trigger: { id: saved.triggerId, enabled: false, observation: { kind: 'checkpointedPull', watcher } },
+        });
+    });
+
     it.each(['recent', 'explicit'] as const)('places a Folder Watch starter after setup with a %s Where', async (where) => {
         const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
         const { buildConfiguredPluginEventAutomationTriggerInput } = await import('@/components/automations/editor/pluginEventAutomationDraft');

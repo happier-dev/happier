@@ -12,6 +12,7 @@ import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-d
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationSharedChartCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
@@ -590,7 +591,7 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     account.home.answer(serverId, `GET /v1/discussions/${id}/messages`, { body: { messages: [asks(1, 'mia', 5), asks(2, 'jonas', 2), answer], hasMoreOlder: false, messageSeq: 3 } });
     account.home.answer(serverId, 'POST /v1/user/profiles', { body: { users: [] } });
     const app = await openApp();
-    await act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {},
+    await act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {}, onPickEvent: () => {},
         onPickDiscussion: discussion => showDiscussionCheckSheet({ discussion, lifetime }) }); });
     await app.press(`check-number.discussion.${id}`);
     // Mia has her answer; Jonas waits.
@@ -613,6 +614,106 @@ it('tells about new questions in a chosen Discussion, and opens that same check 
     await app.press('view-check.submit');
     await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
     expect(JSON.stringify(automations.reconciles[0])).toContain('Somebody asks');
+});
+
+it('tells about an event of a connected service or an MCP server, and opens that same check again', async () => {
+    const orders = await restoreOrders([]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { createSourceProducedMcpEventFixture } = await import('../events/workflowMcpEvent.composed.testSupport');
+    const { DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+    const { showEventCheckSheet, EventCheckForm } = await import('./EventCheckSheet');
+    const { stopMonitoringMetricCheck, resumeMonitoringMetricCheck } = await import('./monitoringMetricChecks');
+    const mcp = await createSourceProducedMcpEventFixture({ serverId: 'incident-events', serverTitle: 'Incidents' });
+    const eligible = (pluginId: string, localId: string, title: string) => DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({ event: {
+        id: `${pluginId}/${localId}`, identity: { pluginId, localId }, occurrenceId: `capture-${pluginId}`, sourceCustody: { kind: 'development', registeredRootId: 'root' },
+        title, description: null, payloadSchema: { type: 'object', additionalProperties: false },
+        automation: { v: 1, eligible: true, source: { sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
+            sourceConfigSchema: { type: 'object', additionalProperties: false }, setupActionRef: { pluginId, localId: 'setup' } } } },
+        setupAction: { id: `${pluginId}/setup`, identity: { pluginId, localId: 'setup' }, occurrenceId: `capture-${pluginId}`, title: 'Set up', description: null,
+            inputSchema: { type: 'object', additionalProperties: false }, inputHints: null } });
+    const mail = { pluginId: 'acme.mail', localId: 'message-arrived' };
+    rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => ({ protocolVersion: 1, projection: { v: 2, generation: 1,
+        installedPackagesById: { [mail.pluginId]: { id: mail.pluginId, displayName: 'Mail', version: '1.0.0', enabled: true, source: { kind: 'path', locator: '/plugins/mail' } } }, familiesById: {} },
+        automationEligibleEvents: [eligible(mail.pluginId, mail.localId, 'A message arrives'), mcp.entry,
+            // Its checks have a window of their own.
+            eligible(HEALTH_CHECK_EVENT_REFS_V1.failed.pluginId, HEALTH_CHECK_EVENT_REFS_V1.failed.localId, 'A check fails')] }));
+    const app = await openApp();
+    const picked = vi.fn();
+    const open = () => act(async () => { showCheckNumberPickSheet({ lifetime, onPick: () => {}, onPickScript: () => {}, onPickDiscussion: () => {}, onPickEvent: event => { picked(event); showEventCheckSheet({ event, lifetime }); } }); });
+    const row = ({ pluginId, localId }: Readonly<{ pluginId: string; localId: string }>) => `check-number.event.${pluginId}/${localId}`;
+    await open();
+    await app.until(() => app.find(row(mail)) && app.find(row(mcp.eventRef)));
+    expect(app.find(row(mail))?.textContent).toContain('Mail');
+    expect(app.find(row(HEALTH_CHECK_EVENT_REFS_V1.failed))).toBeNull();
+    await app.type('check-number.search', 'incident');
+    await app.until(() => !app.find(row(mail)) && app.find(row(mcp.eventRef)));
+    await app.type('check-number.search', 'nowhere');
+    await app.until(() => app.find('check-number.no-match') && !app.find('check-number.events'));
+    await app.type('check-number.search', '');
+    // A new event is set up first; leaving that saves nothing.
+    await app.press(row(mail));
+    await app.press('automation-plugin-event-cancel');
+    await app.until(() => !app.find('automation-plugin-event-cancel'));
+    expect(app.find('view-check.submit')).toBeNull();
+    expect(automations.creates).toHaveLength(0);
+
+    const watcher = { machineId: MACHINE, pluginId: mail.pluginId, materializationId: 'mail-1' };
+    await act(async () => { Modal.show({ component: EventCheckForm, ...VIEW_CHECK_SHEET, props: { event: picked.mock.calls[0]![0], lifetime, history: null, source: { kind: 'pluginEvent' as const,
+        value: { kind: 'pluginEvent' as const, enabled: true, eventRef: mail, sourceInstanceId: 'orders', sourceContractVersion: 1, sourceConfig: { folder: 'Orders' }, displayLabel: 'Orders inbox',
+            filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: watcher } } } } }); });
+    await app.until(() => app.find('view-check.source')?.textContent?.includes('Orders inbox'));
+    await act(async () => app.find('view-check.on.switch')!.click());
+    await app.press('view-check.submit');
+    await app.until(() => automations.creates.length === 1 && !app.find('view-check.submit'));
+    expect(automations.creates[0]!.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', eventRef: mail, enabled: false } }]);
+
+    const automationId = [...automations.rows.keys()][0]!;
+    orders.answerSet(automationId);
+    const readRow = async () => projectMonitoringMetricChecks(await listWorkflowTriggerSets({ automationId }, { accountLifetime: lifetime }))[0]!;
+    expect(await readRow()).toMatchObject({ sourceKind: 'list', name: 'A message arrives', state: { kind: 'stopped' } });
+    await act(async () => openMonitoringMetricCheck(await readRow(), lifetime));
+    await app.until(() => app.find('view-check.stop') && app.find('view-check.on')?.textContent?.includes('Paused'));
+    expect(app.text()).toContain('Tell me when this happens: A');
+    // Only its private setup names the source.
+    await app.until(() => app.find('view-check.source')?.textContent?.includes('From Orders inbox'));
+    await act(async () => app.find('view-check.on.switch')!.click());
+    await app.type('view-check.title.field', 'You have mail');
+    await app.press('view-check.submit');
+    await app.until(() => automations.reconciles.length === 1 && !app.find('view-check.submit'));
+    expect(JSON.stringify(automations.reconciles[0])).toContain('You have mail');
+    expect(await readRow()).toMatchObject({ state: { kind: 'unavailable' } });
+    // Its private source couldn't be brought back, so the list's Stop keeps it.
+    expect(await stopMonitoringMetricCheck(await readRow(), lifetime)).toMatchObject({ kind: 'stopped' });
+    expect(await readRow()).toMatchObject({ state: { kind: 'stopped' } });
+    await resumeMonitoringMetricCheck(await readRow(), lifetime);
+    expect(await readRow()).toMatchObject({ state: { kind: 'unavailable' } });
+
+    // The source is gone: the saved check still opens, says so and can be removed.
+    const saved = automations.rows.get(automationId)!;
+    automations.rows.set(automationId, { ...saved, triggers: saved.triggers.map(trigger => trigger.kind !== 'pluginEvent' ? trigger : { ...trigger,
+        sourceStatus: { automationId: saved.id, triggerId: trigger.id, triggerRevision: trigger.revision, eventRef: trigger.eventRef, sourceSelectorId: trigger.sourceSelectorId,
+            reporterMaterializationRef: watcher, reporterSourceCustody: { kind: 'development', registeredRootId: 'root' }, state: 'attention', code: 'mcp_event_source_unavailable',
+            lastObservedAt: 1, lastDispositionAt: 1, nextRetryAt: null, observedCount: 1, admittedCount: 1, skippedCount: 0, revision: 1 } }) });
+    await act(async () => openMonitoringMetricCheck(await readRow(), lifetime));
+    await app.until(() => app.find(`session-work-trigger-history:${automationId}-observation`));
+    // Its setup opens in the same window, and leaving it keeps the check in view.
+    await app.press('view-check.source');
+    await app.press('automation-plugin-event-cancel');
+    await app.until(() => app.find('view-check.submit') && !app.find('automation-plugin-event-cancel'));
+    await app.press('view-check.stop');
+    const confirm = () => [...document.querySelectorAll<HTMLElement>('[role="button"], button')].filter(node => node.textContent === 'Stop checking' && node.dataset.testid !== 'view-check.stop').at(-1);
+    await app.until(confirm);
+    await act(async () => confirm()!.click());
+    await app.until(() => automations.rows.size === 0);
+});
+
+it.each(['event-pick', 'event-no-match', 'event-none', 'event', 'event-saved', 'event-paused', 'event-watcher-off', 'event-gone'])('draws the %s window', async scene => {
+    await restoreOrders([]);
+    const app = await openApp(<ViewCheckSpecimen scene={scene} name="" />);
+    await app.until(() => ({ 'event-pick': app.find('check-number.events'), 'event-no-match': app.text().includes('No matches') || app.text().includes('match'), 'event-none': app.text().includes('no saved numbers') })[scene]
+        ?? app.find('view-check.source'));
+    if (scene === 'event-paused') expect(app.find('view-check.on')?.textContent).toContain('Paused');
+    if (scene === 'event-watcher-off') expect(app.text()).toContain('Studio Mac');
 });
 
 async function restoreOrdersAgent(lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>) {

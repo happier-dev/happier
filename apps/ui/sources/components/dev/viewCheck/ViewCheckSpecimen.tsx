@@ -31,6 +31,7 @@ import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 import { DiscussionCheckSpecimen } from './DiscussionCheckSpecimen';
+import { EventCheckSpecimen } from './EventCheckSpecimen';
 import { ScriptCheckSpecimen } from './ScriptCheckSpecimen';
 
 const DAY = 86_400_000;
@@ -180,6 +181,7 @@ export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string 
     if (props.scene === 'send-to') return <SendToSpecimen />;
     if (props.scene.startsWith('page')) return <NumberCheckSpecimen {...props} />;
     if (props.scene.startsWith('discussion')) return <DiscussionCheckSpecimen scene={props.scene} />;
+    if (props.scene.startsWith('event')) return <EventCheckSpecimen scene={props.scene} />;
     if (props.scene.startsWith('script')) return <ScriptCheckSpecimen scene={props.scene} />;
     return <WindowSpecimen {...props} />;
 }

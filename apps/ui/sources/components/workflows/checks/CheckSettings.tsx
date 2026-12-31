@@ -74,13 +74,18 @@ export function checkLooksText(when: CheckSchedule, home: boolean, computer: str
 
 type LineProps = Partial<Pick<React.ComponentProps<typeof SettingLine>, 'testID' | 'open' | 'onOpenChange' | 'showDivider' | 'flush'>>;
 
+/** Whether it looks at all. */
+export function CheckOnLine({ enabled, onEnabledChange }: Readonly<{ enabled: boolean; onEnabledChange: (enabled: boolean) => void }>) {
+    return <Item testID="view-check.on" title={t(enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
+        rightElement={<Switch testID="view-check.on.switch" value={enabled} onValueChange={onEnabledChange} />} />;
+}
+
 /** When it looks, and who does. */
 export function CheckLooksLine(props: LineProps & Pick<CheckSettingsProps, 'when' | 'looks' | 'onWhenChange' | 'home' | 'tooOften' | 'instead' | 'enabled' | 'onEnabledChange' | 'cost'>
     & Readonly<{ /** The choice between several computers. */ who?: React.ReactNode }>) {
     const styles = stylesheet;
     return <SettingLine testID={props.testID ?? 'view-check.when'} open={props.open} onOpenChange={props.onOpenChange} showDivider={props.showDivider} flush={props.flush} title={t('viewChecks.looks')} value={props.enabled === false ? joinHappierFacts(t('viewChecks.paused'), props.looks) : props.looks} held={props.tooOften}>
-        {props.enabled === null ? null : <Item testID="view-check.on" title={t(props.enabled ? 'viewChecks.on' : 'viewChecks.paused')} showChevron={false}
-            rightElement={<Switch testID="view-check.on.switch" value={props.enabled} onValueChange={props.onEnabledChange} />} />}
+        {props.enabled === null ? null : <CheckOnLine enabled={props.enabled} onEnabledChange={props.onEnabledChange} />}
         <ScheduleRows testID="view-check.schedule" when={props.when} recurringOnly recurringTimezoneFixed={props.home}
             onChange={next => { if (next.kind === 'schedule') props.onWhenChange(next); }} />
         {props.tooOften ? <Text testID="view-check.too-often" variant="meta" accessibilityLiveRegion="polite" style={[styles.wrong, props.flush ? styles.edge : null]}>

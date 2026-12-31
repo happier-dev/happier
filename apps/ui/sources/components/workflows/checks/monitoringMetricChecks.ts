@@ -9,7 +9,7 @@ import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { readStoredHostedViewTitle } from '@/components/workflows/library/workflowLibraryCollection';
-import type { TriggerSummarySource } from '@/components/workflows/triggers/formatTriggerSummary';
+import { formatTriggerSummary, type TriggerSummarySource } from '@/components/workflows/triggers/formatTriggerSummary';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { readSavedTriggerDefinition } from '@/components/workflows/triggers/workflowTriggerDraft';
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
@@ -25,6 +25,7 @@ import {
 import { t } from '@/text';
 
 import { lookAtMonitoringMetricNow, readHostedCheckNowSigner, type HostedCheckNowSigner } from './monitoringCheckNow';
+import { isFollowedEvent, readEventCheck } from './eventCheck';
 import { findHomeCheckLookSet, prepareHomeCheckLookRemoval } from './homeCheckLook';
 import { buildNumberCheckHref } from './numberCheckRoute';
 import { CHECK_LOOK_STEP_ID } from './viewCheck';
@@ -52,7 +53,7 @@ export type MetricCheckRow = Readonly<MetricCheckIdentity & {
     key: string;
     name: string | null;
     projectId: string | null;
-    /** A `list` has no number: it tells what is new in it. */
+    /** A `list` has no number: it tells what is new in it, or that an event happened. */
     sourceKind: 'data_view' | 'workflow_metric' | 'list';
     looker?: 'home' | 'computer';
     hostedCheck?: true;
@@ -85,6 +86,11 @@ function readPrivateDelivery(set: WorkflowTriggerSetV1) {
         ? readListedHostedDataViewDelivery(set.observationOnly.brokerDeliveryReview) : null;
 }
 
+function readFollowedEvent(set: WorkflowTriggerSetV1) {
+    const check = readEventCheck(set);
+    return check && isFollowedEvent(check.trigger.eventRef) ? check : null;
+}
+
 /** Projects the addressed Account's own Automation census. */
 export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV1[], privateChecks?: PrivateCheckConditions): readonly MetricCheckRow[] {
     const rows: MetricCheckRow[] = [];
@@ -99,8 +105,8 @@ export function projectMonitoringMetricChecks(sets: readonly WorkflowTriggerSetV
             : set.target?.kind === 'inline' ? walkWorkflowBlocks(set.target.definition.blocks).flatMap(block =>
                 'onlyWhen' in block && isWorkflowSeriesCondition(block.onlyWhen) ? [block.onlyWhen] : [])
                 : [];
-        const list = conditions.length === 0 && set.target?.kind === 'inline' && walkWorkflowBlocks(set.target.definition.blocks).some(block =>
-            'onlyWhen' in block && block.onlyWhen?.kind === 'list_changed');
+        const list = conditions.length === 0 && ((set.target?.kind === 'inline' && walkWorkflowBlocks(set.target.definition.blocks).some(block =>
+            'onlyWhen' in block && block.onlyWhen?.kind === 'list_changed')) || readFollowedEvent(set) !== null);
         if (conditions.length === 0 && privateCondition !== null && !list) continue;
         const numericLimits = conditions.flatMap(condition => condition.kind === 'threshold'
             ? [{ value: condition.threshold, direction: condition.direction }] : []);
@@ -409,6 +415,14 @@ export async function openMonitoringMetricCheck(row: MetricCheckIdentity & Parti
             existing: { set: resolvedSet, check: discussionCheck }, lifetime });
         return;
     }
+    const eventCheck = readFollowedEvent(resolvedSet);
+    if (eventCheck) {
+        const { showEventCheckSheet } = await import('./EventCheckSheet');
+        // It was saved under the event's own title.
+        if (lifetime.isCurrent()) showEventCheckSheet({ event: { eventRef: eventCheck.trigger.eventRef, machineId: eventCheck.when.watcherMachineId ?? eventCheck.project?.machineId ?? null,
+            title: resolvedSet.name ?? formatTriggerSummary(eventCheck.trigger, { form: 'name' }) }, existing: { set: resolvedSet, check: eventCheck }, lifetime });
+        return;
+    }
     router.push(resolveTriggerEditorHref({ automationId: row.automationId, triggerId: row.triggerId,
         serverId: lifetime.scope.serverId, scopeSessionId: resolvedSet.scopeSessionId }));
 }
@@ -494,17 +508,16 @@ async function prepareMetricCheckRemoval(
     } };
 }
 
-/** Stop the selected trigger. Only an empty retained history permits removal and Undo. */
+/** Stop the selected trigger. Only an empty retained history permits removal and Undo. An event's private source couldn't be put back, so it is kept. */
 export async function stopMonitoringMetricCheck(identity: MetricCheckIdentity, lifetime: ServerAccountScopeLifetime): Promise<MetricCheckStopResult> {
     const { set, trigger } = await readMonitoringTrigger(identity, lifetime);
+    const turnOff = async (): Promise<MetricCheckStopResult> => !set.enabled || !trigger.enabled ? { kind: 'stopped' }
+        : { kind: 'stopped', receipt: await writeAccountTriggerEnabled(set, trigger.id, false, lifetime) };
+    if (trigger.kind === 'pluginEvent') return turnOff();
     let cursor: string | undefined;
     do {
         const page = await readMonitoringMetricCheckPage(identity, lifetime, cursor);
-        if (page.readings.length > 0 || page.hasUnreadableReadings) {
-            if (!set.enabled || !trigger.enabled) return { kind: 'stopped' };
-            const receipt = await writeAccountTriggerEnabled(set, trigger.id, false, lifetime);
-            return { kind: 'stopped', receipt };
-        }
+        if (page.readings.length > 0 || page.hasUnreadableReadings) return turnOff();
         cursor = page.nextCursor;
     } while (cursor !== undefined);
     const { undo, removeLook } = await prepareMetricCheckRemoval(set, trigger, lifetime);
