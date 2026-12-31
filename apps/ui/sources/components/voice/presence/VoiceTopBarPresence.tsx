@@ -16,7 +16,6 @@ import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -69,7 +68,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-    const isActivelyFocused = useHostActivelyFocused();
     // A hold from rest starts the call. The mark stays under the finger with the call's status
     // beside it, and only then grows into the pill.
     const [holding, setHolding] = React.useState(false);
@@ -120,7 +118,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
                     interactiveTargetEdgesPx={REST_TARGET_EDGES_PX}
                     onPress={() => { void voice.onPrimaryAction(); }}
                     beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-                    isActivelyFocused={isActivelyFocused}
                     onHoldChange={setHolding}
                     icon={holding ? <VoiceMark voice={voice} size={MARK_SIZE} /> : <VoiceMarkArt pose="mic" size={MARK_SIZE} />}
                 />
@@ -137,7 +134,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
                 anchorRef={anchorRef}
                 open={open}
                 beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-                isActivelyFocused={isActivelyFocused}
             />
         </Animated.View>
         {section}
@@ -151,7 +147,6 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
     anchorRef: React.RefObject<View | null>;
     open: boolean;
     beginHoldToTalk?: VoiceAttemptControlProjection['beginHoldToTalk'];
-    isActivelyFocused: boolean;
 }>) {
     const styles = stylesheet;
     const { voice, open } = props;
@@ -173,7 +168,6 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
                 ].filter(Boolean).join(' ') || undefined}
                 onPress={voice.onPrimaryAction}
                 beginHoldToTalk={props.beginHoldToTalk}
-                isActivelyFocused={props.isActivelyFocused}
                 variant="plain"
                 size={PILL_HEIGHT}
                 // The label sits flush beside the mark, so the mark's hit area reaches only above and below it.

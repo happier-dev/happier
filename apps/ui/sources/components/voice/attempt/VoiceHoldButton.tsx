@@ -5,6 +5,7 @@ import type { HappierPressableProps } from '@happier-dev/plugin-ui/presentation'
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readHostActivelyFocused, useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 
 const isActivationKey = (key: string | undefined): boolean => key === 'Enter' || key === ' ' || key === 'Spacebar';
 
@@ -56,7 +57,7 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     }, [onHoldChange]);
     const hold = React.useCallback(() => {
         secondaryGesture.current = true;
-        if (moved.current || heldInput.current || isActivelyFocused === false) return;
+        if (moved.current || heldInput.current || (isActivelyFocused ?? readHostActivelyFocused()) === false) return;
         heldInput.current = beginHoldToTalk?.() ?? null;
         if (!heldInput.current) return;
         // The call's own words change beside the mark and may move it. The hold stays with the place that was pressed.
@@ -75,6 +76,9 @@ export function VoiceHoldControl({ beginHoldToTalk, isActivelyFocused, onHoldCha
     const cancelOnUnmount = React.useEffectEvent(cancel);
     React.useEffect(() => () => cancelOnUnmount(), []);
     React.useEffect(() => { if (isActivelyFocused === false) cancel(); }, [cancel, isActivelyFocused]);
+    useHostActivelyFocusedEffect((focused) => {
+        if (isActivelyFocused === undefined && !focused) cancel();
+    }, [cancel, isActivelyFocused]);
     const control = children({
         onPress: () => { if (!secondaryGesture.current) onPress(); },
         onPressIn: () => { secondaryGesture.current = false; moved.current = false; },

@@ -9,7 +9,6 @@ import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/u
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { t } from '@/text';
-import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 
 import { VoiceCompactTranscript } from './VoiceCompactTranscript';
 import { VoiceMark } from './VoiceMark';
@@ -52,7 +51,6 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
     const testID = props.testID ?? 'voice-island';
     const suppress = props.shouldSuppressPress;
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-    const isActivelyFocused = useHostActivelyFocused();
     const beginHoldToTalk = useEventCallback(() => suppress() ? null : voice.beginHoldToTalk());
     const onMark = React.useCallback(() => {
         if (suppress()) return;
@@ -85,7 +83,7 @@ export const VoiceIsland = React.memo(function VoiceIsland(props: Readonly<{
                 testID={testID}
                 width={props.width}
                 height={height}
-                mark={<VoiceHoldControl testID={`${testID}-mark`} onPress={onMark} isActivelyFocused={isActivelyFocused}
+                mark={<VoiceHoldControl testID={`${testID}-mark`} onPress={onMark}
                     beginHoldToTalk={props.phone && holdEnabled && voice.canHoldToTalk ? beginHoldToTalk : undefined}>
                     {(press) => (
                         <HappierPressable

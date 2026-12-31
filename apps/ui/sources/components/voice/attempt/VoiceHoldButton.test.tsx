@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { View } from 'react-native';
 
 import { renderScreen } from '@/dev/testkit';
+import { reactNativeWebAppState } from '@/dev/testkit/mocks/reactNative';
 import { VoiceHoldControl } from './VoiceHoldButton';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -54,5 +55,53 @@ describe('VoiceHoldControl under a mouse', () => {
         expect(mark.setPointerCapture).not.toHaveBeenCalled();
         expect(held.cancel).not.toHaveBeenCalled();
         await screen.unmount();
+    });
+
+    it('cancels an active hold when host focus drops and refuses hold while inactive without re-rendering', async () => {
+        const held = { ready: Promise.resolve(true), release: vi.fn(async () => {}), cancel: vi.fn(async () => {}) };
+        const beginHoldToTalk = vi.fn(() => held);
+        let childRenders = 0;
+        const screen = await renderScreen(
+            <VoiceHoldControl testID="voice-hold" onPress={() => {}} beginHoldToTalk={beginHoldToTalk}>
+                {press => {
+                    childRenders += 1;
+                    return <View testID="voice-hold-button" {...press} />;
+                }}
+            </VoiceHoldControl>,
+        );
+        try {
+            const rendersAfterMount = childRenders;
+            const button = screen.findByTestId('voice-hold-button')!.props;
+            await act(async () => {
+                button.onPressIn();
+                button.onLongPress();
+            });
+            expect(beginHoldToTalk).toHaveBeenCalledTimes(1);
+
+            // Host background/focus loss cancels active hold with 0 re-renders.
+            await act(async () => { reactNativeWebAppState.emit('background'); });
+            expect(held.cancel).toHaveBeenCalledTimes(1);
+            expect(childRenders).toBe(rendersAfterMount);
+
+            // Starting a hold while inactive is refused with 0 re-renders.
+            await act(async () => {
+                button.onPressIn();
+                button.onLongPress();
+            });
+            expect(beginHoldToTalk).toHaveBeenCalledTimes(1);
+            expect(childRenders).toBe(rendersAfterMount);
+
+            // Restoring host activity allows hold again with 0 re-renders.
+            await act(async () => { reactNativeWebAppState.emit('active'); });
+            expect(childRenders).toBe(rendersAfterMount);
+            await act(async () => {
+                button.onPressIn();
+                button.onLongPress();
+            });
+            expect(beginHoldToTalk).toHaveBeenCalledTimes(2);
+        } finally {
+            await act(async () => { reactNativeWebAppState.emit('active'); });
+            await screen.unmount();
+        }
     });
 });
