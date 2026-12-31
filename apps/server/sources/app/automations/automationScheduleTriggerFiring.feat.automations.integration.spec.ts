@@ -6,7 +6,7 @@ import {
 import { bindAutomationWorkflowInputs } from '../../../../cli/src/daemon/workflows/input';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { randomBytes, randomUUID } from "node:crypto";
-import { admitAccountWritePolicy } from "@happier-dev/protocol";
+import { admitAccountWritePolicy, ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol";
 import { sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -58,6 +58,7 @@ import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { createPrivateProvisionBrokerArmSigningInputV1, derivePrivateProvisionBrokerIdsV1, type PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 // Only the external push service is replaced.
 const sendPush = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
@@ -608,12 +609,19 @@ describe("Automation schedule trigger firing (integration)", () => {
                 launch: { provider: { pluginId: 'fixture.machine', localId: 'sandbox' }, schemaVersion: 1,
                     name: 'Cloud', choices: {} } } }, recipients: [] } } });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const chartArtifact = await db.artifact.create({ data: { id: randomUUID(), accountId: requester.id, kind: deriveArtifactStoredKindV1({ kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1 }),
+            headerVersion: 1, bodyVersion: 1,
+            header: Buffer.from(encodePlainArtifactStoredContent({ kind: ANALYTICS_VIEW_ARTIFACT_KIND_V1, title: 'Preset chart' }), 'base64'),
+            body: Buffer.from(encodePlainArtifactStoredContent({ body: {} }), 'base64'),
+            dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64') } });
         const recipe = { ...executionRecipe(), presetTarget: { homeId, presetId: preset.id } };
         const automation = await createAutomation({ accountId: requester.id, input: {
             automationId: randomUUID(), name: 'Cloud repository', enabled: true, executionRecipe: recipe,
             assignments: [{ machineId: laptop.id }],
             triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
-                schedule: { kind: 'once', scheduledAt: dueAt.getTime() } } }],
+                schedule: { kind: 'once', scheduledAt: dueAt.getTime() },
+                chartRef: { artifactId: chartArtifact.id, revision: { headerVersion: chartArtifact.headerVersion, bodyVersion: chartArtifact.bodyVersion } },
+            } }],
         } });
         await db.machine.update({ where: { id: controller.id }, data: { driveReach: { kind: 'own_machine' } } });
         // The acquired Machine spends reach even when the Agent is on the preset controller.
@@ -627,7 +635,7 @@ describe("Automation schedule trigger firing (integration)", () => {
         expect(run.state).toBe('queued');
         expect(run.assignments).toHaveLength(0);
         expect(run.admittedPresetPlacement).toMatchObject({ kind: 'controller', homeId, presetId: preset.id,
-            controllerMachineId: controller.id, controllerInstallationId: controller.installationId });
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId, chartCheckArtifactId: chartArtifact.id });
     });
 
     it.each([

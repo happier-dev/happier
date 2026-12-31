@@ -473,15 +473,15 @@ export type PreloadedAutomationAdmissionTrigger = AutomationAdmissionTrigger & R
 }>;
 
 export function toPreloadedAdmissionTrigger(
-    trigger: Omit<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">
-        & Partial<Pick<AutomationAdmissionTrigger, "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">> & Readonly<{
+    trigger: Omit<AutomationAdmissionTrigger, "chartArtifactId" | "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">
+        & Partial<Pick<AutomationAdmissionTrigger, "chartArtifactId" | "definitionEnvelope" | "eventPluginId" | "eventLocalId" | "schedulePolicyEnvelope">> & Readonly<{
         automation: { scopeSessionId: string | null };
     }>,
 ): PreloadedAutomationAdmissionTrigger {
     // An Event's saved definition holds its approval choice, which its Run keeps.
-    const { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId = null, eventLocalId = null,
+    const { id, automationId, enabled, revision, kind, scheduleKind, chartArtifactId = null, eventPluginId = null, eventLocalId = null,
         definitionEnvelope = null, schedulePolicyEnvelope = null } = trigger;
-    return { id, automationId, enabled, revision, kind, scheduleKind, eventPluginId, eventLocalId, definitionEnvelope, schedulePolicyEnvelope,
+    return { id, automationId, enabled, revision, kind, scheduleKind, chartArtifactId: kind === "schedule" ? chartArtifactId : null, eventPluginId, eventLocalId, definitionEnvelope, schedulePolicyEnvelope,
         scopeSessionId: trigger.automation.scopeSessionId };
 }
 

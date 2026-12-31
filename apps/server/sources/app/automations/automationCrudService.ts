@@ -72,6 +72,7 @@ import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/cryp
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
 import { projectAutomationPullRequestTriggerDefinitionV1 } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { projectAutomationCheckChartRef, sameAutomationCheckChartRef } from './automationCheckChartRef';
 import { automationScheduleTriggerMatchesReplay, automationTriggerMatchesReplayState, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput, type AutomationPluginEventDefinitionTriggerInput, type AutomationPluginEventEncryptedDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
@@ -4571,7 +4572,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         const chartRef = requestedChartRef ?? previousChartRef;
         if (requestedChartRef && !sameAutomationCheckChartRef(previousChartRef, requestedChartRef)) {
             const chart = await readArtifactForCallerInTx(params.tx, {
-                actorAccountId: params.accountId, authentication: params.authentication, artifactId: requestedChartRef.artifactId,
+                actorAccountId: params.accountId, authentication: sessionAccessAuthenticationFromTeamOperation(params.authentication), artifactId: requestedChartRef.artifactId,
             });
             if (!chart.ok || chart.artifact.kindHint !== ANALYTICS_VIEW_ARTIFACT_KIND_V1
                 || chart.artifact.headerVersion !== requestedChartRef.revision.headerVersion
@@ -7460,7 +7461,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             }
         }
 
-        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId);
+        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId ?? null);
         const updatedTrigger = await tx.automationTrigger.updateMany({
             where: {
                 id: existing.id,

@@ -351,7 +351,7 @@ export function registerAutomationV3Routes(
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         return readSharedChartCheckSummaries({ accountId: request.userId, artifactId: request.query.artifactId,
-            authentication: readTeamOperationAuthenticationFromRequest(request) });
+            authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)) });
     });
     registerHostedDataViewInvalidationRoute(app);
     registerHostedDataViewRemovalRoute(app);

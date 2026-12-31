@@ -12,6 +12,7 @@ import { isVerifiedPresentPersonRequest, PRESENT_USER_REQUIRED_ERROR,
     PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { mutateSharedChartCheckConsent, readSharedChartCheckConsent } from '@/app/automations/sharedChartCheckConsent';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
+import { sessionAccessAuthenticationFromTeamOperation } from '@/app/session/access/sessionAccessAuthentication';
 
 function responseStatus(outcome: SharedChartCheckConsentResultV1) {
     if (outcome.ok) return 200;
@@ -27,7 +28,7 @@ export function registerSharedChartCheckConsentRoutes(app: Fastify): void {
     } }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
         const outcome = await readSharedChartCheckConsent({
-            checkRef: request.params, accountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request),
+            checkRef: request.params, accountId: request.userId, authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)),
         });
         return outcome.ok ? reply.code(200).send(outcome) : reply.code(404).send(outcome);
     });
@@ -43,7 +44,7 @@ export function registerSharedChartCheckConsentRoutes(app: Fastify): void {
         }
         const outcome = await mutateSharedChartCheckConsent({
             checkRef: request.params, accountId: request.userId, mutation: request.body,
-            authentication: readTeamOperationAuthenticationFromRequest(request),
+            authentication: sessionAccessAuthenticationFromTeamOperation(readTeamOperationAuthenticationFromRequest(request)),
         });
         return reply.code(responseStatus(outcome)).send(outcome);
     });

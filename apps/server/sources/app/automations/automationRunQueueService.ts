@@ -402,7 +402,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             select: {
                 id: true, automationId: true, revision: true, scheduleKind: true,
                 scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-                schedulePolicyEnvelope: true,
+                schedulePolicyEnvelope: true, chartArtifactId: true,
                 automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
             },
         }));
