@@ -18,7 +18,6 @@ import { createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow } from '
 import type { ArtifactHeader } from '@/sync/domains/artifacts/artifactTypes';
 import { reviewViewRoute } from '../artifactViewRoute';
 import { t } from '@/text';
-import { storage } from '@/sync/domains/state/storage';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { Modal } from '@/modal';
 
@@ -52,7 +51,7 @@ const NEWEST = 'Dear hosts,\n\nNothing is lost. We move your bookings on the nig
 /** A Home with a letter and one Review whose round read version 2 of it. */
 async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVersion?: number; rounds?: readonly Record<string, unknown>[];
     /** Another page over the same Home, and a finding somebody took on there. */
-    page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
+    page?: React.ReactElement; accepted?: string; leftByAnother?: boolean; shared?: boolean; /** Stored as a saved prompt: the words lie in an envelope. */ prompt?: boolean; /** One more finding, about no single sentence. */ whole?: boolean; /** Its newest version waits to be accepted. */ onAccept?: (path: string) => void; /** Version 2 was accepted before anything was opened here. */ acceptedBefore?: boolean; reviewMissing?: boolean; offlineDecision?: boolean; loseDecisionReply?: boolean; onCommit?: (comment: ReviewCommentV1) => void }>) {
     const serverUrl = `https://${input.name}.test`;
     const passage = (quote: string) => {
         const start = READ.indexOf(quote);
@@ -72,7 +71,8 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
             } : comment);
     if (input.whole) comments.push({ ...finding('dd', 'Dear hosts,', 'It ends without a name.'), anchor: { kind: 'finding', runId: 'run-1', findingId: 'dd' } });
     const stored = (text: string) => input.prompt ? JSON.stringify({ v: 1, markdown: text, createdAtMs: 1, updatedAtMs: 1 }) : text;
-    let acceptance: ArtifactRevisionAcceptanceV1 | null = null;
+    let acceptance: ArtifactRevisionAcceptanceV1 | null = input.acceptedBefore ? { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 5 } : null;
+    const saysAcceptance = (init?: RequestInit) => (input.onAccept || input.acceptedBefore) && new Headers(init?.headers).get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1;
     let prepared: ReviewCommentPrepareMutationResponseV1 | undefined;
     const rounds = input.rounds ?? [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer-1'], runs: [],
         reviewerDisplayNames: { 'reviewer-1': 'Claude' }, subject: { kind: 'document', artifactId: 'letter', bodyVersion: 2 } }];
@@ -119,8 +119,8 @@ async function openLetter(input: Readonly<{ name: string; newest: 2 | 3; bodyVer
             acceptance = { acceptedBy: { bodyVersion: 2, displayName: null }, acceptedAt: 5 };
             return Response.json(acceptance);
         }
-        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: stored(READ) }), ...(input.onAccept && new Headers(init?.headers).get('accept') === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 ? { acceptance } : {}), createdAt: 2, sizeBytes: 10 });
-        if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: stored(NEWEST) }), createdAt: 3, sizeBytes: 10 });
+        if (path === '/v1/artifacts/letter/revisions/2') return Response.json({ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: stored(READ) }), ...(saysAcceptance(init) ? { acceptance } : {}), createdAt: 2, sizeBytes: 10 });
+        if (path === '/v1/artifacts/letter/revisions/3' && input.newest === 3) return Response.json({ bodyVersion: 3, body: encodePlainArtifactStoredContent({ body: stored(NEWEST) }), ...(saysAcceptance(init) ? { acceptance: null } : {}), createdAt: 3, sizeBytes: 10 });
         // The Document and the Review themselves are read from the Home's own store.
         return null;
     } });
@@ -416,15 +416,24 @@ it('leads from where a saved prompt is written to its Review, its findings and w
     const { PromptDocEditorScreen } = await import('@/components/settings/prompts/docs/PromptDocEditorScreen');
     const push = vi.fn();
     const page = inReviewTab(<PromptDocEditorScreen artifactId="letter" />, { push, replace: vi.fn(), back: vi.fn() });
-    const screen = await openLetter({ name: 'letter-prompt-editor', newest: 2, prompt: true, whole: true, page });
+    const screen = await openLetter({ name: 'letter-prompt-editor', newest: 2, prompt: true, whole: true, acceptedBefore: true, page });
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.found', { name: 'Claude', count: 4 })), { timeout: 10_000 });
         const version = screen.findAll(node => node.props.accessibilityRole === 'link' && node.props.accessibilityLabel === t('documentReview.see', { version: 2 }))[0]!;
         await act(async () => { version.props.onPress(); });
         expectReadVersion(push.mock.lastCall?.[0]);
-        expect(screen.findHostByTestId('artifact:accepted')).toBeNull();
-        await act(async () => { const row = storage.getState().artifacts.letter!; storage.getState().applyArtifacts([{ ...row, acceptedVersions: [{ bodyVersion: 2, acceptedAt: 5, acceptedBy: { bodyVersion: 2, displayName: null } }] } as never]); });
+        // The Home says who accepted it, though this App never listed its Documents.
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('sessionWork.allResults.acceptedByYou', { version: 2 })));
+    } finally { await screen.unmount(); }
+});
+
+it('does not call a newly saved version of a prompt accepted because the one before was', async () => {
+    const { PromptDocEditorScreen } = await import('@/components/settings/prompts/docs/PromptDocEditorScreen');
+    const page = inReviewTab(<PromptDocEditorScreen artifactId="letter" />, { push: vi.fn(), replace: vi.fn(), back: vi.fn() });
+    const screen = await openLetter({ name: 'letter-prompt-saved-again', newest: 3, prompt: true, acceptedBefore: true, page });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('documentReview.notThisOne', { name: 'Claude', version: 2 })), { timeout: 10_000 });
+        expect(screen.findHostByTestId('artifact:accepted')).toBeNull();
     } finally { await screen.unmount(); }
 });
 

@@ -507,8 +507,9 @@ describe('PromptDocEditorScreen', () => {
     expect(screen.findByTestId('promptDoc.tags')?.props.value).toBe('alpha, beta');
     expect(screen.findAllByTestId('promptDoc.link.0')).toHaveLength(0);
     expect(screen.findAllByTestId('promptDoc.manageExternalAssets')).toHaveLength(0);
-    expect(screen.findAllByType(PageHeaderMenu)[0]?.props.actions.map((action: PageHeaderMenuAction) => action.id))
-      .toEqual(['share', 'copyTo', 'export', 'delete']);
+    // The review entry comes once it is known that nobody read this version yet.
+    await vi.waitFor(() => expect(screen.findAllByType(PageHeaderMenu)[0]?.props.actions.map((action: PageHeaderMenuAction) => action.id))
+      .toEqual(['review', 'share', 'copyTo', 'export', 'delete']));
     expect(screen.findAll(node => Array.isArray(node.props.meta)
       && node.props.meta.some((fact: Readonly<{ key: string }>) => fact.key === 'exports'))).toHaveLength(0);
     expect(catalog.read('external-links')).toMatchObject({ value: { links: [{ id: 'link', assetTypeId: 'claude.command' }] } });

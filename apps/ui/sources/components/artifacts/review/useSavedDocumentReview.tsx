@@ -7,8 +7,15 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifact } from '@/sync/domains/state/storage';
 
+import { useArtifactVersion } from '../useArtifactVersion';
 import { useDocumentReviewSteps } from './DocumentReviewSteps';
 import { useDocumentReview } from './useDocumentReview';
+
+/** Who accepted exactly this version, by the read its own page uses; without an answer it says nothing. */
+function SavedVersionAccepted({ artifactId, bodyVersion }: Readonly<{ artifactId: string; bodyVersion: number }>) {
+    const { result } = useArtifactVersion(artifactId, bodyVersion);
+    return <ResultAccepted acceptance={result?.acceptance} bodyVersion={bodyVersion} actionsFollow={false} />;
+}
 
 /**
  * For a Document that is written on a page of its own (a prompt): under its editor, who read its saved version and who
@@ -36,7 +43,7 @@ export function useSavedDocumentReview(input: Readonly<{
     if (!artifact || bodyVersion === undefined) return { line: null, menuAction: null };
     return {
         line: <ItemGroup surface="none"><BareSectionContent>
-            <ResultAccepted acceptance={artifact.acceptedVersions?.find(accepted => accepted.bodyVersion === bodyVersion)} bodyVersion={bodyVersion} actionsFollow={false} />
+            <SavedVersionAccepted artifactId={artifactId} bodyVersion={bodyVersion} />
             {end}
         </BareSectionContent></ItemGroup>,
         menuAction: have && { id: 'review', testID: have.testID, title: have.label, loading: have.busy, opensChooser: true, onSelect: have.onPress },
