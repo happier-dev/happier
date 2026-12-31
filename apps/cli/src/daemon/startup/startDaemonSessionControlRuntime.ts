@@ -991,6 +991,7 @@ type HostedWebStaticAssetSyncReason =
   | 'startup'
   | 'session_spawned'
   | 'session_webhook'
+  | 'session_birth_committed'
   | 'session_exit';
 type ConnectedServicePreTurnSwitchCoordinator = NonNullable<
   Parameters<
@@ -7931,6 +7932,7 @@ export async function startDaemonSessionControlRuntime(
   const foregroundAgentRuntimeAdmission =
     createForegroundAgentRuntimeAdmissionOwner({
       connectedServiceRuntimeRegistry,
+      onSessionBirthCommitted: () => { void queueHostedWebStaticAssetSync('session_birth_committed'); },
       prepare: async (request, signal) => {
         let context: RequesterSessionRuntimeContext | null = null;
         const releaseUnadoptedContext = async () => {
@@ -10963,17 +10965,20 @@ export async function startDaemonSessionControlRuntime(
       verifyArtifact: verifyHostedWebStaticAssetArtifact,
     },
   });
-  const resolveTrackedHostedWebStaticAssetSessionIds = (): readonly string[] =>
-    Object.freeze([
+  const resolveTrackedHostedWebStaticAssetSessionIds = (): readonly string[] => {
+    const pendingBirthSessionIds = foregroundAgentRuntimeAdmission.pendingBirthSessionIds();
+    return Object.freeze([
       ...new Set(
         [...params.trackedSessionsByKey.values()]
           .map((tracked) => normalizeOptionalString(tracked.happySessionId))
           .filter(
             (sessionId) =>
-              sessionId.length > 0 && !/^PID-\d+$/u.test(sessionId),
+              sessionId.length > 0 && !/^PID-\d+$/u.test(sessionId)
+              && !pendingBirthSessionIds.has(sessionId),
           ),
       ),
     ]);
+  };
   const syncHostedWebStaticAssetsForTrackedSessions = async (
     reason: HostedWebStaticAssetSyncReason,
   ): Promise<void> => {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -8,9 +8,11 @@ import {
     PLUGIN_UI_HOST_API_VERSION_V1,
     PluginHostedWebSecurityPolicyV1Schema,
     PluginUiArtifactsManifestV2Schema,
+    computePluginUiArtifactFileSetSha256DigestV1,
 } from '@happier-dev/protocol/plugins/ui';
 
 import { createHostedWebStaticAssetLifecycle } from './lifecycle';
+import { verifyHostedWebStaticAssetArtifact } from './verifyArtifact';
 import { logger } from '@/ui/logger';
 import {
     createLocalServicePreviewRegistry,
@@ -18,6 +20,11 @@ import {
     registerLocalServicePreview,
     unregisterLocalServicePreview,
 } from '../../preview/registry';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 let root: string;
 const DIGEST_WEB = `sha256:${'a'.repeat(64)}`;
@@ -169,23 +176,49 @@ describe('hosted-web static asset lifecycle', () => {
         expect(listLocalServicePreviewResources(registry)).toEqual([]);
     });
 
-    it('checks and holds one copy of a page for all Sessions that show it', async () => {
-        const verifyArtifact = vi.fn(() => ({ ok: true as const }));
+    it('registers Sessions without reading their page and verifies once on concurrent first requests', async () => {
+        const verifyArtifact = vi.fn(verifyHostedWebStaticAssetArtifact);
         const lifecycle = createHostedWebStaticAssetLifecycle({
             registerPreview: () => undefined,
             unregisterPreview: () => undefined,
             verifyArtifact,
         });
-        const sessions = ['session-1', 'session-2', 'session-3'].map((sessionId) => contribution({ sessionId }));
-        try {
-            await lifecycle.sync(sessions.slice(0, 2));
-            const { active } = await lifecycle.sync(sessions.slice(1));
+        const entry = 'hosted-web/preview-web/index.html';
+        const script = 'hosted-web/preview-web/assets/index.js';
+        const digest = computePluginUiArtifactFileSetSha256DigestV1([
+            { relativePath: entry, bytes: Buffer.from(INDEX_HTML) },
+            { relativePath: script, bytes: Buffer.from(INDEX_JS) },
+        ]);
+        const sessions = ['session-1', 'session-2', 'session-3']
+            .map((sessionId) => contribution({ sessionId, artifactManifest: manifest(digest) }));
+        const installedRoot = await realpath(root);
+        const pageFiles = [join(installedRoot, entry), join(installedRoot, script)].sort();
+        const pageReads = () => vi.mocked(readFile).mock.calls
+            .flatMap(([path]) => typeof path === 'string' && pageFiles.includes(path) ? [path] : [])
+            .sort();
 
+        try {
+            const { active, diagnostics } = await lifecycle.sync(sessions.slice(0, 2));
+            expect(diagnostics).toEqual([]);
+            expect(active).toHaveLength(2);
+            expect(pageReads()).toEqual([]);
+            expect(verifyArtifact).not.toHaveBeenCalled();
+
+            const bodies = await Promise.all(active.map(async ({ baseUrl }) => {
+                const response = await fetch(`${baseUrl}/assets/index.js`);
+                expect(response.status).toBe(200);
+                return response.text();
+            }));
+            expect(bodies).toEqual([INDEX_JS, INDEX_JS]);
+            expect(pageReads()).toEqual(pageFiles);
             expect(verifyArtifact).toHaveBeenCalledOnce();
-            expect(active.map(({ sessionId }) => sessionId).sort()).toEqual(['session-2', 'session-3']);
-            for (const { baseUrl } of active) {
-                expect(await (await fetch(`${baseUrl}/assets/index.js`)).text()).toBe('globalThis.previewLoaded = true;');
-            }
+
+            const next = await lifecycle.sync(sessions.slice(1));
+            expect(next.active.map(({ sessionId }) => sessionId).sort()).toEqual(['session-2', 'session-3']);
+            const added = next.active.find(({ sessionId }) => sessionId === 'session-3')!;
+            expect(await (await fetch(`${added.baseUrl}/assets/index.js`)).text()).toBe(INDEX_JS);
+            expect(pageReads()).toEqual(pageFiles);
+            expect(verifyArtifact).toHaveBeenCalledOnce();
         } finally { await lifecycle.stop(); }
     });
 

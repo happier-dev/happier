@@ -200,6 +200,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   >;
   isProcessAlive?(pid: number): boolean;
   getHttpPort?(): number;
+  onSessionBirthCommitted?(sessionId: string): void;
   promoteDaemonServiceAuthority?(input: Readonly<{
     spawnOptions?: SpawnSessionOptions;
     requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
@@ -299,6 +300,14 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
   };
 
   return Object.freeze({
+    pendingBirthSessionIds(): ReadonlySet<string> {
+      const sessionIds = new Set<string>();
+      for (const admission of byAttemptId.values()) {
+        // The local attach can arrive before foreground claim installs its Session lookup.
+        if (admission.pendingBirth && admission.admittedSessionId) sessionIds.add(admission.admittedSessionId);
+      }
+      return sessionIds;
+    },
     async admit(
       request: ForegroundAgentRuntimeAdmissionOwnerRequestV1,
       callerSignal?: AbortSignal,
@@ -509,7 +518,7 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
       const admission = byAttemptId.get(request.attemptId);
       const pending = admission?.pendingBirth;
       if (
-        !admission || !pending || admission.released
+        !admission || (!pending && !admission.birthPromise) || admission.released
         || !verifyAgentRuntimeSessionBridgeToken({
           providedToken: request.capability,
           expectedTokenHash: admission.authorization.capabilityHash,
@@ -522,10 +531,16 @@ export function createForegroundAgentRuntimeAdmissionOwner(dependencies: Readonl
         return null;
       }
       if (admission.birthPromise) return await admission.birthPromise;
+      if (!pending) return null;
       const signal = requestSignal
         ? AbortSignal.any([admission.cancellation.signal, requestSignal]) : admission.cancellation.signal;
       const birthPromise = pending.commit(signal, request.waitForHome).then(result => {
-        if (signal.aborted || result.kind === 'waiting_for_home') admission.birthPromise = undefined;
+        if (signal.aborted || result.kind === 'waiting_for_home') {
+          admission.birthPromise = undefined;
+        } else if (result.kind === 'committed') {
+          admission.pendingBirth = undefined;
+          dependencies.onSessionBirthCommitted?.(result.sessionCreation.sessionId);
+        }
         return signal.aborted ? null : result;
       }, (error: unknown) => {
         admission.birthPromise = undefined;

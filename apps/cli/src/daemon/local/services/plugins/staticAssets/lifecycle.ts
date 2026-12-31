@@ -4,7 +4,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { logger } from '@/ui/logger';
 
 import {
-    readVerifiedArtifactFiles,
+    createHostedWebStaticAssetFilesLoader,
     startHostedWebStaticAssetServer,
     type HostedWebStaticAssetServerHandle,
     type StartHostedWebStaticAssetServerInput,
@@ -297,22 +297,22 @@ export function createHostedWebStaticAssetLifecycle(
             return !(active && active.fingerprint === desired.fingerprint);
         });
         if (toStart.length > 0) {
-            // Every Session has its own server; those of one installed page share its verified bytes.
-            const verifiedFilesByPage = new Map([...activeByKey.values()]
-                .map((active) => [active.page, Promise.resolve(active.handle.verifiedFiles)] as const));
-            const readVerifiedFiles = (desired: ResolvedDesiredServer) => {
-                let files = verifiedFilesByPage.get(desired.page);
-                if (!files) {
-                    files = readVerifiedArtifactFiles({ ...desired.serverInput, verifyArtifact: input.verifyArtifact });
-                    verifiedFilesByPage.set(desired.page, files);
-                }
-                return files;
-            };
+            // Every Session has its own server. An installed page has one shared loader.
+            const loadersByPage = new Map([...activeByKey.values()]
+                .map((active) => [active.page, active.handle.readVerifiedFiles] as const));
             const startOutcomes = await Promise.all(toStart.map(async (desired) => {
                 try {
+                    let readVerifiedFiles = loadersByPage.get(desired.page);
+                    if (!readVerifiedFiles) {
+                        readVerifiedFiles = createHostedWebStaticAssetFilesLoader({
+                            ...desired.serverInput,
+                            verifyArtifact: input.verifyArtifact,
+                        });
+                        loadersByPage.set(desired.page, readVerifiedFiles);
+                    }
                     const handle = await startServer({
                         ...desired.serverInput,
-                        verifiedFiles: await readVerifiedFiles(desired),
+                        readVerifiedFiles,
                         verifyArtifact: input.verifyArtifact,
                         registerPreview: input.registerPreview,
                         unregisterPreview: input.unregisterPreview,

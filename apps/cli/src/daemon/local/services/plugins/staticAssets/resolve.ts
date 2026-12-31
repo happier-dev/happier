@@ -61,12 +61,18 @@ export async function resolveContainedFile(params: Readonly<{
 
 export async function resolveHostedWebStaticAssetRequest(
     input: HostedWebStaticAssetResolveInput,
+    prepareArtifact?: () => Promise<unknown>,
 ): Promise<HostedWebStaticAssetResolveResult> {
     const policy = resolveHostedWebAssetPolicy(input);
     if (!policy.ok) {
         return policy;
     }
 
+    // Keep invalid requests on the policy path. An admitted request must verify
+    // the whole artifact, including when its requested file has gone missing.
+    if (prepareArtifact) {
+        await prepareArtifact();
+    }
     const contained = await resolveContainedFile({
         installedRoot: input.installedRoot,
         assetRootId: policy.assetRootId,

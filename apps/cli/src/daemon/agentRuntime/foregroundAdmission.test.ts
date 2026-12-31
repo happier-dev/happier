@@ -163,7 +163,9 @@ describe('foreground Agent runtime admission', () => {
     const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'account', creationKey: 'typed-start' });
     const arrival = Promise.withResolvers<void>();
     let commits = 0;
+    const onSessionBirthCommitted = vi.fn();
     const owner = createForegroundAgentRuntimeAdmissionOwner({
+      onSessionBirthCommitted,
       isProcessAlive: () => true,
       getHttpPort: () => 4000,
       prepare: async () => ({
@@ -187,6 +189,7 @@ describe('foreground Agent runtime admission', () => {
       expect(ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(admitted)).toMatchObject({
         ok: true, sessionCreation: birthAttach, birth: { kind: 'pending', sessionCreationTag: tag },
       });
+      expect(owner.pendingBirthSessionIds().has(birthAttach.sessionId)).toBe(true);
       if (!admitted.ok) throw new Error('Pending birth was not admitted');
       const { sessionCreation: attach, ...withoutAttach } = admitted;
       expect(attach).toEqual(birthAttach);
@@ -201,12 +204,15 @@ describe('foreground Agent runtime admission', () => {
 
       const first = owner.commitPendingBirth(request);
       const replay = owner.commitPendingBirth(request);
+      expect(onSessionBirthCommitted).not.toHaveBeenCalled();
       arrival.resolve();
       const committed = { kind: 'committed', sessionCreation: birthAttach };
       await expect(first).resolves.toEqual(committed);
       await expect(replay).resolves.toEqual(committed);
       await expect(owner.commitPendingBirth(request)).resolves.toEqual(committed);
       expect(commits).toBe(1);
+      expect(onSessionBirthCommitted).toHaveBeenCalledExactlyOnceWith(birthAttach.sessionId);
+      expect(owner.pendingBirthSessionIds().has(birthAttach.sessionId)).toBe(false);
 
       await expect(owner.claimEnvironment(claimRequest())).rejects.toThrow();
     } finally {
