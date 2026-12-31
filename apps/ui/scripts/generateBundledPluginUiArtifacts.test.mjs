@@ -1235,7 +1235,7 @@ test('strict declaration publication preserves the inventory and identifies an o
   const railway = readIndexedBundledDeclarationManifest(new URL('../../cli/assets/bundled-plugin-manifests/deploy-railway.json', import.meta.url));
   const sourceIntent = railway.contributes.actions.find(action => action.id === 'deploy').inputSchema.properties.sourceIntent;
   // The stale packaged manifest predates the Railpack source intent.
-  const projectSource = sourceIntent.anyOf[0].oneOf.find(intent => intent.properties?.railpack);
+  const projectSource = sourceIntent.anyOf.find(intent => intent.properties?.railpack);
   assert.ok(projectSource);
   delete projectSource.properties.railpack;
   const options = { repoRoot: fixture.repoRoot, publicationMode: 'artifact' };
