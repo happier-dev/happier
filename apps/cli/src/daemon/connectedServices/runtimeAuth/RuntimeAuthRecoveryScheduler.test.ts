@@ -1076,7 +1076,6 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     await scheduler.enqueueHandlerFailure({
       sessionId: 'session-auth-proof-scope',
       switchesThisTurn: 0,
-      resumePromptMode: 'off',
       classification: usageLimitClassification({
         kind: 'auth_expired',
         groupGeneration: 3,
