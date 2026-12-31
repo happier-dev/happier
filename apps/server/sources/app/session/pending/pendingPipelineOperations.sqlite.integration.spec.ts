@@ -1090,6 +1090,7 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
         // and the owner's launch bindings and activation (15 ops).
         expect(snapshot.operations.filter(operation => /^(UserKVStore|Discussion|SessionTeamCredentialBinding|SessionGrant)\./.test(operation)))
             .toEqual([]);
-        expect(snapshot.operations).toHaveLength(4);
+        // Two of the five answer workflowOriginBound: a Workflow it started, else one whose result was handed to it.
+        expect(snapshot.operations).toHaveLength(5);
     });
 });
