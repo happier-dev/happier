@@ -22,7 +22,7 @@ import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkfl
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { AccountScopedBlobKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
-import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
+import { isAvailableE2eeAutomationAccountEncryptionV1, type AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { AccountEncryptionAutomationTemplatesRecoverResultV1 } from '@happier-dev/protocol/auth/accountSecurity';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -325,7 +325,7 @@ export function createAccountEncryptionMigrationAutomationConverter(params: Auto
         const { sourceEncryption } = run;
         try {
             return await convertWorkflowRunAccountEncryptionV1({ ...run, stageFilm: keepFailure(run.stageFilm),
-                sourceEncryption: 'material' in sourceEncryption
+                sourceEncryption: isAvailableE2eeAutomationAccountEncryptionV1(sourceEncryption)
                     ? { ...sourceEncryption, readPredecessorHistory: keepFailure(sourceEncryption.readPredecessorHistory) } : sourceEncryption });
         } catch (error) {
             if (failedRequest) throw failedRequest.error;
