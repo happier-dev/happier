@@ -61,7 +61,7 @@ async function readReleasedGithubAccountIdInTx(tx: Tx, accountId: string,
     accounts: AccountConnectedServicesProjection["connectedAccountsV4"]): Promise<string | undefined> {
     const service = resolveLegacyQualifiedConnectedAccountService("github");
     const released = accounts.filter(({ ref, status, displayName }) => ref.service.pluginId === service.pluginId
-        && ref.service.localId === service.localId && status === "connected" && displayName === undefined);
+        && ref.service.localId === service.localId && status !== "needs_reauth" && displayName === undefined);
     if (released.length === 0) return undefined;
     if ((await readConnectedAccountCatalogRowInTx(tx, { accountId, key: "purposes" })).status !== "absent") return undefined;
     const last = await tx.serviceAccountToken.findFirst({

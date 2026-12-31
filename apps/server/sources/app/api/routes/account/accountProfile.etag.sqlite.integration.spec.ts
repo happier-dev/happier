@@ -113,7 +113,8 @@ describe("GET /v1/account/profile content-only ETag (excluding timestamp)", () =
             expect(await read()).toBeUndefined();
             // 0.2 took the one saved last, not the first of the list, which is the oldest.
             await connect("private", "2026-11-03", "2026-12-04", {});
-            await connect("work", "2026-11-04", "2026-12-05", {});
+            // The check of 0.3 can fail once before the App opens, as without a network. The sign-in still works.
+            await connect("work", "2026-11-04", "2026-12-05", { health: { v: 1, status: "refresh_failed_retryable", reconnectRequired: false } });
             expect(await read()).toBe("work");
             expect(await read("")).toBeUndefined();
             await db.userKVStore.create({ data: { accountId: account.id, key: buildConnectedAccountCatalogPhysicalKeyV1("purposes"),
