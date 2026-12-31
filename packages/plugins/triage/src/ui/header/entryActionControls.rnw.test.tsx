@@ -26,6 +26,7 @@ import {
   TriageEntryActionControls,
   type TriageEntryActionRequestV1,
 } from './entryActionControls.js';
+import { resolveTriageActionTargetV1 } from '../state/actionTarget.js';
 import { TriageAgentStep, type TriageAgentEntryV1 } from '../detail/storyRail.js';
 import { TriageEvidenceDisclosureProvider, TriageSourceWrites, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { TriageSourceWriteCluster } from './sourceWriteCluster.js';
@@ -66,6 +67,39 @@ function reviewResource(total: number, needsYou = false) {
 }
 
 describe('the mounted configured entry action controls', () => {
+  it('keeps the Tasks page usable after closing its selected Task', async () => {
+    const task = {
+      sectionId: 'open',
+      entryRef: testkitEntryRef({ entryId: 't1', kindId: 'task' }),
+      sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+    };
+    function TasksPage() {
+      const [selection, select] = React.useState<typeof task | null>(task);
+      return <>
+        <Button title={selection === null ? 'Open task' : 'Close task'}
+          onPress={() => select(selection === null ? task : null)} />
+        <TriageEntryActionControls target={resolveTriageActionTargetV1({ selection })}
+          actions={TRIAGE_DEFAULT_ACTIONS_V1} workflowSubject="issue" viewerIsAuthor
+          reviewPreparation="unsupported" withoutRepository onAction={() => undefined} />
+      </>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'task-action-close', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TasksPage />),
+      surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    });
+    mounted.push(fixture);
+
+    await fixture.getByRole('button', { name: 'Start' });
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Close task' })); });
+    await expect(fixture.queryByRole('button', { name: 'Start' })).resolves.toBeUndefined();
+    await expect(fixture.getByText('Select an entry to start a session from it.')).resolves.toBeDefined();
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Open task' })); });
+    await expect(fixture.getByRole('button', { name: 'Start' })).resolves.toBeDefined();
+  });
+
   it('opens the existing task draft from an error with its exact origin, without creating anything', async () => {
     const entryRef = testkitEntryRef({ kindId: 'error-issue', entryId: 'checkout-error' });
     const originError = { entryRef, display: { title: 'Checkout fails after payment', scopeLabel: 'Production' } };

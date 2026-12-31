@@ -148,6 +148,17 @@ export function createTriageEntryActionHeadPlaceV1(): TriageEntryActionHeadPlace
   };
 }
 
+function TriageEntryActionHeadPublisher({ place, children }: Readonly<{
+  place: TriageEntryActionHeadPlaceV1;
+  children: React.ReactNode;
+}>): null {
+  React.useLayoutEffect(() => {
+    place.publish(children);
+    return () => place.publish(null);
+  }, [children, place]);
+  return null;
+}
+
 export function TriageEntryActionHeadSlot({ place }: Readonly<{ place: TriageEntryActionHeadPlaceV1 }>): React.ReactElement {
   const node = React.useSyncExternalStore(place.subscribe, place.read, place.read);
   return <>{node}</>;
@@ -548,6 +559,8 @@ export function TriageEntryActionControls(
     return () => onReviewEntry(null);
   }, [reviewAvailable, reviewHandle, onReviewEntry]);
 
+  const paneMenu = React.useContext(TriagePaneMenuContext);
+
   // No selection is a stated refusal, never a fallback to the focused or first
   // row: a control here would start a Session from whichever row a keyboard
   // cursor happened to be parked on.
@@ -601,7 +614,6 @@ export function TriageEntryActionControls(
     bandControlsWidth.current = event.nativeEvent.layout.width;
     fitBand(bandRoom ?? 0, bandControlsWidth.current);
   };
-  const paneMenu = React.useContext(TriagePaneMenuContext);
   const extraItems = [...(props.overflowItems ?? []), ...(paneMenu?.items ?? []).map((item): TriageEntryOverflowItemV1 => ({
     ...item, icon: 'pin', onPress: () => paneMenu?.onSelect(item.id),
   }))];
@@ -881,12 +893,6 @@ export function TriageEntryActionControls(
     </>
   );
   const headActionPlace = props.headActionPlace;
-  React.useLayoutEffect(() => {
-    if (headActionPlace === undefined) return undefined;
-    // The head is taken also while there is nothing to list, so the page's foot stays empty.
-    headActionPlace.publish(<>{hasOverflow && !fieldOpen ? moreControl : null}</>);
-    return () => headActionPlace.publish(null);
-  }, [fieldOpen, hasOverflow, headActionPlace, moreControl]);
   // The wide row is the house header order (UI refinements 2026-11-23 08:22Z): Ask, then the primary, and "…" anchored on
   // the trailing edge, at the same x on every page. The primary names its Agent from first paint (the surface context's
   // preferred Agent), so nothing moves when the catalog read lands. The pinned phone band keeps the primary first: there
@@ -915,6 +921,10 @@ export function TriageEntryActionControls(
   );
   return (
     <Stack gap="small">
+      {headActionPlace === undefined ? null : <TriageEntryActionHeadPublisher place={headActionPlace}>
+        {/* The head stays taken even when the menu is empty. */}
+        <>{hasOverflow && !fieldOpen ? moreControl : null}</>
+      </TriageEntryActionHeadPublisher>}
       {headActionPlace === undefined ? <Row gap="small" align="center" wrap={!compact}>
         {props.leading === undefined ? null : compact ? props.leading(null) : (
           // The entry's state and properties end their first line with the verbs, so the verbs keep its far end
