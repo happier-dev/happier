@@ -2,7 +2,11 @@ import type { PluginActionInputById, PluginActionResultById } from '@happier-dev
 import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
-import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
+import type { TriageTaskClaimReceiptV1 } from '../actions/taskTakeProtocol.js';
+import { INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1 } from '../internalTasks/configuration.js';
+import { INTERNAL_TASK_SOURCE_LABEL_V1 } from '../internalTasks/identity.js';
+import { internalTaskRef } from '../internalTasks/source.js';
+import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { planTriageActionDeliveryV1 } from './actionDelivery.js';
 import type { TriageActionDeliveryV1 } from '../settings/actions.js';
 import type { TriageEntrySessionLinkDisplayV1 } from './entrySessionLinks.js';
@@ -108,13 +112,26 @@ export function planEntrySessionActionDelivery(
 /** Builds the structured input shared by creation and existing-Session sends. */
 export function planEntrySessionInput(
     delivery: TriageEntrySessionDeliveryRequestV1,
+    claimedTask?: TriageTaskClaimReceiptV1['task'],
 ): TriagePlannedEntrySessionInputV1 {
     const plan = planEntrySessionActionDelivery(delivery, 'send');
     if (plan.kind !== 'send') return { kind: 'none' };
     // The planner exposes an immutable projection. The generated Action input
     // owns its transport array, so take that ownership at this boundary rather
     // than weakening either public contract.
-    return { kind: 'input', text: plan.text, attachments: [...plan.attachments] };
+    const attachments = [...plan.attachments];
+    if (claimedTask !== undefined) {
+        const entryRef = internalTaskRef(claimedTask.taskId, claimedTask.ownerAccountId, '');
+        const draft = buildTriageEntryAttachmentDraftV1({
+            entryRef,
+            sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId },
+            presentation: buildTriageEntryAttachmentPresentation({
+                entryRef, title: claimedTask.taskId, scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1,
+            }),
+        });
+        if (draft !== null && !attachments.some(({ value }) => value.key === draft.value.key)) attachments.push(draft);
+    }
+    return { kind: 'input', text: plan.text, attachments };
 }
 
 export async function deliverEntrySessionInput(input: Readonly<{
@@ -122,6 +139,7 @@ export async function deliverEntrySessionInput(input: Readonly<{
     sessionId: SessionId;
     serverId?: string;
     delivery: TriageEntrySessionDeliveryRequestV1;
+    claimedTask?: TriageTaskClaimReceiptV1['task'];
     signal?: AbortSignal;
     onResult?: (result: PluginActionResultById['session.message.send']) => void;
     onFailure?: (detail: TriageSessionDeliveryFailureDetailV1) => void;
@@ -131,7 +149,7 @@ export async function deliverEntrySessionInput(input: Readonly<{
         sessionId: input.sessionId,
         ...(input.serverId === undefined ? {} : { serverId: input.serverId }),
         idempotencyKey: input.delivery.idempotencyKey,
-        buildInput: () => planEntrySessionInput(input.delivery),
+        buildInput: () => planEntrySessionInput(input.delivery, input.claimedTask),
         ...(input.signal === undefined ? {} : { signal: input.signal }),
         ...(input.onResult === undefined ? {} : { onResult: input.onResult }),
         ...(input.onFailure === undefined ? {} : { onFailure: input.onFailure }),

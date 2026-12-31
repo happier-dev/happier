@@ -323,14 +323,15 @@ async function completeEntrySessionDestination(
             });
             // The creator's receipt and a Take refusal before delivery prove this start owns an empty Session.
             // A retained link/open resume can carry a Session id without proving its Send history.
-            const restart = result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
+            const hasTaskChoices = result.type === 'linkPending' && result.outsideTake?.status === 'task_choices';
+            const restart = !hasTaskChoices && result.type === 'linkPending' && result.disposition === 'created' && result.delivery === undefined
                 && (result.takeRefusal !== undefined
                     || (result.outsideTake !== undefined && !canRetryTriageOutsideTakeV1(result.outsideTake)
                         && !(result.outsideTake.status === 'refused' && result.outsideTake.reason === 'approvalRequired')))
                 ? await putAwayEmptySession(deps, session) : undefined;
             return {
                 ...result, ...restart,
-                ...(input.reportServerId === true && session.serverId !== undefined ? { serverId: session.serverId } : {}),
+                ...((input.reportServerId === true || hasTaskChoices) && session.serverId !== undefined ? { serverId: session.serverId } : {}),
             };
         },
     }, deps.signal);
@@ -492,6 +493,7 @@ async function deliverThenOpen(
                 sessionId: input.sessionId,
                 serverId: input.serverId,
                 delivery: requested,
+                ...(deps.takeOutsideTask === undefined ? {} : { claimedTask: taskClaim?.task }),
                 onResult: (result) => {
                     if (requested.returnResult === true
                         || (taskClaim !== undefined && isSessionInputClearlyRefusedV1(result))) {

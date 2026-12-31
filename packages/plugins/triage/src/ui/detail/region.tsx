@@ -56,7 +56,8 @@ import { isInternalTaskReferenceV1, isTriageSourceConnectedAccountInstanceV1 } f
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import { InternalTaskPageDetail } from '../../internalTasks/detail.js';
 import { readTriageTaskClaimReleaseV1 } from '../../internalTasks/claimRelease.js';
-import { INTERNAL_TASK_STATES_V1 } from '../../internalTasks/source.js';
+import { TriageTaskChoicesNotice } from '../TaskChoicesNotice.js';
+import { INTERNAL_TASK_STATES_V1, internalTaskRef } from '../../internalTasks/source.js';
 import { projectTriageEntrySessionLinkDisplay } from '../../sessions/entrySessionLinks.js';
 import { selectTriageSendRecipientV1 } from '../../sessions/entryStartChoices.js';
 import { useTriageLinkEntryOnly } from './useLinkEntryOnly.js';
@@ -118,7 +119,7 @@ import {
   type TriageEntryActionControlsPropsV1,
   type TriageReviewPreparationV1,
 } from '../header/entryActionControls.js';
-import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
+import { describeTriageEntrySessionPhaseV1, readTriageEntrySessionNoticeSessionV1, readTriageEntrySessionTaskChoicesV1, type TriageEntrySessionNoticeV1 } from '../header/sessionStartOutcome.js';
 import {
   isTriageReviewChooserBusyV1,
   planTriageEntryTaskTakeV1,
@@ -942,8 +943,10 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const giveRefusal = readTaskGiveRefusalV1(giveResult);
   const given = giveResult !== undefined && (giveRefusal !== null || giveClaim !== null);
   const starting = controller.phase.kind === 'resolving' || controller.phase.kind === 'starting';
-  const notice = describeTriageEntrySessionPhaseV1(controller.phase, { sessionName });
-  const sessionFailure = notice?.failure ?? (controller.phase.kind === 'unavailable'
+  const lateTaskChoices = readTriageEntrySessionTaskChoicesV1(controller.phase);
+  const unusedSession = useLinkedSessionOpen();
+  const notice = lateTaskChoices === null ? describeTriageEntrySessionPhaseV1(controller.phase, { sessionName }) : null;
+  const sessionFailure = lateTaskChoices !== null ? undefined : notice?.failure ?? (controller.phase.kind === 'unavailable'
     ? controller.phase.failure : controller.configuredResult?.failure);
   const retainedNotice = controller.phase.kind === 'unavailable'
     && controller.phase.reason === 'priorHandoffOutcomeUnknown'
@@ -1072,6 +1075,20 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           onFinished={controller.finishReview}
         />
       )}
+      {lateTaskChoices === null ? null : <>
+        <TriageTaskChoicesNotice tasks={lateTaskChoices.choices.map(({ task, title }) => {
+          const address = internalTaskRef(task.taskId, task.ownerAccountId, viewerScope?.accountId ?? '');
+          const id = triageEntryRowKey(address);
+          const block = props.fixBlock;
+          const facts = block?.reason === 'task_choices' ? block.tasks.find(item => triageEntryRowKey(item.address) === id)?.facts : undefined;
+          return { id, title, ...(facts === undefined ? {} : { facts }), open: () => { void props.onOpenTask(address); } };
+        })} />
+        <Button titleKey="plugins.triage.tasks.give.openUnused" title="Open the unused Session" variant="secondary" size="small"
+          busy={unusedSession.busySessionId === lateTaskChoices.sessionId}
+          onPress={() => { void unusedSession.open(lateTaskChoices.sessionId, lateTaskChoices.serverId ?? viewerScope?.serverId); }} />
+        {unusedSession.failedSessionId === lateTaskChoices.sessionId ? <Status tone="danger"
+          labelKey="plugins.triage.surface.detail.sessionOpenFailed" label="This Session could not be opened." /> : null}
+      </>}
       {/* The Review form is what comes next; an unopened Session is not a problem while it waits. */}
       {given && props.target.kind === 'entry' ? <TaskGiveNotice key={JSON.stringify(giveClaim ?? [noticeSessionId, giveRefusal])}
         result={giveResult}

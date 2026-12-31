@@ -22,11 +22,11 @@ import type { CorpusCollectionsV1 } from '../corpus/collections/bindCorpusCollec
 import { qualifyEntryLocalRef } from '../corpus/fold/qualify.js';
 import { renderSourceQualifiedId, sameTriageEntryReference } from '../corpus/identity/components.js';
 import { isHostCancellation } from '../hostCancellation.js';
-import { isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
+import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, isOutsideTaskSubjectV1 } from '../internalTasks/identity.js';
 import { internalTaskRef, projectInternalTaskHeadingV1, type TaskList } from '../internalTasks/source.js';
 import { reconcileMergedSuccessor } from '../sessions/reconcileMergedSuccessor.js';
 import type { createTriageSourceSessionRelations } from '../sessions/sourceSessionRelations.js';
-import { parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from './attachmentValue.js';
+import { deriveTriageComposerEntryAttachmentKey, parseTriageComposerEntryAttachmentValue, readTriageComposerForgeEvidenceV1 } from './attachmentValue.js';
 
 /**
  * Fresh exact resolution immediately before an Agent dispatch
@@ -252,6 +252,7 @@ export async function resolveTriageEntryForDispatch(
         const byConnection = new Map<string, ReadWork[]>();
         const pendingMerges = new Map<number, PendingMerge>();
         const { sessionId } = request;
+        const attachedTasks: TriageEntryRefV1[] = [];
         const issueContexts: Array<{
             index: number;
             entryRef: TriageEntryRefV1;
@@ -303,7 +304,10 @@ export async function resolveTriageEntryForDispatch(
                 } else {
                     const { outcome } = settled;
                     attachments[work.index] = outcome;
-                    if (sessionId !== undefined && outcome.status === 'ready' && !isInternalTaskReferenceV1(work.entryRef)) {
+                    if (sessionId === undefined || outcome.status !== 'ready') continue;
+                    if (isInternalTaskReferenceV1(work.entryRef)) {
+                        attachedTasks.push(work.entryRef);
+                    } else {
                         const kind = work.contribution.descriptor?.kinds.find(kind => kind.id === work.entryRef.kindId);
                         if (isOutsideTaskSubjectV1(kind?.workflowSubject)) {
                             issueContexts.push({ index: work.index, entryRef: work.entryRef, outcome });
@@ -330,13 +334,20 @@ export async function resolveTriageEntryForDispatch(
             });
             throwIfAborted(signal);
             if (list !== null) {
-                const sessionTasks = list.todos.flatMap(task => task.about !== undefined && !task.done
-                    && task.attemptBinding?.sessionId === sessionId ? [{ task, about: task.about }] : []);
+                const viewer = list.scope.accountId;
+                const attachedTaskKeys = new Set(attachedTasks.map(ref => deriveTriageComposerEntryAttachmentKey(
+                    internalTaskRef(ref.entryId, internalTaskOwnerAccountIdV1(ref, viewer) ?? viewer, viewer),
+                )));
+                const sessionTasks = list.todos.flatMap(task => {
+                    if (task.about === undefined || task.done || task.attemptBinding?.sessionId !== sessionId) return [];
+                    const ref = internalTaskRef(task.id, task.ownerAccountId ?? viewer, viewer);
+                    return attachedTaskKeys.has(deriveTriageComposerEntryAttachmentKey(ref)) ? [] : [{ task, about: task.about, ref }];
+                });
                 for (const { index, entryRef, outcome } of issueContexts) {
                     const taskContexts = sessionTasks
                         .filter(({ about }) => sameTriageEntryReference(about, entryRef))
-                        .map(({ task }) => projectTriageDispatchContext({
-                            entryRef: internalTaskRef(task.id, task.ownerAccountId ?? list.scope.accountId, list.scope.accountId),
+                        .map(({ task, ref }) => projectTriageDispatchContext({
+                            entryRef: ref,
                             snapshot: projectInternalTaskHeadingV1(task).snapshot,
                         }));
                     if (taskContexts.length > 0) {

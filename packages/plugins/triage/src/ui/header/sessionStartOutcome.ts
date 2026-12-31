@@ -3,7 +3,7 @@ import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-
 import type { TriageSessionHandoffResultV1 } from '@happier-dev/triage-protocol/v1';
 
 import { canRetryTriageOutsideTakeV1, type TriageStartEntrySessionInputV1, type TriageStartEntrySessionResultV1 } from '../../actions/entrySessionProtocol.js';
-import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
+import { TRIAGE_SEVERAL_TASKS_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, readTriageTaskChoicesV1, wasTriageTaskTakenFirstV1 } from '../list/bulkSessionOutcome.js';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import type { TriageEntrySessionStartPhaseV1 } from '../../sessions/entrySessionStartController.js';
 import type { TriageNewSessionFailureV1 } from './newSessionSeedCommand.js';
@@ -94,6 +94,13 @@ export function readTriageEntrySessionNoticeSessionV1(
   if (handoff.kind === 'composed' && handoff.destination.kind === 'existing') return handoff.destination.session;
   const start = phase.result.result;
   return start !== undefined && 'sessionAddress' in start ? start.sessionAddress : undefined;
+}
+
+export function readTriageEntrySessionTaskChoicesV1(phase: TriageEntrySessionStartPhaseV1) {
+  const start = phase.kind === 'settled' ? phase.result : phase.kind === 'handoffSettled' ? phase.result.result : undefined;
+  if (start?.type !== 'linkPending') return null;
+  const choices = readTriageTaskChoicesV1(start);
+  return choices === null ? null : { sessionId: start.sessionId, serverId: start.sessionAddress?.serverId, choices };
 }
 
 function notice(

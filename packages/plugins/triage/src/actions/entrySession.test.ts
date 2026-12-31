@@ -26,10 +26,10 @@ import type { PluginTargetedContributionSelectionV1 } from '@happier-dev/plugin-
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginActionPresentUserGate, PLUGIN_ACTION_INPUT_SCHEMAS, type SessionMessageSendResultV1 } from '@happier-dev/protocol';
-import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, projectTriagePrepareReviewWorkspaceInputV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, TriageGetInputV1Schema, projectTriagePrepareReviewWorkspaceInputV1 } from '@happier-dev/triage-protocol/v1';
 import { projectCapturedComparison } from '../../../../../apps/cli/src/scm/comparisons/projectCapturedComparison';
 import { WORKSPACE_FILE_RPC_MAX_RESPONSE_UTF8_BYTES } from '@happier-dev/protocol/machines/workspaceFiles';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { dispatchReviewDispatch2 } from '@happier-dev/protocol/actions/executor/review/dispatch';
 import { createInMemoryReviewRecordPortV1 } from '../../../../protocol/src/reviews/reviewArtifactV1.testkit';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsReviewHumanV1';
@@ -74,6 +74,7 @@ import { deriveTriageComposerEntryAttachmentKey, TRIAGE_ENTRY_ATTACHMENT_LOCAL_I
 import { projectTriageDispatchContext } from '../composer/resolveForDispatch.js';
 import type { TriageDataActionContext } from './dataContext.js';
 import { getInternalTask } from '../internalTasks/source.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../internalTasks/contribution.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_DEFAULT_ACTIONS_V1, type TriageActionV1 } from '../settings/actions.js';
 import { startTriageEntrySession } from './entrySession.js';
@@ -209,6 +210,7 @@ async function createContext(
     configureSource = true,
     canReadOutsideIssue?: boolean,
     repository?: Readonly<{ kind: 'github'; deployment: string; repository: string }>,
+    admitInternalTasks = false,
 ): Promise<PluginInvocationContext> {
     if (configureSource) {
         const { instance } = testkitConfiguredInstance();
@@ -222,20 +224,26 @@ async function createContext(
             mintSourceInstanceId: () => instance.sourceInstanceId,
         });
     }
-    return {
+    const context = {
         signal: new AbortController().signal,
         services: {
             targetedContributions: { observeForSelf: () => ({
                 readCurrent: async () => {
                     const snapshot = testkitReadOnlySourceSnapshot();
-                    return canReadOutsideIssue === undefined ? snapshot : { contributions: snapshot.contributions.map(
+                    const contributions = canReadOutsideIssue === undefined ? snapshot.contributions : snapshot.contributions.map(
                         contribution => ({ ...contribution, operations: { ...contribution.operations, get: 'get-issue' } }),
-                    ) };
+                    );
+                    return { contributions: admitInternalTasks ? [...contributions, {
+                        contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+                        operations: { get: 'get-task' },
+                    }] : contributions };
                 },
                 dispose: () => {},
             }) },
             actions: {
                 executeAdmittedTargetedOperation: async (operation: unknown, input: { localRef: unknown; summaryOnly?: true }) => {
+                    if (operation === 'get-task') return getInternalTask(TriageGetInputV1Schema.parse(input), context as TriageDataActionContext);
                     expect(operation).toBe('get-issue');
                     expect(input).not.toHaveProperty('summaryOnly');
                     return canReadOutsideIssue
@@ -271,6 +279,7 @@ async function createContext(
             },
         },
     } as unknown as PluginInvocationContext;
+    return context;
 }
 
 async function readLinkRows(
@@ -1724,6 +1733,48 @@ describe('the Session-start Action a mounted header can actually press', () => {
         controller.dispose();
     });
 
+    it('keeps the draft and created Session when Take finds several Tasks after Fix starts', async () => {
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        const choices = [
+            { task: { ownerAccountId: 'requester', taskId: 'first-task' }, title: 'First Task' },
+            { task: { ownerAccountId: 'owner', taskId: 'second-task' }, title: 'Second Task' },
+        ];
+        const archive = vi.fn(async () => ({ success: true, sessionId: 'session-a' }));
+        const context = await createContext(collections, invoker, async (id, value) => {
+            if (id === 'tasks.internal.create') return { status: 'task_choices', choices };
+            if (id === 'session.archive') return archive();
+            return (invoker.execute as (id: unknown, value: unknown) => Promise<unknown>)(id, value);
+        }, true, true);
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const controller = createTriageEntrySessionStartController({
+            executeAction: async (_id, input) => handler(TriageStartEntrySessionInputV1Schema.parse(input), context),
+        } as TriageStartHostV1);
+        const entryRef = testkitEntryRef({ kindId: 'issue' });
+        try {
+            controller.getSnapshot().start({
+                action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
+                    profileId: null, workspaceMode: 'reference_only',
+                    target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Keep my draft.' } },
+                entryRef, display: START_INPUT_BASE.display, sourceInstance: testkitConfiguredInstance().instance,
+                presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Issues' }),
+                settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } },
+                workflowSubject: 'issue',
+            });
+            const { phase } = await controller.waitForSettled();
+            expect(phase).toMatchObject({ kind: 'settled', result: { type: 'linkPending', sessionId: 'session-a',
+                outsideTake: { status: 'task_choices', choices } } });
+            expect(archive).not.toHaveBeenCalled();
+            expect(invoker.callsFor('session.message.send')).toEqual([]);
+            expect(controller.getRecovery()?.input).toMatchObject({
+                delivery: { kind: 'send', text: 'Keep my draft.' },
+                resume: { phase: 'linkPending', sessionId: 'session-a' },
+            });
+        } finally {
+            controller.dispose();
+        }
+    });
+
     it.each([true, false])('sends once for one Task when the reply to an outside Take is lost (confirmed at once: %s)', async confirmed => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();
@@ -1787,7 +1838,15 @@ describe('the Session-start Action a mounted header can actually press', () => {
         }
         expect(result).toMatchObject({ type: 'opened', delivery: 'accepted',
             taskClaim: { version: 0, task: { ownerAccountId: scope.accountId, taskId: 'issue-task-1' } } });
-        expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+        const messages = invoker.callsFor('session.message.send');
+        expect(messages).toHaveLength(1);
+        expect(messages[0]?.input).toMatchObject({
+            attachments: expect.arrayContaining([expect.objectContaining({
+                value: expect.objectContaining({ value: expect.objectContaining({
+                    entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('issue-task-1', scope.accountId) },
+                }) }),
+            })]),
+        });
         expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
         expect([...rows.keys()].sort()).toEqual(['todo.index', 'todo.issue-task-1']);
         // Nothing is left to press again.
@@ -2280,7 +2339,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         let listFailure: PluginError | DOMException | undefined;
         const spawned = new Map<string, object>();
         const context: PluginInvocationContext = await createContext(collections, invoker, async (id, input) => {
-            if (id === 'tasks.internal.list') {
+            if (id === 'tasks.internal.list' && !PLUGIN_ACTION_INPUT_SCHEMAS['tasks.internal.list'].parse(input).parent) {
                 taskReads++;
                 if (listFailure) throw listFailure;
             }
@@ -2320,7 +2379,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 }
             }
             return execute(id, input);
-        }, true, true);
+        }, true, true, undefined, true);
         const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
         const entryRef = testkitEntryRef({ kindId: 'issue' });
         const start = { ...START_INPUT_BASE, entryRef, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID,
@@ -2408,10 +2467,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         expect(rows.size).toBe(2);
 
         expect(firstInput?.message).toBe('Fix the issue.');
-        expect(firstDispatch?.attachments).toEqual([expect.objectContaining({ status: 'ready',
-            context: expect.stringContaining(`issue ${entryRef.entryId} in `) })]);
         const taskLines = `task ${winnerClaim.task.taskId} in Happier tasks\nstate: In progress\ntitle: The issue`;
-        expect(firstDispatch?.attachments[0]).toHaveProperty('context', expect.stringContaining(taskLines));
         expect(taskReads).toBe(1);
 
         const forgedResume = TriageStartEntrySessionInputV1Schema.parse({
@@ -2441,8 +2497,11 @@ describe('the Session-start Action a mounted header can actually press', () => {
             entryRef: ref, snapshot: testkitSnapshot(), locator: testkitLocator(),
         });
         const firstIssueContext = issueContext(entryRef);
-        expect(readContext(firstDispatch?.attachments[0])).toBe([firstIssueContext, nativeContext].join('\n'));
-        const dispatch = (sessionId: string, attachments = dispatched.attachments) => {
+        expect(firstDispatch?.attachments).toHaveLength(2);
+        expect(readContext(firstDispatch?.attachments[0])).toBe(firstIssueContext);
+        expect(readContext(firstDispatch?.attachments[1])).toContain(nativeContext);
+        const issueAttachments = dispatched.attachments.slice(0, 1);
+        const dispatch = (sessionId: string, attachments = issueAttachments) => {
             const scope = { kind: 'session' as const, sessionId };
             return resolve({ scope, localId: dispatched.localId, attachments }, { ...context, scope, session: { id: sessionId } });
         };
@@ -2452,7 +2511,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const beforeRun = taskReads;
         const { session: _session, ...withoutSession } = context;
         const runScope = { kind: 'execution_run' as const, executionRunId: 'run-a' };
-        expect((await resolve({ ...dispatched, scope: runScope }, { ...withoutSession, scope: runScope })).attachments)
+        expect((await resolve({ ...dispatched, scope: runScope, attachments: issueAttachments }, { ...withoutSession, scope: runScope })).attachments)
             .toEqual([{ instanceId: '0', status: 'ready', context: firstIssueContext }]);
         expect(taskReads).toBe(beforeRun);
 
@@ -2481,7 +2540,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
         const beforeBatch = taskReads;
         const twoIssues = (await dispatch(winningSessionId, batch)).attachments;
         expect(taskReads - beforeBatch).toBe(1);
-        expect(twoIssues[0]).toEqual(firstDispatch?.attachments[0]);
+        expect(readContext(twoIssues[0])).toBe([firstIssueContext, nativeContext].join('\n'));
         expect(readContext(twoIssues[1])).toBe([issueContext(secondRef), secondLines].join('\n'));
 
         // Preserve both older rows if the same issue already has more than one live claim.
