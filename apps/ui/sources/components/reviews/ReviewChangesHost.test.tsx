@@ -13,7 +13,6 @@ import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureOutput } from
 import { createDeferred, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -29,12 +28,14 @@ const [
     { WorkspaceScmReviewBody: RetainedReviewBody },
     { DiffViewer: RetainedReviewDiff },
     { DiffFileActionsMenu: RetainedFileActionsMenu },
+    { SurfaceStateCard },
 ] = await Promise.all([
     import('./ReviewChangesHost'),
     import('@/sync/ops/scmDiffSummary/generate'),
     import('@/components/projects/scm/WorkspaceScmReviewBody'),
     import('@/components/ui/code/diff/DiffViewer'),
     import('@/components/ui/code/diff/DiffFileActionsMenu'),
+    import('@/components/ui/surfaces/SurfaceStateCard'),
 ]);
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
