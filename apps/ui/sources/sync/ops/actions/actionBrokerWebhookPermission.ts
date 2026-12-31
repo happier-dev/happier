@@ -11,6 +11,7 @@ import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointReadResultV1Schema
 import { withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from './actionAccountAutomationArming';
 import {
     prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal, verifyInstalledBrokerPermissionWithdrawal,
+    type PrepareEventPermission,
 } from './actionBrokerSchedulePermission';
 
 type BrokerAccount = Readonly<{
@@ -78,7 +79,7 @@ export async function reconcileInstalledBrokerWebhookPermissions(
             const event = { endpoint: { routeId: verifier.routeId, endpointId: webhookEndpointId,
                 endpointRevision: endpoint.revision }, verifierEntryDigest: entryDigest, trigger: target };
             const replaces = prior ? { replaces: { permissionId: prior.permissionId, permissionDigest: prior.permissionDigest } } : {};
-            const input = await (async () => {
+            const input = await (async (): Promise<PrepareEventPermission | null> => {
                 if (verifier.githubInstallationId) {
                     if (!deploymentTrigger || !deployment) return null;
                     const definition = await openEvent(next, trigger.id);
@@ -127,13 +128,14 @@ export async function reconcileInstalledBrokerWebhookPermissions(
             if (active.some(item => item.trigger.id === ref.trigger?.triggerId)) continue;
             try {
                 if (!ref.receiptPublicKey) fail('broker_signer_unavailable');
-                const scope = { v: 1 as const, homeId: authority.homeId, brokerId,
-                    ownerAccountId: authority.accountId, permissionId: ref.permissionId, permissionDigest: ref.permissionDigest };
-                const withdrawal = await withInstalledBrokerJobSigningSeed(authority, false,
-                    (_home, seed) => signInstalledBrokerPermissionWithdrawal(scope, encodeBase64(seed, 'base64url')));
+                const withdrawal = await withInstalledBrokerJobSigningSeed(authority, false, (homeId, seed) =>
+                    signInstalledBrokerPermissionWithdrawal({
+                        v: 1, homeId, brokerId, ownerAccountId: authority.accountId,
+                        permissionId: ref.permissionId, permissionDigest: ref.permissionDigest,
+                    }, encodeBase64(seed, 'base64url')));
                 if (!withdrawal) fail('broker_signer_unavailable');
                 const receipt = await account.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, { ...withdrawal, webhookEndpointId });
-                if (!await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey: ref.receiptPublicKey }, receipt)) {
+                if (!await verifyInstalledBrokerPermissionWithdrawal({ ...withdrawal.request, receiptPublicKey: ref.receiptPublicKey }, receipt)) {
                     fail('broker_operation_outcome_uncertain');
                 }
             } catch (cause) {

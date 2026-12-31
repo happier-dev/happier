@@ -77,10 +77,11 @@ it('shares one Broker delivery across installed Codex status and limits', async 
     const { service, authenticationModeByCredentialKind } =
         BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID['openai-codex'];
     const account = { service, accountId: 'selected-profile' };
+    const credentialRevision = 'csr_abcdefghijklmnopqrstuv';
     const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
         ref: account,
         authenticationModeId: authenticationModeByCredentialKind.oauth,
-        credentialRevision: 'csr_abcdefghijklmnopqrstuv',
+        credentialRevision,
         revisionSemantics: 'revisioned',
         configurationRevision: null,
         content: { t: 'plain', v: { pointer: 'synthetic-home-pointer' } },
@@ -117,7 +118,7 @@ it('shares one Broker delivery across installed Codex status and limits', async 
                 admit: async () => undefined, has: async () => false, read: async () => null,
             } },
         });
-        await expect(owner.readQuotaSourceSnapshot({ account, credentialRevision: credential.credentialRevision,
+        await expect(owner.readQuotaSourceSnapshot({ account, credentialRevision,
             configurationRevision: null, accountMode: 'plain', operation: 'quotaFetch',
         })).resolves.toMatchObject({ credentialRevision: credential.credentialRevision });
         expect(deliveries).toBe(0);

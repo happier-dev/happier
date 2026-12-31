@@ -2726,7 +2726,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? openRunStartChoicesReceiptV1(contentRoot, { ...binding, installationId, runId: replay.runId }, replaySource.startChoicesReceipt)
                 : null;
             const { selectedLaunches, reuseOriginalChoices, originalReview } = readWorkflowStartLaunchChoicesV1({
-                ...sources, replay: replaySource, originalChoices, reviewId: reviewDiscussionId, restricted,
+                ...sources, replay: replaySource, originalChoices, reviewId: reviewDiscussionId ?? undefined, restricted,
             });
             const sessionId = params.invocation?.defaultSessionId;
             const originSelection = !replay && sessionId

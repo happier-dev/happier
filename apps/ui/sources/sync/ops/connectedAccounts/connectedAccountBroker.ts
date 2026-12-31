@@ -111,7 +111,7 @@ export async function readUiRentedSessionSignIns(
             continue;
         }
         const receiptKey = bound?.pin.rentalReceiptPublicKey;
-        if (!bound || !receiptKey || !row.authenticationModeId || !row.credentialRevision) {
+        if (!bound || !isInstalledBrokerOAuthPin(bound.pin) || !receiptKey || !row.authenticationModeId || !row.credentialRevision) {
             return connectedAccountBrokerFailure('broker_operation_unavailable');
         }
         const { brokerId, homeId, proofLifetimeMs } = bound.pin;

@@ -72,7 +72,7 @@ type PermissionTerms = Readonly<{ replaces?: BrokerPermissionRefV1 }> & (Readonl
 
 type PreparePermission = PermissionEntries & PermissionTerms;
 type PersonPermissionTerms = Extract<PermissionTerms, { subject: Omit<BrokerPersonPermissionSubjectV1, 'rule'> }>;
-type PrepareEventPermission = Extract<PreparePermission, { event: unknown }>;
+export type PrepareEventPermission = Extract<PreparePermission, { event: unknown }>;
 type PreparedPermission<Permission extends BrokerPermissionEnrollmentV1['permission'] = BrokerPermissionEnrollmentV1['permission']> = {
     enrollment: Omit<BrokerPermissionEnrollmentV1, 'permission'> & { permission: Permission };
     ref: BrokerPermissionRefV1;

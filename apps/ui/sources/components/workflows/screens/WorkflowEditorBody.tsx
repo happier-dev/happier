@@ -82,7 +82,7 @@ import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { WorkflowSuitePage } from '../suite/WorkflowSuitePage';
 import { WorkflowSuitePlace } from '../suite/WorkflowSuitePlace';
-import { countSuiteTests } from '../suite/workflowSuitePage';
+import { countSuiteTests } from '../suite/suiteTestPresentation';
 import { WorkflowSentenceView } from '../sentence/WorkflowSentenceView';
 import { WorkflowWhenItRunsCard } from '../editor/WorkflowWhenItRunsCard';
 import { NO_DISCLOSURE, resolveWorkflowInspectorGroupExpanded } from '../editor/workflowInspectorGroup';

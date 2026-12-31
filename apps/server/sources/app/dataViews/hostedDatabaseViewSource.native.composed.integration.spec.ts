@@ -13,6 +13,7 @@ import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/sr
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
     type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -361,7 +362,7 @@ describe('hosted Data View native database transports', () => {
             }, async app => {
                 const dataViewId = randomUUID();
                 const automationId = randomUUID();
-                const triggerId = randomUUID();
+                const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
                 const automationPath = `/v3/automations/${automationId}`;
                 const schedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
                 const dataViewRevision = artifact.bodyVersion;

@@ -40,7 +40,7 @@ import { countWorkflowSuiteTests, describeWorkflowSuiteTestStatus, formatWorkflo
 import { nameWorkflowTests } from '../run/workflowTestChoice';
 import type { WorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { formatRunMoment } from './WorkflowSuiteLastRuns';
-import { foldSuiteTestLines, projectSuiteTestLines, readLatestSuiteTestResults, readSuiteRunTests, readSuiteTestEdits, type SuiteTestLine } from './workflowSuitePage';
+import { foldSuiteTestLines, projectSuiteTestLines, readLatestSuiteTestResults, readSuiteRunTests, readSuiteTestEdits, type SuiteTestLine } from './suiteTestPresentation';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 const INDENT_PX = 24;

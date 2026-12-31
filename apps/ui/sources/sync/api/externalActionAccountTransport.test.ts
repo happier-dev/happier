@@ -52,6 +52,7 @@ import { createHash } from 'node:crypto';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readExternalActionReviewDocumentSubjectEnvelopeV1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema, ExternalActionRequestEnvelopeV2Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3200,7 +3201,7 @@ describe('captured Account Action response decoding', () => {
                 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
                 const features = createRootLayoutFeaturesResponse({ capabilities: {
                     serverIdentity: { serverIdentityId: homeId },
-                    session: { pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } },
+                    session: { ...DEFAULT_SESSION_CAPABILITIES, pendingInput: { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 } },
                 } });
                 homes.answer(serverId, 'GET /v1/features', { body: features });
                 homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
@@ -3253,9 +3254,8 @@ describe('captured Account Action response decoding', () => {
                 expect(rentalOpens).toEqual(['rented-access', 'renewed-rented-access']);
                 brokerUnavailable = false;
                 brokerWithdrawn = true;
-                const refusal = await send('send-after-withdrawal');
+                const refusal = ActionExecuteFailureSchema.parse(await send('send-after-withdrawal'));
                 expect(refusal).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
-                if (!('ok' in refusal) || refusal.ok) throw new Error('Expected withdrawal to prevent the next send');
                 const { resolveActionExecutionFailureMessage } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
                 expect(resolveActionExecutionFailureMessage(refusal, 'fallback')).toBe(
                     t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required'));
@@ -3456,6 +3456,16 @@ describe('captured Account Action response decoding', () => {
         })).resolves.toMatchObject({ ok: false, errorCode: 'connected_account_own_machine_required',
             error: t('session.startFailure.cause.connected_account_own_machine_required') });
         expect(homes.requestsFor(grantPath).filter(({ method }) => method === 'POST')).toHaveLength(0);
+
+        const { readUiRentedSessionSignIns } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+        const { v, homeId: pinnedHomeId, homeOrigin, brokerId, wrappingKey, rentalReceiptPublicKey } = pin;
+        installedPin.mockReturnValue({ happierCloudBrokerPin: { v, homeId: pinnedHomeId, homeOrigin, brokerId, wrappingKey, rentalReceiptPublicKey } });
+        const brokerRequests = homes.requestsFor(HOME_BROKER_JOBS_PATH_V1).length;
+        await expect(readUiRentedSessionSignIns(captured, [ref], {
+            kind: 'rental-session-sign-in', managedId: managedMachineRef.managedId, machineId, installationId, sessionId,
+            installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey,
+        }, undefined)).rejects.toMatchObject({ errorCode: 'broker_operation_unavailable' });
+        expect(homes.requestsFor(HOME_BROKER_JOBS_PATH_V1)).toHaveLength(brokerRequests);
     });
 
     it.each([

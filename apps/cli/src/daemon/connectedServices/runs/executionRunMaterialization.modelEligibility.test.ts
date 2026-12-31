@@ -1297,14 +1297,14 @@ describe('composed finite Run model recovery', () => {
     await scenario?.close();
   });
   it('opens the moved sign-in for a detached Run', async () => {
-    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
     const materialized = await scenario.materialize('broker-detached-run');
     const auth = JSON.parse(await readFile(join(materialized.env.CODEX_HOME!, 'auth.json'), 'utf8'));
     expect(auth.tokens).toMatchObject({ access_token: 'broker-run-access', refresh_token: '' });
   });
 
   it.each(['local', 'broker'] as const)('projects a detached Run’s %s account onto its admitted native target', async (location) => {
-    if (location === 'broker') scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
+    if (location === 'broker') scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
     const home = join(scenario.root, 'member');
     const memberIdentity = { ...deriveAgentIsolationMemberIdentity({
       requester: requesterAttribution, homeServerIdentityId: requesterAttribution.serverId,
@@ -1330,7 +1330,7 @@ describe('composed finite Run model recovery', () => {
       .toBe(location === 'broker' ? 'broker-run-account' : 'test-account-first');
   });
   it('refuses the installed Broker sign-in for a Workflow member with another requester', async () => {
-    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth' });
+    scenario.credentialMetadata.set('first', { secretLocation: 'broker', kind: 'oauth', scopes: [] });
     const readInstalledBrokerOrigin = scenario.checkOwnBroker();
     const requester = { ...requesterAttribution, accountId: 'workflow-requester' };
     const home = join(scenario.root, 'foreign-member');

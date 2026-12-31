@@ -18,7 +18,7 @@ import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
 import { countWorkflowSuiteTests, describeWorkflowSuiteTestStatus, formatWorkflowSuiteCounts } from '../run/workflowSuiteResult';
 import type { WorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
-import { readSuiteRunTests } from './workflowSuitePage';
+import { readSuiteRunTests } from './suiteTestPresentation';
 
 export const SHOWN_SUITE_RUNS = 3;
 
