@@ -7,7 +7,7 @@ import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/de
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, readRpcRequestDisposition, socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
-import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { MachineVitalsGetInputV1Schema, MachineVitalsSnapshotV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -1058,9 +1058,16 @@ it('reads Vitals once from Overview Retry when the Home reports an online Machin
             await vi.waitFor(() => expect(reads().length).toBeGreaterThan(beforeRetry));
             await vi.waitFor(() => expect(screen.findByTestId('machine-vitals-live')).not.toBeNull());
             expect(screen.findByTestId('machine-vitals-offline')).toBeNull();
-            await vi.waitFor(() => expect(watches().length).toBeGreaterThan(1));
+            const resumedWatch = await vi.waitFor(() => {
+                const watch = watches().find(call => {
+                    const params = MachineVitalsWatchInputV1Schema.parse(call.params);
+                    return params.sinceSampledAt === fresh.sample!.sampledAt && !home.cancellations.includes(call.requestId);
+                });
+                expect(watch).toBeDefined();
+                return watch!;
+            });
             const next = { ...fresh.sample!, sampledAt: fresh.sample!.sampledAt + 2_000 };
-            await act(async () => { await watches().at(-1)!.reply({ changed: true, samples: [next] }); });
+            await act(async () => { await resumedWatch.reply({ changed: true, samples: [next] }); });
             await vi.waitFor(() => expect(machineResourceStore.getState(input).snapshot?.sample?.sampledAt).toBe(next.sampledAt));
             expect(reads()).toHaveLength(beforeRetry + 1);
         } finally { await screen.unmount(); }
