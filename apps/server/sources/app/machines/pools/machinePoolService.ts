@@ -879,9 +879,10 @@ export async function resolveMachinePool(params: Readonly<{
         throw error;
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
+    const { startOrigin } = params.input;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
         ...placement, repositoryPresentMachineIds: localRepositoryMachineIds,
-        startOrigin: params.input.startOrigin, fullMachineIds: pressure?.fullMachineIds,
+        startOrigin, fullMachineIds: pressure?.fullMachineIds,
         existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
