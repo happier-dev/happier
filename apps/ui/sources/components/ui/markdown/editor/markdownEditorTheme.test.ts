@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+    resolveMarkdownEditorFrame,
     resolveMarkdownEditorTheme,
     type MarkdownEditorTheme,
 } from './markdownEditorTheme';
 import type { TiptapWebViewTheme } from './bridge/tiptapWebViewHtml';
+import { resolveFieldBoxColors, FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
 
 /**
@@ -18,7 +20,7 @@ function makeThemeFixture(overrides?: { dark?: boolean }) {
             surface: { inset: '#111111', elevated: '#222222', base: '#111111' },
             text: { primary: '#eeeeee', secondary: '#aaaaaa', link: '#58a6ff' },
             edge: { fill: '#333333' },
-            border: { default: '#303030' },
+            border: { default: '#303030', strong: '#505050' },
             state: { active: { background: '#0a84ff33', foreground: '#0a84ff' } },
             find: { matchAll: '#332211', matchCurrent: '#665522', matchCurrentForeground: '#ffffff' },
         },
@@ -45,8 +47,13 @@ describe('resolveMarkdownEditorTheme', () => {
         });
     });
 
-    it('gives a form field the ground of the text fields beside it', () => {
-        expect(resolveMarkdownEditorTheme(makeThemeFixture(), 'field').backgroundColor).toBe('#333333');
+    it('gives a form field the box of the text fields beside it', () => {
+        const theme = makeThemeFixture();
+        const { backgroundColor, borderColor } = resolveFieldBoxColors(theme);
+        expect(resolveMarkdownEditorTheme(theme, 'field').backgroundColor).toBe('#333333');
+        expect(resolveMarkdownEditorFrame(theme, 'field')).toEqual({
+            backgroundColor, borderColor, borderRadius: FIELD_BOX_METRICS.radiusPx, borderWidth: FIELD_BOX_METRICS.borderWidthPx,
+        });
     });
 
     it('reflects the dark flag from the theme', () => {

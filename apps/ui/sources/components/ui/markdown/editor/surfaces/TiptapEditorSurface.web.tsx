@@ -23,7 +23,7 @@ import type {
     MenuTriggerKeyDownEvent,
     MenuTriggerState,
 } from '../markdownEditorTypes';
-import { resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
+import { resolveMarkdownEditorFrame, resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 import { buildMarkdownProseCss } from '../markdownEditorProseStyle';
 // Type-only import (erased at build time, so it never pulls the native WebView
 // surface or `react-native-webview` into the web graph). Re-uses the single
@@ -749,21 +749,16 @@ export const TiptapEditorSurface = React.forwardRef<MarkdownEditorSurfaceRef, Ma
 
         // F10: resolve the prose tokens from the SAME shared resolver the native
         // surface uses, so web + native never drift apart.
-        const canvas = props.presentation === 'canvas';
         const editorTheme = resolveMarkdownEditorTheme(theme, props.presentation);
         const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const prosePadding = { paddingHorizontal: proseLayout.prose.horizontal, paddingVertical: proseLayout.prose.vertical };
         const backgroundColor = editorTheme.backgroundColor;
-        const dividerColor = editorTheme.dividerColor;
         const textColor = editorTheme.textColor;
 
         const borderStyle = {
             flex: 1,
-            borderWidth: proseLayout.frameWidth,
-            borderColor: dividerColor,
-            borderRadius: canvas ? 0 : 10,
+            ...resolveMarkdownEditorFrame(theme, props.presentation),
             overflow: 'hidden' as const,
-            backgroundColor,
         };
 
         const ready = Boolean(editor);

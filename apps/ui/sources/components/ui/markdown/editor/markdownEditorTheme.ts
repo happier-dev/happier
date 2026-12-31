@@ -100,6 +100,17 @@ export function resolveMarkdownRichProseLayout(presentation: MarkdownEditorPrese
     return presentation === 'field' ? FIELD_RICH_LAYOUT : FRAMED_RICH_LAYOUT;
 }
 
+/** The frame both surfaces draw around the prose. A form field takes the edge and corners of the field boxes beside it. */
+export function resolveMarkdownEditorFrame(theme: MarkdownEditorThemeInput, presentation: MarkdownEditorPresentation = 'framed') {
+    const field = presentation === 'field';
+    return {
+        borderWidth: resolveMarkdownRichProseLayout(presentation).frameWidth,
+        borderColor: field ? theme.colors.border.strong : theme.colors.border.default,
+        borderRadius: field ? HAPPIER_FIELD_BOX_METRICS.radiusPx : presentation === 'canvas' ? 0 : 10,
+        backgroundColor: resolveMarkdownEditorTheme(theme, presentation).backgroundColor,
+    };
+}
+
 /**
  * Minimal structural view of the Unistyles theme this resolver reads. Kept loose
  * (the live theme carries far more) but typed enough to catch a missing token.
@@ -110,7 +121,7 @@ type MarkdownEditorThemeInput = {
         surface: { inset: string; elevated: string; base: string };
         edge: { fill: string };
         text: { primary: string; secondary: string; link: string };
-        border: { default: string };
+        border: { default: string; strong: string };
         state: { active: { background: string; foreground: string } };
         find?: Pick<Theme['colors']['find'], 'matchAll' | 'matchCurrent' | 'matchCurrentForeground'>;
     };

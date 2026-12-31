@@ -20,7 +20,7 @@ import type {
     MenuTriggerKeyDownEvent,
     MenuTriggerState,
 } from '../markdownEditorTypes';
-import { resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
+import { resolveMarkdownEditorFrame, resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 import { buildTiptapWebViewHtml } from '../bridge/tiptapWebViewHtml';
 import { resolveNativeOpenableMarkdownHref } from '../core/tiptap/markdownLinkOpening';
 import type { CodeEditorCommand, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
@@ -320,7 +320,6 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const maxChunkBytes =
             typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : DEFAULT_MAX_CHUNK_BYTES;
 
-        const canvas = props.presentation === 'canvas';
         const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
             () => resolveMarkdownEditorTheme(theme, props.presentation),
@@ -979,13 +978,10 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         const containerStyle = React.useMemo(
             () => ({
                 flex: 1,
-                borderWidth: proseLayout.frameWidth,
-                borderColor: webViewTheme.dividerColor,
-                borderRadius: canvas ? 0 : 10,
+                ...resolveMarkdownEditorFrame(theme, props.presentation),
                 overflow: 'hidden' as const,
-                backgroundColor: webViewTheme.backgroundColor,
             }),
-            [canvas, proseLayout.frameWidth, webViewTheme.backgroundColor, webViewTheme.dividerColor],
+            [props.presentation, theme],
         );
 
         return (
