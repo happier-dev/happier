@@ -52,6 +52,15 @@ it('offers the supplied recovery action beside deliberate technical details', ()
     expect(buttons?.some(button => button.text === t('approvals.technicalDetails'))).toBe(true);
 });
 
+it('keeps the recovery of a failure that has no code', () => {
+    const onPress = vi.fn();
+    alertActionFailure({ reason: 'No answer', code: null, recovery: { label: 'Retry', onPress } });
+    const buttons = vi.mocked(Modal.alert).mock.calls[0]?.[2];
+    expect(buttons?.map(button => button.text)).toEqual(['Retry', t('common.ok')]);
+    buttons?.[0]?.onPress?.();
+    expect(onPress).toHaveBeenCalledOnce();
+});
+
 // The presenter receives the closed typed cause intact; its scalar context stays separate.
 it('keeps the offline-delete cause code and phase alongside the operation result', () => {
     alertActionFailure({ reason: 'Not allowed', code: RPC_ERROR_CODES.FORBIDDEN,

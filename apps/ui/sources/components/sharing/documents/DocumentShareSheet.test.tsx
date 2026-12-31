@@ -1936,7 +1936,11 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
 
-    it('says the Home did not answer when a Workflow could not be prepared for the Store, and Retry opens the review', async () => {
+    it.each([
+        ['stops saying what it offers', 'features'],
+        ['answers the document with 503', 'busy'],
+        ['cannot be reached for the document', 'unreached'],
+    ] as const)('says the Home did not answer when it %s while a Workflow is prepared for the Store, and Retry opens the review', async (_name, outage) => {
         vi.useRealTimers();
         host.document = { header: { ...WORKFLOW_DOCUMENT.header, definitionId: LINKED_WORKFLOW_ID }, body: JSON.stringify({
             kind: 'workflow-definition.v1', definition: { version: 1, defaults: {},
@@ -1949,9 +1953,11 @@ describe('DocumentShareSheet', () => {
         primeServerFeaturesSnapshot(ready);
         const screen = await renderScreen(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="workflow-definition.v1" />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
-        // The Home still answers for the document, then stops saying what it offers.
         host.repositoryStoreRoute = request => {
-            if (request.path === `/v1/artifacts/${LINKED_WORKFLOW_ID}`) primeServerFeaturesSnapshot({
+            if (request.path !== `/v1/artifacts/${LINKED_WORKFLOW_ID}`) return undefined;
+            if (outage === 'busy') return Response.json({ error: 'unavailable' }, { status: 503 });
+            if (outage === 'unreached') throw new TypeError('Failed to fetch');
+            primeServerFeaturesSnapshot({
                 serverId: host.serverId, snapshot: { status: 'error', reason: 'response_status', httpStatus: 503 } });
             return undefined;
         };
