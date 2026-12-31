@@ -1,25 +1,30 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import { delimiter, join, resolve } from 'node:path';
 
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
-import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
-import { decryptLegacyBase64, encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { repoRootDir } from '../../src/testkit/paths';
-import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
-import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
-import { spawnLoggedProcess, type SpawnedProcess } from '../../src/testkit/process/spawnProcess';
-import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSessionWithCiphertexts, fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 import { resolveAcpSdkTestRuntime } from "../../src/testkit/providers/acpSdkTestRuntime";
+
+import {
+  ENROLLED_DAEMON_SETUP_TIMEOUT_MS,
+  startCliEnrolledDaemonFixture,
+  startFixtureForegroundSession,
+  type CliEnrolledDaemonFixture,
+} from '../../src/testkit/daemon/cliEnrolledDaemonFixture';
+import { readEncryptedSessionFixture } from '../../src/testkit/encryptedSessionFixture';
+import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionStatusResultSchema } from '@happier-dev/protocol/sessions/control/contract';
+
+import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
+import { fetchJson } from '../../src/testkit/http';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -45,92 +50,30 @@ async function readFakeGeminiEvents(path: string): Promise<FakeGeminiEvent[]> {
     });
 }
 
-function decodedMessagesContainTaskComplete(decodedMessages: unknown[]): boolean {
-  const stack = [...decodedMessages];
-  while (stack.length > 0) {
-    const value = stack.pop();
-    if (!value || typeof value !== 'object') continue;
-    if (Array.isArray(value)) {
-      stack.push(...value);
-      continue;
-    }
-
-    const record = value as Record<string, unknown>;
-    if (record.type === 'task_complete') return true;
-    stack.push(...Object.values(record));
-  }
-  return false;
-}
-
-async function taskCompleteMessageCreatedAts(params: {
-  baseUrl: string;
-  token: string;
-  sessionId: string;
-  secret: Uint8Array;
-}): Promise<number[]> {
-  const rows = await fetchAllMessages(params.baseUrl, params.token, params.sessionId);
-  return rows.flatMap((row) => {
-    try {
-      const decoded = decryptLegacyBase64(row.content.c, params.secret);
-      return decodedMessagesContainTaskComplete([decoded]) ? [row.createdAt] : [];
-    } catch {
-      return [];
-    }
-  });
-}
-
 describe('core e2e: Gemini ACP incident contracts', () => {
-  let server: StartedServer | null = null;
+  let enrolled: CliEnrolledDaemonFixture | undefined;
+  let foreground: Awaited<ReturnType<typeof startFixtureForegroundSession>> | undefined;
+  let setup: {
+    sessionId: string;
+    cipher: Awaited<ReturnType<typeof readEncryptedSessionFixture>>;
+    fakeGeminiLog: string;
+  };
 
-  afterEach(async () => {
-    await server?.stop();
-    server = null;
-  });
-
-  it('keeps a thinking-only turn open until stopReason and uses title-sourced execute permissions', async () => {
+  beforeEach(async () => {
     const testDir = run.testDir('gemini-acp-incident-contracts');
-    const startedAt = new Date().toISOString();
-
-    server = await startServerLight({ testDir });
-    const auth = await createTestAuth(server.baseUrl);
-
-    const cliHome = resolve(join(testDir, 'cli-home'));
-    const workspaceDir = resolve(join(testDir, 'workspace'));
+    const startedAt = new Date();
     const fakeBinDir = resolve(join(testDir, 'fake-bin'));
-    await mkdir(cliHome, { recursive: true });
-    await mkdir(workspaceDir, { recursive: true });
     await mkdir(fakeBinDir, { recursive: true });
 
-    const secret = Uint8Array.from(randomBytes(32));
-    await seedCliAuthForTestAccount({ cliHome, serverUrl: server.baseUrl, auth, mode: 'legacy' });
-
-    const metadataCiphertextBase64 = encryptLegacyBase64(
-      {
-        path: workspaceDir,
-        host: 'e2e',
-        name: 'gemini-acp-incident-contracts',
-        createdAt: Date.now(),
-      },
-      secret,
-    );
-
-    const { sessionId } = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      tag: `e2e-gemini-acp-incident-${randomUUID()}`,
-      metadataCiphertextBase64,
-      agentStateCiphertextBase64: null,
-    });
-
-    const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
     const fakeGeminiPath = resolve(join(fakeBinDir, 'gemini'));
+    const titleCommandPath = join(testDir, 'permission-title.txt');
     const fakeGeminiLog = resolve(join(testDir, 'fake-gemini.jsonl'));
     const { sdkEntry: acpSdkEntry, agentAppAdapterEntry } = resolveAcpSdkTestRuntime(repoRootDir());
 
     await writeFile(
       fakeGeminiPath,
       `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { Readable, Writable } from "node:stream";
@@ -203,13 +146,14 @@ class FakeGeminiAgent {
     }
 
     if (text.includes("GEMINI_ACP_PERMISSION_TITLE")) {
-      const titleCommand = process.env.HAPPIER_E2E_PERMISSION_TITLE_COMMAND || "";
+      const titleCommand = readFileSync(process.env.HAPPIER_E2E_PERMISSION_TITLE_COMMAND_FILE, "utf8");
       const resp = await this.connection.requestPermission({
         sessionId: params.sessionId,
         toolCall: {
           toolCallId: "execute-title-command-1",
           title: titleCommand,
           kind: "execute",
+          rawInput: { command: titleCommand },
           status: "pending",
         },
         options: [
@@ -235,164 +179,168 @@ await connection.closed;
     );
     await chmod(fakeGeminiPath, 0o755);
 
-    writeTestManifestForServer({
-      testDir,
-      server,
-      startedAt,
-      runId: run.runId,
-      testName: 'gemini-acp-incident-contracts',
-      sessionIds: [sessionId],
-      env: {},
-    });
-
-    const titleCommand =
-      `happier tools call --session-id "${sessionId}" --directory "${workspaceDir}" ` +
-      `--source happier --tool change_title --args-json '{"title":"Gemini ACP Incident"}' --json`;
-    const cliEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: cliHome,
-      HAPPIER_SERVER_URL: server.baseUrl,
-      HAPPIER_WEBAPP_URL: server.baseUrl,
-      HAPPIER_SESSION_ATTACH_FILE: attachFile,
+    const daemonEnv = {
       HAPPIER_GEMINI_PATH: fakeGeminiPath,
       GEMINI_API_KEY: 'e2e-fake-gemini-api-key',
       PATH: `${fakeBinDir}${delimiter}${process.env.PATH ?? ''}`,
       HAPPIER_E2E_GEMINI_LOG: fakeGeminiLog,
       HAPPIER_E2E_GEMINI_THINKING_SILENCE_MS: '3000',
-      HAPPIER_E2E_PERMISSION_TITLE_COMMAND: titleCommand,
+      HAPPIER_E2E_PERMISSION_TITLE_COMMAND_FILE: titleCommandPath,
     };
-
-    const cliDistEntrypoint = await ensureCliDistBuilt({ testDir, env: cliEnv });
-    const proc: SpawnedProcess = spawnLoggedProcess({
-      command: process.execPath,
-      args: [
-        cliDistEntrypoint,
-        'gemini',
-        '--existing-session',
-        sessionId,
-        '--started-by',
-        'terminal',
-        '--happy-starting-mode',
-        'remote',
-      ],
-      cwd: repoRootDir(),
-      env: cliEnv,
-      stdoutPath: resolve(join(testDir, 'cli.stdout.log')),
-      stderrPath: resolve(join(testDir, 'cli.stderr.log')),
+    enrolled = await startCliEnrolledDaemonFixture({ testDir, accountName: 'gemini-acp-incident-contracts', daemonEnv });
+    const { server, account } = enrolled;
+    foreground = await startFixtureForegroundSession({ enrolled, testDir, args: ['gemini', '--happy-starting-mode', 'remote'] });
+    const sessionId = await foreground.waitForSession(ENROLLED_DAEMON_SETUP_TIMEOUT_MS - (Date.now() - startedAt.getTime()));
+    const cipher = await readEncryptedSessionFixture({
+      baseUrl: server.baseUrl, auth: account.auth, sessionId, credentials: account.credentials,
     });
+    const titleCommand =
+      `happier tools call --session-id "${sessionId}" --directory "${enrolled.machine.workspaceDir}" ` +
+      `--source happier --tool change_title --args-json '{"title":"Gemini ACP Incident"}' --json`;
+    await writeFile(titleCommandPath, titleCommand, 'utf8');
+    setup = { sessionId, cipher, fakeGeminiLog };
 
+    writeTestManifestForServer({
+      testDir,
+      server,
+      startedAt: startedAt.toISOString(),
+      runId: run.runId,
+      testName: 'gemini-acp-incident-contracts',
+      sessionIds: [sessionId],
+      env: {},
+    });
+  }, ENROLLED_DAEMON_SETUP_TIMEOUT_MS);
+
+  afterEach(async ({ task }) => {
     try {
-      const baseline = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
-      const baselineAgentStateVersion = baseline.agentStateVersion;
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.active === true || snap.agentStateVersion > baselineAgentStateVersion;
-      }, { timeoutMs: 45_000, intervalMs: 250, context: 'Gemini CLI attached' });
-
-      const thinkingLocalId = `pending-${randomUUID()}`;
-      const thinkingCiphertext = encryptLegacyBase64(
-        {
-          role: 'user',
-          content: { type: 'text', text: 'GEMINI_ACP_THINKING_ONLY set title with change_title if needed' },
-          localId: thinkingLocalId,
-          meta: { source: 'ui', sentFrom: 'e2e' },
-        },
-        secret,
-      );
-      const enqueueThinking = await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: thinkingLocalId,
-        ciphertext: thinkingCiphertext,
-        timeoutMs: 20_000,
-      });
-      expect(enqueueThinking.status).toBe(200);
-
-      await waitFor(async () => {
-        const events = await readFakeGeminiEvents(fakeGeminiLog);
-        return events.some((event) => event.kind === 'thinkingUpdate');
-      }, { timeoutMs: 45_000, intervalMs: 250, context: 'thinking-only update' });
-
-      const sessionEvents = await readFakeGeminiEvents(fakeGeminiLog);
-      const newSessionEvents = sessionEvents.filter((event) => event.kind === 'newSession');
-      expect(newSessionEvents).toHaveLength(1);
-      const mcpNames = newSessionEvents[0]?.mcpServerNames ?? [];
-      expect(mcpNames.filter((name) => name === 'happier')).toHaveLength(1);
-      expect(new Set(mcpNames).size).toBe(mcpNames.length);
-
-      await waitFor(async () => {
-        const events = await readFakeGeminiEvents(fakeGeminiLog);
-        return events.some((event) => event.kind === 'promptReturn');
-      }, { timeoutMs: 20_000, intervalMs: 250, context: 'thinking-only prompt stopReason' });
-
-      const completedThinkingEvents = await readFakeGeminiEvents(fakeGeminiLog);
-      const thinkingUpdate = completedThinkingEvents.find((event) => event.kind === 'thinkingUpdate');
-      const promptReturn = completedThinkingEvents.find((event) => event.kind === 'promptReturn');
-      expect(thinkingUpdate?.ts).toEqual(expect.any(Number));
-      expect(promptReturn?.ts).toEqual(expect.any(Number));
-      expect((promptReturn?.ts ?? 0) - (thinkingUpdate?.ts ?? 0)).toBeGreaterThan(500);
-      const taskCompleteCreatedAtsBeforePermission = await taskCompleteMessageCreatedAts({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        secret,
-      });
-      expect(
-        taskCompleteCreatedAtsBeforePermission.every((createdAt) => createdAt >= (promptReturn?.ts ?? Number.POSITIVE_INFINITY)),
-      ).toBe(true);
-
-      const permissionLocalId = `pending-${randomUUID()}`;
-      const permissionCiphertext = encryptLegacyBase64(
-        {
-          role: 'user',
-          content: { type: 'text', text: 'GEMINI_ACP_PERMISSION_TITLE request execute permission' },
-          localId: permissionLocalId,
-          meta: { source: 'ui', sentFrom: 'e2e' },
-        },
-        secret,
-      );
-      const enqueuePermission = await enqueuePendingQueueV2({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        localId: permissionLocalId,
-        ciphertext: permissionCiphertext,
-        timeoutMs: 20_000,
-      });
-      expect(enqueuePermission.status).toBe(200);
-
-      await waitFor(async () => {
-        const events = await readFakeGeminiEvents(fakeGeminiLog);
-        return events.some((event) => event.kind === 'permissionResult');
-      }, { timeoutMs: 60_000, intervalMs: 250, context: 'title-sourced execute permission result' });
-
-      const finalEvents = await readFakeGeminiEvents(fakeGeminiLog);
-      const promptTexts = finalEvents.flatMap((event) => event.kind === 'prompt' ? [event.text] : []);
-      expect(promptTexts.some((text) => text.includes('GEMINI_ACP_THINKING_ONLY'))).toBe(true);
-      expect(promptTexts.join('\n')).not.toContain('happier tools call --session-id');
-      expect(promptTexts.join('\n')).not.toContain('Happier tools shell');
-
-      const permissionResult = finalEvents.find((event) => event.kind === 'permissionResult');
-      expect(permissionResult?.outcome).toEqual({ outcome: 'selected', optionId: 'allow_once' });
-
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(server!.baseUrl, auth.token, sessionId);
-        return snap.latestTurnStatus === 'completed' && snap.lastRuntimeIssue === null;
-      }, { timeoutMs: 60_000, intervalMs: 500, context: 'thinking-only turn completion' });
-
-      const finalTaskCompleteCreatedAts = await taskCompleteMessageCreatedAts({
-        baseUrl: server.baseUrl,
-        token: auth.token,
-        sessionId,
-        secret,
-      });
-      expect(finalTaskCompleteCreatedAts.length).toBeGreaterThan(0);
+      try { await foreground?.stop(); }
+      finally { await enrolled?.stop(); }
     } finally {
-      await proc.stop();
-      await stopDaemonFromHomeDir(cliHome).catch(() => {});
+      if (task.result?.state === 'fail') await foreground?.reportFailureLogs();
     }
+  });
+
+  it('keeps a thinking-only turn open until stopReason and resolves an execute permission from its input', async () => {
+    const { server, account } = enrolled!;
+    const { auth } = account;
+    const readTurns = async () => {
+      const response = await fetchJson<unknown>(`${server.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/turns`, {
+        headers: { Authorization: `Bearer ${auth.token}` },
+      });
+      expect(response.status).toBe(200);
+      return SessionTurnsProjectionV1Schema.parse(response.data);
+    };
+    const { sessionId, cipher, fakeGeminiLog } = setup;
+
+    const baseline = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+    const baselineAgentStateVersion = baseline.agentStateVersion;
+    await waitFor(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      return snap.active === true || snap.agentStateVersion > baselineAgentStateVersion;
+    }, { timeoutMs: 45_000, intervalMs: 250, context: 'Gemini CLI attached' });
+
+    const thinkingLocalId = `pending-${randomUUID()}`;
+    const thinkingCiphertext = cipher.encrypt({
+        role: 'user',
+        content: { type: 'text', text: 'GEMINI_ACP_THINKING_ONLY set title with change_title if needed' },
+        localId: thinkingLocalId,
+        meta: { source: 'ui', sentFrom: 'e2e' },
+      });
+    const enqueueThinking = await enqueuePendingQueueV2({
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      sessionId,
+      localId: thinkingLocalId,
+      ciphertext: thinkingCiphertext,
+      timeoutMs: 20_000,
+    });
+    expect(enqueueThinking.status).toBe(200);
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) => event.kind === 'thinkingUpdate');
+    }, { timeoutMs: 45_000, intervalMs: 250, context: 'thinking-only update' });
+
+    const sessionEvents = await readFakeGeminiEvents(fakeGeminiLog);
+    const newSessionEvents = sessionEvents.filter((event) => event.kind === 'newSession');
+    expect(newSessionEvents).toHaveLength(1);
+    const mcpNames = newSessionEvents[0]?.mcpServerNames ?? [];
+    expect(mcpNames.filter((name) => name === 'happier')).toHaveLength(1);
+    expect(new Set(mcpNames).size).toBe(mcpNames.length);
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) => event.kind === 'promptReturn');
+    }, { timeoutMs: 20_000, intervalMs: 250, context: 'thinking-only prompt stopReason' });
+
+    const completedThinkingEvents = await readFakeGeminiEvents(fakeGeminiLog);
+    const thinkingUpdate = completedThinkingEvents.find((event) => event.kind === 'thinkingUpdate');
+    const promptReturn = completedThinkingEvents.find((event) => event.kind === 'promptReturn');
+    expect(thinkingUpdate?.ts).toEqual(expect.any(Number));
+    expect(promptReturn?.ts).toEqual(expect.any(Number));
+    expect((promptReturn?.ts ?? 0) - (thinkingUpdate?.ts ?? 0)).toBeGreaterThan(500);
+    const readLatestTurn = async () => {
+      const projection = await readTurns();
+      return projection.turns.find(turn => turn.turnId === projection.latestTurnId);
+    };
+    await waitFor(async () => (await readLatestTurn())?.status === 'completed',
+      { timeoutMs: 60_000, intervalMs: 500, context: 'thinking-only turn completed after ACP stopReason' });
+    const thinkingTurn = await readLatestTurn();
+    expect(thinkingTurn?.terminalAt).toBeGreaterThanOrEqual(promptReturn?.ts ?? Number.POSITIVE_INFINITY);
+
+    onTestFinished(installPersonFirstUseAnswerBoundary());
+    const answeredTurnId = await account.withPersonActionClient(async (execute, compose, openSession) => {
+      const session = await openSession(sessionId);
+      try {
+        expect(await compose(sessionId, 'GEMINI_ACP_PERMISSION_TITLE request execute permission'))
+          .toMatchObject({ type: 'success', persistence: 'pending' });
+        const pendingPermission = async () => {
+          const status = await execute(SESSION_STATUS_GET_ACTION_ID_V1, { sessionId });
+          if (!status.ok) throw new Error(`Session status refused (${status.errorCode})`);
+          return SessionStatusResultSchema.parse(status.result).pendingRequests?.find(item =>
+            item.kind === 'permission');
+        };
+        await waitFor(async () => Boolean(await pendingPermission()),
+          { timeoutMs: 60_000, intervalMs: 500, context: 'Gemini execute approval is open' });
+        const request = await pendingPermission();
+        const offer = request?.nativeChoices;
+        const choice = offer?.choices.find(item => item.id === 'allow_once' && item.scope === 'once');
+        if (!request?.turnId || !offer || !choice) throw new Error('Gemini did not offer to approve execution once');
+        expect(choice.response.approved).toBe(true);
+        const answer = await execute(SESSION_PERMISSION_RESPOND_ACTION_ID_V1, {
+          sessionId, requestId: request.requestId, turnId: request.turnId,
+          nativeChoice: { requirementId: offer.requirementId, choiceId: choice.id },
+        });
+        expect(answer).toMatchObject({ ok: true });
+        return request.turnId;
+      } finally {
+        await session.close();
+      }
+    }, { surface: 'coreAction' });
+
+    await waitFor(async () => {
+      const events = await readFakeGeminiEvents(fakeGeminiLog);
+      return events.some((event) => event.kind === 'permissionResult');
+    }, { timeoutMs: 60_000, intervalMs: 250, context: 'Gemini execute permission result' });
+
+    const finalEvents = await readFakeGeminiEvents(fakeGeminiLog);
+    const promptTexts = finalEvents.flatMap((event) => event.kind === 'prompt' ? [event.text] : []);
+    expect(promptTexts.some((text) => text.includes('GEMINI_ACP_THINKING_ONLY'))).toBe(true);
+    expect(promptTexts.join('\n')).not.toContain('happier tools call --session-id');
+    expect(promptTexts.join('\n')).not.toContain('Happier tools shell');
+
+    const permissionResult = finalEvents.find((event) => event.kind === 'permissionResult');
+    expect(permissionResult?.outcome).toEqual({ outcome: 'selected', optionId: 'allow_once' });
+
+    await waitFor(async () => {
+      const snap = await fetchSessionV2(server.baseUrl, auth.token, sessionId);
+      const turn = await readLatestTurn();
+      return snap.latestTurnStatus === 'completed' && snap.lastRuntimeIssue === null
+        && turn?.status === 'completed' && turn.turnId === answeredTurnId;
+    }, { timeoutMs: 60_000, intervalMs: 500, context: 'thinking-only turn completion' });
+
+    const finalTurn = await readLatestTurn();
+    expect(finalTurn?.turnId).not.toBe(thinkingTurn?.turnId);
+    expect(finalTurn?.terminalAt).toEqual(expect.any(Number));
   }, 240_000);
 });
