@@ -5985,8 +5985,10 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             if (updated.metadataLayoutVersion === 1) {
+                const metadataBefore = this.metadata;
                 this.applyMetadataEnvelopeTupleSnapshot(updated);
                 this.retainCommittedOwnerTuple(updated, acquired);
+                if (!isDeepStrictEqual(this.metadata, metadataBefore)) this.emit('metadata-updated');
             }
             this.agentStateRequestStore?.confirmAppliedCompletions();
         }));
@@ -6095,7 +6097,11 @@ export class ApiSessionClient extends EventEmitter {
                     { code: 'metadata_privacy_upgrade_required', retryable: false },
                 );
             }
+            const metadataBefore = this.metadata;
             this.applyMetadataEnvelopeTupleSnapshot(updated);
+            if (operation === 'agent_state' && !isDeepStrictEqual(this.metadata, metadataBefore)) {
+                this.emit('metadata-updated');
+            }
             return updated;
         });
     }

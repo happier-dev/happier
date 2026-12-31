@@ -487,7 +487,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 if (pathname === `/v2/sessions/${sessionId}`) {
                     const response = await injectJson(pendingApp, { method: 'PATCH', url: pathname,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders }, payload });
-                    if (response.statusCode !== 200) throw Object.assign(new Error(`Session PATCH failed: ${response.statusCode} ${response.body}`), {
+                    if (response.statusCode !== 200 && !args[0]?.validateStatus?.(response.statusCode)) throw Object.assign(new Error(`Session PATCH failed: ${response.statusCode} ${response.body}`), {
                         isAxiosError: true, response: { status: response.statusCode, data: response.json() },
                     });
                     return { status: response.statusCode, data: response.json() };
@@ -658,6 +658,9 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 expect(response.statusCode, response.body).toBe(200);
             }
             return { get client() { return client; }, accountId: account.id, sessionId, machineId, localId, token, credentials: machineCredentials, metadata, packets,
+                deliverSessionUpdate(update: ReturnType<typeof buildPendingChangedUpdate>) {
+                    socket.trigger('update', update);
+                },
                 materializeWithoutLocalDelivery() {
                     return materializeNextPendingQueueV2Message({ token, sessionId,
                         socket: socket as unknown as Parameters<typeof materializeNextPendingQueueV2Message>[0]['socket'],

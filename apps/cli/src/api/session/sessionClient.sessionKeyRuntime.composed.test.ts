@@ -529,8 +529,12 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         const guest = cases[0]!;
         // Another writer commits between the first read and the commit.
         let conflicted = false;
-        fetchSessionByIdCompatMock.mockImplementation(async () => guest.raw(conflicted
-            ? { metadataVersion: 5, agentStateVersion: 3 } : { metadataVersion: 4, agentStateVersion: 2 }));
+        const foreignMetadata = { ...SHARED, summary: { text: 'foreign change', updatedAt: 2 } };
+        fetchSessionByIdCompatMock.mockImplementation(async () => {
+            if (!conflicted) return guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
+            return { ...guest.raw({ metadataVersion: 5, agentStateVersion: 3 }),
+                metadata: encodeBase64(encrypt(SESSION_KEY, 'legacy', foreignMetadata)) };
+        });
         const { client, tuplePatches } = createGuestClient(guest, [
             () => {
                 conflicted = true;
@@ -539,6 +543,8 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             },
             { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 6 }, agentState: { version: 4 } },
         ]);
+        const announcements: unknown[] = [];
+        client.on('metadata-updated', () => announcements.push(client.getMetadataSnapshot()));
 
         await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
 
@@ -547,5 +553,6 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(expected).toEqual([[4, 2], [5, 3]]);
         expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        expect(announcements).toHaveLength(1);
     });
 });
