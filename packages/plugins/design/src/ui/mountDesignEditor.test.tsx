@@ -6,6 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createArtifactPublicLinkOwnerReviewActionsV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { createTargetActionApprovalDecision } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -2736,6 +2737,55 @@ describe('hosted Design editor mounted observation', () => {
         // Nothing changed since: only newer messages are asked for.
         await open();
         expect(reads).toEqual([{ discussionId }, { discussionId }, { discussionId }, { discussionId }, { discussionId, afterSeq: 3 }]);
+    });
+
+    it('removes a guest comment when its exact review read returns empty', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const share = { id: 'share-1', subject: { kind: 'artifact', id: 'preview-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
+        const row = { id: 'c1', seq: 4, mine: false, createdAt: 1, hidden: false, author: 'guest' as const,
+            content: { t: 'plain' as const, v: { v: 1, parts: [{ t: 'text', text: 'Show the yearly price?' }], publicReview: { name: 'Jules Roche' } } } };
+        let comments = [row];
+        let publishChange: ((messageSeqs?: readonly number[]) => void) | undefined;
+        const read = vi.fn(async ({ messageSeq }: { messageSeq?: number }) => ({
+            discussionId: 'review', nextBeforeSeq: null,
+            comments: comments.filter(comment => messageSeq === undefined || messageSeq === comment.seq),
+        }));
+        const review = createArtifactPublicLinkOwnerReviewActionsV1({ read,
+            reply: async () => { throw new Error('Unexpected reply'); },
+            moderate: async () => { throw new Error('Unexpected moderation'); },
+        });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({
+            element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio', canEdit: true,
+            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work },
+            executeAction: async (id, input, options) => {
+                if (id === 'discussion.list') return emptyDiscussions;
+                if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1', frozenAt: 2 }] };
+                if (id === 'artifact.public_link.list') return { publicShares: [share] };
+                if (id === 'artifact.public_link.comments.list') return review({ actionId: id, input, signal: options?.signal });
+                throw new Error(id);
+            },
+            watchDiscussion: async (_id, listener) => { publishChange = listener; return { dispose() {} }; },
+            onStatus: message => { host.dataset.status = message; },
+        }); });
+        await act(async () => [...host.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        expect(host.querySelector('.dce-cms')?.textContent).toContain('Jules Roche');
+
+        comments = [];
+        await act(async () => publishChange!([4]));
+        expect(read).toHaveBeenCalledWith({ artifactId: 'preview-1', shareId: 'share-1', messageSeq: 4 }, expect.anything());
+        expect(host.querySelector('.dce-cms')?.textContent).not.toContain('Jules Roche');
     });
 
     it.each([null, 'review'])('reads the first guest comment and allows owner replies and moderation with initial review ID %s', async (initialDiscussionId) => {

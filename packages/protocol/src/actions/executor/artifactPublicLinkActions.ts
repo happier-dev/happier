@@ -268,7 +268,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
         ? await params.openReviewDiscussion?.(page.discussionId, signal) ?? null : null;
       const emails = page.comments.map(({ email }) => email?.t === 'plain' ? undefined : email);
       const addresses = emails.some(Boolean) ? await params.openOwnerEmails?.(emails, signal) : undefined;
-      const comments = await Promise.all(page.comments.map(async ({ id, replyTo, createdAt, hidden, author, guestActorId, content, email, reactions }, index) => {
+      const comments = await Promise.all(page.comments.map(async ({ id, seq, replyTo, createdAt, hidden, author, guestActorId, content, email, reactions }, index) => {
         const opened = content.t === 'plain' ? content.v : await discussion?.open(content) ?? null;
         const text = DiscussionTextMessageContentV1Schema.safeParse(opened);
         const address = email?.t === 'plain' ? email.v : addresses?.[index];
@@ -278,7 +278,7 @@ export function createArtifactPublicLinkOwnerReviewActionsV1(params: OwnerReview
           if (!reaction || fact.encryptedPayload.t === 'plain' && deriveMessageReactionEqualityTokenV1(fact, reaction, null) !== fact.equalityToken) return null;
           return { actorId: fact.actorId, equalityToken: fact.equalityToken, reaction, mine: fact.mine, ...(fact.guest ? { guest: fact.guest } : {}) };
         }))).filter(reaction => reaction !== null);
-        return { id, ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
+        return { id, ...(seq === undefined ? {} : { seq }), ...(replyTo === undefined ? {} : { replyTo }), createdAt, hidden, author,
           ...(guestActorId ? { guestActorId } : {}),
           content: text.success && text.data.publicReview ? text.data : null, ...(address ? { email: address } : {}),
           ...(openedReactions?.length ? { reactions: openedReactions } : {}) };
