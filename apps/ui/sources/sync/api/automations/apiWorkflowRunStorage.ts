@@ -1,4 +1,5 @@
-import { isWorkflowRunExecutorStorageOperationV1, supportsWorkflowRunFilmV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { isWorkflowRunExecutorStorageOperationV1, supportsWorkflowRunFilmV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH,
+    WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
@@ -118,7 +119,10 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
             try {
                 const response = await params.request(path, {
                     method: 'POST',
-                    headers: getAutomationAuthHeaders(params.credentials, { includeJsonContentType: true }),
+                    headers: {
+                        ...getAutomationAuthHeaders(params.credentials, { includeJsonContentType: true }),
+                        ...(operationName === 'cancel' ? { Accept: WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1 } : {}),
+                    },
                     body: JSON.stringify(operation),
                     ...(options?.signal ? { signal: options.signal } : {}),
                 }, { includeAuth: false,

@@ -16,6 +16,7 @@ import {
 import { WorkflowExperimentKeepDecisionV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
 import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentVisitorRecord } from './experimentVisitorRecord';
+import { readExperimentVisitorRows, type ExperimentVisitorStop, type ExperimentVisitorWait } from './experimentVisitorRows';
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
 type ExperimentBest = ExperimentReading['source']['invocation'];
@@ -99,6 +100,8 @@ export type ExperimentRun = Readonly<{
     endReason?: ExperimentEndReason;
     /** What it records about visitors, when the answer comes from them. */
     visitors?: ExperimentVisitorRecord;
+    /** Where the question about them waits for its answer. */
+    visitorAnswer?: ExperimentVisitorWait;
 }>;
 
 const attemptStates = {
@@ -287,7 +290,7 @@ function hasCompleteUsage(frame: CurrentInvocation | undefined, rows: readonly C
 }
 
 /** Project only opened facts from the same authorized Workflow occurrence. */
-export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: readonly ExperimentInvocation[]): ExperimentRun {
+export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: readonly ExperimentInvocation[], stop?: ExperimentVisitorStop): ExperimentRun {
     let rule: CurrentInvocation | undefined;
     let baseline: CurrentInvocation | undefined;
     let confirmation: CurrentInvocation | undefined;
@@ -299,6 +302,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
     const baselineRows: CurrentInvocation[] = [];
     const retainedRows: CurrentInvocation[] = [];
     const confirmationRows: CurrentInvocation[] = [];
+    const currentRows: CurrentInvocation[] = [];
     const byScope = new Map<string, AttemptRows>();
 
     for (const { index, progress } of invocations) {
@@ -306,6 +310,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         if (!progress || index.runId !== run.id || lifecycle === 'superseded') continue;
         const row = { index: { ...index, lifecycle }, progress };
         const { blockId, scope } = progress.invocationPath;
+        currentRows.push(row);
         // One starter holds both ways: the steps of the other way are recorded as skipped and say nothing about this Run.
         if (scope.length === 0 && lifecycle === 'skipped' && blockId !== '$root') continue;
         if (scope.length === 0) {
@@ -412,5 +417,6 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
         confirmation: readConfirmation(confirmation, confirmationRows),
         endReason: root?.progress.reason ?? loop?.progress.container?.closing
             ?? (run.errorCode ? { code: run.errorCode } : undefined),
+        ...readExperimentVisitorRows(run, currentRows, stop),
     };
 }

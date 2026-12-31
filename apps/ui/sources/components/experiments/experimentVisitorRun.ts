@@ -15,6 +15,8 @@ export type ExperimentVisitorWords = Readonly<{
     /** "10 instead of 3 of 100, with 1,851 visitors." */
     numbers: (numbers: ExperimentVisitorNumbers) => string;
     few: (numbers: ExperimentVisitorNumbers) => string;
+    /** Why the site refused something, or can’t read its numbers. */
+    refused: (code: string, place: string | undefined) => string;
 }>;
 type ExperimentVisitorNumbers = Readonly<{ value: string; before: string; count: number; visitors: string }>;
 type ExperimentVisitorVerdictWord = 'did_better' | 'too_close' | 'too_few' | 'better_not_best';
@@ -144,10 +146,10 @@ function readNow(view: ExperimentView, record: ExperimentVisitorRecord, versions
         return read && words.numbers(read);
     };
     const { keep, restore, question, stage } = record;
-    if (restore) return { kind: 'back', ...restore };
+    if (restore) return { kind: 'back', ...(record.place === undefined ? {} : { place: record.place }), ...restore };
     if (keep) {
         const version = versions.get(keep.versionId);
-        return version === undefined ? null : { kind: 'kept', by: keep.by, name: version.name, line: numbers(version.id) ?? '', state: keep.state, ...(keep.problem ? { problem: keep.problem } : {}) };
+        return version === undefined ? null : { kind: 'kept', by: keep.by, name: version.name, line: numbers(version.id) ?? '', state: keep.state, ...(keep.problem ? { problem: words.refused(keep.problem, record.place) } : {}) };
     }
     if (question?.expired) return { kind: 'too_late' };
     if (question && view.end === null) {
@@ -165,7 +167,7 @@ function readNow(view: ExperimentView, record: ExperimentVisitorRecord, versions
     }
     const round = record.rounds.at(-1);
     if (view.end !== null || stage === undefined || round === undefined) return null;
-    if (stage === 'reading') return { kind: 'reading', ...(record.readingProblem ? { problem: record.readingProblem } : {}) };
+    if (stage === 'reading') return { kind: 'reading', ...(record.readingProblem ? { problem: words.refused(record.readingProblem, record.place) } : {}) };
     if (stage === 'visitors') {
         const { enrollmentStartsAtMs, newVisitorsUntilMs, resultOnMs } = round;
         return enrollmentStartsAtMs === undefined || newVisitorsUntilMs === undefined || resultOnMs === undefined ? null

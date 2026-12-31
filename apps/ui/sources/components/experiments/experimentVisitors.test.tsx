@@ -16,7 +16,7 @@ const VIEW: ExperimentView = {
     title: 'More visitors sign up', measure: { lowerIsBetter: false, target: 10, targetIncluded: true, aim: null, format: (value) => `${value} of 100`, formatBare: String, formatSpelled: (value) => `${value} of 100`, formatChange: () => '', formatTarget: String },
     before: { value: null, readings: [] }, tries: [], current: null, bestId: null, maxTries: null, reached: false, paused: false, end: null, confirmed: null,
 };
-const words = { outcome: (outcome: string) => outcome, short: (kind: string) => kind, said: (kind: string) => kind, few: () => 'few', limitOpen: 'open', numbers: (numbers: { value: string; before: string; visitors: string }) => `${numbers.value} instead of ${numbers.before}, ${numbers.visitors} visitors` };
+const words = { outcome: (outcome: string) => outcome, short: (kind: string) => kind, said: (kind: string) => kind, few: () => 'few', limitOpen: 'open', refused: (code: string) => code, numbers: (numbers: { value: string; before: string; visitors: string }) => `${numbers.value} instead of ${numbers.before}, ${numbers.visitors} visitors` };
 const version = (id: string) => ({ id, name: `Version ${id}`, value: { kind: 'text' as const, text: id } });
 const read = (record: Partial<ExperimentVisitorRecord>, view = VIEW) => readExperimentVisitorView(view, { versions: ['today', 'a', 'b', 'c', 'd'].map(version), rounds: [], ...record }, words);
 const FIRST = { round: 1, bestVersionId: 'today', shown: ['a', 'b'], shares: [50, 25, 25], results: [

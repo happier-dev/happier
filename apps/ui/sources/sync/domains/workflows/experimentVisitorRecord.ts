@@ -45,10 +45,12 @@ export type ExperimentVisitorRecordRound = Readonly<{
 
 export type ExperimentVisitorRecord = Readonly<{
     endsAtMs?: number;
+    /** The site, as its own page names it. */
+    place?: string;
     versions: readonly ExperimentVisitorRecordVersion[];
     rounds: readonly ExperimentVisitorRecordRound[];
     stage?: 'making' | 'checking' | 'comparing' | 'publishing' | 'visitors' | 'reading';
-    /** Why the numbers of a finished round can't be read, in the site's own words. */
+    /** Why the numbers of a finished round can't be read, by the site's own code. */
     readingProblem?: string;
     question?: Readonly<{
         asks: readonly ('winner' | 'next_round')[];

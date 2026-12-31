@@ -276,6 +276,7 @@ let inlineWorkflow: Readonly<{ id: string; name: string }> | null = null;
 const appliedRuntime = vi.hoisted(() => ({ serverId: 'server-a', serverUrl: 'https://server-a', generation: 0 }));
 let servedHomeId = 'server-a';
 const runStorageHomes: string[] = [];
+const runStorageAccepts: Array<string | null> = [];
 const occurrenceDetailRequests: string[] = [];
 const sourceHeaderReads: unknown[] = [];
 let sourceArtifactAccess: 'owner' | 'edit' | 'admin' | 'view' = 'view';
@@ -1188,6 +1189,7 @@ beforeEach(async (context) => {
     storedRunExecutionSeeds.clear();
     keyedInvocationProgress.clear();
     runStorageHomes.length = 0;
+    runStorageAccepts.length = 0;
     sourceHeaderReads.length = 0;
     disclosedProgressIds.length = 0;
     sourceArtifactAccess = 'view';
@@ -1331,6 +1333,7 @@ beforeEach(async (context) => {
             }
             if (target.pathname === '/v3/automations/runs/workflow-storage') {
                 runStorageHomes.push(target.origin);
+                runStorageAccepts.push(new Headers(init?.headers).get('Accept'));
                 const operation = fixtureRecord(JSON.parse(String(init?.body)));
                 if (operation.operation === 'get' && supplementalRecoveryLookupPending && supplementalRecoveryLookupFailure) {
                     supplementalRecoveryLookupPending = false;
@@ -2460,6 +2463,72 @@ describe('WorkflowRunScreen', () => {
             expect(screen.findAllHostsByTestId('workflow-run-header').flatMap((header) => header.findAll((node) => node.props.role === 'heading'
                 || node.props.accessibilityRole === 'header'))).toHaveLength(0);
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    /** Rows of one experiment whose visitors decide: what its site is called, and the round they saw. */
+    const visitorRow = (runId: string, blockId: string, round: number, sequence: string, lifecycle: 'completed' | 'waiting_for_review', result?: unknown) => {
+        const index = createWorkflowInvocationIndexFixture({ id: `${blockId}-row`, runId, sequence, lifecycle });
+        return { index, parentRevision: 0, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: lifecycle === 'completed' ? 'action' : 'wait', attempt: index.attempt,
+            logicalInvocationRecordId: index.id, invocationPath: { blockId, scope: [{ kind: 'iteration', blockId: 'visitor-rounds', index: round - 1 }] }, ...(result === undefined ? {} : { result }) }) };
+    };
+    const shownRound = (runId: string) => [
+        visitorRow(runId, 'visitor-admission-list', 1, '1', 'completed', { items: [{ environmentId: 'site', environmentName: 'Shop, live' }] }),
+        visitorRow(runId, 'visitor-switch', 1, '2', 'completed', {}),
+        visitorRow(runId, 'visitor-view', 1, '3', 'completed', { stage: 'visitors', round: 1, split: { serverId: 'home', environmentId: 'site', key: 'signup', testId: 'test', round: 1, allocationRevision: 13 },
+            bestVersionId: 'original', shown: ['calm'], shares: [50, 50], versions: ['original', 'calm'].map((id) => ({ id, name: id, value: { kind: 'branch', name: id } })),
+            enrollmentStartsAtMs: 1, newVisitorsUntilMs: 2, resultOnMs: 3, ideas: [] }),
+    ];
+
+    it('says why Stop didn’t bring the visitors back, and asks the site once more', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const details = shownRound(run.id);
+        const cancelled = { ...run, state: 'cancelled' as const, revision: run.revision + 1 };
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN }, invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-stop')).not.toBeNull());
+            expect(screen.findByTestId('experiment-visitor-try-again')).toBeNull();
+            detailActions.cancelRun.mockResolvedValueOnce({ run: cancelled, intent: 'cancelled', onStop: { actionId: 'deployment.version.stop', status: 'unconfirmed', result: { ok: false, error: 'deployment_access_denied' } } });
+            await screen.pressByTestIdAsync('experiment-stop');
+            await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-try-again')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('visitorVersions.noRight ');
+            expect(runStorageAccepts).toContain('application/vnd.happier.workflow-run-stop+json');
+            expect(screen.findByTestId('experiment-stop')).toBeNull();
+
+            detailActions.cancelRun.mockResolvedValueOnce({ run: { ...cancelled, revision: cancelled.revision + 1, availability: { ...cancelled.availability, cancel: false } }, intent: 'cancelled',
+                onStop: { actionId: 'deployment.version.stop', status: 'confirmed', result: {} } });
+            await screen.pressByTestIdAsync('experiment-visitor-try-again');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('experimentVisitors.back.done'));
+            expect(detailActions.cancelRun).toHaveBeenCalledTimes(2);
+            expect(screen.findByTestId('experiment-visitor-try-again')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each([
+        ['visitor-answer', { asks: ['winner', 'next_round'], favouredVersionId: 'calm', nextVersionIds: ['bold'] }, [['keep_and_show', { choice: 'keep_and_show', versionId: 'calm' }], ['leave_out', { choice: 'go_back' }]]],
+        ['visitor-answer-next', { asks: ['next_round'], nextVersionIds: ['bold'] }, [['show', 'show'], ['not_now', 'not_now']]],
+    ] as const)('hands the visitors’ question at %s exactly the answer that was pressed', async (blockId, asked, presses) => {
+        const run = createWorkflowRunSummaryFixture({ state: 'waiting_for_review', origin: { kind: 'direct' }, availability: { cancel: true, pause: false } });
+        const details = [...shownRound(run.id),
+            visitorRow(run.id, 'visitor-previews', 2, '4', 'completed', { ideas: [{ versionId: 'bold' }] }),
+            visitorRow(run.id, 'visitor-question', 2, '5', 'completed', { question: { ...asked, answerUntilMs: 9, nextResultOnMs: 8, choices: [] } }),
+            visitorRow(run.id, blockId, 2, '6', 'waiting_for_review')];
+        const { workflowRunDetailActions } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        const answer = vi.spyOn(workflowRunDetailActions, 'completeReview').mockRejectedValue(new WorkflowActionError({ message: 'machine_offline', rawCode: 'machine_offline' }));
+        const screen = await renderRunScreen({ run, definition: { ...DEFINITION, starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN }, invocations: details.map(({ index }) => index), invocationDetails: details });
+        try {
+            for (const [button, value] of presses) {
+                await vi.waitFor(() => expect(screen.findByTestId(`experiment-visitor-${button}`)?.props.disabled).toBe(false));
+                await screen.pressByTestIdAsync(`experiment-visitor-${button}`);
+                expect(answer).toHaveBeenLastCalledWith({ runId: run.id, invocation: { recordId: `${blockId}-row` }, mode: 'use_result', expectedContentRevision: details.at(-1)!.index.contentRevision, value });
+                // A refusal is said beside the question, which can then be answered again.
+                await vi.waitFor(() => expect(screen.findByTestId('experiment-visitor-question-problem')).not.toBeNull());
+            }
+        } finally {
+            answer.mockRestore();
             await screen.unmount();
         }
     });

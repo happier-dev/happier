@@ -7,6 +7,7 @@ import { useWorkflowRunInvocationHistory } from '@/components/workflows/run/useW
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { projectExperimentRun, type ExperimentAttempt, type ExperimentRun, type ExperimentStep } from '@/sync/domains/workflows/experimentRun';
+import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 
@@ -30,15 +31,17 @@ export function useExperimentRunView(input: Readonly<{
     maxTries: number | null;
     spending?: string;
     originalCommittedRevision?: string | undefined;
+    /** What Stop was told about the visitors. */
+    stop?: ExperimentVisitorStop;
 }>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; failure: unknown }> {
-    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision } = input;
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop } = input;
     const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
     const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
     const experiment = React.useMemo(() => known?.history.loaded !== true ? null : projectExperimentRun(run, selectWorkflowRunWindowInvocations(known, 'history').map((index) => {
         const progress = selectWorkflowInvocationCurrentOpened(known, index.id)?.progress;
         return { index, ...(progress ? { progress } : {}) };
-    })), [known, run]);
+    }), stop), [known, run, stop]);
     const paused = run.state === 'paused' || run.state === 'pause_requested' || (run.state === 'interrupted' && run.availability.resumeBoundary);
     const tried = React.useMemo(() => experiment === null ? null : readExperimentView(experiment, {
         title, maxTries, paused, ...(spending ? { spending } : {}),

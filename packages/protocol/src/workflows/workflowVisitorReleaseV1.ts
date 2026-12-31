@@ -159,7 +159,8 @@ export const WorkflowVisitorPermissionInputV1Schema = lazyZodSchema(() => z.stri
     revision: z.number(), keep: z.optional(DeploymentVersionWriteResultV1Schema), decision: z.optional(visitorDecisionResult),
 }));
 
-const visitorRecordRow = lazyZodSchema(() => z.object({
+/** What one round recorded: the row `visitor_record` leaves behind, which `visitor_finish` and a page read back. */
+export const WorkflowVisitorRoundRecordV1Schema = lazyZodSchema(() => z.object({
     round: z.number(), keep: z.nullable(visitorKeep), startRefusal: z.optional(name),
     release: z.optional(StrictJsonValueSchema), reading: z.optional(visitorReading),
     view: z.optional(z.union([visitorView, z.object({ ok: z.literal(false) })])),
@@ -167,7 +168,7 @@ const visitorRecordRow = lazyZodSchema(() => z.object({
 }));
 export const WorkflowVisitorFinishInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_finish'), address, endsAtMs: z.number(),
-    rounds: z.optional(z.array(z.object({ 'visitor-record': z.optional(visitorRecordRow) }))),
+    rounds: z.optional(z.array(z.object({ 'visitor-record': z.optional(WorkflowVisitorRoundRecordV1Schema) }))),
 }));
 export const WorkflowVisitorRecordInputV1Schema = lazyZodSchema(() => z.strictObject({
     phase: z.literal('visitor_record'), address, startRefusal: z.optional(name), keepRequested: z.optional(name), endsAtMs: z.number(),
@@ -212,19 +213,16 @@ function visitorGoalMet(
     return { lt: order < 0, lte: order <= 0, eq: order === 0, gte: order >= 0, gt: order > 0 }[condition.comparator];
 }
 
-type VisitorRecordedRow = {
-    round: number; startRefusal?: string; view?: z.infer<typeof visitorView> | { ok: false }; previews?: z.infer<typeof visitorPreviews>;
-    reading?: z.infer<typeof visitorReading>; keep?: z.infer<typeof visitorKeep> | null;
-    question?: z.infer<typeof visitorQuestion> | null; release?: z.infer<typeof StrictJsonValueSchema>;
-};
+export type WorkflowVisitorRoundRecordV1 = z.infer<typeof WorkflowVisitorRoundRecordV1Schema>;
 
-function recordVisitorExperiment(rows: readonly VisitorRecordedRow[], endsAtMs: number, nowMs: number) {
+/** Every round read together, also while the last one is still open. */
+export function recordWorkflowVisitorRoundsV1(rows: readonly WorkflowVisitorRoundRecordV1[]) {
     const versions = new Map<string, z.infer<typeof visitorView>['versions'][number]>();
     const roundViews = new Map<number, z.infer<typeof visitorView> | { round: number; ideas: z.infer<typeof idea>[] }>();
     const readings = new Map<number, NonNullable<z.infer<typeof visitorReading>['tries']>>();
-    let keep: VisitorRecordedRow['keep'];
-    let question: VisitorRecordedRow['question'];
-    let release: VisitorRecordedRow['release'];
+    let keep: WorkflowVisitorRoundRecordV1['keep'] = null;
+    let question: WorkflowVisitorRoundRecordV1['question'];
+    let release: WorkflowVisitorRoundRecordV1['release'];
     let readingProblem: string | undefined;
     let startRefusal: string | undefined;
     let stage: 'visitors' | 'reading' | undefined;
@@ -259,13 +257,12 @@ function recordVisitorExperiment(rows: readonly VisitorRecordedRow[], endsAtMs: 
         const results = readings.get(round.round);
         return { ...round, ...(results === undefined ? {} : { results }) };
     });
-    return { versions: [...versions.values()], rounds, endsAtMs,
+    return { versions: [...versions.values()], rounds,
         ...(stage ? { stage } : {}), ...(keep ? { keep } : {}),
         ...(release === undefined ? {} : { release }),
         ...(readingProblem === undefined ? {} : { readingProblem }),
         ...(question ? { question } : {}),
-        ...(startRefusal === undefined ? {} : { startRefusal }),
-        ...(nowMs >= endsAtMs && !keep ? { end: 'time' as const } : {}) };
+        ...(startRefusal === undefined ? {} : { startRefusal }) };
 }
 
 const refuse = <T extends string>(reason: T) => ({ ok: false as const, reason });
@@ -422,9 +419,12 @@ export async function executeWorkflowVisitorPhaseV1(
             return { show, revision: input.keep?.revision ?? input.revision,
                 ...(keptVersionId === undefined ? {} : { keptVersionId }) };
         }
-        case 'visitor_finish':
-            return recordVisitorExperiment((input.rounds ?? []).flatMap(round =>
-                round['visitor-record'] ? [round['visitor-record']] : []), input.endsAtMs, context.nowMs);
+        case 'visitor_finish': {
+            const recorded = recordWorkflowVisitorRoundsV1((input.rounds ?? []).flatMap(round =>
+                round['visitor-record'] ? [round['visitor-record']] : []));
+            return { ...recorded, endsAtMs: input.endsAtMs,
+                ...(context.nowMs >= input.endsAtMs && !recorded.keep ? { end: 'time' as const } : {}) };
+        }
         case 'visitor_record': {
             const versionId = input.autoKeptVersionId ?? input.keepRequested;
             const keep = versionId === undefined ? null : input.autoKeptVersionId || input.keep

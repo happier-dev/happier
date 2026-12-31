@@ -141,8 +141,11 @@ export type WorkflowVisitorLiveRoundViewV1 = Readonly<{
     stage: 'visitors' | 'reading';
     split: WorkflowVisitorSplitV1;
     round: number;
+    /** What the new ones stand against. */
     bestVersionId?: string;
+    /** The new ones by place. */
     shown: readonly string[];
+    /** The best so far, then each new one. */
     shares: readonly number[];
     versions: readonly { id: string; name: string; value: DeploymentVersionValueV1; picture?: { uri: string } }[];
     enrollmentStartsAtMs: number;
@@ -164,14 +167,13 @@ export function projectWorkflowVisitorRoundV1(
     const { startedAtMs, newVisitorsUntilMs, resultOnMs, endsAtMs } = test;
     const stage = deploymentVersionReadingReachedV1(test, nowMs) ? 'reading' : 'visitors';
     const shares = test.shares.filter(share => share.percent > 0);
-    const shown = shares.map(share => share.versionId);
-    const participating = new Set(shown);
+    const [bestVersionId, ...shown] = shares.map(share => share.versionId);
+    const participating = new Set(shares.map(share => share.versionId));
     const versions = (row.serving?.versions ?? []).filter(version => participating.has(version.id)).map(version => {
         const picture = ideas.find(idea => idea.versionId === version.id)?.picture;
         return { ...version, name: version.value.kind === 'branch' ? version.value.name : version.id,
             ...(picture ? { picture } : {}) };
     });
-    const bestVersionId = shown[0];
     return {
         stage, split, round: split.round, shown, shares: shares.map(share => share.percent), versions,
         ...(bestVersionId === undefined ? {} : { bestVersionId }),

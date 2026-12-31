@@ -15,12 +15,12 @@ import { hasUnkeptBetterVersion, isExperimentStartUnmeasured, type ExperimentVie
 import type { ExperimentAnswering } from './useExperimentAnswer';
 
 /** What happens now: the running try, the question after one, the pause, or why it ended. */
-export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering }>) {
+export function ExperimentNow(props: Readonly<{ view: ExperimentView; beside?: boolean; dock?: boolean; question?: ExperimentAnswering; visitorQuestion?: ExperimentVisitorAnswering; onTryAgain?: () => void }>) {
     const { view } = props;
     const { theme } = useUnistyles();
     const { end, visitors } = view;
     if (end === null && view.hold !== undefined) return <ExperimentNowLine testID="experiment-hold" icon={<Icon name="clock" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} title={view.hold} beside={props.beside} />;
-    if (visitors?.now) return <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} />;
+    if (visitors?.now) return <ExperimentVisitorsNow now={visitors.now} beside={props.beside} dock={props.dock} answering={props.visitorQuestion} onTryAgain={props.onTryAgain} />;
     // Visitors decide in rounds: what the Run doesn’t say about one isn’t guessed from the tries.
     if (visitors && end === null) return null;
     if (end !== null) {

@@ -1,3 +1,4 @@
+import { describeVersionFailure } from '@/components/projects/deployments/versions/useVersionEffect';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
@@ -44,6 +45,7 @@ export function describeExperimentReadingProblem(problem: ExperimentReadingProbl
 export const EXPERIMENT_VISITOR_WORDS: ExperimentVisitorWords = {
     outcome: (outcome) => t(`experimentVisitors.outcome.${outcome}`), short: (kind) => t(`experimentVisitors.short.${kind}`), said: (kind) => t(`experimentVisitors.said.${kind}`),
     numbers: (numbers) => t('experimentVisitors.question.numbers', numbers), few: (numbers) => t('experimentVisitors.said.few', numbers),
+    refused: (code, place) => place === undefined ? t('visitorVersions.failed') : describeVersionFailure(code, place),
 };
 
 /** Where an experiment with visitors is, in the few words beside a name: its round, or that it waits for an answer. */

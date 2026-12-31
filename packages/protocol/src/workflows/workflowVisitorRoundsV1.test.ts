@@ -218,6 +218,7 @@ describe('reading and asking about a visitor round', () => {
         const view = projectWorkflowVisitorRoundV1(split, listed, ideas, 2 * day);
         expect(view).toMatchObject({
             stage: 'visitors', enrollmentStartsAtMs: day, newVisitorsUntilMs: 2 * day, resultOnMs: 3 * day,
+            bestVersionId: 'original', shown: ['r2-b'], shares: [50, 50],
             ideas: [{ versionId: 'r2-b', fate: 'shown' }, ideas[1], ideas[2]],
         });
         expect(view?.ideas[0]).not.toHaveProperty('picture');

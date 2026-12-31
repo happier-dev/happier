@@ -37,7 +37,7 @@ import type {
 import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunOwnerCancelResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -646,6 +646,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
      * this only agrees with it.
      */
     const [cancelRequestReceipt, setCancelRequestReceipt] = React.useState(false);
+    /** What the site of a stopped experiment answered; the Run keeps only whether it can be asked again. */
+    const [stopAnswer, setStopAnswer] = React.useState<WorkflowRunOwnerCancelResultV1['onStop']>(undefined);
     /**
      * The permission decisions this screen has sent and not seen settle.
      *
@@ -725,6 +727,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         setPendingOperation(null);
         setControlError(null);
         setCancelRequestReceipt(false);
+        setStopAnswer(undefined);
         setPendingPermissionDecisions(EMPTY_PERMISSION_DECISIONS);
         pendingPermissionDecisionsRef.current = EMPTY_PERMISSION_DECISIONS;
         setLoadingMoreInvocations(false);
@@ -1452,6 +1455,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const cancelRequested = summary !== null
         && !isTerminalWorkflowRunState(summary.state)
         && (cancelRequestReceipt || allInvocations.some((entry) => entry.lifecycle === 'cancel_requested'));
+    const stopping = pendingOperation?.kind === 'cancel';
+    const experimentStop = React.useMemo(() => ({ pending: stopping, answer: stopAnswer }), [stopAnswer, stopping]);
     const mayProduceReview = React.useMemo(() => workflowRunMayProduceReview({
         definition: visibleDefinition,
         frozenChildren: visibleAcceptedContext?.frozenChildren,
@@ -1858,7 +1863,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const settleControl = React.useCallback((result: Readonly<{
         run: WorkflowRunSummaryV1;
         intent: 'pause_requested' | 'paused' | 'resumed' | 'recovery_required' | 'unavailable' | 'cancel_requested' | 'cancelled';
+        onStop?: WorkflowRunOwnerCancelResultV1['onStop'];
     }>) => {
+        if (result.onStop) setStopAnswer(result.onStop);
         if (result.intent === 'cancel_requested') setCancelRequestReceipt(true);
         settleRun(result);
     }, [settleRun]);
@@ -3323,6 +3330,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 onPause={canEdit && summary.availability.pause ? () => { void submitControl('pause'); } : undefined}
                 onResume={canEdit && summary.availability.resumeBoundary ? () => { void submitControl('resume'); } : undefined}
                 onStop={canStop && !isTerminalWorkflowRunState(summary.state) ? () => { void submitControl('cancel'); } : undefined}
+                onTryAgain={canStop && summary.state === 'cancelled' && summary.availability.cancel ? () => { void submitControl('cancel'); } : undefined}
+                stop={experimentStop}
             />}{fileReview?.startSheet}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
         </View>

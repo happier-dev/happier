@@ -9,6 +9,7 @@ import { sendNoteToLead } from '@/components/sessions/work/sendNoteToLead';
 import { Modal } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useWorkspaceRefs } from '@/sync/domains/state/storage';
+import type { ExperimentVisitorStop } from '@/sync/domains/workflows/experimentVisitorRows';
 import { resolveWorkflowProjectWorkspaceRefId } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -20,6 +21,7 @@ import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
 import { useExperimentAnswer } from './useExperimentAnswer';
+import { useExperimentVisitorAnswer } from './useExperimentVisitorAnswer';
 import { useExperimentReviews, type ExperimentReviewHref } from './useExperimentReviews';
 import { useExperimentRunView } from './useExperimentRunView';
 
@@ -58,16 +60,20 @@ export function ExperimentRunPage(props: Readonly<{
     onPause?: () => void;
     onResume?: () => void;
     onStop?: () => void;
+    /** Asks the site of a stopped Run once more to bring its visitors back. */
+    onTryAgain?: () => void;
+    stop?: ExperimentVisitorStop;
     /** What the Run waits for before it can go on, in the words of its own page. */
     hold?: string;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, ...page } = props;
-    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision });
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, hold, stop, ...page } = props;
+    const { view: read, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision, stop });
     const movedFrom = readExperimentRunMovedFrom(inputs);
     // Another computer has a note of its own that says why the kept version couldn't be measured there.
     const reasoned = read !== null && movedFrom === null && read.moved?.reason !== undefined ? { ...read, endReason: read.endReason ?? read.moved.reason } : read;
     const view = reasoned !== null && hold !== undefined ? { ...reasoned, hold } : reasoned;
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
+    const visitorQuestion = useExperimentVisitorAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
     const workspaceRefId = project && (project.workspaceRefId
@@ -123,6 +129,7 @@ export function ExperimentRunPage(props: Readonly<{
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && movedFrom !== null ? <ExperimentRunMovedNote view={view} runId={movedFrom} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && !view.visitors && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
+            visitorQuestion={visitorQuestion}
             {...(onMeasure === undefined || view.visitors ? {} : { onKeep: () => keep(view.bestId), onKeepVersion: keep, onMeasureAgain: () => keep(fellId), onMeasureToday: () => onMeasure(inputs) })}
             {...(problem === undefined || measurement === null ? {} : { onRepair: () => repair(problem, measurement) })}
             {...(sessionId === undefined ? { messageField: startStatus } : {

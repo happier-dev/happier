@@ -55,6 +55,7 @@ export function ExperimentPage(props: Readonly<{
     onPause?: () => void;
     onResume?: () => void;
     onStop?: () => void;
+    onTryAgain?: () => void;
     /** Offered at the end: measure the best one again and keep it, or let somebody read it. */
     onKeep?: () => void;
     onReview?: () => void;
@@ -186,7 +187,7 @@ export function ExperimentPage(props: Readonly<{
                     <ScrollView contentContainerStyle={styles.phoneBody}>
                         <Headline view={view} phone />
                         {props.note}
-                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
+                        {asking ? <ExperimentNow view={view} question={props.question} /> : <View style={styles.nowCard}><ExperimentNow view={view} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} />{ending ? <View style={styles.phoneEnding}>{ending}</View> : null}{limit}</View>}
                         <View style={styles.phoneTools}>{tabs}{controls}</View>
                         {pageView === 'path' ? <ExperimentLadder view={view} onOpen={open} />
                             : <ExperimentTryList view={view} openId={null} compact onOpen={open} />}
@@ -209,7 +210,7 @@ export function ExperimentPage(props: Readonly<{
             </View>
             <View style={styles.dock}>
                 <View style={styles.dockLine}>
-                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} /></View>{ending}
+                    <View style={styles.dockNow}><ExperimentNow view={view} beside={roomy} dock question={props.question} visitorQuestion={props.visitorQuestion} onTryAgain={props.onTryAgain} /></View>{ending}
                     {view.end === null && !wideNow && props.messageField ? <View style={styles.dockField}>{props.messageField}</View> : null}
                 </View>
                 {limit}
