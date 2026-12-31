@@ -103,8 +103,8 @@ describe('Session-owned question answer return', () => {
                 capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
             machineAdmissionTransport: async request => {
                 expect(request.sessionId).toBe(sessionId);
-                expect(request.targetMachineId).toBe('worker-machine');
                 if ('operation' in request) throw new Error('Expected Pending enqueue');
+                expect(request.targetMachineId).toBe('worker-machine');
                 pending.push(request);
                 return { status: 'accepted', localId: request.localId };
             },

@@ -632,7 +632,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     let homeExchangeTail = Promise.resolve();
     const repeatUntilHomeAnswers: NonNullable<PendingSession['repeatUntilHomeAnswers']> = async (_id, exchange) => {
       // The Home transport serializes exchanges in the Session's publication order.
-      const answer = homeExchangeTail.then(exchange);
+      const answer = homeExchangeTail.then(() => exchange());
       homeExchangeTail = answer.catch(() => {});
       await answer;
     };

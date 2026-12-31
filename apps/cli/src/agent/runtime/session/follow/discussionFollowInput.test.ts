@@ -12,6 +12,7 @@ import type { Credentials } from '@/persistence';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createMutableApiSessionClientFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
+import type { MachinePendingEnqueueTransport } from '@/api/machine/enqueueSessionPendingByMachine';
 import { buildPluginSessionInputAdmissionV1 } from '@/session/services/sessionInputAdmissionIdentity';
 import { readSessionInputRequest, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { openSessionEncryptionContextFromCredentials, openSessionMessageContent } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -29,6 +30,11 @@ import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/session
 import { SessionTargetV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { ArtifactReadHeadersBatchInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+
+const pendingInputOnly = (admit: CliActionMachineAdmissionTransport): MachinePendingEnqueueTransport => (request, options) => {
+  if ('operation' in request) throw new Error('Expected Pending input');
+  return admit(request, options);
+};
 
 const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), request: vi.fn() }));
 const runSessionFollowSourceRequest = <T>(input: Readonly<{ request: () => T }>): T => input.request();
@@ -160,7 +166,7 @@ it.each(['agent_session', 'workflow', 'public_share_guest', 'forwarded_guest'] a
   const localId = deriveDiscussionFollowInputLocalIdV1(original);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
@@ -237,7 +243,7 @@ it('admits nothing and requests no parent when the original read is cancelled', 
   });
   const admission = vi.fn<CliActionMachineAdmissionTransport>();
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
@@ -258,7 +264,7 @@ it('does not admit an unaddressed question through Follow when a workflow could 
   });
   const admission = vi.fn<CliActionMachineAdmissionTransport>();
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
@@ -298,7 +304,7 @@ it.each([
     // and requestInactiveSessionResume remain the production owners.
     const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
     const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-      getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+      getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
       runSessionFollowSourceRequest,
     } });
     const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null }, spawnSession });
@@ -343,7 +349,7 @@ it.each([{ keyedBy: 'the Account', wakes: 1 }, { keyedBy: 'someone with only its
     const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
     const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
     const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-      getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+      getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
       runSessionFollowSourceRequest,
     } });
     const intake = createDiscussionFollowInputIntake({ session, credentials, spawnSession });
@@ -377,7 +383,7 @@ it.each(['busy', 'person_stopped', 'muted'] as const)('keeps default-Quiet direc
     ? { status: 'rejected', code: 'session_input_muted' } : { status: 'accepted', localId });
   const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null }, spawnSession });
@@ -409,7 +415,7 @@ it('labels a former Account from accessibility even while its sanitized profile 
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -456,7 +462,7 @@ it.each([false, true])('projects Discussion Session participants through compose
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const intake = createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } });
@@ -518,7 +524,7 @@ it.each([false, true])('admits a human-addressed original into existing Machine 
   const session = createMutableApiSessionClientFixture({ sessionId,
     serverBinding: { serverId: 'device-local-question-profile', serverUrl: 'https://question-home.test' }, overrides: {
     getServerFeaturesSnapshot: () => home,
-    getMachineAdmissionTransport: () => admission,
+    getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const binding = session.getServerBinding();
@@ -642,7 +648,7 @@ it.each([
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const admitted = await createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } })({
@@ -697,7 +703,7 @@ it.each(['typed', 'text'] as const)('refuses a non-Session Workflow producer wit
   });
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId: 'unused' }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   expect(await createDiscussionFollowInputIntake({ session, credentials: { token: 'token', encryption: null } })({
@@ -747,7 +753,7 @@ it.each(['plain', 'e2ee'] as const)('returns a published answer to the asking %s
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const spawnSession = vi.fn(async () => { throw new Error('An answer must not start its asking Session'); });
@@ -792,7 +798,7 @@ it.each(['private', 'unavailable', 'shared_bot'] as const)('labels a foreign sen
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -823,7 +829,7 @@ it.each(['comment', 'proposal', 'inherited', 'redo-reply', 'redo-edited-context'
   const localId = deriveDiscussionFollowInputLocalIdV1(observedAddressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, serverBinding: { serverId: 'captured-home', serverUrl: 'http://captured-home.test' }, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const binding = session.getServerBinding();
@@ -997,7 +1003,7 @@ it.each(['denied', 'unavailable', 'malformed'] as const)('does not admit Doc sou
   const localId = deriveDiscussionFollowInputLocalIdV1(addressing);
   const admission = vi.fn<CliActionMachineAdmissionTransport>(async () => ({ status: 'accepted', localId }));
   const session = createMutableApiSessionClientFixture({ sessionId, overrides: {
-    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => admission,
+    getServerFeaturesSnapshot: () => features, getMachineAdmissionTransport: () => pendingInputOnly(admission),
     runSessionFollowSourceRequest,
   } });
   const ref = { kind: 'doc', serverId: session.getServerBinding().serverId, artifactId: 'doc' };

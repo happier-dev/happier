@@ -246,8 +246,9 @@ describe('Discussion recipient chip model', () => {
         const menu = () => {
             const popover = createRecipientMultiSelectActionChip({ isReadOnly: false, model: hook.getCurrent().selection })!.collapsedOptionsPopover!;
             if (popover.presentation !== 'list' || popover.selection?.kind !== 'multiple') throw new Error('Expected the To list');
+            const { selectedIds } = popover.selection;
             const rows = popover.rootStep!.sections.flatMap(section => section.kind === 'static' ? section.options : []);
-            return { rows: rows.map(row => row.id), ticked: rows.map(row => row.id).filter(id => popover.selection!.selectedIds.has(id)),
+            return { rows: rows.map(row => row.id), ticked: rows.map(row => row.id).filter(id => selectedIds.has(id)),
                 press: (id: string) => act(() => rows.find(row => row.id === id)!.onSelect?.()) };
         };
         expect(menu().rows).toEqual(['everyone', 'account:sam', 'nobody', 'invite-agent']);
