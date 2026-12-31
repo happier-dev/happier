@@ -1005,6 +1005,8 @@ export type AgentState = {
         answerDetails?: import('@happier-dev/protocol/tools/structuredQuestionAnswersV1').StructuredQuestionAnswerDetailsV1,
         status: 'canceled' | 'denied' | 'approved',
       reason?: string,
+        /** Why a helper's open question closed without an answer. */
+        canceledCause?: 'run_ended' | 'run_turn_stopped',
       mode?: PermissionMode,
         decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort',
         allowedTools?: string[]

@@ -42,7 +42,7 @@ const asksOf = (name: string) => t('tools.askUserQuestion.trayAsks', { name });
 let home: Awaited<ReturnType<typeof serveSessionActionHome>>;
 beforeEach(async () => {
     routerPush.mockClear();
-    home = await serveSessionActionHome({ homes: [{ key: 'a', serverUrl: 'https://home-a.example.test', accountId: 'alice', profile: { name: 'Alice' } }] });
+    home = await serveSessionActionHome({ homes: [{ key: 'a', serverUrl: 'https://home-a.example.test', accountId: 'alice', profile: { name: 'Alice' } }], route: () => undefined });
 });
 afterEach(async () => {
     await standardCleanup();
