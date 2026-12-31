@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID, NotificationsNotifyMeResultV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { HealthCheckAlertChannelV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { sendMorningDigestV1, type MorningDigestV1 } from '@happier-dev/protocol/workflows/builtins/morningDigestProjection';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -69,7 +70,7 @@ function MorningBriefSendSheet({ brief, lifetime, setChrome, onClose }: SendProp
         setProblem(null);
         try {
             const { serverId, accountId } = lifetime.scope;
-            const result = await sendMorningDigestV1({ brief, destination: to, message, review: async () => true, execute: createFrontDoorActionExecute(),
+            const result = await sendMorningDigestV1({ brief, destination: HealthCheckAlertChannelV1Schema.parse(to), message, review: async () => true, execute: createFrontDoorActionExecute(),
                 context: { surface: 'ui', authority: 'present_user', serverId, runtimeAccountId: accountId, actionRequestId: randomUUID() } });
             const reached = result.ok ? NotificationsNotifyMeResultV1Schema.safeParse(result.result).data : undefined;
             if (!result.ok) setProblem(resolveActionExecutionFailureMessage(result, t('morningBrief.sendFailed')) ?? t('morningBrief.sendFailed'));

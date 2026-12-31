@@ -57,8 +57,15 @@ function readRetainedPlainNoticePresentation(
 ): WorkflowCheckToldNoticeV1 | undefined {
     if (artifact.encryptionMode !== 'plain') return undefined;
     const envelope = ArtifactBodyEnvelopeV1StoredSchema.safeParse(decodePlainArtifactStoredContent(artifact.body));
-    const opened = { ...artifact, header: decodePlainArtifactStoredContent(artifact.header), body: envelope.data?.body,
-        shared: Boolean(artifact.sharedTeamIds?.length) };
+    const opened: Parameters<typeof readOwnedNoticeMetricCurveV1>[0] = {
+        artifactId: artifact.id,
+        ownerAccountId: artifact.ownerAccountId ?? undefined,
+        access: artifact.access,
+        publicAudience: artifact.publicAudience,
+        header: decodePlainArtifactStoredContent(artifact.header),
+        body: envelope.data?.body,
+        shared: Boolean(artifact.sharedTeamIds?.length),
+    };
     const notice = readOwnedNoticeArtifactV1(opened, accountId);
     if (!notice || notice.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1 || notice.source.kind !== 'host'
         || notice.source.topic !== 'notify_me' || notice.source.actionRequestId !== artifact.id) return undefined;

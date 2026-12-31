@@ -173,6 +173,8 @@ export function readSignedSessionAuthenticationFromRequest(request: Parameters<t
 }
 
 /** The sign-in of the request a Team operation carries, for the resource reads it makes. Without one there is none. */
+export function sessionAccessAuthenticationFromTeamOperation(authentication: TeamOperationAuthenticationContext): SessionAccessAuthentication;
+export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined;
 export function sessionAccessAuthenticationFromTeamOperation(authentication: Partial<TeamOperationAuthenticationContext> | undefined): SessionAccessAuthentication | undefined {
     return authentication?.authenticationAuthority && { env: authentication.env ?? process.env,
         authority: authentication.authenticationAuthority, authenticationEvidence: authentication.authenticationEvidence };

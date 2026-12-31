@@ -303,10 +303,14 @@ function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSou
     return null;
 }
 
-/** Where a check of a computer reads its numbers, as it was saved; null for one of the Home. */
+/** Where a check reads its numbers: from the computer workflow or the saved Home schedule. */
 export function readCheckSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | null {
     const source = readSource(set, artifactId);
-    return source === 'other' ? null : source;
+    if (source !== null) return source === 'other' ? null : source;
+    if (set.hostedDataViewArtifactId !== artifactId) return null;
+    const chartRef = set.triggers.find((trigger): trigger is Extract<WorkflowTriggerSetV1['triggers'][number], { kind: 'schedule' }> =>
+        trigger.kind === 'schedule')?.chartRef;
+    return chartRef?.artifactId === artifactId ? { viewRef: chartRef, granularity: 'day' } : null;
 }
 
 /** The saved View a check reads, whoever looks; null for one that reads something else. */

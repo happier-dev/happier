@@ -19,6 +19,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployment
 import type { AutomationActionConsentTrigger, AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AutomationPluginEventTrigger } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { AutomationHomeViewCheckDefinitionTrigger, AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
@@ -125,15 +126,21 @@ export function formatNextScheduledRunAccessibilityLabel(nextRunAt: number | nul
 export type TriggerSummarySource =
     | Pick<AutomationActionTrigger, 'kind' | 'phase' | 'actionIds' | 'mode' | 'onFailure' | 'subject' | 'filter'>
     | AutomationActionConsentTrigger
+    | Pick<AutomationScheduleTrigger, 'kind' | 'schedule'>
     | Readonly<{
-        kind: 'schedule';
-        schedule: Readonly<{ kind: 'once'; scheduledAt: number }>
-            | Readonly<{ kind: 'cron' | 'interval'; scheduleExpr: string | null; everyMs: number | null }>;
+        kind: 'pluginEvent';
+        eventRef: AutomationPluginEventTrigger['eventRef'] | AutomationPluginEventDefinitionTrigger['eventRef']
+            | AutomationHomeViewCheckDefinitionTrigger['eventRef'];
+        displayLabel?: AutomationPluginEventDefinitionTrigger['displayLabel'];
+        sourceConfig?: AutomationPluginEventDefinitionTrigger['sourceConfig'];
+        sourceSelectorId?: AutomationPluginEventTrigger['sourceSelectorId'] | AutomationHomeViewCheckDefinitionTrigger['sourceSelectorId'];
+        sourceContractVersion?: AutomationPluginEventTrigger['sourceContractVersion'] | AutomationHomeViewCheckDefinitionTrigger['sourceContractVersion'];
+        sourceSetupRequired?: 'deploymentControllerChanged';
+        observation?: AutomationPluginEventTrigger['observation'];
+        homeViewCheck?: AutomationPluginEventTrigger['homeViewCheck'] | AutomationHomeViewCheckDefinitionTrigger['homeViewCheck'];
+        observationTransport?: AutomationPluginEventDefinitionTrigger['observationTransport']
+            | AutomationHomeViewCheckDefinitionTrigger['observationTransport'];
     }>
-    | (Pick<AutomationPluginEventTrigger, 'kind' | 'eventRef'> & Readonly<{ displayLabel?: string; sourceConfig?: unknown }>
-        & Partial<Pick<AutomationPluginEventTrigger, 'observation'>>
-        & Readonly<{ observationTransport?: AutomationPluginEventDefinitionTrigger['observationTransport']
-            | AutomationHomeViewCheckDefinitionTrigger['observationTransport'] }>)
     | Readonly<{ kind: 'prComment' | 'ciFailed'; pullRequest?: Readonly<{ repository: string; number: number }> }>
     | Readonly<{
         kind: 'sessionLifecycle';

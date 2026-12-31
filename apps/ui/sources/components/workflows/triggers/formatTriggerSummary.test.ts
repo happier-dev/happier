@@ -46,8 +46,9 @@ describe('formatTriggerSummary', () => {
     });
 
     it('names a check the Home runs, which no computer watches', () => {
+        const homeViewCheck = { automationId: 'check', triggerId: 'trigger', viewId: 'view', viewRevision: 1 };
         expect(formatTriggerSummary({ kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
-            observationTransport: { kind: 'checkpointedPull' } })).toContain('Home view check reached');
+            observationTransport: { kind: 'checkpointedPull' }, homeViewCheck })).toContain('Home view check reached');
     });
 
     it('names retained Health events without a Machine catalog or private source label', () => {

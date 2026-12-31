@@ -4405,9 +4405,9 @@ const AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED = {
 
 function clearSharedChartConsentOnRepoint(
     data: Prisma.AutomationTriggerUncheckedUpdateInput,
-    previousChartArtifactId: string | null,
+    previousChartArtifactId: string | null | undefined,
 ): void {
-    if (data.chartArtifactId !== undefined && data.chartArtifactId !== previousChartArtifactId) {
+    if (data.chartArtifactId !== undefined && data.chartArtifactId !== (previousChartArtifactId ?? null)) {
         data.sharedChartNoticeRecipientsJson = null;
     }
 }
@@ -5257,7 +5257,7 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
 }
 
 function isHostedDeploymentReceiptTrigger(
-    trigger: Extract<AutomationTriggerDefinitionInput, { kind: 'pluginEvent' }>,
+    trigger: Extract<AutomationTriggerDefinitionInput | AutomationTriggerDefinition, { kind: 'pluginEvent' }>,
     environment: { serverId: string; environmentId: string; previewRole?: string },
 ): boolean {
     if (environment.previewRole !== undefined) return false;
@@ -7469,7 +7469,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             }
         }
 
-        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId ?? null);
+        clearSharedChartConsentOnRepoint(data, existing.chartArtifactId);
         const updatedTrigger = await tx.automationTrigger.updateMany({
             where: {
                 id: existing.id,

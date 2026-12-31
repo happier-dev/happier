@@ -45,9 +45,11 @@ export function readSessionReactionWakeMetaV1(meta: unknown): SessionReactionWak
 }
 
 export function isSessionReactionWakeAdmissionV1(
-  receipt: SessionInputAdmissionReceiptV1 | undefined,
-): receipt is Extract<SessionInputAdmissionReceiptV1, { issuer: 'authenticatedAccount' }> & { eventKind: 'reaction' } {
-  return receipt?.issuer === 'authenticatedAccount' && receipt.eventKind === 'reaction';
+  receipt: unknown,
+): receipt is Readonly<{ issuer: 'authenticatedAccount'; eventKind: 'reaction' }> {
+  return typeof receipt === 'object' && receipt !== null
+    && 'issuer' in receipt && receipt.issuer === 'authenticatedAccount'
+    && 'eventKind' in receipt && receipt.eventKind === 'reaction';
 }
 
 export function readAdmittedSessionReactionWakeV1(

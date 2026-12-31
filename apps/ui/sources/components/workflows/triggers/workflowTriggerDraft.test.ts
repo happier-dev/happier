@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowIntendedTriggerV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerSetV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { WorkflowDraftTriggerSnapshotV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 
@@ -108,6 +109,25 @@ describe('workflow trigger draft', () => {
             EMPTY_WORKFLOW_TRIGGER_DRAFT, (clientId, triggerId) => ({ clientId, triggerId })));
         expect(snapshot.rows[0]?.trigger).toMatchObject({ kind: 'sessionLifecycle', filter });
         expect(restoreWorkflowTriggerSnapshot(set, snapshot)).toEqual(EMPTY_WORKFLOW_TRIGGER_DRAFT);
+    });
+
+    it('keeps a Home check locator in pending Event intent', () => {
+        const homeViewCheck = { automationId: 'home-check', triggerId: 'home-trigger', viewId: 'home-view', viewRevision: 1 };
+        const trigger = {
+            kind: 'pluginEvent' as const,
+            enabled: true,
+            eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            sourceSelectorId: 'home-view-check',
+            sourceContractVersion: 1,
+            observationTransport: { kind: 'checkpointedPull' as const },
+            homeViewCheck,
+        };
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'home-check', trigger });
+        const intended = projectWorkflowTriggerEvents(null, draft).intendedTriggers;
+        expect(intended.map(item => WorkflowIntendedTriggerV1Schema.parse(item))).toEqual([{
+            kind: 'pluginEvent', eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+            observationTransport: { kind: 'checkpointedPull' }, homeViewCheck,
+        }]);
     });
 
     it.each(['before', 'after'] as const)('projects the safe %s Action event declaration for a draft', phase => {

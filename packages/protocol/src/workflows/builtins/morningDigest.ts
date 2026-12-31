@@ -69,9 +69,9 @@ export function prepareMorningDigestScheduleV1(params: Readonly<{
   project: NonNullable<WorkflowTriggerAddRequestV1['project']>;
   trigger: Extract<SessionTriggerDefinitionInputV1, { kind: 'schedule' }>;
   leads: readonly Readonly<ActionSessionAddressV1>[];
-}>): WorkflowTriggerAddRequestV1 {
+}>) {
   const leads = readMorningDigestLeadsV1({ [MORNING_DIGEST_LEADS_INPUT]: params.leads });
   if (!leads) throw workflowInputErrorV1(MORNING_DIGEST_LEADS_INPUT, 'invalid_input');
   return { target: { kind: 'inline', definition: morningDigest }, project: params.project,
-    trigger: params.trigger, inputs: { [MORNING_DIGEST_LEADS_INPUT]: [...leads] } };
+    trigger: params.trigger, inputs: { [MORNING_DIGEST_LEADS_INPUT]: [...leads] } } satisfies WorkflowTriggerAddRequestV1;
 }

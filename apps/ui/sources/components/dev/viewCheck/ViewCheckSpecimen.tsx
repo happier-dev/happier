@@ -90,7 +90,8 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
 
 /** One the Home already makes for the same numbers. */
 const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: 'specimen' as never,
-    set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
+    set: { automationId: 'specimen', revision: 1, enabled: true, hostedDataViewArtifactId: 'specimen',
+        triggers: [{ id: 'specimen', enabled: true, kind: 'schedule', chartRef: SOURCE.viewRef }] } as never,
     value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } satisfies ViewCheckRecord;
 
 /** One of a computer that asks an Agent about each crossing. */
@@ -111,7 +112,8 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
 }
 
 const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},
-    set: { automationId: 'specimen', revision: 2, enabled: false, triggers: [{ id: 'specimen', enabled: true, nextRunAt: null }] } as never };
+    set: { ...HOME_CHECK.set, automationId: 'specimen', revision: 2, enabled: false,
+        triggers: [{ id: 'specimen', enabled: true, kind: 'schedule', chartRef: SOURCE.viewRef, nextRunAt: null }] } as never };
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */
 export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string }>) {

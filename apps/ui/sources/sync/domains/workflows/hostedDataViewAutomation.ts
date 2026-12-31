@@ -908,7 +908,7 @@ export async function renewHostedDataViewAutomation(
         }) : undefined;
         const { series, target: publicTarget } = delivery;
         const source = bindHostedDataViewBrokerSource(view, enrollment, { savedQuery, series });
-        draft.publication = { target: publicTarget, source, series };
+        draft.publication = { target: publicTarget, chartRef: { artifactId: view.artifactId, revision: view.revision }, source, series };
     } else if (!await prepareHostedDataViewPublication(draft, target.automationId, operation, reviewed, true)) {
         return false;
     }

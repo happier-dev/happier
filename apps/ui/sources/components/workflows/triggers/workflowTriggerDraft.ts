@@ -410,7 +410,9 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
         if (trigger.kind !== 'pluginEvent') continue;
         triggerEvents.push({ event: trigger.eventRef, payloadSchema: row.payloadSchema });
         if ('observationTransport' in trigger) {
-            intendedTriggers.push({ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport });
+            intendedTriggers.push('homeViewCheck' in trigger
+                ? { kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport, homeViewCheck: trigger.homeViewCheck }
+                : { kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport });
         } else if (row.kind === 'saved' && set) {
             intendedTriggers.push({ kind: 'pluginEvent', automationId: set.automationId, triggerId: row.triggerId, eventRef: trigger.eventRef });
         }

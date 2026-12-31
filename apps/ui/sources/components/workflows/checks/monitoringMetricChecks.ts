@@ -374,34 +374,41 @@ async function readMonitoringTrigger(row: MetricCheckIdentity, lifetime: ServerA
     return { set, trigger };
 }
 
-export async function openMonitoringMetricCheck(row: MetricCheckRow, lifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function openMonitoringMetricCheck(row: MetricCheckIdentity & Partial<Pick<MetricCheckRow, 'destination' | 'name'>>, lifetime: ServerAccountScopeLifetime): Promise<void> {
     if (!lifetime.isCurrent()) return;
-    if (row.destination.kind === 'data_view') {
+    const destination = row.destination;
+    if (destination?.kind === 'data_view') {
         const { showExistingViewCheckSheet } = await import('./ViewCheckSheet');
-        showExistingViewCheckSheet({ artifactId: row.destination.artifactId, automationId: row.automationId,
-            triggerId: row.triggerId, accountLifetime: lifetime, ...(row.name === null ? {} : { name: row.name }) });
+        showExistingViewCheckSheet({ artifactId: destination.artifactId, automationId: row.automationId,
+            triggerId: row.triggerId, accountLifetime: lifetime, ...(row.name === null || row.name === undefined ? {} : { name: row.name }) });
         return;
     }
-    const { set } = await readMonitoringTrigger(row, lifetime);
+    const { set: resolvedSet } = await readMonitoringTrigger(row, lifetime);
     if (!lifetime.isCurrent()) return;
+    if (destination === undefined && resolvedSet.hostedDataViewArtifactId) {
+        const { showExistingViewCheckSheet } = await import('./ViewCheckSheet');
+        if (lifetime.isCurrent()) showExistingViewCheckSheet({ artifactId: resolvedSet.hostedDataViewArtifactId, automationId: row.automationId,
+            triggerId: row.triggerId, accountLifetime: lifetime });
+        return;
+    }
     const { readScriptCheck } = await import('./scriptCheck');
-    const check = readScriptCheck(set);
+    const check = readScriptCheck(resolvedSet);
     if (check) {
         const { showScriptCheckSheet } = await import('./ScriptCheckSheet');
-        if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, existing: { set, check }, lifetime });
+        if (lifetime.isCurrent()) showScriptCheckSheet({ source: check.source, once: null, existing: { set: resolvedSet, check }, lifetime });
         return;
     }
     const { readDiscussionCheck } = await import('./discussionCheck');
-    const discussionCheck = readDiscussionCheck(set);
+    const discussionCheck = readDiscussionCheck(resolvedSet);
     if (discussionCheck) {
         const { showDiscussionCheckSheet } = await import('./DiscussionCheckSheet');
         // It was saved under the Discussion's own title.
-        if (lifetime.isCurrent()) showDiscussionCheckSheet({ discussion: { id: discussionCheck.source.discussionId, title: set.name ?? t('session.collaboration.discussion.title') },
-            existing: { set, check: discussionCheck }, lifetime });
+        if (lifetime.isCurrent()) showDiscussionCheckSheet({ discussion: { id: discussionCheck.source.discussionId, title: resolvedSet.name ?? t('session.collaboration.discussion.title') },
+            existing: { set: resolvedSet, check: discussionCheck }, lifetime });
         return;
     }
     router.push(resolveTriggerEditorHref({ automationId: row.automationId, triggerId: row.triggerId,
-        serverId: lifetime.scope.serverId, scopeSessionId: set.scopeSessionId }));
+        serverId: lifetime.scope.serverId, scopeSessionId: resolvedSet.scopeSessionId }));
 }
 
 export async function pauseMonitoringMetricCheck(

@@ -143,7 +143,7 @@ const NO_TEMPLATE_STATE: TemplateSetupState = { template: { status: 'none' }, st
 const OPEN: SetupStatus = { status: 'open' };
 const COMPLETE: SetupStatus = { status: 'complete' };
 const LOADING: SetupStatus = { status: 'loading' };
-const UNAVAILABLE: SetupStatus = { status: 'unavailable' };
+const UNAVAILABLE: Extract<SetupStatus, { status: 'unavailable' }> = { status: 'unavailable' };
 const INCLUDE_DEFERRED_QUESTIONS = { includeDeferredQuestions: true };
 const channelsResource = { pluginId: CHANNELS_PLUGIN_ID, localId: CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID };
 

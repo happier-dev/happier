@@ -5,6 +5,7 @@ import { compilePluginJsonSchema } from '@happier-dev/plugin-sdk/manifest';
 import {
   EmailTransportsContributionProtocolV1, EmailTransportSubmitRawInputV1Schema, type EmailTransportSubmitRawInputV1,
 } from '@happier-dev/email-transports-protocol/v1';
+import type { ConversationDeliveryResultV1 } from '@happier-dev/channels-protocol/v1';
 import { preparePluginAccountCollectionContractV1, PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -47,7 +48,7 @@ export function createConnectedEmailChannelFixture({ credentials, serverHttpBase
   const transport = definePlugin({ id: transportId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' }, actions: {
     submit: { surfaces: ops.submitRaw.declaration.surfaces, dangerLevel: ops.submitRaw.declaration.dangerLevel,
       inputSchema: ops.submitRaw.declaration.input.schema.jsonSchema,
-      resultSchema: ops.submitRaw.declaration.resultSchema.jsonSchema, title: 'Submit fixture SMTP mail', run(input) {
+      resultSchema: ops.submitRaw.declaration.resultSchema.jsonSchema, title: 'Submit fixture SMTP mail', run(input): ConversationDeliveryResultV1 {
         const submission = EmailTransportSubmitRawInputV1Schema.parse(input);
         if (refuseSubmission?.(submission)) return { kind: 'notDelivered', retry: 'safe' };
         sent.push(submission);

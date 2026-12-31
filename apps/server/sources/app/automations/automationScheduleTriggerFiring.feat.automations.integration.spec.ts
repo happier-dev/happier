@@ -77,13 +77,10 @@ function executionRecipe() {
         directory: "/tmp/schedule-firing", prompt: "Two schedule firing recipe" });
 }
 
-/** The seed of the person's rotated fixture Account. */
-const accountSeed = 81;
-
 /** One Workflow signed for a Broker, as the person's own App does it. */
-async function signForBroker({ homeId, accountId, presetId, automationId, templateVersion = 1, triggerId, trigger, startsAt }: Readonly<{
+async function signForBroker({ homeId, accountId, presetId, automationId, templateVersion = 1, triggerId, trigger, startsAt, accountSeed }: Readonly<{
     homeId: string; accountId: string; presetId: string; automationId: string; templateVersion?: number; triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>;
-    trigger: PrivateProvisionBrokerArmV1['trigger']; startsAt: number;
+    trigger: PrivateProvisionBrokerArmV1['trigger']; startsAt: number; accountSeed: number;
 }>) {
     const armingGrantId = randomUUID();
     const random = (length: number) => crypto.getRandomValues(new Uint8Array(length));
@@ -645,7 +642,10 @@ describe("Automation schedule trigger firing (integration)", () => {
             data: { topic: 'workflow_run_update', runId: run.id, updateKind: 'failed', accountId } })]);
     });
 
-    it.each(['once', 'interval'] as const)('names the Run of a signed due time as the Broker does, and stays on the signed times (%s)', async scheduleKind => {
+    it.each([
+        { scheduleKind: 'once', accountSeed: 81 },
+        { scheduleKind: 'interval', accountSeed: 82 },
+    ] as const)('names the Run of a signed due time as the Broker does, and stays on the signed times ($scheduleKind)', async ({ scheduleKind, accountSeed }) => {
         const homeId = await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: account.id, name: 'Funded sandbox',
@@ -662,7 +662,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             triggers: [{ triggerId, trigger }],
         } });
         const { armingGrantId, requestArm, recoverySecret, signingSeed, delegateSeed, random } = await signForBroker({
-            homeId, accountId: account.id, presetId: preset.id, automationId: automation.id, triggerId, trigger, startsAt: dueAt.getTime() });
+            homeId, accountId: account.id, presetId: preset.id, automationId: automation.id, triggerId, trigger, startsAt: dueAt.getTime(), accountSeed });
         const { runId: pinnedRunId } = derivePrivateProvisionBrokerIdsV1({ homeId, accountId: account.id, armId: armingGrantId }, dueAt.getTime());
         const storedArm = { ...requestArm, accountId: account.id, tokenEpoch: 0, recipientBindingDigest: encodeBase64(random(32), 'base64url') };
         const { templateCiphertext } = await db.automation.update({ where: { id: automation.id }, data: { armedWorkflowGrant: storedArm },
@@ -728,7 +728,10 @@ describe("Automation schedule trigger firing (integration)", () => {
         }
     });
 
-    it.each(['refuses it', 'does not answer'] as const)('saves nothing and leaves the earlier version as it is when the Broker %s', async answer => {
+    it.each([
+        { answer: 'refuses it', accountSeed: 83 },
+        { answer: 'does not answer', accountSeed: 84 },
+    ] as const)('saves nothing and leaves the earlier version as it is when the Broker $answer', async ({ answer, accountSeed }) => {
         const homeId = await getOrCreateServerIdentityId();
         const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
         const preset = await db.managedMachinePreset.create({ data: { homeId, custodianAccountId: accountId, name: 'Funded sandbox',
@@ -759,7 +762,7 @@ describe("Automation schedule trigger firing (integration)", () => {
                 const save = async (method: 'POST' | 'PUT', templateVersion: number, everyMs: number) => {
                     const schedule = { kind: 'interval' as const, everyMs, timezone: null, scheduleExpr: null };
                     const { requestArm } = await signForBroker({ homeId, accountId, presetId: preset.id, automationId, templateVersion, triggerId,
-                        trigger: { kind: 'schedule', enabled: true, schedule }, startsAt: dueAt.getTime() });
+                        trigger: { kind: 'schedule', enabled: true, schedule }, startsAt: dueAt.getTime(), accountSeed });
                     const body = { name: 'Signed', enabled: true, executionRecipe: { v: 2, templateVersion,
                             workflow: { t: 'encrypted', c: 'sealed-definition' }, triggerEvidence: null, presetTarget: { homeId, presetId: preset.id } },
                         restrictedArmingGrant: requestArm, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } };

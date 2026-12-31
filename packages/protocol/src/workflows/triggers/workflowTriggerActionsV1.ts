@@ -21,7 +21,7 @@ import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { WorkflowDestinationsV1Schema } from '../workflowDestinationsV1.js';
-import { isAccountSessionLifecycleTriggerV1, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from '../../automations/automationTriggerDefinition.js';
+import { isAccountSessionLifecycleTriggerV1, AutomationTriggerDefinitionInputSchema, AutomationTriggerDefinitionSchema, AutomationPluginEventDefinitionTriggerSchema, AutomationHomeViewCheckDefinitionTriggerSchema, AutomationSessionLifecycleTriggerSchema } from '../../automations/automationTriggerDefinition.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../../automations/automationTriggerIdentity.js';
 import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.js';
 import { HostedTermsAcceptanceSchema } from '../../auth/hostedTermsAcceptance.js';
@@ -126,9 +126,10 @@ export const WorkflowAttachedTriggerPageV1Schema: z.ZodMiniObject<{
 }));
 export type WorkflowAttachedTriggerPageV1 = z.infer<typeof WorkflowAttachedTriggerPageV1Schema>;
 /** Intended Event membership needs only its current declaration locator, never private source configuration. */
-export const WorkflowIntendedPluginEventV1Schema = lazyZodSchema(() => z.pick(AutomationPluginEventDefinitionTriggerSchema, {
-  kind: true, eventRef: true, observationTransport: true,
-}));
+export const WorkflowIntendedPluginEventV1Schema = lazyZodSchema(() => z.union([
+  z.pick(AutomationPluginEventDefinitionTriggerSchema, { kind: true, eventRef: true, observationTransport: true }),
+  z.pick(AutomationHomeViewCheckDefinitionTriggerSchema, { kind: true, eventRef: true, observationTransport: true, homeViewCheck: true }),
+]));
 export type WorkflowIntendedPluginEventV1 = z.infer<typeof WorkflowIntendedPluginEventV1Schema>;
 /** Stored rows retain their identity; pending Event rows carry the declaration's source locator. */
 export const WorkflowIntendedTriggerV1Schema: z.ZodMiniUnion<readonly [typeof WorkflowTriggerSummaryInputV1Schema, typeof WorkflowIntendedPluginEventV1Schema]> = lazyZodSchema(() => z.union([

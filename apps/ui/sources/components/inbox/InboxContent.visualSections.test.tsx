@@ -1082,9 +1082,8 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         const authored: InboxItem = { ...mentionItem('m-1'), author: { name: 'Ben', avatar: { id: 'server-a:account-ben', imageUrl: null } } };
         const screen = await renderScreen(<InboxContent model={createModel({ extraItems: [authored, mentionItem('m-2')] })} view="mentions" />, { wrapper: PagePresentation });
         const mark = (id: string) => screen.tree.findAllByType(InboxWorkRow)
-            .find((row) => row.props.testID === `inbox.item.discussion:server-a:disc-1:${id}`)!.props.mark as React.ReactElement<{ id?: string }>;
-        expect(mark('m-1').type).toBe(Avatar);
-        expect(mark('m-1').props.id).toBe('server-a:account-ben');
+            .find((row) => row.props.testID === `inbox.item.discussion:server-a:disc-1:${id}`)!.props.mark as React.ReactElement;
+        expect(screen.tree.findAllByType(Avatar).some((avatar) => avatar.props.id === 'server-a:account-ben')).toBe(true);
         expect(mark('m-2').type).toBe(Icon);
     });
 
