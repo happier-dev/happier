@@ -339,13 +339,17 @@ export async function executeHostedScheduledPost(
         approvedDraft ?? undefined, due.triggerRevision);
 }
 
-async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, context: PluginInvocationContext,
-    admittedAccount?: QualifiedConnectedAccountRef) {
-    const { scheduledPostId } = request;
-    const { caller, invokedAtMs } = context;
+function requireScheduleCaller(caller: PluginInvocationContext['caller']) {
     if (caller?.kind !== 'automationRun' || caller.cause.kind !== 'trigger' || caller.cause.triggerKind !== 'schedule') {
         throw refusal('scheduled_automation_required');
     }
+    return { automationId: caller.automationId, cause: caller.cause };
+}
+
+async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, context: PluginInvocationContext,
+    caller: ReturnType<typeof requireScheduleCaller>, admittedAccount?: QualifiedConnectedAccountRef) {
+    const { scheduledPostId } = request;
+    const { invokedAtMs } = context;
     const saved = await savedPost(scheduledPostId, context);
     const row = saved.value;
     if (row.siteId !== undefined) throw refusal('scheduled_automation_required');
@@ -376,14 +380,15 @@ async function fireTarget(request: ReturnType<typeof singleFireInput.parse>, con
 }
 
 export async function fire(request: ReturnType<typeof fireInput.parse>, context: PluginInvocationContext) {
-    if (!('targets' in request)) return fireTarget(request, context);
-    context.signal.throwIfAborted();
+    if ('targets' in request) context.signal.throwIfAborted();
+    const caller = requireScheduleCaller(context.caller);
+    if (!('targets' in request)) return fireTarget(request, context, caller);
     const accounts = request.targets.map(exactComposeAccount);
     // Each target owns an independent saved row, CAS claim, and per-row idempotency key.
     const settled = await Promise.allSettled(request.targets.map(async (target, index) => {
         context.signal.throwIfAborted();
         const account = accounts[index]!;
-        const outcome = await fireTarget(target, context, account);
+        const outcome = await fireTarget(target, context, caller, account);
         return { account, scheduledPostId: target.scheduledPostId, outcome };
     }));
     context.signal.throwIfAborted();

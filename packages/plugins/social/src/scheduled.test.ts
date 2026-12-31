@@ -329,6 +329,15 @@ it('admits one Automation, retaining the exact approved Site and key per destina
             clock.mockReturnValue(at);
             return host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation?.inputs, fixture.context(at, true, revision, scheduledFor));
         };
+        clock.mockReturnValue(1900);
+        const manual = fixture.context(1900);
+        await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, automation?.inputs, {
+            ...manual,
+            caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'manual-run',
+                cause: { kind: 'manual', invokedAt: 1900 } },
+        })).rejects.toMatchObject({ code: 'scheduled_automation_required' });
+        expect(fixture.calls).toEqual([]);
+
         await expect(fire(1900)).resolves.toMatchObject({ targets: [
             { account, outcome: { status: 'failed', cause: { code: 'not_due' } } },
             { account: other, outcome: { status: 'failed', cause: { code: 'not_due' } } },
