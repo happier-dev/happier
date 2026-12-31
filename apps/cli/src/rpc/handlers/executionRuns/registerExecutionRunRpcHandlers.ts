@@ -89,6 +89,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
     startInput?: Readonly<Record<string, unknown>>) => ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>;
   reportArtifactSession?: Parameters<typeof createExecutionRunReportArtifacts>[0]['sessionActionParams'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
+  getSessionMetadata?: () => Pick<import('@/api/types').Metadata, 'summary' | 'name'> | null;
   /** This Session's own Account Action executor, for work already admitted to that Account's sign-in. */
   resolveOwnAccountActionExecutor?: (signal?: AbortSignal) => Promise<Pick<RpcActionExecutor, 'execute'> | null>;
   /** The daemon borrows the admitted Workflow requester for native catalog admission. */

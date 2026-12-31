@@ -1471,6 +1471,7 @@ export function registerSessionClientRuntimeHandlers(
     const executionRunHandlersRegistration = registerExecutionRunHandlers(params.rpcHandlerManager, {
         readRetainedCrewRunStarts,
         sessionId: params.sessionId,
+        getSessionMetadata: params.getSessionMetadata,
         resolveExecutionRunProfileCatalog: async (...input) => {
             // Explicit child selection skips applied-parent model readiness, but
             // native children still consume the owning Session's permission handler.

@@ -1,6 +1,7 @@
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resolveWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
 import { resolveExecutionRunAgentDefaultSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { projectSessionSummaryV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -263,6 +264,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   resolveAgentStartContext?: ExecutionRunRpcHandlerContext['resolveAgentStartContext'];
   readPromptCredentials?: () => Promise<import('@/persistence').StoredCredentials | null>;
   resolveOwnAccountActionExecutor?: ExecutionRunRpcHandlerContext['resolveOwnAccountActionExecutor'];
+  getSessionMetadata?: ExecutionRunRpcHandlerContext['getSessionMetadata'];
   /** In-process child of an already admitted attached Action. */
   attachedRequesterAuthorization?: ActionExecutorContext['externalActionExecutionAuthorization'];
   /** Replay summary uses the containing Run's admission, before it has a Run ID. */
@@ -1062,6 +1064,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
       const originalStartCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
+      const leadMetadata = taskStartRequestId ? params.context.getSessionMetadata?.() : undefined;
       const saveAndTakeTask = taskStartRequestId && sessionId && typeof requestedBy === 'object' && turnRequester
         && (caller?.surface === 'agent' || caller?.surface === 'mcp')
         ? (runId: string) => saveAndTakeDelegatedRunTask({
@@ -1083,6 +1086,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             runId, sessionId,
             taskId: taskId?.data,
             title: runStartRequest.display?.title,
+            leadSessionTitle: projectSessionSummaryV1(leadMetadata?.summary, leadMetadata?.name)?.text,
             instructions: runStartRequest.instructions,
           }) : undefined;
       const startCaller = saveAndTakeTask ? { ...originalStartCaller, saveAndTakeTask } : originalStartCaller;

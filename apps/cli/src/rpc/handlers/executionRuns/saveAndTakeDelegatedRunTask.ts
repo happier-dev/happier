@@ -38,6 +38,7 @@ type DelegatedRunTaskInput = Readonly<{
   sessionId: string;
   taskId?: string;
   title?: string;
+  leadSessionTitle?: string;
   instructions?: string;
 }>;
 
@@ -60,9 +61,12 @@ async function saveAndTake(input: DelegatedRunTaskInput): Promise<() => Promise<
 
     const saved = InternalTaskCreateOutputSchema.parse(taskActionOutput(await executor.execute(
       INTERNAL_TASK_CREATE_ACTION_ID_V1,
-      { plan: { source: { kind: 'session_work', id: workName }, sessionId, tasks: [
-        { id: workName, title, details: input.instructions },
-      ] } },
+      { plan: {
+        source: { kind: 'session_work', id: workName },
+        sessionId,
+        title: input.leadSessionTitle,
+        tasks: [{ id: workName, title, details: input.instructions }],
+      } },
       { ...context, actionRequestId: JSON.stringify([runId, INTERNAL_TASK_CREATE_ACTION_ID_V1]) },
     )));
     if (saved.status !== 'plan_applied') refuse('reason' in saved ? saved.reason : 'task_save_unavailable');

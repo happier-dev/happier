@@ -368,7 +368,7 @@ describe('execution.run.start correlation freedom', () => {
   });
 
   it.each([
-    'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan',
+    'save retry', 'released replay', 'completed replay', 'definite refusal', 'release failed', 'saved plan', 'lead title',
   ] as const)('settles an Always Delegate Start and its Task: %s', async scenario => {
     const sessionId = 'session-owner';
     const scope = { serverId: 'home', accountId: 'owner' };
@@ -434,7 +434,10 @@ describe('execution.run.start correlation freedom', () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager,
       context: { sessionId, cwd: process.cwd(), serverId: scope.serverId, runtimeAccountId: scope.accountId,
-        resolveOwnAccountActionExecutor: async () => ownAccount },
+        resolveOwnAccountActionExecutor: async () => ownAccount,
+        getSessionMetadata: () => scenario === 'lead title' ? {
+          summary: { text: 'Release the update', updatedAt: 1 }, name: 'Old Session name',
+        } : null },
       policy: resolveExecutionRunPolicy(),
       isExecutionRunsEnabled: () => true,
     });
@@ -450,16 +453,30 @@ describe('execution.run.start correlation freedom', () => {
       actionRequestAttributionV1: { requestRef: 'lead-input', requester: scope, persona: { serverId: scope.serverId, sessionId }, origin: null },
       workStartPreferencesV1: { v: 1, saveAsTasks: 'always' },
     } as const;
-    const start = (taskId?: string) => executor.execute('execution.run.start', {
-      sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions,
-      ...(taskId === undefined ? {} : { intentInput: { taskId } }),
-      modelSelection: null,
-      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-    }, caller);
+    const start = (taskId?: string, actionRequestId: string = caller.actionRequestId, taskInstructions = instructions) =>
+      executor.execute('execution.run.start', {
+        sessionId, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, instructions: taskInstructions,
+        ...(taskId === undefined ? {} : { intentInput: { taskId } }),
+        modelSelection: null,
+        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      }, { ...caller, actionRequestId });
     const changeTask = (input: unknown, runId?: string) => executeInternalTaskAction({
       actionId: 'tasks.internal.transition', input, claimant: { sessionId, runId }, scope, port, requireCurrent() {}, createId: () => 'unused',
     });
     try {
+      if (scenario === 'lead title') {
+        await expect(start()).resolves.toMatchObject({ ok: true });
+        await expect(start(undefined, 'second-delegate-request', 'Check the release.'))
+          .resolves.toMatchObject({ ok: true });
+
+        const inventory = await listTasks();
+        if (inventory.status !== 'ok') throw new Error(JSON.stringify(inventory));
+        const job = inventory.todos.find(todo => todo.group);
+        expect(job).toMatchObject({ title: 'Release the update' });
+        expect(inventory.todos.filter(todo => todo.parentId === job!.id).map(todo => todo.title).sort())
+          .toEqual(['Check the release.', instructions]);
+        return;
+      }
       if (scenario === 'save retry') {
         const failedStarts = [await start(), await start()];
         expect(refusedSaves, JSON.stringify(failedStarts)).toBe(2);

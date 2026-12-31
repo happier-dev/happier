@@ -91,6 +91,32 @@ it('reuses the released Always Task when a manual Save uses the canonical Run na
   expect(taskRows()).toHaveLength(1);
 });
 
+it.each([
+  { leadSessionTitle: 'Release the update', jobTitle: 'Release the update' },
+  { leadSessionTitle: undefined, jobTitle: 'Check the changes' },
+])('saves the helper titles and names the job $jobTitle', async ({ leadSessionTitle, jobTitle }) => {
+  const { rows, executor, context } = fixture();
+  const start = (runId: string, title: string, sessionTitle: string | undefined) => saveAndTakeDelegatedRunTask({
+    resolveExecutor: async () => executor, context, runId, sessionId: 'lead', title, leadSessionTitle: sessionTitle,
+  });
+  const readTasks = () => [...rows.values()].flatMap(({ value }) => {
+    const parsed = TodoItemV1StoredSchema.safeParse(value);
+    return parsed.success ? [parsed.data] : [];
+  });
+
+  await start('helper-1', 'Prepare the update', leadSessionTitle);
+  await start('helper-2', 'Check the changes', leadSessionTitle);
+
+  const tasks = readTasks();
+  const job = tasks.find(task => task.group);
+  expect(job).toMatchObject({ title: jobTitle });
+  expect(tasks.filter(task => task.parentId === job!.id).map(task => task.title).sort())
+    .toEqual(['Check the changes', 'Prepare the update']);
+
+  await start('helper-3', 'Publish the update', 'Renamed Session');
+  expect(readTasks().find(task => task.id === job!.id)?.title).toBe(jobTitle);
+});
+
 it('starts every helper of an Agent that starts several at once', async () => {
   const { rows, executor, context } = fixture();
   const start = (runId: string) => saveAndTakeDelegatedRunTask({
