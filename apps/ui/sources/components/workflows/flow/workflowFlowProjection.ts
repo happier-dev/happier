@@ -1,5 +1,6 @@
 import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionWorkflowAgentStatusV1, SessionWorkflowRunSnapshotV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowRunSnapshotV1';
+import { findWorkflowPhaseForAgent } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowPhases';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import {
   projectWorkMapV1,
@@ -150,8 +151,6 @@ export function projectObservedWorkflowFlow(
   snapshot: SessionWorkflowRunSnapshotV1,
 ): WorkflowFlowProjection {
   const declarations: WorkflowFlowNodeDeclaration[] = [];
-  const agentById = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
-  const placed = new Set<string>();
 
   const pushNode = (node: WorkflowFlowNodeInput): void => {
     declarations.push(declareFlowNode(node));
@@ -169,34 +168,17 @@ export function projectObservedWorkflowFlow(
       parentNodeId: null,
       observed: true,
     });
-    phase.agentIds.forEach((agentId) => {
-      const agent = agentById.get(agentId);
-      if (agent === undefined) return;
-      placed.add(agentId);
-      pushNode({
-        nodeId: `agent:${agentId}`,
-        blockId: agentId,
-        kind: 'observedAgent',
-        editTarget: null,
-        label: agent.title,
-        parentNodeId: phaseNodeId,
-        observed: true,
-        observedStatus: agent.status,
-      });
-    });
   });
 
-  // Agents the snapshot never assigned to a phase stay visible at the root
-  // rather than being attached to a phase by guesswork.
   for (const agent of snapshot.agents) {
-    if (placed.has(agent.id)) continue;
+    const phase = findWorkflowPhaseForAgent(snapshot.phases, agent);
     pushNode({
       nodeId: `agent:${agent.id}`,
       blockId: agent.id,
       kind: 'observedAgent',
       editTarget: null,
       label: agent.title,
-      parentNodeId: null,
+      parentNodeId: phase ? `phase:${phase.id}` : null,
       observed: true,
       observedStatus: agent.status,
     });
