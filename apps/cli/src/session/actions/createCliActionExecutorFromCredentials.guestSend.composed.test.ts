@@ -184,6 +184,7 @@ it.each([
         credentials, accountEncryptionMode: mode, storedContentMode: mode,
         ...(mode === 'e2ee' ? sourceEncryption : {}),
         metadata: { machineId, path: '/repo', lifecycleState: 'running', ...(forkMode ? { flavor: 'opencode',
+          sessionModeOverrideV1: { v: 1, updatedAt: 5, modeId: 'plan', resumeModeId: 'ask-first' },
           sessionConfigOptionOverridesV1: { v: 1, updatedAt: 5, overrides: { reasoning_effort: { updatedAt: 5, value: 'high' } } } } : {}) }, agentState: null });
       const machineKey = mode === 'e2ee' ? await createResourceDataKey({ suite: 'legacy', purpose: 'machine', credentials: { token, encryption: material }, mode }) : null;
       const session = { ...createSessionNotificationContextFixture(sessionId), active: true, encryptionMode: mode, metadataLayoutVersion: 1,
@@ -309,7 +310,7 @@ it.each([
             const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
             const child = openExternalActionRequestV2({ envelope, binding, material: opened.material,
               projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
-            expect(child?.input).toMatchObject({ configuration: { options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
+            expect(child?.input).toMatchObject({ agentModeId: 'ask-first', configuration: { mode: { value: 'ask-first' }, options: { reasoning_effort: { value: 'high', updatedAtMs: 5 } } } });
             if (!child) throw new Error('Expected the addressed installation to open the child start');
             const receiverProfileId = 'owner-home-profile';
             const admission = await readActionApprovalScopeAdmissionV1({

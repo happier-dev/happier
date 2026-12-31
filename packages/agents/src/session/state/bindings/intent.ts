@@ -178,7 +178,7 @@ export function writePermissionModeIntentToMetadata(
 
 export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMetadata>(
   metadata: TMetadata,
-  update: Readonly<{ modeId: string | null; updatedAt: number }>,
+  update: Readonly<{ modeId: string | null; updatedAt: number; resumeModeId?: string }>,
   staleBehavior?: TimestampedFieldStaleBehavior,
 ): TMetadata {
   const current = readAcpSessionModeIntentFromMetadata(metadata);
@@ -190,7 +190,9 @@ export function writeAcpSessionModeIntentToMetadata<TMetadata extends SessionMet
   });
   if (!result.accepted) return metadata;
 
-  const nextOverride = { v: 1, modeId, updatedAt: result.updatedAt };
+  // Another Mode ends it; the same Mode written again keeps it.
+  const resumeModeId = update.resumeModeId ?? (current?.modeId === modeId ? current.resumeModeId : undefined);
+  const nextOverride = { v: 1, modeId, updatedAt: result.updatedAt, ...(modeId && resumeModeId ? { resumeModeId } : {}) };
   const nextMetadata: MetadataRecord = { ...metadata };
   for (const key of getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY)) {
     nextMetadata[key] = nextOverride;

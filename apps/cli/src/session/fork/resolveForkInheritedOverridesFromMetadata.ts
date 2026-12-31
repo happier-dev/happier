@@ -341,11 +341,7 @@ export function resolveForkInheritedOverridesFromMetadata(
   if (sessionModeOverride) {
     Object.assign(
       metadataOverrides,
-      applyAcpSessionModeIntentSessionMetadata(metadataOverrides, {
-        v: 1,
-        modeId: sessionModeOverride.modeId,
-        updatedAt: sessionModeOverride.updatedAt,
-      }),
+      applyAcpSessionModeIntentSessionMetadata(metadataOverrides, sessionModeOverride),
     );
     if (isNonEmptyString(sessionModeOverride.modeId)) {
       spawn.agentModeId = sessionModeOverride.modeId;

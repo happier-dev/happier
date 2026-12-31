@@ -32,7 +32,7 @@ import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/session
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
-  applyAcpSessionModeIntentSessionMetadata,
+  leaveAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
   applyAcpConfigOptionIntentSessionMetadata,
@@ -306,7 +306,8 @@ export function applySessionPermissionModeIntent(
     v: 1, permissionMode: fact.permissionMode, updatedAt: fact.updatedAt,
   });
   if (!fact.completedMode || (fact.permissionMode !== undefined && next === metadata)) return next;
-  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt);
+  // An answer that names a permission is the person's newer choice.
+  return releaseSessionModeIntent(next, fact.completedMode, fact.updatedAt, fact.permissionMode === undefined);
 }
 
 /** Release only the Mode selection the person answered. Run inside the Session owner update. */
@@ -314,11 +315,12 @@ export function releaseSessionModeIntent(
   metadata: Metadata,
   expected: Readonly<{ modeId: string; updatedAt: number }>,
   updatedAt: number,
+  goesBack = true,
 ): Metadata {
   const mode = readAcpSessionModeIntentFromMetadata(metadata);
   if (mode?.modeId !== expected.modeId || mode.updatedAt !== expected.updatedAt) return metadata;
-  return applyAcpSessionModeIntentSessionMetadata(metadata, {
-    v: 1, modeId: null, updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0),
+  return leaveAcpSessionModeIntentSessionMetadata(metadata, {
+    updatedAt: Math.max(updatedAt, readSessionModesMetadata(metadata)?.updatedAt ?? 0), goesBack,
   });
 }
 

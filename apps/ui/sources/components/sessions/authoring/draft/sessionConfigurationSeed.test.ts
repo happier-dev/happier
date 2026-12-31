@@ -142,6 +142,17 @@ describe('sessionConfigurationSeed', () => {
             }
         },
     );
+    it('copies Ask first, not the Plan that replaced it, to a new Session', () => {
+        const seed = buildNewSessionTempDataFromSessionConfiguration({
+            session: { id: 'source-session', encryptionMode: 'plain', metadata: {
+                path: '/workspace/source', host: 'dev-host', flavor: 'claude',
+                [SESSION_MODE_OVERRIDE_KEY]: { v: 1, modeId: 'plan', updatedAt: 2, resumeModeId: 'ask-first' },
+            } },
+            machineId: 'machine-source',
+        });
+        expect(seed.acpSessionModeId).toBe('ask-first');
+    });
+
     it('builds a promptless new-session seed from an existing session configuration', () => {
         const tempData = buildNewSessionTempDataFromSessionConfiguration({
             session: {

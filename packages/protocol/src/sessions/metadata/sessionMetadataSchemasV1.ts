@@ -1082,6 +1082,7 @@ const SessionOwnerModeOverrideV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   updatedAt: z.number(),
   modeId: z.nullable(z.string().check(z.maxLength(20_000))),
+  resumeModeId: z.optional(z.string().check(z.maxLength(20_000))),
 }));
 const SessionOwnerConfigOverridesV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

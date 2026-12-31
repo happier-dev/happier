@@ -27,6 +27,9 @@ import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/mess
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
+import { accountSettingsParse } from '@happier-dev/protocol';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
 import { applyTranscriptObservationMetadata } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { deriveSubAgentSidechainSubagents } from '@happier-dev/session-core/transcript';
@@ -1638,6 +1641,42 @@ it.each(['completion', 'Stop'] as const)('restores the saved mode after terminal
       expect(await session.outcome()).toMatchObject({ status: ending === 'Stop' ? 'cancelled' : 'completed' });
       await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('bypassPermissions'));
     } finally { await session.dispose(); }
+  }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
+
+it('goes back to Ask first when a plan that replaced it is approved in the terminal', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+      import.meta.url,
+    ), 'utf8');
+    const session = await openSession({ ...engine, acpSessionModeId: 'ask-first' }, 'Prepare the draft',
+      undefined, undefined, undefined, 'yolo');
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
+    const runtime = createHappierMcpServer(session.readSessionClient(), { accountSettings: accountSettingsParse({}), credentials });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('default'));
+      expect(await runtime.executeTool({
+        toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
+      })).toMatchObject({ ok: true });
+      expect(resolveSessionModeKind(session.readMetadata())).toBe('plan');
+
+      const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Prepare the draft' });
+      await vi.waitFor(() => expect(session.openAsks).toBe(1));
+      await complete('yes');
+      await vi.waitFor(() => expect(resolveSessionModeKind(session.readMetadata())).not.toBe('plan'));
+      expect(resolveSessionModeKind(session.readMetadata())).toBe('ask-first');
+      await vendor.finishTurn();
+      await session.outcome();
+
+      await session.send('Write the draft');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode).toBe('default'));
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally {
+      await runtime.mcp.close();
+      await session.dispose();
+    }
   }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
 
 it.each([

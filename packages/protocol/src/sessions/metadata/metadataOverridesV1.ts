@@ -45,6 +45,7 @@ export function createAcpSessionModeOverrideV1Schema(zod: typeof z) {
       updatedAt: zod.number(),
       // Cleared overrides are represented as `null` (see computeNextMetadataStringOverrideV1).
       modeId: zod.nullable(zod.string()),
+      resumeModeId: zod.optional(zod.string()),
     });
 }
 

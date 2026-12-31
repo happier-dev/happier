@@ -48,6 +48,7 @@ function readMetadataRecord(metadata: unknown): Record<string, unknown> {
         : {};
 }
 
+/** A Plan that waits for the person belongs to its own Session. A new one starts in the Mode that Plan replaced. */
 function readSessionModeOverrideId(metadata: unknown): string | null {
     const parsed = AcpSessionModeOverrideV1Schema.safeParse(
         readMetadataAliasValue(
@@ -56,7 +57,7 @@ function readSessionModeOverrideId(metadata: unknown): string | null {
             LEGACY_ACP_SESSION_MODE_OVERRIDE_KEY,
         ),
     );
-    return parsed.success ? normalizeOptionalString(parsed.data.modeId) : null;
+    return parsed.success ? normalizeOptionalString(parsed.data.resumeModeId ?? parsed.data.modeId) : null;
 }
 
 function readSessionConfigOptionOverrides(metadata: unknown) {

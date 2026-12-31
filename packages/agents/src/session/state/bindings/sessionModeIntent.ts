@@ -10,7 +10,7 @@ export function readAcpSessionModeIntentFromMetadata(
   metadata: SessionMetadata,
 ): AcpSessionModeIntentV1 | null {
   const record = metadata as Record<string, unknown>;
-  let latest: { value: string | null; updatedAt: number } | null = null;
+  let latest: { value: string | null; updatedAt: number; resumeModeId?: string } | null = null;
   for (const overrideKey of getIntentMetadataKeysForAlias(SESSION_MODE_OVERRIDE_KEY)) {
     const parsed = AcpSessionModeOverrideV1Schema.safeParse(record[overrideKey]);
     if (!parsed.success) continue;
@@ -18,12 +18,13 @@ export function readAcpSessionModeIntentFromMetadata(
     const candidate = {
       value: typeof rawValue === 'string' && rawValue.trim() ? rawValue.trim() : null,
       updatedAt: asFiniteNumber(parsed.data.updatedAt),
+      ...(parsed.data.resumeModeId ? { resumeModeId: parsed.data.resumeModeId } : {}),
     };
     if (!latest || candidate.updatedAt > latest.updatedAt) {
       latest = candidate;
     }
   }
   return latest
-    ? { v: 1, modeId: latest.value, updatedAt: latest.updatedAt }
+    ? { v: 1, modeId: latest.value, updatedAt: latest.updatedAt, ...(latest.resumeModeId ? { resumeModeId: latest.resumeModeId } : {}) }
     : null;
 }

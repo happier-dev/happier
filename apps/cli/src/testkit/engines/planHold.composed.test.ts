@@ -37,6 +37,29 @@ it('lets the Agent enter native Plan in an open Claude SDK Session', () => withC
   }
 }), 20_000);
 
+it('goes by the permission the person names when answering a plan that replaced Ask first', () => withClaudeEngine(async engine => {
+  const conversation = await openSession({ ...engine, acpSessionModeId: 'ask-first' }, 'Plan before implementing');
+  const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'engine-account' })).toString('base64url')}.signature`, encryption: null };
+  const runtime = createHappierMcpServer(conversation.readSessionClient(), { accountSettings: accountSettingsParse({}), credentials });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    expect(resolveSessionModeKind(conversation.readMetadata())).toBe('ask-first');
+    expect(await runtime.executeTool({
+      toolName: 'action_execute', args: { actionId: 'session.mode.set', input: { modeId: 'plan' } },
+    })).toMatchObject({ ok: true });
+    const exit = engine.vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+    void exit.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answerNativeChoice('approve:acceptEdits');
+    await exit;
+    expect(resolveSessionModeKind(conversation.readMetadata())).toBeNull();
+    expect(conversation.readMetadata()).toMatchObject({ permissionMode: 'safe-yolo' });
+  } finally {
+    await runtime.mcp.close();
+    await conversation.dispose();
+  }
+}), 20_000);
+
 it('holds Claude in person-selected Plan and releases it on the person’s mode change', () =>
   withPiEngine(pi => withClaudeEngine(async engine => {
     const unrelated = await openSession({ ...pi, fixtureSessionId: 'independent-session' }, 'Continue the existing work');
@@ -667,6 +690,120 @@ describe('limited API token input to a held Session', () => {
           expect(await spawn('Verify the billing export')).toMatchObject(held);
           expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
           expect(daemon.actionRequestCount).toBe(4);
+        } finally {
+          await runtime.mcp.close();
+          await conversation.dispose();
+        }
+      } finally {
+        await daemon.close();
+        await stored.close();
+      }
+    }), 30_000);
+
+  it.each([
+    { entry: 'its big work must show the plan first', meanwhile: 'nothing happens' },
+    { entry: 'its big work must show the plan first', meanwhile: 'the Session reopens' },
+    { entry: 'the Agent asks for Plan', meanwhile: 'nothing happens' },
+    { entry: 'the Agent asks for Plan', meanwhile: 'Plan is chosen again' },
+  ])('asks before every step again after Start when $entry and $meanwhile while the plan waits',
+    ({ entry, meanwhile }) => withClaudeEngine(async engine => {
+      const askedByAgent = entry === 'the Agent asks for Plan';
+      const text = 'Implement the new invoice export and delegate its verification.';
+      const stored = await home.createSession(text, {
+        enqueueImmediately: false, enqueueViaAccountHttp: true,
+        metadata: applyAcpSessionModeIntentSessionMetadata({
+          path: engine.cwd, flavor: engine.agentId, permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+        }, { v: 1, modeId: 'ask-first', updatedAt: 1 }),
+      });
+      const preferences = askedByAgent ? undefined : { workStartPreferencesV1: { v: 1, bigWork: 'show_plan_first' } };
+      const accountSettings = accountSettingsParse({});
+      const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: stored.accountId })).toString('base64url')}.signature`, encryption: null };
+      const daemon = await createSessionDaemonAuthorityFixture({
+        sessionId: stored.sessionId,
+        agentStartPolicy: projectRequesterAgentStartPolicyV1(accountSettings),
+        execute: async () => ({ ok: true, result: { sessionId: randomUUID() } }),
+      });
+      try {
+        await stored.enqueueOwnerInput(text, undefined, preferences);
+        let conversation = await openSession(engine, null, undefined, undefined, stored, 'yolo');
+        let runtime = createHappierMcpServer(conversation.readSessionClient(), { accountSettings, credentials });
+        const call = (actionId: string, input: unknown) =>
+          runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+        const spawn = () => call('session.spawn_new', { initialInput: { text: 'Verify the invoice export' } });
+        try {
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('ask-first');
+          if (askedByAgent) expect(await call('session.mode.set', { modeId: 'plan' })).toMatchObject({ ok: true });
+          else expect(await spawn()).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
+
+          if (meanwhile === 'the Session reopens') {
+            await engine.vendor.finishTurn();
+            // Home gives the next message to a reopened Session once this turn has ended there too.
+            await vi.waitFor(async () => expect((await stored.client.readSessionTurnsProjection())?.turns?.at(-1)?.status).toBe('completed'), { timeout: 10_000 });
+            await runtime.mcp.close();
+            await conversation.dispose();
+            await stored.restartPublisher({ retireBeforeDispatch: true });
+            await stored.client.refreshSessionSnapshotFromServerRequired({ reason: 'primaryTurnRuntimeState', afterCurrentRead: true });
+            conversation = await openSession(engine, null, stored.client.getMetadataSnapshot() ?? undefined, undefined, stored, 'yolo');
+            runtime = createHappierMcpServer(conversation.readSessionClient(), { accountSettings, credentials });
+            await stored.enqueueOwnerInput('Show me the plan again', undefined, preferences);
+            await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 10_000 });
+            expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
+          }
+
+          const exit = engine.vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Delegate the export tests' } });
+          void exit.catch(() => undefined);
+          const { id, requirementId } = await vi.waitFor(() => {
+            for (const [id, { nativeChoices }] of Object.entries(conversation.pendingAsks)) {
+              if (nativeChoices?.choices.some(choice => choice.id === 'allow')) {
+                return { id, requirementId: nativeChoices.requirementId };
+              }
+            }
+            throw new Error('The App does not offer Start');
+          });
+          if (meanwhile === 'Plan is chosen again') await conversation.chooseMode('plan');
+          expect(await stored.client.rpcHandlerManager.handleRequest({
+            method: `${stored.sessionId}:session.permission.respond`,
+            params: { id, nativeChoice: { requirementId, choiceId: 'allow' } },
+            authorization: {
+              kind: SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_PERMISSION_RESPOND, sessionId: stored.sessionId,
+              actor: { kind: 'accountUser', accountId: stored.accountId, relationship: 'owner' },
+            },
+          })).toBeUndefined();
+          await exit;
+          await vi.waitFor(() => expect(resolveSessionModeKind(conversation.readMetadata())).toBe('ask-first'));
+          expect(conversation.readMetadata()).toMatchObject({ permissionMode: 'yolo' });
+
+          // Work the person started is not put into Plan again.
+          await spawn();
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('ask-first');
+
+          const prompts = engine.vendor.prompts.length;
+          await engine.vendor.finishTurn();
+          await vi.waitFor(() => expect(conversation.readActiveTurnAdmissionWitness()).toBeNull());
+          await stored.enqueueOwnerInput('Go on with the export', undefined, preferences);
+          await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(prompts + 1), { timeout: 10_000 });
+          for (const tool of [
+            { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } },
+            { name: 'Bash', input: { command: 'touch draft.txt' } },
+          ]) {
+            let ran = false;
+            const step = engine.vendor.runWithNativePermissionMode(tool, async () => { ran = true; });
+            void step.catch(() => undefined);
+            await vi.waitFor(() => expect(conversation.openAsks > 0 || ran).toBe(true));
+            expect(ran).toBe(false);
+            await conversation.answer('approved');
+            await step;
+            expect(ran).toBe(true);
+          }
+
+          // A Mode the person chooses while Plan holds is the one that stays.
+          await call('session.mode.set', { modeId: 'plan' });
+          expect(resolveSessionModeKind(conversation.readMetadata())).toBe('plan');
+          await conversation.chooseMode('');
+          expect(conversation.readMetadata()?.sessionModeOverrideV1).toEqual({ v: 1, modeId: null, updatedAt: expect.any(Number) });
+          await engine.vendor.finishTurn();
         } finally {
           await runtime.mcp.close();
           await conversation.dispose();

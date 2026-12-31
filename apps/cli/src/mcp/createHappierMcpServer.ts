@@ -680,7 +680,10 @@ function createHappierMcpToolRuntime(
           if (!confinement) return refuseSessionPlanConfinement();
           let updatedAt = Date.now();
           await client.updateMetadataAsCurrentPublisher(current => {
-            const next = applyAcpSessionModeIntentSessionMetadata(current, { v: 1, modeId, updatedAt });
+            const replacedModeId = resolveSessionModeKind(current) === 'ask-first' ? readAcpSessionModeIntentFromMetadata(current)?.modeId : null;
+            const next = applyAcpSessionModeIntentSessionMetadata(current, {
+              v: 1, modeId, updatedAt, ...(replacedModeId ? { resumeModeId: replacedModeId } : {}),
+            });
             updatedAt = readAcpSessionModeIntentFromMetadata(next)?.updatedAt ?? updatedAt;
             return next;
           });
@@ -1155,7 +1158,8 @@ function createHappierMcpToolRuntime(
       const admittedTurn = client.getActiveTurnAdmissionWitness?.();
       const preferences = admittedTurn?.workStartPreferencesV1;
       const modeIntent = preferences?.bigWork === 'show_plan_first' && metadata ? readAcpSessionModeIntentFromMetadata(metadata) : null;
-      const planReleased = modeIntent?.modeId === null && modeIntent.updatedAt > (admittedTurn?.workStartPlanModeUpdatedAt ?? 0);
+      const planReleased = modeIntent !== null && (modeIntent.modeId === null || resolveSessionModeKind(metadata) === 'ask-first')
+        && modeIntent.updatedAt > (admittedTurn?.workStartPlanModeUpdatedAt ?? 0);
       const onlyTools = (caller && 'hostSessionId' in caller ? caller.limits?.onlyTools : undefined)
         ?? (metadata?.unlistedTools === 'deny' ? metadata.allowedTools ?? [] : undefined);
       return {

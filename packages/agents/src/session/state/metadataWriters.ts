@@ -47,6 +47,7 @@ import {
   writePermissionModeIntentToMetadata,
 } from './bindings/intent.js';
 import { MODEL_OVERRIDE_KEY, MODEL_SELECTION_INTENT_KEY } from './bindings/metadataKeys.js';
+import { readAcpSessionModeIntentFromMetadata } from './bindings/sessionModeIntent.js';
 import { writeRuntimeDescriptorSessionState } from './bindings/runtimeDescriptor.js';
 import { summaryTextBinding } from './bindings/summaryText.js';
 import { writeTranscriptToolCallsViewPreferences } from './bindings/transcriptToolCalls.js';
@@ -394,9 +395,17 @@ export function applyAcpSessionModeIntentSessionMetadata<TMetadata extends Sessi
   metadata: TMetadata,
   value: SessionStateFieldWriteValue<'intent.acpSessionMode'>,
 ): TMetadata {
+  return writeAcpSessionModeIntentToMetadata(metadata, value);
+}
+
+/** Leaves the current Mode for the one it replaced. A person who chose something else instead ends it without going back. */
+export function leaveAcpSessionModeIntentSessionMetadata<TMetadata extends SessionMetadata>(
+  metadata: TMetadata,
+  input: Readonly<{ updatedAt: number; goesBack: boolean }>,
+): TMetadata {
   return writeAcpSessionModeIntentToMetadata(metadata, {
-    modeId: value.modeId,
-    updatedAt: value.updatedAt,
+    modeId: input.goesBack ? readAcpSessionModeIntentFromMetadata(metadata)?.resumeModeId ?? null : null,
+    updatedAt: input.updatedAt,
   });
 }
 

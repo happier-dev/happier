@@ -65,8 +65,10 @@ export async function prepareScopedReplayFork(params: Readonly<{
       ...(firstPrompt ? { firstPrompt: true } : { firstPrompt: false, dataKey: crypto.ctx.encryptionKey }),
     });
 
-    const { approvalProfileId, permissionMode, modelSelection, agentModeId, sessionConfigOptionOverrides,
+    const { approvalProfileId, permissionMode, modelSelection, sessionConfigOptionOverrides,
       connectedServices, teamCredentialBindings, primaryTeamId } = inherited.spawn;
+    // The waiting Plan stays with its Session; the copy starts in the Mode that Plan replaced.
+    const agentModeId = inherited.metadata.sessionModeOverrideV1?.resumeModeId ?? inherited.spawn.agentModeId;
     const spawn: SessionSpawnNewInputV2 = {
       executionTarget,
       agentTarget: backend.agentTarget,
