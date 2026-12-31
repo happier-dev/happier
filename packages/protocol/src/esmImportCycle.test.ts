@@ -26,6 +26,17 @@ async function importInFreshProcess(relativeEntryPath: string, afterImport = '',
 }
 
 describe('protocol ESM import safety', () => {
+  it('reads terminal source turns with Follow frontier loaded first', async () => {
+    const occurrenceUrl = pathToFileURL(path.join(__dirname, 'sessions/follow/sessionFollowSourceOccurrenceV1.ts')).href;
+    await importInFreshProcess('sessions/follow/sessionFollowFrontierV1.ts', `
+      const { strict: assert } = await import('node:assert');
+      const { SessionFollowSourceTurnV1Schema: schema } = await import(${JSON.stringify(occurrenceUrl)});
+      const terminal = { id: 'turn-1', status: 'completed' };
+      assert.deepEqual(schema.parse(terminal), terminal);
+      assert.equal(schema.safeParse({ ...terminal, status: 'waiting' }).success, false);
+    `, true);
+  }, MODULE_IMPORT_TIMEOUT_MS + 5_000);
+
   it('loads Workflow trigger Actions first under the native source runtime', async () => {
     await importInFreshProcess('workflows/triggers/workflowTriggerActionsV1.ts', '', true);
   }, MODULE_IMPORT_TIMEOUT_MS + 5_000);

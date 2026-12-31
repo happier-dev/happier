@@ -50,8 +50,8 @@ export const SessionFollowSourceMessageV1Schema = lazyZodSchema(() => z.strictOb
   localId: PendingLocalIdSchema, seq: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }));
 /** The host's persisted terminal Turn is the original, irrespective of native marker timing. */
-export const SessionFollowSourceTurnV1Schema = SessionFollowTerminalTurnV1Schema;
-export type SessionFollowSourceTurnV1 = z.infer<typeof SessionFollowSourceTurnV1Schema>;
+export { SessionFollowTerminalTurnV1Schema as SessionFollowSourceTurnV1Schema };
+export type SessionFollowSourceTurnV1 = z.infer<typeof SessionFollowTerminalTurnV1Schema>;
 export const SessionSourceRequestIdentityFieldsV1 = {
   requestId: z.string().check(z.minLength(1)),
   createdAt: z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)),
@@ -91,7 +91,7 @@ function occurrenceWitnessSchema<Fields extends Record<string, z.ZodMiniType>>(e
     z.strictObject({ ...SessionFollowSourceOccurrenceWitnessFieldsV1, ...extraFields,
       sourceRequests: SessionFollowSourceRequestsV1Schema, sourceMessage: z.optional(z.never()), sourceTurn: z.optional(z.never()) }),
     z.strictObject({ ...SessionFollowSourceOccurrenceWitnessFieldsV1, ...extraFields,
-      sourceTurn: SessionFollowSourceTurnV1Schema, sourceMessage: z.optional(z.never()), sourceRequests: z.optional(z.never()) }),
+      sourceTurn: SessionFollowTerminalTurnV1Schema, sourceMessage: z.optional(z.never()), sourceRequests: z.optional(z.never()) }),
   ]).check(z.refine<Record<string, unknown>>(value => value.sourceSessionId !== value.destinationSessionId, {
   path: ['destinationSessionId'], message: 'Follow cannot deliver a source to itself',
   }), z.refine<Record<string, unknown>>(value => value.evaluation === 'receiver'
