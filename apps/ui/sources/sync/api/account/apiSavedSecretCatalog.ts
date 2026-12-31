@@ -16,6 +16,9 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { homeDomainFailure } from '@/sync/api/home/homeDomainHttpFailure';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { HappyError } from '@/utils/errors/errors';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -540,7 +543,9 @@ async function readSavedSecretContents(
         if (signal?.aborted) return { ok: false, reason: 'unavailable' };
         try { assertCurrent(); }
         catch { return { ok: false, reason: 'changed' }; }
-        return { ok: false, reason: 'unavailable',
+        // The Account check beside the read can lose its connection too.
+        const unanswered = readServerUnreachableFetchCode(error) !== null || error instanceof HappyError && (error.status ?? 0) >= 500;
+        return { ok: false, reason: 'unavailable', ...(unanswered ? { failure: homeDomainFailure('unreachable', true).failure } : {}),
             ...(error instanceof AccountEncryptionMaterialUnavailableError ? { diagnosticCode: 'credential_unavailable' } : {}) };
     } finally {
         currentness.dispose();

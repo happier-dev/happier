@@ -10287,6 +10287,7 @@ export const zhHans: TranslationStructure = {
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `尚未为此 Agent 选择云端账户，为你的计算机选择的账户不会用于云端。请在设置中打开该 Agent，在云端一行使用“${connect}”。可以选择同一个账户。`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `此团队只允许该模型使用 ${allowed} 推理级别，而此智能体支持 ${runnable}。`,
+      sessionCreated: "会话已创建，但无法启动。",
       teamCredentialSessionCreated: "会话已创建，但无法使用共享凭据启动。",
       teamCredentialTryAgain: "请稍后重试，或使用其他凭据开始新的会话。",
       teamCredentialBinding: {

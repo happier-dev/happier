@@ -438,6 +438,27 @@ describe('SavedSecret catalog captured request boundary', () => {
         await expect(read(context, ref)).resolves.toEqual({ ok: false, reason: 'changed' });
     });
 
+    it.each([
+        ['the read', '/v1/account/saved-secrets/resources/materials'],
+        ['the Account check beside it', '/v1/account/encryption/currentness'],
+    ])('says that nothing answered when %s loses its connection', async (_name, lost) => {
+        const context = { serverId: 'home-a', accountId: 'account-a', credentials: { token: createAccountTokenForTests('account-a') },
+            resolveAccountMode: async () => 'plain' as const,
+            resolveAccountEncryption: async () => { throw new Error('Plain resources must not request Account keys'); },
+            assertCurrent: () => {},
+            request: (async path => {
+                if (String(path).startsWith(lost)) throw new TypeError('Failed to fetch');
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                return Response.json({ resources: [{ resourceId: 'login-a', encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Login', kind: 'password', value: 'login-value' } },
+                    entry: { ref: 'happier:shared-secret:v1:login-a', source: 'shared_resource', relationship: 'owner', name: 'Login', kind: 'password',
+                        revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
+            }) satisfies ServerFetch };
+        await expect(catalog.readSavedSecretReferenceInContext(context, 'happier:shared-secret:v1:login-a'))
+            .resolves.toMatchObject({ ok: false, reason: 'unavailable', failure: { kind: 'unreachable', retryable: true } });
+    });
+
     it('acquires and opens only the selected reference batch', async () => {
         const row = (id: string) => ({ resourceId: id, encryptionMode: 'plain', recipientEnvelope: null,
             storedContent: { t: 'plain', v: { v: 1, name: id, kind: 'password', value: `${id}-value` } },

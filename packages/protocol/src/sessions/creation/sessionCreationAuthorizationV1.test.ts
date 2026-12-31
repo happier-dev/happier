@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '../../crypto/accountMlDsa65.js';
 import { createAccountRecoveryRotationPossessionSigningInputV1 } from '../../auth/accountRecoveryRotation.js';
+import { AccountScopedContentRootRequiredError } from '../../crypto/accountScopedCipher.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../../crypto/sessionDataKeyBundleWebCrypto.js';
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '../../crypto/xWingDraft11.js';
@@ -14,7 +15,7 @@ import { encodeCanonicalBase64Url } from '../../machines/peer/mediation/strictBa
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { openMachineSessionSecretGrantV1 } from '../../deployments/machineSessionSecretGrantV1.js';
-import { projectConnectedServiceSessionGrantContentV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
+import { projectConnectedServiceSessionGrantContentV1, projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1, readBackgroundStartRecipientV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1, sealRestrictedSpawnSelectedGrantsV1,
   sealRestrictedSpawnSessionDataKeyV1, verifyRestrictedSpawnSessionRecipientV1 } from './sessionCreationAuthorizationV1.js';
 
 const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
@@ -232,6 +233,37 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     // An encrypted Session's grants are never made without its key.
     await expect(sealRestrictedSpawnSelectedGrantsV1({ binding: { ...binding, accountEncryptionMode: 'e2ee' }, installation,
       sessionId: 'session', selected, randomBytes, sessionCipher: null })).resolves.toBeNull();
+  });
+
+  it.each([
+    ['a grant the Home refuses', { grants: { status: 403, body: { ok: false, error: 'machine_unavailable' } } }, 'machine_unavailable'],
+    ['a Session that is gone', { accessKey: { status: 404, body: { error: 'Session or machine not found' } } }, 'session_unavailable'],
+    ['a pick that can no longer be opened', { open: async () => null }, 'grant_invalid'],
+    ['a device without the current Account key', { open: async () => { throw new AccountScopedContentRootRequiredError(); } }, 're_link_required'],
+    ['an answer lost behind a gateway', { grants: { status: 502, body: { error: 'bad_gateway' } } }, 'outcome_unknown'],
+    ['a failed Home write', { accessKey: { status: 500, body: { error: 'Failed to create access key' } } }, 'outcome_unknown'],
+    ['a dropped connection', { grants: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }, 'outcome_unknown'],
+  ] as const)('reports the cause when publication ends with %s, and unknown only for a lost answer', async (_name, step, errorCode) => {
+    const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(5));
+    const authorization = { token: 'proof', binding: { actionId: 'session.spawn_new', accountEncryptionMode: 'plain', accountId: 'requester',
+      custodianAccountId: 'custodian', serverIdentityId: 'srv_sharedHome', machineId: 'machine', installationId: 'installation' },
+    } as unknown as Parameters<typeof publishRestrictedSpawnSessionV1>[0]['authorization'];
+    const publication = publishRestrictedSpawnSessionV1({ authorization, sessionId: 'session', dataKey: undefined, randomBytes, checkCurrent: () => {},
+      installation: { installationId: 'installation', accessClass: 'restricted', installationPublicKey: encodeCanonicalBase64Url(new Uint8Array(32).fill(3)),
+        installationXWingPublicKey: encodeCanonicalBase64Url(recipient.publicKey) },
+      createSessionCipher: () => { throw new Error('A plain Session has no key'); },
+      selected: [{ credential: savedSecret.credential, open: 'open' in step ? step.open : async () => ({ kind: 'savedSecret', value: 'member-key' }) }],
+      request: async (_method, path) => {
+        const answer = path.startsWith('/v1/access-keys/')
+          ? 'accessKey' in step ? step.accessKey : { status: 200, body: { success: true } }
+          : 'grants' in step ? step.grants : { status: 200, body: { ok: true, grants: [] } };
+        if (answer instanceof Error) throw answer;
+        return { ...answer, ok: answer.status === 200 };
+      } });
+    const failure = await publication.then(() => { throw new Error('Expected a failed publication'); },
+      (error: unknown) => projectRestrictedSpawnPublicationFailureV1(error, 'session'));
+    expect(failure).toMatchObject({ ok: false, errorCode, failureCause: { phase: 'external_action.session_birth.publish' },
+      ...(errorCode === 'outcome_unknown' ? {} : { effectAttempted: true, details: { sessionId: 'session' } }) });
   });
 
   it('keeps the required grant when an optional account cannot be opened', async () => {

@@ -10643,6 +10643,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `Für diesen Agent ist kein Konto für die Cloud gewählt, und ein für deinen Computer gewähltes Konto wird dort nicht verwendet. Öffne den Agent in den Einstellungen und nutze „${connect}“ in seiner Cloud-Zeile. Du kannst dasselbe Konto nehmen.`,
           teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
             `Dieses Team erlaubt für dieses Modell nur ${allowed}. Dieser Agent unterstützt ${runnable}.`,
+          sessionCreated: "Die Session wurde erstellt, konnte aber nicht starten.",
           teamCredentialSessionCreated: "Die Session wurde erstellt, konnte aber mit den geteilten Zugangsdaten nicht starten.",
           teamCredentialTryAgain: "Versuche es gleich noch einmal oder starte eine neue Session mit anderen Zugangsdaten.",
           teamCredentialBinding: {

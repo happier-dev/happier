@@ -19,6 +19,7 @@ import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/res
 import { readRestrictedRunStartProjectV1, selectStartSkills } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { SessionSecretGrantErrorV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, readRestrictedSpawnTeamSelectionV1, verifyRestrictedSpawnSessionRecipientV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -137,7 +138,8 @@ function prepareWorkflowStepSessionPublication(input: Readonly<{
     } catch (error) {
       if (!teamModelPick) throw error;
       const failure = projectRestrictedSpawnPublicationFailureV1(error, sessionId);
-      if (failure.errorCode === 'outcome_unknown') throw error;
+      // The Home refused the Session or this computer, not the model.
+      if (failure.errorCode === 'outcome_unknown' || SessionSecretGrantErrorV1Schema.safeParse(failure.errorCode).success) throw error;
       const modelId = teamModelPick.resourceId === null ? undefined : teamModelPick.providerModelSelection?.modelId;
       throw createActionExecuteFailureError(poolName ? nameSharedPoolStartFailureV1(poolName, failure)
         : modelId ? { ...failure, error: describeUnavailableStepTeamModel(modelId) } : failure);

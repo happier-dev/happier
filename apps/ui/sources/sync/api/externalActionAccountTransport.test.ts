@@ -3314,16 +3314,18 @@ describe('captured Account Action response decoding', () => {
         const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
         homes.answer(serverId, `POST ${grantPath}`, { body: { ok: true, grants: [] } });
 
-        await expect(executeOriginalAccountMachineAction({
-            account: guest, actionId: 'session.spawn_new', requestId: 'plain-team-model', authority: 'present_user', machineId: target.machineId,
+        const start = (creationKey: string, secret?: Readonly<{ ref: string; revision: number }>) => executeOriginalAccountMachineAction({
+            account: guest, actionId: 'session.spawn_new', requestId: creationKey, authority: 'present_user', machineId: target.machineId,
             input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
-                creationKey: 'plain-team-model', executionTarget: { serverId, machineId: target.machineId },
+                creationKey, executionTarget: { serverId, machineId: target.machineId },
                 directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+                ...(secret ? { secretReferenceOverlay: { v: 1, bindings: { START_TOKEN: secret } } } : {
                 modelSelection: { v: 2, updatedAt: 1, ref: { source: 'team_resource', teamId: 'team', resourceId: 'team-resource',
-                    expectedResourceRevision: 5, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } },
+                    expectedResourceRevision: 5, deliveryMode: 'direct', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model' } } }),
             })),
-        })).resolves.toMatchObject({ ok: true, result: { sessionId } });
+        });
+        await expect(start('plain-team-model')).resolves.toMatchObject({ ok: true, result: { sessionId } });
 
         const sent = homes.requestsFor(grantPath).map(({ input }) => SessionSecretGrantRequestV1Schema.parse(input));
         expect(sent.map(({ operation }) => operation)).toEqual(['pick', 'set']);
@@ -3332,6 +3334,30 @@ describe('captured Account Action response decoding', () => {
             { kind: 'teamCredential', teamId: 'team', resourceId: 'team-resource', resourceRevision: 5 }]);
         await expect(openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: { homeId, accountId: binding.accountId }, grant: grants[0]!,
             ...target, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({ kind: 'teamCredential', payload });
+
+        // A refusal ends this start with its cause. Only a lost answer leaves it unconfirmed.
+        homes.answer(serverId, `POST ${grantPath}`, { select: body => SessionSecretGrantRequestV1Schema.parse(body).operation === 'pick'
+            ? { body: { ok: true, grants: [] } } : { status: 403, body: { ok: false, error: 'machine_unavailable' } } });
+        const refused = await start('refused-team-model');
+        expect(refused).toMatchObject({ ok: false, errorCode: 'machine_unavailable', effectAttempted: true, details: { sessionId } });
+        if (!refused || refused.ok) throw new Error('Expected the refused start');
+        const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
+        expect(resolveSessionSpawnNewActionFailureMessage(refused)).toContain(t('session.startFailure.sessionCreated'));
+        homes.answer(serverId, `POST ${grantPath}`, { status: 502, body: { error: 'bad_gateway' } });
+        await expect(start('lost-team-model')).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
+
+        // A Saved Secret that got no answer may still be usable. One that changed is not.
+        homes.answer(serverId, `POST ${grantPath}`, { body: { ok: true, grants: [] } });
+        const secret = { ref: formatSharedSavedSecretRefV1('start-secret'), revision: 2 };
+        const materials = 'GET /v1/account/saved-secrets/resources/materials';
+        for (const [name, answer, errorCode] of [
+            ['dropped', { select: () => { throw new TypeError('Failed to fetch'); } }, 'outcome_unknown'],
+            ['unavailable', { status: 503, body: { error: 'unavailable' } }, 'outcome_unknown'],
+            ['gone', { body: { resources: [] } }, 'grant_invalid'],
+        ] as const) {
+            homes.answer(serverId, materials, answer);
+            await expect(start(`secret-${name}`, secret), name).resolves.toMatchObject({ ok: false, errorCode });
+        }
     });
 
     it.each([

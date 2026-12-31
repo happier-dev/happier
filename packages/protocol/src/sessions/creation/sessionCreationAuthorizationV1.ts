@@ -25,7 +25,6 @@ import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.j
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
-import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '../../connect/connectedServiceUxDiagnostics.js';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { findAssignedProviderModelCredentialBinding, readTeamCredentialProviderModelSelection, SessionTeamCredentialBindingIntentsV1Schema, type SessionTeamCredentialBindingIntentListV1, type SessionTeamCredentialBindingIntentV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
@@ -35,8 +34,10 @@ import { projectConnectedAccountLendableMaterialV1, readPersonalConnectedAccount
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { JsonValue } from '../../json/strictJsonValue.js';
-import { TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1, teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
-import { projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { teamCredentialRefusalCodeV1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '../../crypto/pairingProvisioning.js';
+import { isPluginError } from '../../plugins/errorPredicate.js';
 import { SessionRuntimeTeamCredentialDenialDetailsV1Schema } from '../control/runtimeIssueV1.js';
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { startsWithoutRequesterAccountKeyV1 } from './enrolledWorkflowRunStepV1.js';
@@ -522,26 +523,37 @@ type RestrictedSpawnKeyPublicationInput = Readonly<{
     => Promise<Readonly<{ status: number; ok: boolean; body: unknown }>>;
 }>;
 
+/** The start can't be published any more. A lost or unreadable answer stays an ordinary Error. */
+async function refusedSpawnPublication(code: string, message: string): Promise<Error> {
+  const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
+  return restorePluginErrorFromWire({ name: 'PluginError', code, message });
+}
+
+async function failedAccessKeyPublication(status: number, message: string): Promise<Error> {
+  return status === 404 ? refusedSpawnPublication('session_unavailable', message)
+    : status === 409 ? refusedSpawnPublication('machine_unavailable', message) : new Error(message);
+}
+
 /** Bind the started Session to its Machine, with an encrypted Session's key sealed to that installation. */
 export async function publishRestrictedSpawnSessionKeyV1(input: RestrictedSpawnKeyPublicationInput): Promise<void> {
   const { authorization: { binding }, installation, sessionId, dataKey, managedId, randomBytes, checkCurrent, request } = input;
   const path = `/v1/access-keys/${encodeURIComponent(sessionId)}/${encodeURIComponent(binding.machineId)}`;
   const machineEnvelope = dataKey ? await sealRestrictedSpawnSessionDataKeyV1({ binding, installation, sessionId, dataKey, managedId, randomBytes }) : null;
-  if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw new Error('Session Machine recipient unavailable');
+  if (binding.accountEncryptionMode === 'e2ee' && !machineEnvelope) throw await refusedSpawnPublication('machine_unavailable', 'Session Machine recipient unavailable');
   const envelopeFields = machineEnvelope ? { machineEnvelope: encodeBase64(machineEnvelope) } : {};
   await checkCurrent();
   const key = await request('POST', path, { data: `session-machine-control:${encodeBase64(randomBytes(16), 'base64url')}`, ...envelopeFields });
   await checkCurrent();
   const keyBody = readRecord(key.body);
   if (!(key.ok && keyBody.success === true) && !(key.status === 409 && keyBody.error === 'Access key already exists')) {
-    throw new Error(`Session Machine access-key publication failed (${key.status})`);
+    throw await failedAccessKeyPublication(key.status, `Session Machine access-key publication failed (${key.status})`);
   }
   if (key.status === 409 && machineEnvelope) {
     const repair = await request('PUT', `${path}/machine-envelope`, envelopeFields);
     await checkCurrent();
     const repairBody = readRecord(repair.body);
     if (!(repair.ok && repairBody.success === true) && !(repair.status === 409 && repairBody.error === 'machine-envelope-already-set')) {
-      throw new Error(`Session Machine key envelope publication failed (${repair.status})`);
+      throw await failedAccessKeyPublication(repair.status, `Session Machine key envelope publication failed (${repair.status})`);
     }
   }
 }
@@ -559,7 +571,7 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
   const sealSelected = async () => {
     const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes,
       sessionCipher: dataKey ? input.createSessionCipher(dataKey) : null });
-    if (!grants) throw new Error('Selected Session grants are unavailable');
+    if (!grants) throw await refusedSpawnPublication('grant_invalid', 'Selected Session grants are unavailable');
     await checkCurrent();
     return grants;
   };
@@ -573,13 +585,11 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
     await checkCurrent();
     const result = SessionSecretGrantResultV1Schema.safeParse(published.body);
     if (published.ok && result.success && result.data.ok) return;
-    const failure = new Error(`Selected Session grant publication failed (${published.status})`);
-    const reason = result.success && !result.data.ok ? result.data.reason : undefined;
-    if (!reason) throw failure;
-    const { restorePluginErrorFromWire } = await import('../../plugins/errors.js');
+    const message = `Selected Session grant publication failed (${published.status})`;
+    if (!result.success || result.data.ok) throw new Error(message);
+    const { error, reason } = result.data;
     // Without a Team credential the refused account is the person's own.
-    throw restorePluginErrorFromWire({ name: 'PluginError', code: teamCredentialBindings?.length ? teamCredentialRefusalCodeV1(reason) : reason,
-      message: failure.message });
+    throw await refusedSpawnPublication(reason && teamCredentialBindings?.length ? teamCredentialRefusalCodeV1(reason) : reason ?? error, message);
   };
   if (teamCredentialBindings?.length) {
     await publishGrants({ operation: 'pick', sessionId, machineId: binding.machineId,
@@ -588,12 +598,12 @@ export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyP
   await publishGrants(grants ?? await sealSelected());
 }
 
-/** Publication follows the committed birth. A typed Home refusal leaves that Session in place. */
+/** Publication follows the committed birth. A typed refusal leaves that Session in place; only a lost answer is unknown. */
 export function projectRestrictedSpawnPublicationFailureV1(error: unknown, sessionId: string): ActionExecuteFailure {
   const failureCause = projectActionFailureCauseV1(error, 'external_action.session_birth.publish');
   const errorCode = 'kind' in failureCause ? null : failureCause.errorCode;
-  if (errorCode && (errorCode.startsWith(TEAM_CREDENTIAL_REFUSAL_CODE_PREFIX_V1)
-    || errorCode === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired)) {
+  if (errorCode && !isActionOutcomeUnknownErrorCodeV1(errorCode)
+    && (isPluginError(error) || errorCode === PAIRING_CONTENT_RELINK_REQUIRED)) {
     const teamCredential = SessionRuntimeTeamCredentialDenialDetailsV1Schema.safeParse(
       readRecord(readRecord(error).details).teamCredential,
     ).data;

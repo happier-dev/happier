@@ -9916,6 +9916,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No hi ha cap compte triat per a aquest Agent al núvol, i el que has triat per al teu ordinador no s’hi fa servir. A Configuració, obre l’Agent i fes servir «${connect}» a la fila del núvol. Pots triar el mateix compte.`,
           teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
             `Aquest equip només permet els nivells d’esforç ${allowed} per a aquest model, i aquest agent admet ${runnable}.`,
+          sessionCreated: "La sessió s’ha creat, però no s’ha pogut iniciar.",
           teamCredentialSessionCreated: "La sessió s’ha creat, però no s’ha pogut iniciar amb la credencial compartida.",
           teamCredentialTryAgain: "Torna-ho a provar d’aquí a un moment o inicia una sessió nova amb una altra credencial.",
           teamCredentialBinding: {

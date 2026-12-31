@@ -9043,6 +9043,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `尚未為此 Agent 選擇雲端帳戶，為你的電腦選擇的帳戶不會用於雲端。請在設定中開啟該 Agent，在雲端一列使用「${connect}」。可以選擇同一個帳戶。`,
             teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
               `此團隊只允許該模型使用 ${allowed} 推理等級，而此代理程式支援 ${runnable}。`,
+            sessionCreated: "工作階段已建立，但無法啟動。",
             teamCredentialSessionCreated: "工作階段已建立，但無法使用共用憑證啟動。",
             teamCredentialTryAgain: "請稍後重試，或使用其他憑證開始新的工作階段。",
             teamCredentialBinding: {

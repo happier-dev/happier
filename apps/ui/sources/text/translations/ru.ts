@@ -11145,6 +11145,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `Для этого Agent не выбран аккаунт для облака, а аккаунт, выбранный для вашего компьютера, там не используется. Откройте Agent в настройках и нажмите «${connect}» в строке облака. Можно выбрать тот же аккаунт.`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Для этой модели команда разрешает только уровни рассуждения ${allowed}, а агент поддерживает ${runnable}.`,
+      sessionCreated: "Сессия создана, но не смогла запуститься.",
       teamCredentialSessionCreated: "Сессия создана, но не смогла запуститься с общими учётными данными.",
       teamCredentialTryAgain: "Попробуйте ещё раз чуть позже или начните новую сессию с другими учётными данными.",
       teamCredentialBinding: {

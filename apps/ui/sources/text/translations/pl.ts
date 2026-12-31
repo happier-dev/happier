@@ -10434,6 +10434,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `Dla tego Agenta nie wybrano konta w chmurze, a konto wybrane dla Twojego komputera nie jest tam używane. W ustawieniach otwórz Agenta i użyj „${connect}” w wierszu chmury. Możesz wybrać to samo konto.`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Ten zespół zezwala dla tego modelu tylko na poziomy ${allowed}, a ten agent obsługuje ${runnable}.`,
+      sessionCreated: "Sesja została utworzona, ale nie udało się jej uruchomić.",
       teamCredentialSessionCreated: "Sesja została utworzona, ale nie udało się jej uruchomić z udostępnionymi danymi logowania.",
       teamCredentialTryAgain: "Spróbuj ponownie za chwilę albo rozpocznij nową sesję z innymi danymi logowania.",
       teamCredentialBinding: {

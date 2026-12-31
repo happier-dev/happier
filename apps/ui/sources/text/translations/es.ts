@@ -10596,6 +10596,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `No hay ninguna cuenta elegida para este Agent en la nube, y la elegida para tu ordenador no se usa allí. En Ajustes, abre el Agent y usa «${connect}» en su fila de la nube. Puedes elegir la misma cuenta.`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Este equipo solo permite los niveles de esfuerzo ${allowed} para este modelo, y este agente admite ${runnable}.`,
+      sessionCreated: "La sesión se creó, pero no pudo iniciarse.",
       teamCredentialSessionCreated: "La sesión se creó, pero no pudo iniciarse con la credencial compartida.",
       teamCredentialTryAgain: "Vuelve a intentarlo en un momento o inicia una sesión nueva con otra credencial.",
       teamCredentialBinding: {

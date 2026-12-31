@@ -12,7 +12,8 @@ import type { ServerFetch } from '@/sync/http/client';
  */
 export function createUiTeamDirectMaterialClient(input: Readonly<{
     request: ServerFetch;
-    accountMode?: 'plain' | 'e2ee';
+    /** Every caller names it: a plain Account has no encryption keys to open with. */
+    accountMode: 'plain' | 'e2ee' | undefined;
     headers?: Readonly<Record<string, string>>;
     readOwnerMaterial(): Promise<AccountScopedContentCryptoMaterial>;
 }>) {

@@ -10830,6 +10830,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `Nessun account è scelto per questo Agent nel cloud, e quello scelto per il tuo computer non viene usato lì. Nelle impostazioni apri l’Agent e usa “${connect}” nella riga del cloud. Puoi scegliere lo stesso account.`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Per questo modello, il team consente solo i livelli di impegno ${allowed} e questo agente supporta ${runnable}.`,
+      sessionCreated: "La sessione è stata creata, ma non è stato possibile avviarla.",
       teamCredentialSessionCreated: "La sessione è stata creata, ma non è stato possibile avviarla con la credenziale condivisa.",
       teamCredentialTryAgain: "Riprova tra un momento o avvia una nuova sessione con un’altra credenziale.",
       teamCredentialBinding: {

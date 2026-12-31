@@ -3773,6 +3773,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const revision = credential.resourceRevision;
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
+                        // Without an answer the secret may still be usable, so this start stays unconfirmed.
+                        if (!material.ok && material.failure?.retryable) throw new Error('Saved Secret read got no answer');
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
                     } })), ...(values || crewStarts || runOwnAgents ? [{ credential: { kind: 'startEnvironment' as const },
                         open: async () => ({ kind: 'startEnvironment' as const, values: values ?? {}, crewStarts, runOwnAgents }) }] : []),

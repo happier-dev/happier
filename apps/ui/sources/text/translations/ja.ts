@@ -10909,6 +10909,7 @@ localTailscale: {
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `この Agent のクラウド用アカウントが選ばれていません。コンピューター用に選んだアカウントはクラウドでは使われません。設定で Agent を開き、クラウドの行の「${connect}」を使ってください。同じアカウントを選べます。`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `このモデルでチームが許可する推論レベルは ${allowed} のみです。このエージェントは ${runnable} に対応しています。`,
+      sessionCreated: "セッションは作成されましたが、開始できませんでした。",
       teamCredentialSessionCreated: "セッションは作成されましたが、共有認証情報では開始できませんでした。",
       teamCredentialTryAgain: "しばらくしてからもう一度試すか、別の認証情報で新しいセッションを開始してください。",
       teamCredentialBinding: {

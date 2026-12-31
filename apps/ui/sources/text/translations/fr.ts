@@ -10439,6 +10439,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       cloudAccountRequired: ({ connect }: Readonly<{ connect: string }>) => `Aucun compte n’est choisi pour cet Agent dans le cloud, et celui choisi pour votre ordinateur n’y est pas utilisé. Dans les réglages, ouvrez l’Agent et utilisez « ${connect} » sur sa ligne cloud. Vous pouvez reprendre le même compte.`,
       teamReasoningEffortRefused: ({ allowed, runnable }: { allowed: string; runnable: string }) =>
         `Cette équipe autorise uniquement les niveaux d’effort ${allowed} pour ce modèle, et cet agent prend en charge ${runnable}.`,
+      sessionCreated: "La session a été créée, mais elle n’a pas pu démarrer.",
       teamCredentialSessionCreated: "La session a été créée, mais elle n’a pas pu démarrer avec l’identifiant partagé.",
       teamCredentialTryAgain: "Réessayez dans un instant ou démarrez une nouvelle session avec un autre identifiant.",
       teamCredentialBinding: {

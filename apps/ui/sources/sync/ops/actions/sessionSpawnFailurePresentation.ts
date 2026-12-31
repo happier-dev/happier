@@ -6,7 +6,7 @@ import { CLOUD_SESSION_START_SETTINGS_UNSUPPORTED, SESSION_SPAWN_GUEST_RECONNECT
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readRoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -175,6 +175,12 @@ export function isCrewMemberFolderMissing(result: Readonly<{ errorCode: string; 
     return result.errorCode === 'invalid_parameters' && isRecord(result.details) && result.details.missing === 'directory';
 }
 
+/** A start refused after its Session was made says so. A lost answer doesn't tell whether it started. */
+function presentUnnamedStartFailure(errorCode: string, cause: ActionFailureCauseV1 | undefined): string {
+    return cause && !('kind' in cause) && cause.phase === 'external_action.session_birth.publish' && !isActionOutcomeUnknownErrorCodeV1(errorCode)
+        ? t('session.startFailure.sessionCreated') : t('newSession.failedToStart');
+}
+
 /** Keep localized recovery guidance while exposing the typed cause of otherwise generic failures. */
 export function resolveSessionSpawnNewActionFailureMessage(
     result: Extract<SessionSpawnNewActionResult, Readonly<{ ok: false }>>,
@@ -236,7 +242,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
     if (sharedSignIn) return sharedSignIn;
     if (result.errorCode === CLOUD_SESSION_START_SETTINGS_UNSUPPORTED) return redactBugReportSensitiveText(result.error);
     const key = resolveSessionSpawnNewActionFailureMessageKey(result);
-    const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) ?? t(key);
+    const message = presentSessionCreationRefusal(result.errorCode, result.failureCause) 
+        ?? (key === 'newSession.failedToStart' ? presentUnnamedStartFailure(result.errorCode, result.failureCause) : t(key));
     return key === 'newSession.failedToStart'
         ? formatSessionSpawnFailureCode(message, sessionSpawnFailureDisplayCode(result), codePlacement)
         : message;
@@ -672,7 +679,7 @@ export function resolveSessionSpawnNewOperationFailureMessage(
     return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
         ?? presentDirectSharedSignInActionRefusal(failure.errorCode, failure.failureCause)
         ?? presentSessionCreationRefusal(failure.errorCode, failure.failureCause) ?? t('errors.errorWithCode', {
-        message: t('newSession.failedToStart'),
+        message: presentUnnamedStartFailure(failure.errorCode, failure.failureCause),
         code: sessionSpawnFailureDisplayCode(failure),
     });
 }
