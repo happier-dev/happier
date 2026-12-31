@@ -99,6 +99,8 @@ import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSet
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { bindProcessLogger, Logger } from '@/ui/logger';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
+import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -2590,7 +2592,13 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
   }
 });
 
-it('offers a retry after the computer stops during a background step and runs the next step once', async () => {
+it.each([
+  'computer stops', 'Home disconnects', 'Home returns before Stop', 'Home withdraws access', 'Workflow record is deleted',
+] as const)('settles a detached Workflow step when the %s', async interruption => {
+  const homeDisconnects = interruption === 'Home disconnects' || interruption === 'Home returns before Stop';
+  const homeWithdrawsAccess = interruption === 'Home withdraws access';
+  const workflowRecordIsDeleted = interruption === 'Workflow record is deleted';
+  const homeRefuses = homeWithdrawsAccess || workflowRecordIsDeleted;
   const native = await installedNativeWorkflowFixture();
   const { directory, machineId, accountId, credentials, rpcContext } = native;
   const pluginId = 'acme.workflow-background-restart';
@@ -2603,6 +2611,33 @@ it('offers a retry after the computer stops during a background step and runs th
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
   const delivered: string[] = [];
+  let homeUnavailableAt = 0;
+  let homePhase: 'online' | 'unavailable' | 'refused' = 'online';
+  const attempts = { firstUnavailableOperation: '', refused: false };
+  const storage = { execute: async (operation: WorkflowRunStorageTestkitOperation) => {
+    if (homePhase === 'unavailable') {
+      attempts.firstUnavailableOperation ||= operation.operation;
+      if (homeWithdrawsAccess) {
+        throw new SavedHttpHomeUnavailableError({ status: 'auth_failed', statusCode: 403, errorMessage: 'Access withdrawn' });
+      }
+      if (workflowRecordIsDeleted) {
+        throw Object.assign(new Error('Workflow record not found'), {
+          isAxiosError: true,
+          config: { method: 'post', url: `http://127.0.0.1${WORKFLOW_RUN_STORAGE_HTTP_PATH}` },
+          response: { status: 404, data: { error: 'run_not_found' } },
+        });
+      }
+      // A proxy in front of a restarting Home answers for it.
+      if (interruption === 'Home returns before Stop') throw Object.assign(new Error('Bad gateway'), { response: { status: 502 } });
+      throw new SavedHttpHomeUnavailableError({ status: 'retry_later', errorMessage: 'Home identity probe returned 503' });
+    }
+    if (homePhase === 'refused') {
+      attempts.refused = true;
+      throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    }
+    return await kit.execute(operation);
+  } };
+  const backgroundTurn: { finish?: () => void } = {};
   const backgroundStarted = Promise.withResolvers<void>();
   const agentRuntime: import('@happier-dev/plugin-sdk/agents/runtime').AgentRuntime = { sessions: {
     open: createFixtureConversationOpener(async () => {
@@ -2610,9 +2645,22 @@ it('offers a retry after the computer stops during a background step and runs th
       return {
         async send({ delivery, inputIds }) {
           delivered.push(...inputIds);
+          if (delivered.length === 2 && (homeDisconnects || homeRefuses)) {
+            homeUnavailableAt = Date.now();
+            homePhase = 'unavailable';
+          }
           listener?.({ kind: 'input-accepted', inputIds, delivery });
           listener?.({ kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
-          if (delivered.length === 2) backgroundStarted.resolve();
+          if (delivered.length === 2) {
+            if (homeDisconnects || homeRefuses) listener?.({ kind: 'usage-observed', observationId: 'background-usage',
+              turnId: delivery.turnId, source: 'provider', scope: 'turn_delta',
+              tokens: { input: 8, output: 4, reasoning: null, cacheRead: null, cacheWrite: null, total: null } });
+            backgroundTurn.finish = () => {
+              listener?.({ kind: 'message-delta', turnId: delivery.turnId, channel: 'assistant', text: 'background answer' });
+              listener?.({ kind: 'turn-complete', turnId: delivery.turnId });
+            };
+            backgroundStarted.resolve();
+          }
           else {
             listener?.({ kind: 'message-delta', turnId: delivery.turnId, channel: 'assistant', text: 'done' });
             listener?.({ kind: 'turn-complete', turnId: delivery.turnId });
@@ -2663,7 +2711,7 @@ it('offers a retry after the computer stops during a background step and runs th
 
   const abort = new AbortController();
   const coordinate = (actionExecutor: RpcActionExecutor) => workflowDaemonProcess({
-    directory, machineId, accountId, credentials, storage: kit,
+    directory, machineId, accountId, credentials, storage,
     detachedRun: { actionExecutor,
       buildActionContext: () => ({ surface: 'agent', authority: 'account_automation', authenticatedLocalRootCustody: native.localRootCustody }) },
   });
@@ -2675,6 +2723,84 @@ it('offers a retry after the computer stops during a background step and runs th
       const reasons = kit.rows().map(({ index }) => openRowProgress(kit, index).reason?.code);
       throw new Error(`Workflow settled before the background input: ${result.state}: ${reasons.join(',')}`);
     })]);
+    if (homeDisconnects || homeRefuses) {
+      // The Agent has begun the turn. Its first progress write to Home
+      // fails before the provider reports completion.
+      await vi.waitFor(() => expect(attempts.firstUnavailableOperation).toBe('invocations.fact'));
+      if (homeDisconnects) {
+        vi.setSystemTime(homeUnavailableAt + 5_000);
+        homePhase = 'refused';
+      }
+      const localInputId = delivered[1]!;
+      const nativeRunId = deriveExecutionRunIdFromActionRequestId(`${localInputId}:execution-run-start`);
+      const readNative = async () => ExecutionRunGetResponseSchema.parse(await native.rpc.invokeLocal(
+        SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: nativeRunId, includeStructured: false }, { rpcContext },
+      ));
+      if (interruption === 'Home returns before Stop') {
+        abort.abort(new WorkflowRuntimeInterruption());
+        await first.catch(() => undefined);
+        vi.setSystemTime(homeUnavailableAt + 120_000);
+        homePhase = 'online';
+
+        const stop = new AbortController();
+        const observing = Promise.withResolvers<void>();
+        const resumedExecutor: RpcActionExecutor = { execute: async (actionId, input, context) => {
+          if (actionId === 'execution.run.get' && typeof input === 'object' && input !== null
+            && 'waitForInputId' in input && input.waitForInputId === localInputId) observing.resolve();
+          return await native.executor.execute(actionId, input, context);
+        } };
+        const resumed = coordinate(resumedExecutor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision, signal: stop.signal });
+        void resumed.catch(() => undefined);
+        try {
+          await Promise.race([observing.promise, resumed.then(() => { throw new Error('Second claim did not observe the original input'); })]);
+          await expect(kit.execute({ operation: 'cancel', runId, expectedRevision: kit.run().revision }))
+            .resolves.toMatchObject({ intent: 'cancel_requested' });
+          stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+          await expect(resumed).resolves.toMatchObject({ state: 'cancelled' });
+          expect((await readNative()).run.inputTurns?.last).toMatchObject({ state: 'cancelled', inputIds: [localInputId] });
+          expect(delivered).toHaveLength(2);
+          expect(rowFor(kit, 'after')).toBeUndefined();
+        } finally {
+          stop.abort(new WorkflowRuntimeInterruption());
+          await resumed.catch(() => undefined);
+        }
+        return;
+      }
+
+      backgroundTurn.finish?.();
+      delete backgroundTurn.finish;
+      const retained = await vi.waitFor(async () => {
+        const run = (await readNative()).run;
+        expect(run.inputTurns?.last?.inputIds).toEqual([localInputId]);
+        expect(run.inputTurns?.last?.state).not.toBe('active');
+        return run;
+      });
+      if (homeRefuses) {
+        expect(retained.inputTurns?.last).toMatchObject({ state: 'failed' });
+        expect(rowFor(kit, 'after')).toBeUndefined();
+        return;
+      }
+      // Complete the native turn during lost Home transport, then retire this
+      // attempt just as the real worker does when its lease cannot be renewed.
+      abort.abort(new WorkflowRuntimeInterruption());
+      await first.catch(() => undefined);
+      expect(attempts.refused).toBe(true);
+      expect(rowFor(kit, 'before')).toMatchObject({ lifecycle: 'completed' });
+      expect(rowFor(kit, 'after')).toBeUndefined();
+
+      vi.setSystemTime(homeUnavailableAt + 120_000);
+      homePhase = 'online';
+      const recovered = await coordinate(native.executor)({ ...claim, attempt: 2, expectedRevision: kit.run().revision });
+      const background = rowFor(kit, 'background')!;
+      expect({ turn: retained.inputTurns?.last?.state, state: recovered.state, background: openRowProgress(kit, background).reason })
+        .toEqual({ turn: 'completed', state: 'succeeded', background: undefined });
+      expect(background).toMatchObject({ lifecycle: 'completed' });
+      expect(openRowProgress(kit, background).result).toBe('background answer');
+      expect(rowFor(kit, 'after')).toMatchObject({ lifecycle: 'completed' });
+      expect(delivered).toHaveLength(3);
+      expect(new Set(delivered).size).toBe(3);
+      return;
+    }
     const execution = await vi.waitFor(() => {
       const background = rowFor(kit, 'background')!;
       const binding = openRowProgress(kit, background).execution;
@@ -2746,6 +2872,9 @@ it('offers a retry after the computer stops during a background step and runs th
     }
     expect(delivered).toEqual([before.localInputId, execution.localInputId, retried.localInputId, following.localInputId]);
   } finally {
+    homePhase = 'online';
+    backgroundTurn.finish?.();
+    vi.useRealTimers();
     abort.abort(new WorkflowRuntimeInterruption());
     await first.catch(() => undefined);
   }

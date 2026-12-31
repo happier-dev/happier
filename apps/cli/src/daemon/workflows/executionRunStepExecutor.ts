@@ -21,6 +21,8 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
   ExecutionRunResumeHandle,
   Readonly<{ kind: 'provider_session.v1' }>
 >;
+import { shouldRepeatHomeExchange } from '@/api/client/classifyServerEndpointError';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
@@ -199,6 +201,15 @@ async function actionContextFor(
   };
 }
 
+function isDetachedWorkflowObservationHomeUnavailable(error: unknown): boolean {
+  if (error instanceof SavedHttpHomeUnavailableError) {
+    const { readiness } = error;
+    return readiness.status === 'retry_later'
+      || (readiness.status === 'server_unreachable' && readiness.failure?.retryable !== false);
+  }
+  return shouldRepeatHomeExchange(error);
+}
+
 function withRunObservation(
   deps: WorkflowDetachedExecutionRunStepExecutorDeps,
   params: Parameters<WorkflowStepExecutor>[0],
@@ -249,14 +260,21 @@ function withRunObservation(
           ? { providerResumeIdentity: value.providerResumeIdentity }
           : {}),
       } as const;
-      if (value.kind === 'input_accepted') {
-        await params.onInputAccepted(execution, value.acceptedAtMs);
-        return;
+      try {
+        if (value.kind === 'input_accepted') {
+          await params.onInputAccepted(execution, value.acceptedAtMs);
+        } else {
+          await params.onExecutionObservation?.({
+            execution,
+            ...(value.kind === 'usage' ? { usage: value.usage } : {}),
+          });
+        }
+      } catch (error) {
+        if (!isDetachedWorkflowObservationHomeUnavailable(error)) throw error;
+        // These are projections of an admitted native turn. Let the Run
+        // retain its exact result. The Workflow's own writes still require
+        // Home, and a reclaimed claim can observe the retained input.
       }
-      await params.onExecutionObservation?.({
-        execution,
-        ...(value.kind === 'usage' ? { usage: value.usage } : {}),
-      });
     },
     },
   };
