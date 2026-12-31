@@ -43,6 +43,10 @@ import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sess
 import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { t } from '@/text';
+import { presentSessionActivationFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { buildPendingChangedSessionPatch } from '@/sync/engine/socket/pendingChangedSessionPatch';
+import { eventRouter } from '../../../../../server/sources/app/events/eventRouter';
 import { storage } from '@/sync/domains/state/storage';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -64,11 +68,28 @@ it.each([
     { entry: 'lost computer reply', policy: 'online_only', starts: true },
     { entry: 'lost computer reply', policy: 'manual', starts: false },
     { entry: 'composer', policy: 'online_only', starts: false },
+    { entry: 'pool exhausted', policy: 'online_only', starts: true },
+    { entry: 'Machine reload refused', policy: 'online_only', starts: true },
     { entry: 'composer', policy: 'manual', starts: false },
     { entry: 'another sign-in', policy: 'when_available', starts: true },
     { entry: 'late inventory', policy: 'when_available', starts: true },
     { entry: 'missing installation', policy: 'when_available', starts: false },
 ] as const)('handles $entry with an offline reconnect ($policy)', async ({ entry, policy, starts }) => {
+    const refusal = entry === 'pool exhausted'
+        ? {
+            cause: 'no_eligible_member',
+            errorCode: 'SPAWN_VALIDATION_FAILED',
+            message: t('connectedServices.diagnostics.title.no_eligible_group_member'),
+            detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),
+        } as const
+        : entry === 'Machine reload refused'
+            ? {
+                cause: 'SOURCE_RUNTIME_RELOAD_REQUIRED',
+                errorCode: 'SPAWN_FAILED',
+                message: t('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED'),
+                detail: t('workflows.recovery.reloadSourceRuntime'),
+            } as const
+            : null;
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const firstToken = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
     const upgraded = entry === 'late inventory' || entry === 'missing installation';
@@ -84,14 +105,14 @@ it.each([
     const machineMetadata = {
         host: 'browser-wake', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir(),
     };
-    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: entry === 'lost computer reply',
+    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, active: entry === 'lost computer reply' || refusal !== null,
         lastActiveAt: new Date(), installationId: installation?.installationId ?? randomUUID(),
         ...(installation ? { installationPublicKey: Buffer.from(installation.publicKey, 'base64url') } : {}),
         metadata: encodePlainMachineStoredContent(machineMetadata), dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
         operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
     const loseComputerReply = entry === 'lost computer reply';
     const initialMetadata = createTestMetadata({ machineId: machine.id, path: tmpdir() });
-    const metadata = entry === 'Send now' || loseComputerReply ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
+    const metadata = entry === 'Send now' || loseComputerReply || refusal ? initialMetadata : writeSessionExplicitStopV1ToMetadata(initialMetadata,
         { v: 1, cause: 'explicit_stop', requestId: 'stopped-before-send', requestedAtMs: Date.now() - 1 });
     const stored = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
         credentials: { token: 'unused', encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata, agentState: null });
@@ -199,7 +220,7 @@ it.each([
             expect(changed.json()).toMatchObject({ code: 'session_input_idempotency_conflict' });
             replayedAtHome = true;
         }
-        if ((upgraded || loseComputerReply) && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
+        if ((upgraded || loseComputerReply || refusal) && request.method === 'POST' && request.url.pathname === `/v2/sessions/${session.id}/pending`) {
             pendingWrites.push({ status: response.statusCode,
                 ...(response.statusCode >= 400 ? { error: response.json().admissionRejectionCode ?? response.json().code ?? response.json().error } : {}) });
         }
@@ -208,7 +229,7 @@ it.each([
     try {
         const serverId = homes.homes.home!.id;
         const publishInventory = () => publishMachineInventoryForTest({ serverId, accountId: account.id }, [createMachineFixture({ id: machine.id,
-            active: loseComputerReply, activeAt: Date.now(), presenceProtocolVersion: 1,
+            active: loseComputerReply || refusal !== null, activeAt: Date.now(), presenceProtocolVersion: 1,
             ...(upgraded ? { storageMode: 'e2ee' as const } : { storageMode: 'plain' as const, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER }),
             ...(installation && entry !== 'missing installation' ? { installationId: installation.installationId } : {}),
             ...(entry === 'Send now' || upgraded ? { access: { custodian: { accountId: account.id, displayName: 'Machine owner' },
@@ -258,12 +279,19 @@ it.each([
             expect(replayedAtHome).toBe(true);
             expect((await db.machine.findUniqueOrThrow({ where: { id: machine.id } })).active).toBe(false);
         } else {
-            await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            const outcome = await sync.submitMessage(session.id, 'Go on', undefined, undefined, { serverId, localId: 'after-stop' });
+            if (refusal) {
+                expect(outcome).toMatchObject({ type: 'success', persistence: 'pending', localId: 'after-stop',
+                    wake: { attempted: false, state: 'not_needed' } });
+                expect(pendingWrites).toEqual([{ status: 200 }]);
+            }
         }
     } finally {
         await homes.dispose();
     }
     const restoreTransport = installAxiosFastifyAdapter({ app, origin });
+    const publish = refusal ? vi.spyOn(eventRouter, 'emitUpdate') : undefined;
+    onTestFinished(() => { publish?.mockRestore(); });
     const resumed: Array<{ sessionId: string | undefined; personMessageAt: number | undefined }> = [];
     try {
         const queued = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id, status: 'queued' },
@@ -283,13 +311,45 @@ it.each([
                         expect(resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true,
                             personMessageAt: activation?.personMessageAt })).toBe('eligible');
                         resumed.push({ sessionId: options.existingSessionId, personMessageAt: activation?.personMessageAt });
+                        if (refusal) return {
+                            type: 'error', errorCode: refusal.errorCode, errorMessage: 'Private launch diagnostic',
+                            errorDetail: { kind: 'launch_error', code: refusal.cause, message: 'Private launch diagnostic' },
+                        };
                         return { type: 'success', sessionId: session.id };
                     },
                 });
+                if (refusal) {
+                    expect(outcome).toMatchObject({ status: 'rejected' });
+                    return;
+                }
                 expect(outcome).toEqual(entry === 'missing installation' ? { status: 'not-needed', reason: 'held' } : { status: 'activated' });
             },
         }));
         expect(resumed).toEqual(starts ? [{ sessionId: session.id, personMessageAt }] : []);
+        if (refusal) {
+            const published = publish?.mock.calls.map(([event]) => event.payload.body).findLast(body =>
+                body.t === 'pending-changed' && body.sid === session.id && body.pendingActivationAuthorization?.status === 'failed');
+            if (published?.t !== 'pending-changed') throw new Error('Home did not publish the failed activation');
+            const live = buildPendingChangedSessionPatch(published);
+            const headers = { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() };
+            const reopened = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}`, headers });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            const pending = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending`, headers });
+            expect(pending.statusCode, pending.body).toBe(200);
+            expect(pending.json().pending).toMatchObject([{ localId: 'after-stop', deliveryStatus: { status: 'blocked', reason: 'runtime_config_blocked' },
+                deliveryBlockedReason: 'runtime_config_blocked' }]);
+            expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: 'after-stop' } })).toBe(0);
+            for (const projected of [live, reopened.json().session]) {
+                expect(projected.pendingActivationAuthorization).toMatchObject({ requestId: 'after-stop', status: 'failed' });
+                expect.soft(projected.pendingActivationFailureDetails).toEqual({
+                    reason: 'spawn-rejected', spawnErrorCode: refusal.errorCode, runtimeReason: refusal.cause,
+                });
+                expect.soft(presentSessionActivationFailure(projected.pendingActivationFailureDetails)).toMatchObject({
+                    message: refusal.message, detail: refusal.detail,
+                });
+                expect(JSON.stringify(projected.pendingActivationFailureDetails)).not.toContain('Private launch diagnostic');
+            }
+        }
         if (upgraded || entry === 'Send now' || (loseComputerReply && starts)) {
             const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
             const { materializeNextPendingMessage } = await import('../../../../../server/sources/app/session/pending/materializeNextPendingMessage');

@@ -10013,12 +10013,13 @@ introduce another writer or retry path.
 
 For a launch refused because a connected-account pool has no usable member,
 the daemon projects the canonical launch detail to
-`runtimeReason: 'no_eligible_member'`. It retains no profile identifiers or provider prose in
-Pending diagnostics. The pending owner blocks an unclaimed input with
+`runtimeReason: 'no_eligible_member'`. A Machine that needs a runtime reload reports
+`runtimeReason: 'SOURCE_RUNTIME_RELOAD_REQUIRED'` through the same diagnostic. The daemon
+retains no profile identifiers or provider prose in Pending diagnostics. The pending owner blocks an unclaimed input with
 `runtime_config_blocked` for a definite spawn rejection; the Session remains
 available. Current UI Session readers retain the optional diagnostic through
 list, socket and local-cache projections so Pending and Resume can explain the
-pool refusal and recovery. This extends the unreleased 0.3 diagnostic vocabulary;
+pool refusal or Machine reload recovery. This extends the unreleased 0.3 diagnostic vocabulary;
 current server, daemon and UI readers need the matching diagnostic vocabulary.
 The unchanged CAS body alone does not establish mixed-version consumption of
 these diagnostics.

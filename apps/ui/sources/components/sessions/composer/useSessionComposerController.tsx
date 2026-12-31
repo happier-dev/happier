@@ -5388,6 +5388,16 @@ export function useSessionComposerController({
         return true;
     });
 
+    const failedFolderActivation = offersResume && pendingActivationPresentation?.kind === 'failed'
+        && session.pendingActivationFailureDetails?.reason === 'session-directory-missing'
+        ? session.pendingActivationAuthorization?.requestedAt : undefined;
+    React.useEffect(() => {
+        if (failedFolderActivation === undefined) return;
+        presentResumeFailureRecovery(resolveResumeFailurePresentation(
+            { errorCode: SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING }, t('session.resumeFailed'),
+        ));
+    }, [failedFolderActivation, presentResumeFailureRecovery, sessionAccountScopeKey]);
+
     // A send that could not resume a stopped Session keeps the row queued behind
     // "Stopped by you"; the banner cannot say why, so the true reason is presented here.
     const presentSubmitWakeFailure = React.useCallback((result: Readonly<{
@@ -6784,6 +6794,7 @@ export function useSessionComposerController({
         );
         const mainPendingCount = mainQueuedMessages.length;
         const pendingQueueLine = React.useMemo<SessionViewPendingQueueLine | null>(() => {
+            if (failedFolderActivation !== undefined && currentDirectoryRecovery) return null;
             if (mainQueuedMessages.some(message =>
                 message.pendingDeliveryStatus === 'blocked' && pendingDeliveryWaitsForOwnerInEmbed(message))) {
                 return {
@@ -6818,7 +6829,7 @@ export function useSessionComposerController({
                                 : canOpenSession && (isMachineReachable || isMachineStartedByWaitingInput(sessionMachineRecord)) ? 'deliver_and_resume' : null
                         : sessionDeliveryFailure.recovery === 'new_session' || sessionDeliveryFailure.recovery === 'sign_in_again'
                             || sessionDeliveryFailure.recovery === 'review_connection' && providerLaunchBinding
-                            || sessionDeliveryFailure.recovery === 'choose_model' || connectedServicesAuthRecoveryChip ? sessionDeliveryFailure.recovery : null,
+                            || sessionDeliveryFailure.recovery === 'choose_model' || sessionDeliveryFailure.recovery === 'choose_account' ? sessionDeliveryFailure.recovery : null,
                     color: theme.colors.state.attention.textForeground,
                 };
             }
@@ -6854,7 +6865,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.detailKey
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [canOpenSession, connectedServicesAuthRecoveryChip, deliveryFailureMessage, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
+        }, [canOpenSession, currentDirectoryRecovery, deliveryFailureMessage, failedFolderActivation, hasWriteAccess, isMachineReachable, isRuntimeFreshActiveTurn, machinePairingRequired, mainPendingCount, mainQueuedMessages, pendingActivationPresentation, pendingMessages, pendingQueueMachineName, providerLaunchBinding, session.active, sessionDeliveryFailure, sessionMachineRecord, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, theme.colors.text.tertiary, waitingForOwnerName, waitsForResume]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // Its first message states the launch outcome (a Bot's quiet first-run seed does not).
@@ -6871,6 +6882,7 @@ export function useSessionComposerController({
         // The account chooser the usage-limit card also opens ("Runs through"), not a second picker.
         const openSessionAccountChooser = useEventCallback(() => {
             if (connectedServicesAuthRecoveryChip) requestComposerActionChipOpen(connectedServicesAuthRecoveryChip.key);
+            else router.push('/(app)/settings/connected-services');
         });
         const mayKeepSessionStopped = React.useMemo(() => !!sessionAccountLifetime && !embedded
             && isSessionAccessOwner(session.access, session.accessLevel)
@@ -7464,7 +7476,9 @@ export function useSessionComposerController({
                                     : connectionStatus.pendingQueueAction === 'choose_model' ? t('session.providerBinding.chooseModelAction')
                                     : connectionStatus.pendingQueueAction === 'restart' ? t('session.providerBinding.restartAction')
                                     : connectionStatus.pendingQueueAction === 'deliver_and_resume' ? t('session.pendingMessages.actions.deliverAndResume')
-                                    : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction === 'choose_account' ? 'chooseAccount' : connectionStatus.pendingQueueAction}`),
+                                    : connectionStatus.pendingQueueAction === 'choose_account'
+                                        ? connectedServicesAuthRecoveryChip ? t('session.pendingActivation.actions.chooseAccount') : t('connectedServices.title')
+                                        : t(`session.pendingActivation.actions.${connectionStatus.pendingQueueAction === 'keep_queued' ? 'keepQueued' : connectionStatus.pendingQueueAction}`),
                                 onPress: () => fireAndForget(connectionStatus.pendingQueueAction === 'restart' || connectionStatus.pendingQueueAction === 'deliver_and_resume'
                                     ? reopenForBlockedMessage(connectionStatus.pendingQueueAction) : handlePendingQueueAction(connectionStatus.pendingQueueAction!), { tag: 'SessionView.pendingQueueAction' }),
                             } }
@@ -7480,7 +7494,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, openSessionMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectedServicesAuthRecoveryChip, connectionStatus, dismissExactRestart, exactRestart, guardMachineId, homeNoticeActionLabel, recoverHome, homeNoticeRetryLabel, retryHome, machineStartLabel, startSleepingMachine, openSessionMachine, handlePendingQueueAction, reopenForBlockedMessage, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // The refused message says this line and its step itself, so the composer doesn't say it a second time.
         const deliveryFailureLine = React.useMemo<SessionDeliveryFailureLine | null>(() => resolvedConnectionStatus?.pendingRowId ? {
             rowId: resolvedConnectionStatus.pendingRowId, text: resolvedConnectionStatus.text,

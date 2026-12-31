@@ -919,7 +919,11 @@ export function presentSessionActivationFailure(
     const cloudModelUnavailable = presentCloudModelUnavailable(reason, session);
     if (cloudModelUnavailable) return { message: cloudModelUnavailable, recovery: 'choose_model' };
     const startupRecovery = presentSessionStartupFailureRecovery([reason]);
-    if (startupRecovery?.recovery === 'choose_account') return { message: startupRecovery.message, recovery: startupRecovery.recovery };
+    if (startupRecovery) return {
+        message: startupRecovery.cause,
+        ...(startupRecovery.repairGuidance ? { detail: startupRecovery.repairGuidance } : {}),
+        recovery: startupRecovery.recovery === 'choose_account' ? startupRecovery.recovery : null,
+    };
     const unreachableConversation = presentUnreachableConversation(reason);
     if (unreachableConversation) return unreachableConversation;
     if (reason === 'no_eligible_member') return {

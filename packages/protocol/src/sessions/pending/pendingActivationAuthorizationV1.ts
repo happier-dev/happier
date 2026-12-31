@@ -34,7 +34,7 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1, TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
   'runner_authority_unavailable', 'runner_presence_unproven', 'no_token', 'shutdown',
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
-  'machine_isolation_policy_unreadable',
+  'machine_isolation_policy_unreadable', 'SOURCE_RUNTIME_RELOAD_REQUIRED',
   'malformed_response', 'rpc_method_unavailable', 'rpc_failed', 'no_eligible_member',
   'connected_service_auth_group_authority_group_missing',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',

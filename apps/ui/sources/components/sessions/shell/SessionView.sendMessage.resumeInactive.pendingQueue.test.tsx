@@ -662,11 +662,15 @@ const conversationGone = {
 };
 const refusedRow = { pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
     pendingDeliveryRuntimeIssue: conversationGone } as const;
-async function publishDurablePendingState(row: PendingMessage, authorization: Session['pendingActivationAuthorization'] = null) {
+async function publishDurablePendingState(
+    row: PendingMessage,
+    authorization: Session['pendingActivationAuthorization'] = null,
+    failureDetails?: Session['pendingActivationFailureDetails'],
+) {
     await act(async () => {
         updateSession({ active: false, presence: 0, pendingActivationAuthorization: authorization ? {
             ...authorization, requestedAt: Math.max(authorization.requestedAt, currentSession().activeAt + 1),
-        } : null });
+        } : null, ...(failureDetails ? { pendingActivationFailureDetails: failureDetails } : {}) });
         storage.getState().applyPendingSnapshot('s1', { messages: [row], discarded: [] });
     });
 }
@@ -726,6 +730,19 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             input: { sessionId: 's1', ...expected },
         }));
         return homeSends.at(-1)!.localId;
+    }
+
+    async function expectRestingPendingSend(message: string) {
+        await vi.waitFor(() => expect(pendingWrites()).toHaveLength(1));
+        const { body } = pendingWrites()[0]!;
+        expect(body).toMatchObject({
+            requestedAction: { v: 1, kind: 'enqueue' },
+            resumeWhenAvailable: true,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: message } } },
+        });
+        expect(homeSends).toHaveLength(0);
+        if (typeof body.localId !== 'string') throw new Error('Pending Send has no message identity');
+        return body.localId;
     }
 
     beforeEach(async () => {
@@ -1679,7 +1696,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         const screen = await renderSessionView();
         await changeText(screen, 'hello');
         await send(screen);
-        const localId = await expectHomeSend({ message: 'hello' });
+        const localId = await expectRestingPendingSend('hello');
         await waitForSubmittedDraft(screen);
         expect(readComposerText(findAgentInput(screen))).toBe('');
         expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
@@ -1712,10 +1729,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         try {
             await changeText(screen, 'hello');
             await send(screen);
-            const localId = await expectHomeSend({ message: 'hello' });
+            const localId = await expectRestingPendingSend('hello');
             await waitForSubmittedDraft(screen);
             expect(readComposerText(findAgentInput(screen))).toBe('');
-            expect(pendingWrites()).toEqual([]);
             expect(resumeCalls()).toEqual([]);
 
             await publishDurablePendingState(durablePendingRow(localId, 'enqueue'), {
@@ -2405,9 +2421,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
 
     it('keeps admitting a Home Send when the same destination replaces its responsive Session shell', async () => {
         const handoff = deferred<void>();
-        homeSendResult = async localId => {
+        enqueueResponse = async write => {
             await handoff.promise;
-            return { status: 'accepted', localId };
+            return acceptedEnqueue(write);
         };
         let observedLifetime: ServerAccountScopeLifetime | null | undefined;
         function DestinationLifetimeProbe() {
@@ -2421,13 +2437,13 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         try {
             await changeText(screen, 'Continue through the phone layout');
             await send(screen);
-            const localId = await expectHomeSend({ message: 'Continue through the phone layout' });
+            const localId = await expectRestingPendingSend('Continue through the phone layout');
             await screen.update(sessionViewFrame({ ...frame, presentationKey: 'cockpit' }));
             expect(observedLifetime).toBe(lifetime);
             expect(lifetime?.isCurrent()).toBe(true);
             await act(async () => { handoff.resolve(); });
             await vi.waitFor(() => expect(readComposerText(findAgentInput(screen))).toBe(''));
-            expect(homeSends.map(send => send.localId)).toEqual([localId]);
+            expect(pendingWrites().map(write => write.body.localId)).toEqual([localId]);
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         } finally {
             handoff.resolve();
@@ -2655,9 +2671,9 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             return decision === 'allowed' ? Response.json({ success: true, archivedAt: null })
                 : Response.json({ error: 'Forbidden' }, { status: 403 });
         };
-        homeSendResult = localId => {
+        enqueueResponse = write => {
             effects.push('send');
-            return { status: 'accepted', localId };
+            return acceptedEnqueue(write);
         };
         const screen = await renderSessionView({ routeServerId: runtime.serverId });
         try {
@@ -2665,7 +2681,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await send(screen);
             await waitForSubmittedDraft(screen);
             if (decision === 'allowed') {
-                await expectHomeSend({ message: draft });
+                await expectRestingPendingSend(draft);
                 expect(effects).toEqual(['unarchive', 'send']);
                 expect(currentSession().archivedAt).toBeNull();
                 expect(readComposerText(findAgentInput(screen))).toBe('');
@@ -3197,13 +3213,15 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         try {
             await changeText(screen, 'Send while Happier restarts');
             await send(screen);
-            const localId = await expectHomeSend({ message: 'Send while Happier restarts' });
+            const localId = session === 'stopped'
+                ? await expectRestingPendingSend('Send while Happier restarts')
+                : await expectHomeSend({ message: 'Send while Happier restarts' });
             await waitForSubmittedDraft(screen);
             expect(pendingWrites()).toHaveLength(1);
             expect(pendingWrites()[0]?.body).toMatchObject({ localId, requestedAction: { v: 1, kind: 'enqueue' } });
             // The person's setting for stopped Sessions decides; a running one takes the message itself.
             expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(starts);
-            expect(homeSends).toHaveLength(1);
+            expect(homeSends).toHaveLength(session === 'stopped' ? 0 : 1);
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
         } finally { await screen.unmount(); }
@@ -4283,9 +4301,46 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it.each([
+        { reason: 'no_eligible_member', code: 'SPAWN_VALIDATION_FAILED',
+            cause: 'connectedServices.diagnostics.title.no_eligible_group_member',
+            detail: 'connectedServices.diagnostics.body.no_eligible_group_member' },
+        { reason: 'SOURCE_RUNTIME_RELOAD_REQUIRED', code: 'SPAWN_FAILED',
+            cause: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
+            detail: 'workflows.recovery.reloadSourceRuntime' },
+    ] as const)('shows $reason recovery below the single kept Home Pending input', async ({ reason, code, cause, detail }) => {
+        showQueueTranscript = true;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const draft = 'Keep this input for recovery';
+        try {
+            await changeText(screen, draft);
+            await send(screen);
+            const localId = await expectRestingPendingSend(draft);
+            await waitForSubmittedDraft(screen);
+            const row = { ...durablePendingRow(localId, 'enqueue'), text: draft,
+                rawRecord: { role: 'user', content: { type: 'text', text: draft } } as const,
+                pendingDeliveryStatus: 'blocked' as const, pendingDeliveryBlockedReason: 'runtime_config_blocked' as const };
+            await publishDurablePendingState(row, {
+                requestId: localId, requestedAt: row.createdAt, status: 'failed', failureCode: 'runtime_start_failed',
+            }, { reason: 'spawn-rejected', spawnErrorCode: code, runtimeReason: reason });
+            const rendered = screen.getTextContent();
+            expect(rendered).toContain(cause);
+            expect(screen.findHostByTestId('pendingMessages.failureDetail')?.props.accessibilityLabel).toBe(`${cause}. ${detail}`);
+            expect(rendered.replace(cause, '')).not.toContain('SOURCE_RUNTIME_RELOAD_REQUIRED');
+            expect(rendered).not.toContain('Private launch diagnostic');
+            expect(rendered).not.toContain('private-profile');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId, text: draft }]);
+            expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
+            if (reason === 'no_eligible_member') {
+                await screen.pressByTestIdAsync(`pendingMessages.recovery:${row.id}`);
+                expect(routerPushSpy).toHaveBeenCalledWith('/(app)/settings/connected-services');
+            }
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps accepted input and exposes the pool cause when its direct wake fails', async () => {
-        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
-        setMachineOnline(true);
+        await stoppedSession();
         homeSendResult = localId => ({ status: 'failed', code: 'resume_failed', localId,
             admissionResult: { status: 'accepted', localId },
             errorDetail: { kind: 'launch_error', code: 'no_eligible_member', message: 'Private launch diagnostic',
@@ -4319,8 +4374,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     it('keeps accepted input while showing Machine reload recovery after a refused wake', async () => {
         const code = 'SOURCE_RUNTIME_RELOAD_REQUIRED';
         const { t } = await import('@/text');
-        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
-        setMachineOnline(true);
+        await stoppedSession();
         homeSendResult = localId => ({ status: 'failed', code: 'resume_failed', localId,
             admissionResult: { status: 'accepted', localId },
             errorDetail: { kind: 'launch_error', code, message: 'Private launch diagnostic' } });
@@ -4367,15 +4421,16 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
 
     it('keeps the queued message accepted while exposing missing-folder recovery after an automatic wake', async () => {
         updateSession({ metadata: { ...currentSession().metadata!, sessionDirectoryV1: { v: 1, kind: 'managed' } } });
-        homeSendResult = localId => ({ status: 'failed', localId, code: 'resume_failed',
-            admissionResult: { status: 'accepted', localId },
-            errorDetail: { kind: 'launch_error', code: 'SESSION_DIRECTORY_MISSING', message: 'missing' },
-        });
         const screen = await renderSessionView();
         try {
             await changeText(screen, 'keep this prompt');
             await send(screen);
-            await expectHomeSend({ message: 'keep this prompt' });
+            const localId = await expectRestingPendingSend('keep this prompt');
+            const row = { ...durablePendingRow(localId, 'enqueue'), pendingDeliveryStatus: 'blocked' as const,
+                pendingDeliveryBlockedReason: 'session_input_target_unavailable' as const };
+            await publishDurablePendingState(row, {
+                requestId: localId, requestedAt: row.createdAt, status: 'failed', failureCode: 'runtime_start_failed',
+            }, { reason: 'session-directory-missing', spawnErrorCode: 'SESSION_DIRECTORY_MISSING' });
             await vi.waitFor(() => expect(screen.findByTestId('session-directory-missing')).toBeTruthy());
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
