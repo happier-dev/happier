@@ -240,6 +240,10 @@ export type DesignBuildSaveImage = DesignBuildSaveInput['images'][number];
 export type DesignBuildAdmission = { readers: [] } | (Pick<
   ReturnType<typeof ArtifactDesignBuildAudienceWidenedV1Schema.parse>, 'buildNumber' | 'readers'
 > & { designTitle: string | null });
+/** Named, so the store's own type stays readable outside this package. Only the App saves a picked picture. */
+export interface CliDesignBuilds extends Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> {
+  admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
+}
 
 /** A Team-owned Artifact names its Team in `owner` and has no owner Account. Its caller access is never `owner`. */
 type ArtifactOwnerAccess = Readonly<{
@@ -2810,9 +2814,7 @@ export function createAccountArtifactStore(params: Readonly<{
       const openBuild = (codec: Codec, build: ReturnType<typeof ArtifactDesignBuildStoredV1Schema.parse>) => ({
         number: build.number, createdAt: build.createdAt, bytes: build.bytes, manifest: openArtifactAssociatedContent(codec, build.manifest),
       });
-      const service: Required<Omit<NonNullable<PluginAccountActionContext['services']['designBuilds']>, 'savePicked'>> & Readonly<{
-        admit(input: Pick<DesignBuildSaveInput, 'design' | 'requestId' | 'sessionId'>): Promise<DesignBuildAdmission>;
-      }> = {
+      const service: CliDesignBuilds = {
         async admit({ design, requestId, sessionId }) {
           if (sessionId !== options.sessionId) throw unavailableBinary();
           await options.verifyHome(design.serverId);
