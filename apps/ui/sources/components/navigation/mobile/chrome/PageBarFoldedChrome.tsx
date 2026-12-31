@@ -32,9 +32,24 @@ export function useClaimPhoneBottomForPageBar(shown = true, covered = false): bo
  * detail navigation.
  */
 export function PageBarFoldedChrome(props: Readonly<{ style?: StyleProp<ViewStyle> }>) {
+    const node = usePresentedPhoneBar();
+    return node ? <View style={props.style}><CockpitBarFoldedContext.Provider value={true}>{node}</CockpitBarFoldedContext.Provider></View> : null;
+}
+
+/**
+ * The same bar folded to one button of the page's own line at the top, for a page that keeps nothing at its foot: no
+ * bar stands at the bottom while it shows (lab agents-at-work 11-5 at 390).
+ */
+export function PageHeadFoldedChrome() {
+    const node = usePresentedPhoneBar();
+    // It takes the bottom's bar away without standing there itself.
+    useClaimPhoneBottomForPageBar(node !== null, true);
+    return node ? <CockpitBarFoldedContext.Provider value="head">{node}</CockpitBarFoldedContext.Provider> : null;
+}
+
+function usePresentedPhoneBar(): React.ReactElement | null {
     const chrome = usePresentedDetailNavigationChrome();
     const execute = useMountedScopeActionCommand(chrome?.scope ?? null);
     const { cockpitEnabled } = useMobileWorkspaceExperienceState();
-    const node = chrome && cockpitEnabled ? chrome.phoneChrome(execute)?.node ?? null : null;
-    return node ? <View style={props.style}><CockpitBarFoldedContext.Provider value={true}>{node}</CockpitBarFoldedContext.Provider></View> : null;
+    return chrome && cockpitEnabled ? chrome.phoneChrome(execute)?.node ?? null : null;
 }

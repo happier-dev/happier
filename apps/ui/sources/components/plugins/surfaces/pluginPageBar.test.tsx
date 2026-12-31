@@ -1,12 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let coveringPhone = false;
+vi.mock('@/utils/platform/responsive', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/utils/platform/responsive')>();
+    return { ...actual, useDeviceType: () => coveringPhone ? 'phone' : actual.useDeviceType() };
+});
 
 const router = createExpoRouterMock();
 installSettingsViewCommonModuleMocks({ router: () => router.module });
@@ -15,7 +21,12 @@ const { DestinationInstanceHost } = await import('@/components/appShell/workspac
 const { Stack } = await import('@/components/appShell/workspace/destinationRoute');
 const { DefaultBackButton } = await import('@/components/navigation/Header');
 const { createPhoneDetailsBandStore, PhoneDetailsBand, PhoneDetailsTabPage } = await import('@/components/appShell/panes/details/phoneDetailsBand');
-const { usePluginPageBar } = await import('./pluginPageBar');
+const { usePluginCoveringPageMenu, usePluginPageBar } = await import('./pluginPageBar');
+const { PresentedDetailNavigationBoundary, PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
+const { usePluginDetailNavigation } = await import('@/components/plugins/pages/pluginDetailNavigation');
+const { PluginPageNavigationContext } = await import('@/components/plugins/pages/pluginPageNavigationContext');
+const { usePageBarFoldsChrome } = await import('@/components/navigation/mobile/chrome/pageBarChromeFold');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { CorePluginUiPresentationScope } = await import('./CorePluginUiPresentationScope');
 const { renderPluginNavigationActions } = await import('./pluginPageHeaderActions');
 const { Button, DetailPage, Icon, IconButton, Text, useDetailPlace } = await import('@happier-dev/plugin-ui');
@@ -176,5 +187,71 @@ describe('the phone bar of a plugin page', () => {
 
         await screen.update(covering(false));
         expect([says('Tasks'), says('Falling sales'), pins().length]).toEqual([false, true, 0]);
+    });
+
+    describe("beside an item's ⋯ in the line over a phone's page", () => {
+        beforeEach(() => { coveringPhone = true; });
+        afterEach(() => { coveringPhone = false; });
+        const lifetime = {};
+        const navigation = { pageKind: { pluginId: 'acme.tasks', localId: 'detail' }, value: 'details', items: [
+            { value: 'details', title: 'Overview', glyph: 'info' as const, kind: 'page' as const, phonePlacement: 'bar' as const },
+            { value: 'session', title: 'Session', glyph: 'conversations' as const, kind: 'page' as const, phonePlacement: 'bar' as const },
+        ] };
+        function CoveringItem(props: Readonly<{ menu: boolean }>) {
+            const host = usePluginDetailNavigation({ identity: 'acme.tasks/detail', lifetime, scope: null, live: true, presented: true, title: 'Task' });
+            React.useEffect(() => { host.owner.setPageNavigation({ navigation }); }, [host.owner]);
+            return <PluginPageNavigationContext.Provider value={host.projection}><CoveringPage menu={props.menu} /></PluginPageNavigationContext.Provider>;
+        }
+        function CoveringPage(props: Readonly<{ menu: boolean }>) {
+            const { publishBack } = usePluginPageBar();
+            const renderPageMenu = usePluginCoveringPageMenu();
+            const chrome = React.useMemo(() => ({ showsTitle: true, publishBack, renderNavigationActions: renderPluginNavigationActions,
+                ...(renderPageMenu === undefined ? {} : { renderPageMenu }) }), [publishBack, renderPageMenu]);
+            return <HappierPageChromeProvider chrome={chrome}>
+                <DetailPage title="Bean sticks" backLabel="Task" onBack={() => press('back')} pushedBelowWidthPx={720}
+                    actions={<IconButton icon={<Icon name="pin" />} accessibilityLabel="Pin" onPress={() => {}} />}
+                    {...(props.menu ? { menu: <IconButton icon={<Icon name="more" />} accessibilityLabel="More actions" onPress={() => {}} /> } : {})}>
+                    {() => null}
+                </DetailPage>
+            </HappierPageChromeProvider>;
+        }
+        async function cover(menu: boolean) {
+            const band = createPhoneDetailsBandStore();
+            let folds = false;
+            function Bottom() { folds = usePageBarFoldsChrome(); return null; }
+            const page = (open: boolean, withMenu: boolean) => <CorePluginUiPresentationScope><PresentedDetailNavigationProvider>
+                <Bottom />
+                <PhoneDetailsBand store={band} testID="band" title="Falling sales" onBack={() => press('close')} backTestID="band-back" />
+                {open ? <PresentedDetailNavigationBoundary><PhoneDetailsTabPage store={band} tabKey="task" active>
+                    <CoveringItem menu={withMenu} /></PhoneDetailsTabPage></PresentedDetailNavigationBoundary> : null}
+            </PresentedDetailNavigationProvider></CorePluginUiPresentationScope>;
+            const screen = await renderScreen(page(true, menu));
+            const buttons = () => screen.findByTestId('band')!.findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel !== undefined
+                || typeof node.type === 'string' && node.props['aria-label'] !== undefined)
+                .map(node => node.props.accessibilityLabel ?? node.props['aria-label'])
+                .filter((name, index, names) => ['Pin', 'Overview', 'More actions'].includes(name) && names.indexOf(name) === index);
+            return { screen, buttons, folds: () => folds, update: (open: boolean, withMenu: boolean) => screen.update(page(open, withMenu)) };
+        }
+
+        it('stands the way between its pages between Pin and ⋯, with no bar at the foot, until the item closes', async () => {
+            const view = await cover(true);
+            expect(view.buttons()).toEqual(['Pin', 'Overview', 'More actions']);
+            expect(view.folds()).toBe(true);
+            const menu = () => view.screen.findByTestId('band')!.findByType(DropdownMenu);
+            await act(async () => { menu().props.onOpenChange(true); });
+            expect(menu().props.items.map((item: { id: string }) => item.id)).toEqual(['details', 'session', 'customize']);
+
+            await view.update(false, true);
+            expect(view.folds()).toBe(false);
+            await view.update(true, true);
+            expect(view.buttons()).toEqual(['Pin', 'Overview', 'More actions']);
+            await view.update(false, true);
+        });
+
+        it('leaves the bar at the foot to an item that keeps its actions there', async () => {
+            const view = await cover(false);
+            expect(view.buttons()).toEqual(['Pin']);
+            expect(view.folds()).toBe(false);
+        });
     });
 });

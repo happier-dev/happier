@@ -105,6 +105,11 @@ export type HappierPageChromeInternal = HappierPageChrome & Readonly<{
    */
   renderNavigationActions?: (actions: ReactNode, placement?: HappierPageActionsPlacement, more?: HappierPageLentMenu, routeActionFit?: HappierPageRouteActionFit, yieldsRouteActions?: boolean) => ReactNode;
   /**
+   * Joins the host's own way between this page's pages to the pushed item's `⋯`, on the one line where the host draws
+   * the item's Back. Absent, the `⋯` stands alone.
+   */
+  renderPageMenu?: (menu: ReactNode) => ReactNode;
+  /**
    * Wraps the page's list. `answered` turns true with its first answer: until then its toolbar can still change shape,
    * so the host can wait before it draws a control there.
    */

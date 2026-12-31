@@ -310,6 +310,11 @@ export function usePushedDetailPageInternal(
 }
 
 export type DetailPageProps = Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'actions' | 'testID'> & {
+  /**
+   * The item's own `⋯`, last among its `actions`. Give it when the page keeps no action bar at its foot: on a phone
+   * the host then puts what its bottom bar would hold on this line too.
+   */
+  menu?: ReactNode;
   /** The way back from this page: the list or page the item belongs to. */
   onBack: () => void;
   /** The name of the page `onBack` returns to ("PRs & Issues"): the way back reads as it. */
@@ -345,6 +350,8 @@ export function DetailPage(props: DetailPageProps): ReactElement {
   useDetailPageTitle(props.title, inPaneTab);
   const pushed = !inPaneTab && (widthPx === null || widthPx < props.pushedBelowWidthPx);
   const headerHosted = inPaneTab || (pushed && props.title !== undefined);
+  const actions = props.menu == null ? props.actions
+    : <>{props.actions}{pushed && chrome?.renderPageMenu !== undefined ? chrome.renderPageMenu(props.menu) : props.menu}</>;
   const page = usePushedDetailPageInternal((placement) => (
     <PushedDetailHeader
       {...(props.title === undefined ? {} : { title: props.title })}
@@ -352,7 +359,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
       {...(props.leading === undefined ? {} : { leading: props.leading })}
       {...(props.subtitleLeading === undefined ? {} : { subtitleLeading: props.subtitleLeading })}
       {...(props.subtitleAttention === undefined ? {} : { subtitleAttention: props.subtitleAttention })}
-      {...(props.actions === undefined ? {} : { actions: props.actions })}
+      {...(actions === undefined ? {} : { actions })}
       onClose={props.onBack}
       {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })}
       placement={placement}
@@ -371,7 +378,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
         ...(props.leading === undefined ? {} : { leading: props.leading }),
         ...(props.subtitleLeading === undefined ? {} : { subtitleLeading: props.subtitleLeading }),
         ...(props.subtitleAttention === undefined ? {} : { subtitleAttention: props.subtitleAttention }),
-        ...(props.actions === undefined ? {} : { actions: props.actions }),
+        ...(actions === undefined ? {} : { actions }),
         ...(props.testID === undefined ? {} : { testID: props.testID }),
       }) : pushed ? page.band : null}
       <PushedDetailLeadContextInternal.Provider value={pushed ? page.lead : null}>

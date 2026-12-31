@@ -270,7 +270,7 @@ import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackC
 import { NavigationLargeTitleProvider, useNavigationChromeShowsBack, useNavigationLeavesLargeTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/PageHeader';
-import { usePluginPageBar } from './pluginPageBar';
+import { usePluginCoveringPageMenu, usePluginPageBar } from './pluginPageBar';
 import { useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { PluginArtifactHostingStatusProvider, renderPluginListScope, renderPluginNavigationActions, renderPluginSearchToggle } from './pluginPageHeaderActions';
 import { usePluginPaneTabChrome } from './pluginPaneTabHeader';
@@ -1415,6 +1415,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
     }, [namesDetailsTab, setDetailTitle, setPageTitle]);
     const { publishBack, publishPlace, publishTitle } = usePluginPageBar();
     const paneTabChrome = usePluginPaneTabChrome(namesDetailsTab);
+    const renderPageMenu = usePluginCoveringPageMenu();
     const BackControl = useNavigationBackControl();
     const columnMaxWidthPx = useLayoutMaxWidth();
     // The header's own Back answers a page-internal step before it leaves the page, so a pushed detail draws none of its own.
@@ -1431,6 +1432,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         renderBack: BackControl ? (style: StyleProp<ViewStyle>) => <BackControl style={style} /> : null,
         columnMaxWidthPx,
         renderNavigationActions: renderPluginNavigationActions,
+        ...(renderPageMenu === undefined ? {} : { renderPageMenu }),
         renderListScope: renderPluginListScope,
         navigationBackSpendsStep,
         ...(publishBack === undefined ? {} : { publishBack }),
@@ -1439,7 +1441,7 @@ function PluginReactNativeSurfaceHost(props: Readonly<{
         ...paneTabChrome,
         // The large title's line keeps the page's search behind the magnifier every main screen draws.
         ...(largeTitle ? { largeTitle, renderSearchToggle: renderPluginSearchToggle } : {}),
-    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, paneTabChrome, publishBack, publishPlace, publishTitle, titlePublishers]);
+    }), [BackControl, chromeShowsTitle, columnMaxWidthPx, largeTitle, navigationBackSpendsStep, navigationShowsBack, paneTabChrome, publishBack, publishPlace, publishTitle, renderPageMenu, titlePublishers]);
     // The page's app details pane, when this mount sits in a page that has one: a plugin `DetailsPane` (and a
     // `Collection` opening its items) renders there.
     const detailsPaneBinding = useDetailsPaneSlotBinding();

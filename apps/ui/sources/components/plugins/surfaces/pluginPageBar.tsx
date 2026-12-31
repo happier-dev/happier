@@ -4,7 +4,9 @@ import { HappierBreadcrumb, HappierPressable, type HappierDetailPlaceItem } from
 import { StyleSheet } from 'react-native-unistyles';
 
 import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
+import { PluginPageNavigationContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import { DefaultBackButton } from '@/components/navigation/Header';
+import { PageHeadFoldedChrome } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { Text } from '@/components/ui/text/Text';
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
@@ -93,6 +95,20 @@ export function usePluginPageBar(): Readonly<{
             },
         };
     }, [namesPage, publishPagePlace, setBack, setTitle, showsTitle]);
+}
+
+/** The way between the page's own pages (ⓘ), then the item's `⋯`, which stays last. */
+const renderCoveringPageMenu = (menu: React.ReactNode) => <><PageHeadFoldedChrome />{menu}</>;
+
+/**
+ * An item opened over a phone's page draws its buttons in the one line above it (`PhoneDetailsBand`). Where its `⋯`
+ * stands there, so does what the bar at the phone's foot would hold; a page that keeps its actions at its foot has it
+ * there (`PagePinnedBar`).
+ */
+export function usePluginCoveringPageMenu(): ((menu: React.ReactNode) => React.ReactNode) | undefined {
+    const bandTakesButtons = useNavigationTitleChromePublisher()?.setTrailing !== undefined;
+    const publishesPages = React.useContext(PluginPageNavigationContext) !== null;
+    return bandTakesButtons && publishesPages ? renderCoveringPageMenu : undefined;
 }
 
 const styles = StyleSheet.create((theme) => ({

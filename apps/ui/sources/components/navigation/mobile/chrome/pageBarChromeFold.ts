@@ -40,5 +40,8 @@ const shownBars = createPageBarCount();
 export const useReportPageBarShown = shownBars.useReport;
 export const usePageBarShown = shownBars.useAny;
 
-/** Inside a page's own bottom bar, a phone bar draws only its More, listing every item it would have shown. */
-export const CockpitBarFoldedContext = React.createContext(false);
+/**
+ * Inside a page's own bottom bar, a phone bar draws only its More, listing every item it would have shown.
+ * `head`: that More stands among the buttons of the page's own line at the top, drawn as they are.
+ */
+export const CockpitBarFoldedContext = React.createContext<boolean | 'head'>(false);

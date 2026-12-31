@@ -153,6 +153,14 @@ export function TriageEntryActionHeadSlot({ place }: Readonly<{ place: TriageEnt
   return <>{node}</>;
 }
 
+/** Whether the entry's actions stand in the head now, so the page keeps none at its foot. */
+export function useTriageEntryActionHeadTaken(place: TriageEntryActionHeadPlaceV1 | null): boolean {
+  const read = () => place !== null && place.read() !== null;
+  return React.useSyncExternalStore(place === null ? NO_HEAD_PLACE : place.subscribe, read, read);
+}
+
+const NO_HEAD_PLACE = () => () => undefined;
+
 export type TriageEntryActionControlsPropsV1 = Readonly<{
   /** Error detail supplies its exact reference; the existing task draft owns Where and creation. */
   taskDraft?: TriageTaskDraftV1;
@@ -874,7 +882,8 @@ export function TriageEntryActionControls(
   const headActionPlace = props.headActionPlace;
   React.useLayoutEffect(() => {
     if (headActionPlace === undefined) return undefined;
-    headActionPlace.publish(hasOverflow && !fieldOpen ? moreControl : null);
+    // The head is taken also while there is nothing to list, so the page's foot stays empty.
+    headActionPlace.publish(<>{hasOverflow && !fieldOpen ? moreControl : null}</>);
     return () => headActionPlace.publish(null);
   }, [fieldOpen, hasOverflow, headActionPlace, moreControl]);
   // The wide row is the house header order (UI refinements 2026-11-23 08:22Z): Ask, then the primary, and "…" anchored on

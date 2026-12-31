@@ -1073,6 +1073,7 @@ async function mountShell(
         localNavigation?: boolean;
         discussionTaskDetail?: boolean;
         onDiscussionPaneMenuSelect?: (id: string) => void;
+        coversDiscussion?: boolean;
         sourcePanelProbe?: boolean;
         subPath?: string;
         discussionTask?: ReturnType<TaskGraphFixture['ref']>;
@@ -1284,6 +1285,11 @@ async function mountShell(
                         <OwnPresentationHost {...own} {...(options.parentMenu === undefined ? {} : { parentMenu: options.parentMenu })}>{root.props.children}</OwnPresentationHost>
                     );
                     return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={chrome}>{content}</HappierPageChromeProvider>);
+                }
+                if (options.coversDiscussion) {
+                    const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                    return React.cloneElement(root, undefined, <HappierPageChromeProvider chrome={{ showsTitle: false,
+                        renderPageMenu: menu => <nav aria-label="Task pages">{menu}</nav> }}>{root.props.children}</HappierPageChromeProvider>);
                 }
                 if (options.taskPageChrome) {
                     const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
@@ -6576,7 +6582,7 @@ it.each([['free', 'unstarted'], ['finished', 'completed']] as const)(
 });
 
 function mountDiscussionTask(graph: TaskGraphFixture, options: Pick<Parameters<typeof mountShell>[0],
-    'hostedDetail' | 'resource' | 'detailHost' | 'renderTaskPersonTop' | 'onDiscussionPaneMenuSelect'> = {}) {
+    'hostedDetail' | 'resource' | 'detailHost' | 'renderTaskPersonTop' | 'onDiscussionPaneMenuSelect' | 'coversDiscussion'> = {}) {
     const entryRef = graph.ref('old');
     const sourceInstance = { source: INTERNAL_TASK_SOURCE_V1,
         sourceInstanceId: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId };
@@ -6733,6 +6739,21 @@ it('uses the single head menu for a linked Discussion Task at computer width', a
         expect(keepTab).toHaveBeenCalledExactlyOnceWith('keep');
     } finally { await graph.kit.dispose(); }
 });
+
+it.each([{ state: 'completed', done: true, inHead: true }, { state: 'unstarted', done: false, inHead: false }] as const)(
+    'offers a phone its page menu in the head only when a $state Discussion Task keeps no actions at its foot', async ({ inHead, state, done }) => {
+        const graph = await graphFixture();
+        try {
+            const title = seedDiscussionTask(graph, { state, done, ...(done ? { completedAt: 3 } : {}) });
+            const page = await mountDiscussionTask(graph, { coversDiscussion: true });
+            await expect(page.findByRole('heading', { name: title })).resolves.toBeDefined();
+            await expect(page.findByRole('button', { name: 'More actions' })).resolves.toBeDefined();
+            expect(document.querySelector('nav[aria-label="Task pages"] [aria-label="More actions"]') !== null).toBe(inHead);
+            expect(taskActionFoot() !== null).toBe(!inHead);
+            expect(await page.queryAllByRole('button', { name: 'More actions' })).toHaveLength(1);
+        } finally { await graph.kit.dispose(); }
+    },
+);
 
 it('keeps the foot for an unlinked Task launch', async () => {
     const graph = await graphFixture();
