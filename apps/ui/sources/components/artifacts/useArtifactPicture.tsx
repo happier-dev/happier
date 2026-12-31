@@ -31,7 +31,7 @@ const DRAWS_PAGES = Platform.OS === 'web';
  * screen, one after another over the whole App, and then held in the App's picture cache: off screen, or on a hidden
  * page, nothing starts. Null: not there yet, or there is nothing to draw. `onWithheld`: the Home gives this reader none of it.
  */
-export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>, lifetime: ServerAccountScopeLifetime | null, onWithheld?: () => void, readOnOpen = false) {
+export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedArtifact | null, target: React.RefObject<View | null>, lifetime: ServerAccountScopeLifetime | null, onWithheld?: () => void, readOnOpen = false, onChecks?: Parameters<typeof readArtifactPicture>[4]) {
     const { artifactId, bodyVersion = held?.bodyVersion } = entry;
     const onScreen = useOnScreen(target);
     const presented = useLayoutPresentationActive();
@@ -40,8 +40,8 @@ export function useArtifactPicture(entry: ArtifactPictureEntry, held: DecryptedA
     seen.current ||= wanted;
     const source = React.useMemo((): FilePreviewSource => lifetime && bodyVersion !== undefined
         ? { kind: 'resource', id: JSON.stringify(['artifact-picture', lifetime.scope, artifactId]), name: 'picture', lifetime,
-            readBytes: signal => readArtifactPicture({ artifactId, bodyVersion }, lifetime, DRAWS_PAGES, signal) }
-        : { kind: 'uri', uri: '' }, [artifactId, bodyVersion, lifetime]);
+            readBytes: signal => readArtifactPicture({ artifactId, bodyVersion }, lifetime, DRAWS_PAGES, signal, onChecks) }
+        : { kind: 'uri', uri: '' }, [artifactId, bodyVersion, lifetime, onChecks]);
     const read = useFilePreviewSource({ enabled: source.kind === 'resource' && seen.current && canHavePicture(held), cacheOnly: !wanted && !readOnOpen,
         source, cacheKey: readOnOpen ? null : `version:${bodyVersion}` });
     const withheld = read.status === 'error' && read.errorCode === PICTURE_WITHHELD;

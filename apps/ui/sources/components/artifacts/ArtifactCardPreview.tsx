@@ -102,7 +102,7 @@ function ReadPicture({ entry, onWithheld, target, ...props }: PictureProps & Rea
 }
 
 /** The returned edition uses the same preview read and drawing as the Artifact browser. */
-export function ReturnedArtifactPreview({ results, fallback, lifetime }: ReturnedArtifactPreviewProps & Readonly<{
+export function ReturnedArtifactPreview({ results, fallback, lifetime }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }>) {
     const target = React.useRef<View>(null);
@@ -113,7 +113,7 @@ export function ReturnedArtifactPreview({ results, fallback, lifetime }: Returne
     </View>;
 }
 
-function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifetime, target }: ReturnedArtifactPreviewProps & Readonly<{
+function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifetime, target }: Omit<ReturnedArtifactPreviewProps, 'gallery'> & Readonly<{
     index: number;
     beginning?: React.ReactElement;
     lifetime: ServerAccountScopeLifetime;
@@ -138,9 +138,23 @@ function ReturnedArtifactCandidate({ results, index, fallback, beginning, lifeti
 }
 
 /** A returned picture in its own shape (lab 13-8): a tall screenshot stays tall, and a very long one shows its top. */
-function ReturnedPicture({ picture }: Readonly<{ picture: Exclude<ArtifactPicture, { kind: 'words' }> }>) {
+export function ReturnedPicture({ picture }: Readonly<{ picture: Exclude<ArtifactPicture, { kind: 'words' }> }>) {
     const { theme } = useUnistyles();
-    const uri = picture.kind === 'image' ? picture.uri : null;
+    const shape = usePictureShape(picture);
+    const box = Math.max(shape, TALLEST_SHAPE);
+    return <View style={[returnedPictureStyle, { aspectRatio: box, maxWidth: box * RETURNED_PICTURE_HEIGHT, borderColor: theme.colors.border.default }]}>
+        <View style={{ aspectRatio: shape }}><ArtifactPictureFill picture={picture} /></View>
+    </View>;
+}
+
+/** The first lines of a document, small on its own paper. */
+export function DrawnWords(props: Readonly<{ picture: Extract<ArtifactPicture, { kind: 'words' }>; small?: PictureProps['small'] }>) {
+    return <Drawn {...props} fallback={null} />;
+}
+
+/** Width over height: the picture's own once it is known, and a page's until then. */
+export function usePictureShape(picture: ArtifactPicture | null): number {
+    const uri = picture?.kind === 'image' ? picture.uri : null;
     const [shape, setShape] = React.useState(PAGE_SHAPE);
     React.useEffect(() => {
         if (uri === null) return;
@@ -148,10 +162,7 @@ function ReturnedPicture({ picture }: Readonly<{ picture: Exclude<ArtifactPictur
         Image.getSize(uri, (width, height) => { if (current && width > 0 && height > 0) setShape(width / height); }, () => undefined);
         return () => { current = false; };
     }, [uri]);
-    const box = Math.max(shape, TALLEST_SHAPE);
-    return <View style={[returnedPictureStyle, { aspectRatio: box, maxWidth: box * RETURNED_PICTURE_HEIGHT, borderColor: theme.colors.border.default }]}>
-        <View style={{ aspectRatio: shape }}><ArtifactPictureFill picture={picture} /></View>
-    </View>;
+    return uri === null ? PAGE_SHAPE : shape;
 }
 
 /** The same for a live page, which has no versions. */

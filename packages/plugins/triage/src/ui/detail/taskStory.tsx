@@ -241,6 +241,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
         </Step>
       </Stack>}
     </>],
+    ...(job?.picture == null ? [] : [['picture', job.picture] as const]),
     ...relations.map(([id, chapter]) => [id, (
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:${id}`}

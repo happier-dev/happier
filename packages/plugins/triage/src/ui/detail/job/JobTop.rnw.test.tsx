@@ -8,6 +8,7 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { afterEach, expect, it } from 'vitest';
 import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost } from '../../../../../../plugin-ui/src/presentationHost/context.js';
 import { internalTaskRef, type TaskList } from '../../../internalTasks/source.js';
+import { phaseCameBackModel } from './phaseCameBackModel.js';
 import { TriageJobTop } from './JobTop.js';
 import { buildTriageJob, type TriageJobPiece } from './jobModel.js';
 import { useTriageJobWords } from './jobWords.js';
@@ -33,11 +34,15 @@ const list: TaskList = {
 type Address = NonNullable<SessionQuestionProps['candidates'][number]['task']>;
 
 /** Stands in for the App, which knows which of these Sessions waits for an answer. */
-function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; onWorkers?: (names: string[]) => void }>) {
+function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; onWorkers?: (names: string[]) => void; onPreview?: (editions: readonly string[]) => void }>) {
   const host = useOptionalPluginUiPresentationHost()!;
   return <PluginUiPresentationHostProviderInternal host={{ ...host,
     renderWorkerUpdateCard: ({ run }) => <>{`Files from ${run.runId}`}</>,
-    renderReturnedArtifactPreview: ({ results }) => <>{results.map(result => `${result.artifactId} v${result.bodyVersion}`).join(', ')}</>,
+    renderReturnedArtifactPreview: ({ results }) => {
+      const editions = results.map(result => `${result.artifactId} v${result.bodyVersion}`);
+      props.onPreview?.(editions);
+      return <>{editions.join(', ')}</>;
+    },
     renderSessionQuestion: ({ candidates }: SessionQuestionProps) => {
     props.onCandidates?.(candidates.filter(candidate => candidate.task === undefined).map(candidate => candidate.sessionId));
     const drawn = candidates.find(({ sessionId, task }) => sessionId === props.answerable
@@ -52,7 +57,7 @@ function QuestionHost(props: React.PropsWithChildren<{ answerable: string; about
 }
 
 async function show(sessions: Readonly<Record<string, string>>, answerable: string,
-  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; working?: Readonly<Record<string, string>>; onWorkers?: (names: string[]) => void }> = {}) {
+  options: Readonly<{ tasks?: TaskList; phase?: boolean; open?: string; about?: Address; onCandidates?: (sessionIds: string[]) => void; working?: Readonly<Record<string, string>>; onWorkers?: (names: string[]) => void; onPreview?: (editions: readonly string[]) => void }> = {}) {
   const tasks = options.tasks ?? list;
   const job = buildTriageJob(tasks, internalTaskRef('job', 'owner', 'owner'))!;
   const built = options.open === undefined ? job : buildTriageJob(tasks, internalTaskRef(options.open, 'owner', 'owner'))!;
@@ -66,8 +71,9 @@ async function show(sessions: Readonly<Record<string, string>>, answerable: stri
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: defineUiSurface(function Surface() {
       const words = useTriageJobWords(model);
-      return <QuestionHost answerable={answerable} about={options.about} onCandidates={options.onCandidates} onWorkers={options.onWorkers}>
+      return <QuestionHost answerable={answerable} about={options.about} onCandidates={options.onCandidates} onWorkers={options.onWorkers} onPreview={options.onPreview}>
         <TriageJobTop model={model} words={words} start={null} questionSessionId={session} around={options.open !== undefined ? job : options.phase === true ? model : null}
+          cameBack={options.open === undefined ? null : phaseCameBackModel(model, job)}
           onOpen={() => undefined} onSeeCanStart={() => undefined} renderWho={() => null} />
       </QuestionHost>;
     }),
@@ -184,4 +190,18 @@ it('shows each agent of a small job on its own screen, and blocks once there are
     expect(shown).toEqual([]);
     expect(document.querySelector(PICTURE)).not.toBeNull();
   }
+});
+
+it.each([2, 20])('hands all %i returned editions of a finished phase to one gallery', async (size) => {
+  const requested: string[][] = [];
+  const tasks: TaskList = { ...list, todos: [
+    list.todos[0]!,
+    { ...task, id: 'phase', title: 'Phase', group: true, state: 'completed', done: true },
+    ...Array.from({ length: size }, (_, i) => ({ ...task, id: `task-${i}`, title: `Task ${i}`, parentId: 'phase',
+      state: 'completed' as const, done: true, results: [{ artifactId: `result-${i}`, bodyVersion: 3 }] })),
+  ] };
+  await show({}, 'nobody', { tasks, open: 'phase', onPreview: editions => { requested.push([...editions]); } });
+  expect(requested).toHaveLength(1);
+  expect(requested[0]).toHaveLength(size);
+  expect(requested[0]).toContain(`result-${size - 1} v3`);
 });

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { act } from 'react-test-renderer';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { renderScreen } from '@/dev/testkit';
@@ -14,7 +15,11 @@ vi.mock('react-native', async () => {
     return { ...await import('@/dev/reactNativeStub'), Image: createMeasuredImageMock({ width: 12, height: 8 }) };
 });
 
-it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what the Task reader can open from the returned edition (%s)', async (result) => {
+it.each([
+    { result: 'picture', phase: false }, { result: 'document', phase: false },
+    { result: 'empty', phase: false }, { result: 'withheld', phase: false },
+    { result: 'picture', phase: true }, { result: 'document', phase: true }, { result: 'withheld', phase: true },
+] as const)('shows only what the Task reader can open from the returned edition ($result, phase=$phase)', async ({ result, phase }) => {
     const homes = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(homes);
     onTestFinished(() => homes.reset());
@@ -29,16 +34,24 @@ it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what 
         sha256: hashArtifactBinaryContent(imageBytes) };
     const blob = `${path}/blobs/${image.blobId}`;
     const earlierBody = result === 'empty' ? '' : result === 'document' ? earlierText : image;
+    const provenance = (bodyVersion: number, name: string) => encodePlainArtifactStoredContent({
+        v: 1, artifactId, bodyVersion, provenance: {
+            savedBy: { kind: 'person', accountId },
+            checks: { by: { kind: 'person', accountId }, at: 2, items: [{ name, outcome: 'passed' }] },
+        },
+    });
     homes.artifacts(serverId).replaceStoredRow({
         id: artifactId, ownerAccountId: result === 'withheld' ? 'someone-else' : accountId, access: 'owner', encryptionMode: 'plain',
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         header: encodePlainArtifactStoredContent({ title: 'Private title', excerpt: laterText }),
         body: encodePlainArtifactStoredContent({ body: laterText }),
+        provenance: provenance(3, 'Later check'),
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3,
     });
     if (result !== 'withheld') {
         homes.answer(serverId, `${path}/revisions/2`, {
             body: { bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: earlierBody }), createdAt: 2,
+                provenance: provenance(2, 'Returned check'),
                 sizeBytes: typeof earlierBody === 'string' ? earlierBody.length : earlierBody.sizeBytes },
         });
         homes.answer(serverId, blob, { body: { blobId: image.blobId, content: { t: 'plain', v: encodeBase64(imageBytes) } } });
@@ -57,6 +70,7 @@ it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what 
         ...(result === 'empty' ? [{ artifactId: 'next-returned-artifact', bodyVersion: 1 }] : [])];
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const { ReturnedArtifactPreview } = await import('./ArtifactCardPreview');
+    const { ReturnedArtifactGallery } = await import('./ReturnedArtifactGallery');
     const account = await captureLazyActionAccountContext(serverId);
     onTestFinished(() => account.dispose());
     const readFiles = vi.fn();
@@ -64,10 +78,25 @@ it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what 
         React.useEffect(() => { readFiles(); }, []);
         return <Text>Returned workspace files</Text>;
     }
-    const screen = await renderScreen(<ReturnedArtifactPreview results={results} lifetime={account.accountLifetime}
-        fallback={<FilesFallback />} />);
+    const shown = { results, lifetime: account.accountLifetime, fallback: <FilesFallback /> };
+    const screen = await renderScreen(phase ? <ReturnedArtifactGallery {...shown} gallery={{ label: 'What came back', triedHeading: 'What was tried', openLabel: 'Open the Task',
+        items: [{ title: 'Task caption', onOpen: () => undefined }], stands: <Text>Where it stands</Text>, narrow: false }} />
+        : <ReturnedArtifactPreview {...shown} />);
     try {
-        if (result === 'empty') {
+        if (phase && result !== 'withheld') {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Returned check'));
+            expect(screen.getTextContent()).toContain('What was tried');
+            expect(screen.getTextContent()).toContain('Where it stands');
+            expect(homes.requestsFor(`${path}/revisions/2`)).toHaveLength(1);
+            if (result === 'picture') {
+                expect(screen.findByTestId('returned-artifact-preview')).not.toBeNull();
+                expect(screen.getTextContent()).toContain('Task caption');
+                expect(homes.requestsFor(blob)).toHaveLength(1);
+            } else {
+                expect(screen.findByTestId('returned-artifact-preview')).toBeNull();
+                expect(screen.getTextContent()).toContain('Returned workspace files');
+            }
+        } else if (result === 'empty') {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain(nextResult));
             expect(homes.requestsFor(`${path}/revisions/2`)).toHaveLength(1);
             expect(readFiles).not.toHaveBeenCalled();
@@ -77,6 +106,8 @@ it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what 
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Returned workspace files'));
             expect(readFiles).toHaveBeenCalledTimes(1);
             expect(homes.requestsFor(blob)).toHaveLength(0);
+            expect(screen.getTextContent()).not.toContain('What was tried');
+            expect(screen.getTextContent()).not.toContain('Task caption');
         } else {
             await vi.waitFor(() => expect(screen.findByTestId('returned-artifact-preview')).not.toBeNull());
             if (result === 'document') expect(screen.getTextContent()).toContain(earlierText);
@@ -85,7 +116,46 @@ it.each(['picture', 'document', 'empty', 'withheld'] as const)('shows only what 
             expect(readFiles).not.toHaveBeenCalled();
         }
         expect(screen.getTextContent()).not.toContain(laterText);
+        expect(screen.getTextContent()).not.toContain('Later check');
         expect(screen.getTextContent()).not.toContain('Private title');
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('leads with the first picture of a phase and shows what a person chooses beside it', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    const accountId = 'result-reader';
+    const serverId = await homes.addHome({ name: 'Results', serverUrl: 'https://returned-gallery.test', accountId, currentAccount: true });
+    const imageBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>');
+    const image = { blobId: '4a294370-7575-4e56-9220-ea2c06025f32', mime: 'image/svg+xml', sizeBytes: imageBytes.length, sha256: hashArtifactBinaryContent(imageBytes) };
+    const bodies = { notes: 'What the notes say.', screenshot: image };
+    for (const [id, body] of Object.entries(bodies)) {
+        homes.artifacts(serverId).replaceStoredRow({
+            id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ title: id }), body: encodePlainArtifactStoredContent({ body }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+    }
+    homes.answer(serverId, `/v1/artifacts/screenshot/blobs/${image.blobId}`, { body: { blobId: image.blobId, content: { t: 'plain', v: encodeBase64(imageBytes) } } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { ReturnedArtifactGallery } = await import('./ReturnedArtifactGallery');
+    const account = await captureLazyActionAccountContext(serverId);
+    onTestFinished(() => account.dispose());
+    const screen = await renderScreen(<ReturnedArtifactGallery lifetime={account.accountLifetime} fallback={<Text>Every finished Task</Text>}
+        results={[{ artifactId: 'notes', bodyVersion: 1 }, { artifactId: 'screenshot', bodyVersion: 1 }]}
+        gallery={{ label: 'What came back', triedHeading: 'What was tried', openLabel: 'Open the Task', narrow: false,
+            items: [{ title: 'Notes', say: 'We wrote it down.', onOpen: () => undefined }, { title: 'Basket', say: 'The basket opens.', onOpen: () => undefined }] }} />);
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The basket opens.'));
+        expect(screen.getTextContent()).not.toContain('Every finished Task');
+        expect(screen.getTextContent()).not.toContain('We wrote it down.');
+        const tabs = screen.findAll(node => node.props.accessibilityRole === 'tab' && typeof node.props.onPress === 'function');
+        await act(async () => { tabs.find(tab => tab.props.accessibilityLabel === 'Notes')!.props.onPress(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('We wrote it down.'));
+        expect(screen.getTextContent()).not.toContain('The basket opens.');
     } finally {
         await screen.unmount();
     }

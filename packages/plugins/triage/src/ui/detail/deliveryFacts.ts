@@ -208,6 +208,11 @@ export function selectTriageTaskReturnForPullRequest(
   return newest.length === 1 ? newest[0] : undefined;
 }
 
+export function reportOpening(report: string | undefined, sentences: number): string | undefined {
+  const opening = report?.trim().split(/(?<=[.!?。！？])(?:\s+|(?<=[。！？]))/u, sentences).join(' ');
+  return opening || undefined;
+}
+
 export function projectTaskReturnValue(
   input: Pick<DeliveryInput, 'returnAgent'>,
   returned: DetailTaskReturn,
@@ -216,7 +221,7 @@ export function projectTaskReturnValue(
 ): TriageWhatCameBack {
   const agent = input.returnAgent?.(returned.sessionId);
   const report = returned.report?.trim();
-  const firstSentence = report?.split(/(?<=[.!?])\s/u, 1)[0];
+  const firstSentence = reportOpening(report, 1);
   const returnedHead = returned.pullRequest?.headSha;
   return {
     ...(agent === undefined ? {} : { by: agent.displayName }),

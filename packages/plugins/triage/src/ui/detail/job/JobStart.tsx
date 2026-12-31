@@ -6,7 +6,7 @@ import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
 import { useLinkedSessionOpen } from '../useLinkedSessionOpen.js';
 import { triageJobMissingComputerTitle } from './JobMissing.js';
 import type { TriageJobModel, TriageJobTask } from './jobModel.js';
-import { useTriageJobWords, type TriageJobWords } from './jobWords.js';
+import { triageJobPhaseCanStart, useTriageJobWords, type TriageJobWords } from './jobWords.js';
 import { useTriageJobStart } from './useTriageJobStart.js';
 
 export const TRIAGE_JOB_START_TEST_ID_V1 = 'triage-job-start';
@@ -25,7 +25,7 @@ export const useTriageJobStartHere = (): Start | null => React.useContext(JobSta
 
 /** The first phase with a Task that can start, begun or not: its own page starts them. */
 const nextPhase = (phases: TriageJobModel['phases']): TriageJobTask | null =>
-  phases.find(({ task, pieces }) => task !== null && pieces.some(({ group }) => group === 'can_start'))?.task ?? null;
+  phases.find(phase => phase.task !== null && triageJobPhaseCanStart(phase))?.task ?? null;
 
 type JobLead = Readonly<{
   model: TriageJobModel; isPhase: boolean;

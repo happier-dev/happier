@@ -182,6 +182,9 @@ const LazyItemDiscussionThread = retryableLazy(async () => ({
 const LazyReturnedArtifactPreview = retryableLazy(async () => ({
     default: (await import('@/components/artifacts/ArtifactCardPreview')).ReturnedArtifactPreview,
 }));
+const LazyReturnedArtifactGallery = retryableLazy(async () => ({
+    default: (await import('@/components/artifacts/ReturnedArtifactGallery')).ReturnedArtifactGallery,
+}));
 const LazyRunReportCard = retryableLazy(async () => ({
     default: (await import('@/components/sessions/work/RunReportCard')).RunReportCard,
 }));
@@ -1111,8 +1114,11 @@ export function createPluginUiPrivatePresentationHost(
             renderReturnedArtifactPreview(input: import('@happier-dev/plugin-ui/components').ReturnedArtifactPreviewProps) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
                 if (!lifetime) return input.fallback ?? null;
+                const { gallery, ...preview } = input;
                 return <React.Suspense fallback={null}>
-                    <LazyReturnedArtifactPreview {...input} lifetime={lifetime} />
+                    {gallery === undefined ? <LazyReturnedArtifactPreview {...preview} lifetime={lifetime} />
+                        : <LazyReturnedArtifactGallery key={JSON.stringify([lifetime.scope, input.results])} results={input.results}
+                            gallery={gallery} fallback={input.fallback} lifetime={lifetime} />}
                 </React.Suspense>;
             },
             renderWorkerUpdateCard(input: import('@happier-dev/plugin-ui/components').WorkerUpdateCardProps) {

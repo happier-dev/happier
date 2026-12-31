@@ -432,6 +432,7 @@ it('says that a phase is done after its last yes, what can start now, and takes 
   const notice = () => section('triage-job-notice').textContent;
   try {
     await pressLabel('Accept');
+    expect(section('triage-job-top').textContent).toContain('What came back');
     expect(notice()).toContain('Build phase is done');
     expect(notice()).toContain('“Buy a cup and return it” in Empty phase can start now.');
     await pressLabel('Undo');

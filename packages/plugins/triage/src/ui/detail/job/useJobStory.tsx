@@ -13,7 +13,8 @@ import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
 import { TriageJobQuietRow } from './JobRows.js';
-import { TriageJobTop } from './JobTop.js';
+import { TriageFinishedPhasePicture, TriageJobTop } from './JobTop.js';
+import { phaseCameBackModel } from './phaseCameBackModel.js';
 import { emptyPhaseModel, type TriageJobRead } from './useTriageJob.js';
 import { useTriageJobStartHere, useTriageJobStartLeads } from './JobStart.js';
 import { TRIAGE_JOB_GROUP_STATUS, triageJobPhaseTally, triageJobTaskStatus, useTriageJobWords, type TriageJobDoer } from './jobWords.js';
@@ -30,6 +31,8 @@ export type TriageJobStoryParts = Readonly<{
   notice: React.ReactNode;
   /** List, Board and Flow, beside the Sub-tasks' name; a phone draws them with the Tasks, on a line of their own. */
   subTasksView: React.ReactNode;
+  /** Where a finished phase stands in its job: above its Sub-tasks, since what it brought back leads the page. */
+  picture: React.ReactNode;
   /** What this Task of a job needs and what can start once it is finished, side by side; `null` for a whole job. */
   order: Readonly<{ needs: TriageTaskRelationInJobV1; then: React.ReactNode }> | null;
   /** One Task of a job: how many wait for it, and the phase it is the last open Task of. */
@@ -129,6 +132,7 @@ function JobStory(props: StoryProps & Readonly<{
   const { lastRead, setRemoved } = props.read;
   const { model, shown } = props;
   const whole = around ?? props.read.shown.job ?? shown;
+  const cameBack = React.useMemo(() => model === null || around === null ? null : phaseCameBackModel(model, around), [around, model]);
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
   const editing = useTriageJobEditing(edits, words, around ?? shown, {
     entryKey, lastRead, onApplied: props.onApplied, setRemoved, activity, ownYesJob: props.read.job, refreshOwnYes: props.refreshOwnYes,
@@ -211,8 +215,9 @@ function JobStory(props: StoryProps & Readonly<{
       ...(phase == null || phase.task === null || !shown.complete || phaseTally === null || phaseTally.total - phaseTally.done !== 1 ? {} : { lastOf: phase.task.title }),
     },
     top: model === null ? null
-      : <TriageJobTop narrow={narrow} model={model} mergeFailure={props.mergeFailure ?? null} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={props.readingEntry ? null : start} renderWho={renderWho} doerOf={doerOf}
+      : <TriageJobTop narrow={narrow} model={model} mergeFailure={props.mergeFailure ?? null} around={around} cameBack={cameBack} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={props.readingEntry ? null : start} renderWho={renderWho} doerOf={doerOf}
         readingEntry={props.readingEntry} leadNeedsYou={leadNeedsYou} questionSessionId={props.readingEntry ? undefined : questionSessionId} accept={props.canEdit ? editing.accept : null} />,
+    picture: model === null || cameBack === null ? null : <TriageFinishedPhasePicture model={model} around={around} words={words} onOpen={open} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks narrow={narrow} onViewChange={setView} model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} doerOf={doerOf} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,

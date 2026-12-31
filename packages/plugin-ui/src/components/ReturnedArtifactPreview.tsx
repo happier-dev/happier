@@ -7,6 +7,18 @@ export type ReturnedArtifactPreviewProps = Readonly<{
   results: readonly WorkerKeptArtifactAddressV1[];
   /** Shown if none of the editions has a preview. */
   fallback?: ReactNode;
+  /** All of `results` at once, one large and the others to choose from (lab 13-8). `fallback` stands where none is a picture. */
+  gallery?: Readonly<{
+    /** What the choice is about, for a screen reader. */
+    label: string;
+    /** The words beside each of `results`, in its order. */
+    items: readonly Readonly<{ title: string; say?: string; onOpen: () => void }>[];
+    openLabel: string;
+    triedHeading: string;
+    /** Where it stands, beside what was tried. */
+    stands?: ReactNode;
+    narrow: boolean;
+  }>;
 }>;
 
 /** The host draws the exact returned edition after opening it for the current reader. */

@@ -60,6 +60,10 @@ export function triageJobTaskStatus(task: TriageJobTask): TaskStatusCategory {
   return triageTaskStatusCategoryV1(internalTaskStateV1(task.state)) ?? 'unstarted';
 }
 
+export function triageJobPhaseCanStart(phase: TriageJobPhase): boolean {
+  return phase.pieces.some(piece => piece.group === 'can_start');
+}
+
 /** The phase's own state, as the list and the Task Actions read it; Tasks outside every phase only have what they are. */
 export function triageJobPhaseStatus({ task, pieces }: Pick<TriageJobPhase, 'task' | 'pieces'>, complete: boolean): TaskStatusCategory {
   if (task !== null) return triageJobTaskStatus(task);

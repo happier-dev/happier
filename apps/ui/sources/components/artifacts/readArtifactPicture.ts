@@ -1,4 +1,5 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 
@@ -48,7 +49,8 @@ function inTurn<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
 
 /** What a small picture of exactly this version shows, opened on this device through the entry's own read. */
 export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVersion: number }>, lifetime: ServerAccountScopeLifetime,
-    canDrawPages: boolean, signal: AbortSignal): Promise<ResourceFilePreviewBytes> {
+    canDrawPages: boolean, signal: AbortSignal,
+    onChecks?: (checks: ArtifactRevisionProvenanceV1['checks']) => void): Promise<ResourceFilePreviewBytes> {
     return inTurn(signal, async () => {
         const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
         const read = await readArtifactViewThroughAction(entry.artifactId, lifetime.scope, signal, { bodyVersion: entry.bodyVersion }).catch((error: unknown) => {
@@ -58,6 +60,7 @@ export function readArtifactPicture(entry: Readonly<{ artifactId: string; bodyVe
         signal.throwIfAborted();
         if (!read) throw Object.assign(new Error('artifact_picture_unavailable'), { code: PICTURE_WITHHELD });
         const { artifact, binaryBytes, htmlPreview } = read;
+        onChecks?.(artifact.provenance?.checks);
         if (htmlPreview) {
             const html = canDrawPages ? await buildStillPage(htmlPreview.bundle) : '';
             return html ? { text: html, mimeType: STILL_PAGE_MIME } : NOTHING_TO_DRAW;

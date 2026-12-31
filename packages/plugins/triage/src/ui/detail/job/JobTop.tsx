@@ -10,6 +10,8 @@ import type { TriageJobEditing } from './JobEditing.js';
 import { isShortTriageJob, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
+import { PhaseCameBack } from './PhaseCameBack.js';
+import type { PhaseCameBackModel } from './phaseCameBackModel.js';
 import { TriageJobMissing } from './JobMissing.js';
 import { TriageJobStartResults } from './JobStart.js';
 import type { useTriageJobStart } from './useTriageJobStart.js';
@@ -35,6 +37,8 @@ export type TriageJobTopProps = Readonly<{
   words: TriageJobWords;
   /** The job around an open phase: its other phases stay beside it. */
   around?: TriageJobModel | null;
+  /** The open phase is finished: what it brought back stands here instead. */
+  cameBack?: PhaseCameBackModel | null;
   onOpen: (task: TriageJobTask) => void;
   onSeeCanStart: () => void;
   /** `null` where this person may not start work. */
@@ -97,12 +101,38 @@ function Returned(props: TriageJobTopProps & Readonly<{ piece: TriageJobPiece; l
 
 /** A job at a glance: how far it is, every Task as one mark, what holds the most up, and what can start. */
 export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
-  const { model, words, around, narrow = false } = props;
-  const { text, count } = words;
+  const { model, cameBack } = props;
+  return cameBack == null ? <WorkingJobTop {...props} /> : (
+    <Stack gap="xlarge" style={props.narrow ? undefined : AIR} testID={TRIAGE_JOB_TOP_TEST_ID_V1}>
+      <PhaseCameBack key={model.root.key} model={cameBack} words={props.words} onOpen={props.onOpen} narrow={props.narrow === true} />
+      {model.complete ? null : <Text variant="meta" tone="secondary"
+        value={props.words.text('plugins.triage.tasks.job.partSeen', 'You see the Tasks that are shared with you.')} />}
+    </Stack>
+  );
+}
+
+function doneWords(model: TriageJobModel, { text, count }: TriageJobWords) {
   const { done, total } = triageJobPhaseTally(model.pieces);
-  const head = model.complete
-    ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
-    : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
+  return { done, total, head: model.complete ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
+    : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' }) };
+}
+
+/** A finished phase keeps its picture, with its Tasks (lab 13-8). */
+export function TriageFinishedPhasePicture({ model, around, words, onOpen }: Pick<TriageJobTopProps, 'model' | 'around' | 'words' | 'onOpen'>): React.ReactElement {
+  const { done, total, head } = doneWords(model, words);
+  return <Stack gap="large">
+    <Row gap="small" align="center">
+      {model.complete ? <ProgressRing completed={done} total={total} tone="neutral" /> : null}
+      <Text variant="label" emphasis="semiBold" value={head} />
+    </Row>
+    <TriageJobPicture model={around ?? model} words={words} accessibilityLabel={head} openPhaseKey={model.root.key} onOpen={onOpen} />
+  </Stack>;
+}
+
+function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
+  const { model, words, around, narrow = false } = props;
+  const { text } = words;
+  const { done, total, head } = doneWords(model, words);
   // One screen for each agent, also when it took several Tasks.
   const atWork = new Map<string, TriageJobPiece>();
   for (const piece of model.pieces) {

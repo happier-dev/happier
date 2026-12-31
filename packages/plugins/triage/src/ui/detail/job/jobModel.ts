@@ -64,6 +64,8 @@ export type TriageJobModel = Readonly<{
   pieces: readonly TriageJobPiece[];
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
+  /** Visible descendants of an opened phase, including groups and their own returns. */
+  readPhaseMembers?: () => readonly TriageJobTask[];
 }>;
 /** A phase brings the returned Task that holds the most up to the top. */
 export function selectTriagePhaseTopReturn(model: TriageJobModel): TriageJobPiece | undefined {
@@ -135,7 +137,8 @@ function projectTask(row: Row, blockers: readonly TriageEntryRefV1[]): TriageJob
   return { key, ref, title: projectTriageDisplayTextV1(task.title).value || task.id, state: task.state,
     ...(task.about === undefined ? {} : { outsideRef: task.about }),
     readiness: task.readiness, dueAt: task.dueAt, version: task.version, access: task.access, groupTask: row.group, blockers,
-    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), report: task.report?.trim() || undefined, results: task.results, runLink: task.runLink } : {}),
+    ...(task.state === 'ready_for_review' ? { acceptance: readTodoReturnAcceptanceV1(task), runLink: task.runLink } : {}),
+    ...(task.state === 'ready_for_review' || task.state === 'completed' ? { report: task.report?.trim() || undefined, results: task.results } : {}),
     ...(task.state === 'completed' && task.completedAt !== undefined ? { completedAt: task.completedAt } : {}),
     ...(task.savedLeadSessionId === undefined ? {} : { leadSessionId: task.savedLeadSessionId }),
     assignee: task.assignee ?? (task.owner === undefined ? undefined : { kind: 'person', accountId: task.owner }) };
@@ -266,22 +269,28 @@ export function buildTriageJob(list: TaskList, opened: TriageEntryRefV1, options
   return root === undefined ? null : projectJob(list, rows, root, options);
 }
 
+function* jobDescendants(root: Row): Iterable<Row> {
+  const queue = [...root.children];
+  const seen = new Set([root]);
+  for (const row of queue) {
+    if (seen.has(row)) continue;
+    seen.add(row);
+    yield row;
+    queue.push(...row.children);
+  }
+}
+
 export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
   options: Readonly<{ previous?: TriageJobContext; activity?: JobOptions['activity'] }> = {}): TriageJobContext {
   const viewer = list.scope.accountId;
   const rows = indexTasks(list);
   const root = isInternalTaskReferenceV1(opened) ? rows.get(localRefKey(opened, viewer)) : undefined;
   if (root === undefined) return EMPTY_TRIAGE_JOB_CONTEXT;
-  const descendantKeys = new Set<string>();
-  const descendants = [...root.children];
   const unfinishedDescendantIds: string[] = [];
-  for (let cursor = 0; cursor < descendants.length; cursor += 1) {
-    const child = descendants[cursor]!;
-    if (child === root || descendantKeys.has(child.key)) continue;
-    descendantKeys.add(child.key);
+  for (const child of jobDescendants(root)) {
     if (isUnfinished(child.task.state)) unfinishedDescendantIds.push(child.task.id);
-    for (const nested of child.children) descendants.push(nested);
   }
+
   const path: TriageJobTask[] = [];
   const seen = new Set([root.key]);
   let outermost: Row | undefined;
@@ -431,9 +440,12 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   });
   const direct = byPhase.get(directKey);
   if (direct !== undefined) phases.push({ key: directKey, task: null, pieces: direct, after: [], before: [], waitsFor: [] });
-  const result = {
+  const result: TriageJobModel = {
     root: projectRoot(root, viewer),
     phases, pieces, counts, complete,
+    ...(root.group === true && root.parent !== undefined
+      ? { readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)) }
+      : {}),
   };
   if (complete) previewConnections.set(result, (from, to) => {
     const source = rows.get(from);
