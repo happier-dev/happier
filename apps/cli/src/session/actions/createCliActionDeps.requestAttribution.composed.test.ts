@@ -717,7 +717,7 @@ describe('CLI input requester through protected custody and danger approval', ()
     { scenario: 'Preset Never over Project', afterMinutes: 3, intervalMs: null, hasPreset: true },
     { scenario: 'Crew row Never over Project', afterMinutes: 3, intervalMs: null, hasCrewRow: true },
     { scenario: 'guest uses Home instead of the lead’s Project or Me', afterMinutes: 3, intervalMs: 420_000, guest: true },
-    { scenario: 'the lead’s typed Project read refusal', afterMinutes: 3, leadRefused: true },
+    { scenario: 'the lead’s typed Project read refusal', afterMinutes: 3, intervalMs: null, leadRefused: true },
   ])('retains the quiet choice at managed Session birth ($scenario)', async ({ afterMinutes, intervalMs, hasPreset, hasCrewRow, guest, leadRefused }) => {
       const projectRef = { serverId, projectKey: 'quiet-project' };
       const projectSettings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
@@ -816,6 +816,10 @@ describe('CLI input requester through protected custody and danger approval', ()
           const defaults = ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(
             JSON.parse(JSON.stringify(prepared.defaults)));
           if (!defaults) throw new Error('Expected prepared Session defaults');
+          if (leadRefused) {
+            expect(defaults.quietReport).toMatchObject({ status: 'unavailable', source: 'personal-project', failure: refusal });
+            expect(defaults.unavailableDefaults).toContainEqual(refusal);
+          }
           return { ...prepared, defaults };
         } } : {}),
       }).execute('session.spawn_new', {
@@ -836,11 +840,6 @@ describe('CLI input requester through protected custody and danger approval', ()
             persona: { serverId, sessionId: leadId }, origin: null } } : {}),
         } : { surface: 'cli', authority: 'present_user' }),
       });
-      if (leadRefused) {
-        expect(result).toMatchObject(refusal);
-        expect(births).toEqual([]);
-        return;
-      }
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { type: 'success', sessionId } });
       if (guest) expect(readLeadDefaults).not.toHaveBeenCalled();
       expect(births).toEqual([expect.objectContaining({ tellLeadWhenQuietAfterMs: intervalMs })]);

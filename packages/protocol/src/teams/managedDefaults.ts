@@ -121,14 +121,14 @@ type ManagedSessionNearerChoicesV1<Placement extends ManagedSessionRequestPlacem
   }>>;
 
 
-export function isManagedSessionStartChoiceSourceV1(source: ManagedDefaultDecision<unknown>['source']): boolean {
+export function isManagedSessionStartChoiceSourceV1(source: ManagedDefaultDecision<unknown>['source'] | 'default'): boolean {
   return source === 'explicit' || nearerSourcesV1.some(nearer => nearer === source);
 }
 export type LeveledSettingDecisionV1<Value> = Readonly<{
   /** `repair_required`: the place that counts holds something this release can't read. */
   status: 'available'; value: Value;
-} | { status: 'repair_required'; value: undefined }
-  | { status: 'unavailable'; value: undefined; failure: ActionExecuteFailure }> & Readonly<{
+} | { status: 'repair_required'; value?: undefined }
+  | { status: 'unavailable'; value?: undefined; failure: ActionExecuteFailure }> & Readonly<{
   source: Exclude<ManagedDefaultDecision<unknown>['source'], 'explicit' | 'machine' | 'none'> | 'default';
   lock: ManagedDefaultDecision<unknown>['lock'];
   groupConflict: boolean;
@@ -156,17 +156,42 @@ export const AvailableHelperQuietReportV1Schema = lazyZodSchema(() => z.strictOb
   value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema,
 }));
 
-/** The prepared quiet choice crosses the existing private Session-start boundary. */
-export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => {
+function unappliedHelperQuietReportArmsV1() {
   const basis = leveledSettingDecisionBasisV1();
-  // JSON omits the decision's undefined value when the setting cannot be read.
-  const noValue = z.prefault(z.undefined(), undefined);
-  return z.discriminatedUnion('status', [
-    z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
-    z.strictObject({ ...basis, status: z.literal('repair_required'), value: noValue }),
-    z.strictObject({ ...basis, status: z.literal('unavailable'), value: noValue, failure: ActionExecuteFailureSchema }),
-  ]);
-});
+  return [
+    z.strictObject({ ...basis, status: z.literal('repair_required') }),
+    z.strictObject({ ...basis, status: z.literal('unavailable'), failure: ActionExecuteFailureSchema }),
+  ] as const;
+}
+
+/** The prepared quiet choice crosses the existing private Session-start boundary. */
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
+  ...unappliedHelperQuietReportArmsV1(),
+]));
+
+/** The accepted Workflow keeps a chosen interval or the typed reason it could not be applied. */
+export const AcceptedHelperQuietReportV1Schema = lazyZodSchema(() => z.union([
+  AvailableHelperQuietReportV1Schema, ...unappliedHelperQuietReportArmsV1(),
+]));
+
+export function readSessionBirthSettingHoldV1(decision: LeveledSettingDecisionV1<unknown>): ActionExecuteFailure | undefined {
+  if (decision.status === 'unavailable') return decision.failure;
+  if (decision.status === 'repair_required' && !isManagedSessionStartChoiceSourceV1(decision.source)) {
+    return { ok: false, effectAttempted: false, errorCode: 'settings_repair_required',
+      error: 'settings_repair_required', details: { source: decision.source } };
+  }
+  return undefined;
+}
+
+export function retainSessionBirthSettingHoldV1(
+  failures: readonly ActionExecuteFailure[] | undefined,
+  decision: LeveledSettingDecisionV1<unknown>,
+): readonly ActionExecuteFailure[] | undefined {
+  const failure = readSessionBirthSettingHoldV1(decision);
+  return failure && !failures?.some(existing => sameStrictJsonValue(existing, failure))
+    ? [...failures ?? [], failure] : failures;
+}
 
 export type ManagedDefaultDecision<T> = Readonly<{
   value: T | undefined;
@@ -354,9 +379,9 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement),
         quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
-          ? resolveSessionBirthQuietReportV1({ ...completion.quietReportDefaults,
+          ? resolveLeveledSettingV1({ ...completion.quietReportDefaults, id: 'coordinationHelperQuietReport',
             nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
-          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport', true)) };
+          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport')) };
     },
   };
 }
@@ -423,33 +448,24 @@ function decideManagedSessionDefaults<Placement extends ManagedSessionRequestPla
 
 function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends ManagedSessionRequestPlacementV1>(
   context: ManagedSessionDefaultsContext, layers: readonly ManagedSessionDefaultsLayerV1<Placement>[], id: Id,
-  skipUnreadableSharedLayers = false,
 ): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  const skipsUnreadable = (source: ManagedSessionDefaultsLayerV1<Placement>['source']) => skipUnreadableSharedLayers
-    && (source === 'personal-project' || source === 'project' || source === 'group' || source === 'team' || source === 'home');
   const fixed = readLeveledSettingChoiceV1(context.teamDefaults?.team.fixedSettings, id);
   const teamFailure = context.readFailures?.team;
   const teamNeedsRepair = context.teamDefaultsStatus === 'repair_required';
   type Choice = NonNullable<ReturnType<typeof readLeveledSettingChoiceV1<Id>>> | { failure: ActionExecuteFailure };
-  const requirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
+  const teamRequirement = teamFailure ? { value: { failure: teamFailure }, lock: null }
     : teamNeedsRepair ? { value: { ok: false as const }, lock: null }
       : fixed ? { value: fixed, lock: { organization: context.teamName ?? context.primaryTeamId ?? '' } } : undefined;
-  const teamRequirement = skipsUnreadable('team') && requirement
-    && ('failure' in requirement.value || !requirement.value.ok) ? undefined : requirement;
   const { value: choice, source, lock, groupConflict } = createManagedSessionFieldDecision(context, layers)<Choice>(
-    (defaults, source) => {
-      if (source === 'team' && teamNeedsRepair && skipsUnreadable(source)) return undefined;
-      const choice = readLeveledSettingChoiceV1(defaults.settings, id);
-      return choice?.ok === false && skipsUnreadable(source) ? undefined : choice;
-    },
-    sameStrictJsonValue, (failure, source) => skipsUnreadable(source) ? undefined : { failure }, teamRequirement);
+    defaults => readLeveledSettingChoiceV1(defaults.settings, id),
+    sameStrictJsonValue, failure => ({ failure }), teamRequirement);
   if (!choice || source === 'none' || source === 'explicit' || source === 'machine') return {
     status: 'available', value: LEVELED_SETTINGS_V1[id].defaultValue as LeveledSettingValueV1<Id>,
     source: 'default', lock, groupConflict,
   };
-  if ('failure' in choice) return { status: 'unavailable', value: undefined, source, lock, groupConflict, failure: choice.failure };
+  if ('failure' in choice) return { status: 'unavailable', source, lock, groupConflict, failure: choice.failure };
   return choice.ok ? { status: 'available', value: choice.value, source, lock, groupConflict }
-    : { status: 'repair_required', value: undefined, source, lock, groupConflict };
+    : { status: 'repair_required', source, lock, groupConflict };
 }
 
 type ResolveLeveledSettingInputV1 = ManagedSessionDefaultsContext & Readonly<{
@@ -469,12 +485,6 @@ export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: Re
   id: Id;
 }>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
   return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id);
-}
-
-/** Shared defaults that could not be read cannot prevent a helper Session from starting. */
-export function resolveSessionBirthQuietReportV1(input: ResolveLeveledSettingInputV1) {
-  const id = 'coordinationHelperQuietReport';
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, id), id, true);
 }
 
 /** The editor's clear result: the same resolver, with its edited project layer

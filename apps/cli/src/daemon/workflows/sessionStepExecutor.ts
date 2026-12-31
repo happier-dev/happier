@@ -721,7 +721,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
     const created = await deps.sessionStartup!({ creationKey, request: creationRequest,
       authorization: startupAuthorization!, actionAdmission: request.manager && selection.helperQuietReport
-        ? { ...actionAdmission, quietReport: { status: 'available', ...selection.helperQuietReport } }
+        ? { ...actionAdmission, quietReport: 'status' in selection.helperQuietReport
+          ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport } }
         : actionAdmission,
       ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
       stepAccountSettingsScope,

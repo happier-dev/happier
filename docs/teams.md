@@ -632,6 +632,11 @@ or defaults storage is introduced by the precedence resolver. Home defaults are 
 `HomeGovernancePolicy.sessionDefaults` and projected in Team policy as `homeDefaults`;
 machine policy remains a separate source.
 
+When the choice that controls quiet reports is unreadable, a new helper Session
+can still start. It keeps the failed source with its creation defaults and sends
+no quiet report. A Workflow's accepted start keeps that outcome on replay.
+A readable company lock still applies. An attached Run refuses the affected choice.
+
 An approval-profile default references a readable `approval-profile.v1` Artifact;
 sharing the profile uses its existing Artifact grants. The committed 0.3 development
 applier supports tightening the member's own approvals (Off > Ask first > Allowed)

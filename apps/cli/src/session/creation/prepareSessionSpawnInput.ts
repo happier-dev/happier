@@ -8,7 +8,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { buildManagedSessionDefaultsContext, projectLeveledSettingsContextV1, projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, projectLeveledSettingsContextV1, projectStoredAccountLeveledSettingsV1, retainSessionBirthSettingHoldV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import { leavesSessionStartToOwnAccountsV1, prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1, withSessionStartOwnAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
 import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
@@ -85,7 +85,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport
         ? { ...context.sessionCreationDefaults,
           ...(preservePoolAuthoring ? { [sessionCreationPoolAuthoring]: request } : {}),
-          ...(admittedQuietReport ? { quietReport: admittedQuietReport } : {}),
+          ...(admittedQuietReport ? { quietReport: admittedQuietReport,
+            unavailableDefaults: retainSessionBirthSettingHoldV1(context.sessionCreationDefaults.unavailableDefaults, admittedQuietReport) } : {}),
         }
         : context.sessionCreationDefaults;
       return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...request, agentTarget })), defaults };
@@ -346,6 +347,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         : selected.placement.value && !retainsReviewedMachineTarget ? { sessionPlacement: selected.placement.value } : {}),
       ...(connectedServices ? { connectedServices } : {}),
     });
+    const unavailableDefaults = retainSessionBirthSettingHoldV1(memberDefaultsUnavailable
+      ? [...captured.unavailableDefaults ?? [], memberDefaultsUnavailable] : captured.unavailableDefaults, decision.quietReport);
     const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
       quietReport: decision.quietReport,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
@@ -355,9 +358,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ...(mayUsePool ? { [sessionCreationPoolAuthoring]: (documents?.crewId || input.crewRowId)
         && documents?.row?.capabilitySelection !== undefined
         ? { ...input, capabilitySelection: decision.fields.capabilitySelection ?? undefined } : input } : {}),
-      ...(captured.unavailableDefaults || memberDefaultsUnavailable ? { unavailableDefaults: [
-        ...(captured.unavailableDefaults ?? []), ...(memberDefaultsUnavailable ? [memberDefaultsUnavailable] : []),
-      ] } : {}),
+      ...(unavailableDefaults ? { unavailableDefaults } : {}),
       ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
       ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}),
       authoredChoices: { ...(input.executionTarget ? { executionTarget: input.executionTarget } : {}),

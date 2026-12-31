@@ -51,22 +51,24 @@ function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Inp
 }
 
 describe('accepted Workflow selection bindings', () => {
-  it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
+  it.each(['step', 'team', 'policy', 'broken', 'unreadable', 'unreadable-step', 'unreadable-fixed'] as const)('freezes the quiet report decision at admission (%s)', async source => {
+    const teamFailure = {
+      ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',
+    };
     const authored = { ...definition, defaults: { ...definition.defaults,
-      settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
-      blocks: [{ ...definition.blocks[0], execution: { settings: {
-        coordinationHelperQuietReport: { afterMinutes: source === 'broken' ? -1 : null },
+      settings: source === 'unreadable' ? {} : { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      blocks: [{ ...definition.blocks[0], execution: { settings: source === 'unreadable' ? {} : {
+        coordinationHelperQuietReport: { afterMinutes: source === 'broken' ? -1 : 7 },
       } } }] };
     const accepted = await materialize({
-      definition: authored, automationSettings: { coordinationHelperQuietReport: { afterMinutes: 7 } },
+      definition: authored, automationSettings: source === 'unreadable' ? undefined : { coordinationHelperQuietReport: { afterMinutes: 9 } },
       effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
-        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 9 } } },
-        ...(source === 'unreadable' || source === 'policy' ? { readFailures: { team: {
-          ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied',
-        } } } : {}),
+        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+        ...(source === 'unreadable' || source === 'unreadable-step' || source === 'policy'
+          ? { readFailures: { team: teamFailure } } : {}),
         ...(source === 'team' || source === 'policy' ? { primaryTeamId: 'team', teamName: 'Engineering',
           teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 15 } } }, groups: {} } } : {}),
-        ...(source === 'unreadable-fixed' ? {
+        ...(source === 'unreadable-fixed' ? { teamName: 'Engineering',
           teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterHours: 1 } } }, groups: {} },
         } : {}),
         ...(source === 'policy' ? { policyDefaults: { locked: true, organization: 'Company',
@@ -81,11 +83,15 @@ describe('accepted Workflow selection bindings', () => {
       return;
     }
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
-    const sourceCounts = source === 'unreadable' || source === 'unreadable-fixed' ? 'step' : source;
-    const helperQuietReport = { source: sourceCounts, value: { afterMinutes: sourceCounts === 'step' ? null : source === 'team' ? 15 : 20 },
-      lock: sourceCounts === 'step' ? null : { organization: source === 'team' ? 'Engineering' : 'Company' }, groupConflict: false };
-    expect(accepted.snapshot.materializedLeaves[0]?.selection.helperQuietReport).toEqual(helperQuietReport);
-    const replay = await materialize({ replay: { snapshot: accepted.snapshot }, definition: authored,
+    const helperQuietReport = source === 'unreadable' || source === 'unreadable-step'
+      ? { status: 'unavailable', source: 'team', failure: teamFailure, lock: null, groupConflict: false }
+      : source === 'unreadable-fixed'
+        ? { status: 'repair_required', source: 'team', lock: { organization: 'Engineering' }, groupConflict: false }
+        : { source, value: { afterMinutes: source === 'step' ? 7 : source === 'team' ? 15 : 20 },
+          lock: source === 'step' ? null : { organization: source === 'team' ? 'Engineering' : 'Company' }, groupConflict: false };
+    const stored = WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    expect(stored.materializedLeaves[0]?.selection.helperQuietReport).toEqual(helperQuietReport);
+    const replay = await materialize({ replay: { snapshot: stored }, definition: authored,
       effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => {
         throw new Error('Replay opened current defaults');
       } },

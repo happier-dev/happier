@@ -24,7 +24,7 @@ type ExecutionRunResumeHandleProviderSessionV1 = Extract<
 import { areExecutionRunBackendTargetsEqual } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowInputImage, type ExecutionRunWorkflowObservation } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
-import { readHelperQuietReportIntervalMs } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
+import { readAdmittedHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import { projectVerifiedArtifactInputImage } from '@/session/attachments/createAgentInputFilesService';
 
 import type {
@@ -586,7 +586,8 @@ function buildNativeAgentRunStartInput(params: Readonly<{
     resultContract: resolveWorkflowStepResultContractV1(executionParams.step),
     ...(isUnattendedWorkflowRun(executionParams.automationCause) ? { workflowOwnsRunFailure: true } : {}),
     ...(selection.helperQuietReport
-      ? { tellLeadWhenQuietAfterMs: readHelperQuietReportIntervalMs(selection.helperQuietReport.value) } : {}),
+      ? { tellLeadWhenQuietAfterMs: readAdmittedHelperQuietInterval('status' in selection.helperQuietReport
+        ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport }) } : {}),
     ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
     // The Session vocabulary's launch Profile; the Run's own profileId names its plugin execution Profile.
     ...(selection.profileId ? { launchProfileId: selection.profileId } : {}),

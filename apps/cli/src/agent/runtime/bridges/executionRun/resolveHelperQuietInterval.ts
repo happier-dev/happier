@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { projectStoredAccountLeveledSettingsV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
-import { resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
+import { readSessionBirthSettingHoldV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -24,6 +24,12 @@ export function readAdmittedHelperQuietInterval(
     effectAttempted: false, details: { source: decision.source },
   });
   return readHelperQuietReportIntervalMs(decision.value);
+}
+
+export function readSessionBirthHelperQuietInterval(
+  decision: Parameters<typeof readAdmittedHelperQuietInterval>[0],
+): number | null {
+  return readSessionBirthSettingHoldV1(decision) ? null : readAdmittedHelperQuietInterval(decision);
 }
 
 export async function resolveAttachedRunQuietInterval(input: Readonly<{

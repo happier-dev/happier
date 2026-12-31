@@ -61,7 +61,7 @@ import { readWorkflowContextConsumerV1, readWorkflowSessionContentPlacementRefus
 import { normalizeAuthoredExecutableParticipantSelectionV1, type AuthoredAgentParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { mergeSessionStartAutomationsV1, prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1 } from '../sessions/creation/resolveSessionStartV1.js';
 import type { SessionStartConnectedServiceRefusalV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
-import { resolveLeveledSettingV1, resolveSessionBirthQuietReportV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1 } from '../teams/managedDefaults.js';
+import { readSessionBirthSettingHoldV1, resolveLeveledSettingV1, type LeveledSettingDecisionV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext, type ManagedSessionDefaultsV1 } from '../teams/managedDefaults.js';
 import { HELPER_QUIET_REPORT_SETTING_ID, type LeveledSettingChoicesV1, type LeveledSettingValueV1 } from '../teams/leveledSettingsV1.js';
 import { SessionSpawnNewSelectionV2Schema, type SessionSpawnNewSelectionV2 } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { SessionSpawnNewMachineActionInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
@@ -215,9 +215,20 @@ function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssu
 type RoleStepSelection = NonNullable<ResolveWorkflowStepSelectionV1Input['roleSelection']>;
 type HelperQuietDecision = LeveledSettingDecisionV1<LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>>;
 
-function projectHelperQuietReport(blockId: string, decision: HelperQuietDecision):
+function projectHeldBirthSetting(
+  decision: Exclude<LeveledSettingDecisionV1<unknown>, { status: 'available' }>,
+) {
+  if (decision.status === 'repair_required') return decision;
+  const { automationNotices, ...failure } = decision.failure;
+  return { ...decision, failure: {
+    ...failure, ...(automationNotices === undefined ? {} : { automationNotices: [...automationNotices] }),
+  } };
+}
+
+function projectHelperQuietReport(blockId: string, decision: HelperQuietDecision, sessionBirth: boolean):
   WorkflowMaterializationFailure | { ok: true; report: NonNullable<WorkflowResolvedStepSelectionV1['helperQuietReport']> } {
   if (decision.status !== 'available') {
+    if (sessionBirth && readSessionBirthSettingHoldV1(decision)) return { ok: true, report: projectHeldBirthSetting(decision) };
     return unavailable(blockId, { code: 'target_unavailable', reason: 'selection_unavailable', settingSource: decision.source,
       errorCode: decision.status === 'unavailable' ? decision.failure.errorCode : 'settings_repair_required' });
   }
@@ -1309,7 +1320,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const decision = start.complete({ setupConnectedServiceFacts: facts,
       quietReportDefaults: options?.nearerSettings ? input.keptQuietReportDefaults : undefined });
     if (!decision.ok) return { ok: false, error: { ...decision.refusal, blockId } };
-    const quiet = options?.nearerSettings && projectHelperQuietReport(blockId, decision.quietReport);
+    const quiet = options?.nearerSettings && projectHelperQuietReport(blockId, decision.quietReport, true);
     if (quiet && !quiet.ok) return quiet;
     const fields = decision.fields;
     const targetKey = buildBackendTargetKeyV2(fields.agentTarget);
@@ -1471,8 +1482,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           ...(input.keptQuietReportDefaults ?? await readManagedDefaults()),
           nearer: [...await readNearerSettings(), { source: 'preset' as const, settings: preset && projectSessionStartPresetV1(preset)?.settings }],
         };
-        const quiet = projectHelperQuietReport(leaf.id, target.kind === 'session' ? resolveSessionBirthQuietReportV1(defaults)
-          : resolveLeveledSettingV1({ ...defaults, id: HELPER_QUIET_REPORT_SETTING_ID }));
+        const quiet = projectHelperQuietReport(leaf.id,
+          resolveLeveledSettingV1({ ...defaults, id: HELPER_QUIET_REPORT_SETTING_ID }), target.kind === 'session');
         return quiet.ok ? { ok: true as const, selection: { ...choice, helperQuietReport: quiet.report } } : quiet;
       };
       const agentOverride = replay?.agentOverride?.sourceKey === sourceKey && replay.agentOverride.blockId === leaf.id
