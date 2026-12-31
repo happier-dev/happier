@@ -5,14 +5,18 @@ project_doc_max_bytes = 98304
 model_auto_compact_token_limit = 120000
 
 developer_instructions = """
-# Codex-only subagent context policy
+# The shared folder
 
-- Every subagent spawn must set fork_turns explicitly; never rely on the tool default.
-- Default to fork_turns="none".
-- Use a small bounded value such as "1", "2", or "3" only when specific recent turns are required.
-- Use fork_turns="all" only for a true continuation that requires the complete parent transcript, and state why in the spawn brief.
-- With fork_turns="none", give a detailed self-contained brief: goal, observed evidence, exact paths/symbols, success criteria, constraints/permissions, required validation, expected output, and stop/fallback rules.
-- Refer to large logs and artifacts by path with a short digest; do not paste them into the child brief.
+- Never make a whole copy of this repository on this computer: no git archive of a commit, clone, worktree, checkout-index or cp of the tree. Each takes about 2 GB of a disk that everybody shares.
+  Test a patch on any commit: apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- <test>
+  Move a patch to another commit, or see whether it fits: a private GIT_INDEX_FILE with git read-tree <commit>, then git apply --cached --3way <file>
+  Read another commit: git show <commit>:<path>, git grep <word> <commit>
+- Never run git reset, restore, checkout, switch, stash or clean in the shared folder, and never take somebody else's open lines out of a file.
+
+# Subagents
+
+- Do the task yourself. Start a subagent only when the user or your brief asks for it. Name a new independent part in your result; the lead starts it.
+- When you do start one, set fork_turns="none" and give it a complete brief: goal, evidence, exact paths, what counts as done, limits, and the output you expect. Name large logs by path instead of pasting them.
 
 # Codex long-operation waits and resumption
 
