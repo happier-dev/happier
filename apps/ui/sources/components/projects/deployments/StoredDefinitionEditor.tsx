@@ -35,10 +35,18 @@ export function useStoredDefinitionDocument(environmentId: string, definition: D
     } };
 }
 
+const savesInFlight = new Map<string, Promise<unknown>>();
+
 /** The one write of an edited document: the editor's Save, and Deploy, which takes the open edit along. */
 export async function saveStoredDefinitionDocument(actions: DeploymentEnvironmentEditing['actions'],
   readCurrentEnvironment: () => Promise<DeploymentEnvironmentReadDetailV1>, base: StoredDefinition, document: string) {
-  const { environment, content } = await readCurrentEnvironment();
+  let current = await readCurrentEnvironment();
+  // Deploy pressed while Save is still writing: that write moves the revision, so read again once it has ended.
+  for (let saving; (saving = savesInFlight.get(current.environment.id));) {
+    await saving.catch(() => undefined);
+    current = await readCurrentEnvironment();
+  }
+  const { environment, content } = current;
   const definition = content?.definition;
   if (definition?.kind === 'stored' && storedComposeDocumentText(definition.document) === document) {
     return { ok: true as const, environmentId: environment.id, revision: environment.revision };
@@ -47,11 +55,13 @@ export async function saveStoredDefinitionDocument(actions: DeploymentEnvironmen
   if (definition?.kind !== 'stored' || definition.contentRevision !== base.contentRevision) {
     throw new HappyError('deployment_conflict', false, { code: 'deployment_conflict' });
   }
-  return actions.updateEnvironment(environment, {
+  const saving = actions.updateEnvironment(environment, {
     definition: { from: 'compose', document, profiles: definition.profiles, services: definition.services,
       ...(definition.primaryService ? { primaryService: definition.primaryService } : {}),
       ...(definition.publicFiles ? { publicFiles: definition.publicFiles } : {}) },
   });
+  savesInFlight.set(environment.id, saving);
+  try { return await saving; } finally { savesInFlight.delete(environment.id); }
 }
 
 /** Overview reads the current definition; Settings remains the one editor and Move owner. */
@@ -120,7 +130,7 @@ export function StoredDefinitionEditor(props: Readonly<{
       subtitle={t('projects.deployments.overviewStatus.definitionSavedMeanwhileBody')} subtitleLines={0}
       accessoryLayout="stacked" showChevron={false}
       rightElement={<FieldTextInput testID="project-deployments.definition.savedMeanwhile.document"
-        accessibilityLabel={t('projects.deployments.overviewStatus.definitionSavedMeanwhileTitle')} value={readable}
+        accessibilityLabel={t('projects.deployments.overviewStatus.definitionSavedMeanwhileTitle')} value={readable} onChangeText={() => {}}
         editable={false} multiline growWithText monospace />} /> : null}
     {save && changed ? <Item title={t('common.cancel')} testID="project-deployments.definition.cancel"
       disabled={change.running} onPress={() => props.document.change(readable)} /> : null}

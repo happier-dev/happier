@@ -5521,7 +5521,7 @@ describe('Project deployments page', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
-  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'after release settlement'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
+  it.each(['saved', 'conflicted', 'saved elsewhere while editing', 'after release settlement', 'Deploy while Save is still writing'] as const)('reviews the current stored Compose on a serving fleet (%s)', async scenario => {
     const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -5546,9 +5546,14 @@ describe('Project deployments page', () => {
     });
     let current = detail;
     let pendingRead: Promise<void> | undefined;
+    let environmentReads = 0;
+    const overlap = scenario === 'Deploy while Save is still writing';
+    const saveEntered = createDeferred<void>();
+    const finishSave = createDeferred<void>();
     const staleRead = createDeferred<void>();
     const refresh = createDeferred<void>();
     const { controller } = controllerFor({ detail, receipt: serving, readEnvironment: async () => {
+      environmentReads += 1;
       if (pendingRead && current.environment.revision > detail.environment.revision) {
         staleRead.resolve();
         await pendingRead;
@@ -5570,10 +5575,11 @@ describe('Project deployments page', () => {
     const updates: Array<{ revision: number; document: string }> = [];
     await answerExternalActionAccountForHome(homes, scope.serverId, { machineId: detail.environment.controllerMachineId,
       installationId: link.members[0]!.installationId, actionId: 'deployments.environments.update', tokenEpoch: 0,
-      execute: raw => {
+      execute: async raw => {
         const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
         if (input.patch?.definition?.from !== 'compose') throw new Error('Expected Compose update');
         updates.push({ revision: input.expectedRevision, document: input.patch.definition.document });
+        if (overlap && updates.length === 1) { saveEntered.resolve(); await finishSave.promise; }
         if (input.expectedRevision !== current.environment.revision) return { ok: false, error: 'deployment_conflict' };
         advance(input.patch.definition.document);
         return { ok: true, environmentId: current.environment.id, revision: current.environment.revision };
@@ -5607,6 +5613,13 @@ describe('Project deployments page', () => {
           targetLinks: [{ ...row, targetLink: { ...link, revision: link.revision + 1, activeDeploymentId: 'serving-r2' } }] };
         await screen.pressByTestIdAsync('project-deployments.definition.save');
         await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+      } else if (overlap) {
+        await act(async () => { void screen.findByTestId('project-deployments.definition.save')!.props.onPress(); });
+        await saveEntered.promise;
+        const reads = environmentReads;
+        await act(async () => { void screen.findByTestId('project-deployments.environment.deploy')!.props.onPress(); });
+        await vi.waitFor(() => expect(environmentReads).toBeGreaterThan(reads));
+        await act(async () => { finishSave.resolve(); });
       } else if (scenario === 'saved') {
         pendingRead = refresh.promise;
         await screen.pressByTestIdAsync('project-deployments.definition.save');
@@ -5656,7 +5669,7 @@ describe('Project deployments page', () => {
         try { await act(async () => { await lease.refresh(); }); } finally { lease.release(); }
         expect(screen.findByTestId('project-deployments.definition.document')?.props.value).toBe(compose(4));
       }
-    } finally { refresh.resolve(); await screen.unmount(); controller.retire(); }
+    } finally { finishSave.resolve(); refresh.resolve(); await screen.unmount(); controller.retire(); }
   });
 
   async function openHostedVariables(options: Readonly<{ controllerMachineId?: string; plan?: Parameters<typeof homes.answer>[2]; keyService?: true; encrypted?: true; fixtureId?: string }> = {}) {
