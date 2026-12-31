@@ -1,5 +1,4 @@
-import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { RoleWorkspaceWritesV1Schema, type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ClaudeGoalPublicationReceipt } from '../../goalControl/nativeControl.js';
 import { isClaudeProgressUpdate } from '../../../transcripts/thinkingDisplay.js';
 import { createClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';

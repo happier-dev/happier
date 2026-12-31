@@ -1,4 +1,4 @@
-import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import { resolveManagedDependencyCommand } from '@happier-dev/plugin-sdk/managed-services/native';
 import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from '../installables/definition.js';

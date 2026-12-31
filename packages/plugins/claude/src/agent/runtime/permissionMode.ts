@@ -1,4 +1,4 @@
-import type { RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import type { RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 
 import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES, type ClaudeProviderPermissionMode } from '../permissionModes.js';
 

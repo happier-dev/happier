@@ -245,6 +245,7 @@ export { ScmPullRequestSummaryProtocolSchema } from './scmPullRequest.js';
 export { PluginUiResourceIntentV1Schema, PluginUiOpenResourceIntentV1Schema, type PluginUiResourceIntentV1, type PluginUiOpenResourceIntentV1,
     type PluginUiOpenResourceAnchorV1, parsePluginUiOpenResourceRequestV1 } from './resourceIntent.js';
 export { RoleWorkspaceWritesV1Schema } from './roleWorkspaceWrites.js';
+export type { RoleWorkspaceWritesV1 } from './roleWorkspaceWrites.js';
 export { ProjectExecutionOperationRefV1ProtocolSchema } from './projectExecution.js';
 export { ActionOperationGetV1ResponseProtocolSchema } from './projectExecution.js';
 export { PluginUiActionOperationHostReadResultV1ProtocolSchema } from './projectExecution.js';

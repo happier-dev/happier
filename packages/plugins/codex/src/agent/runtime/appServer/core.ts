@@ -1,4 +1,4 @@
-import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import type {
   AgentSessionCompactRequest,
   AgentSessionCompactResult,

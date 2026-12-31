@@ -1,5 +1,4 @@
-import { RoleWorkspaceWritesV1Schema } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
-import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { RoleWorkspaceWritesV1Schema, type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import { createClaudeRuntimeAuthIdentity, type ClaudeRuntimeAuthIdentity } from '../../../auth/services/runtime/requestIdentity.js';
 import { extractToolResultBlocksFromSdkMessage } from '../../remote/sdk/streamEvents.js';
 import { releaseUsageLimitDialogBeforePromptInjection } from './usageLimitPromptInjection.js';

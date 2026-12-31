@@ -1,4 +1,4 @@
-import { type RoleWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/roleWorkspaceWritesV1';
+import { type RoleWorkspaceWritesV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { AGENT_SESSION_MCP_CONTEXT_FILE_ENV, isWindowsSystemEnvKey, OPEN_CODE_STYLE_CONTINUE_AFTER_REJECT_CONFIG, resolveOpenCodeStylePermissions } from '@happier-dev/plugin-sdk/agents/runtime';
 import { OPEN_CODE_REQUEST_AUTH_PROVIDERS } from '../../auth/services/purposes.js';
