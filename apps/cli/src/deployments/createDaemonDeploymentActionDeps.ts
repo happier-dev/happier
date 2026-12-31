@@ -144,7 +144,7 @@ import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentCont
 import { admitPromotionArtifactForTarget, readStoredPromotionCandidateForHost, createStoredPromotionReceiptContentForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { preparePromotionForHost } from './preparePromotionForHost';
 import { createDeploymentReleaseVersionEvidenceReaderV1 } from '@happier-dev/protocol/actions';
-import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionDraftV1Schema, type DeploymentVersionDraftV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { projectDeploymentReviewRevisionV1, type DeploymentPromotionReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHost';
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
@@ -1660,16 +1660,17 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(ref.artifactId, {
                     signal, prepareRecipients: false, includeSharedAudience: false,
                 }));
-                const draft = readDeploymentArtifactContentV1({
+                const draft = readDeploymentArtifactContentV1<DeploymentVersionDraftV1>({
                     contentArtifactId: ref.artifactId,
                     contentHeaderVersion: ref.headerVersion,
                     contentBodyVersion: ref.bodyVersion,
                 }, artifact, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
                 const sessionId = draft.ok ? draft.content.links?.session?.id : undefined;
                 const pullRequestUrl = draft.ok ? draft.content.links?.pullRequest?.url : undefined;
-                if (sessionId && pullRequestUrl) return { sessionId, pullRequestUrl };
+                return sessionId && pullRequestUrl ? { sessionId, pullRequestUrl } : undefined;
             } catch {
                 // Refused, stale or unreadable private drafts leave containment unknown.
+                return undefined;
             }
         };
         const opened = new Map<string, ReturnType<typeof openLinks>>();
