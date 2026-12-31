@@ -319,7 +319,7 @@ describe('local history inventory', () => {
             },
         };
         const inventory = createAgentSessionsInventory({ discover: async () => [source], readKept: async () => [],
-            prepareDates: async () => updatedAtMs => updatedAtMs + 50, now: () => 100, noticeMs: 100 });
+            prepareDates: async () => ({ usesCleanup: false, read: updatedAtMs => updatedAtMs + 50 }), now: () => 100, noticeMs: 100 });
         await expect(inventory.list({ search: 'shared', leavingSoon: true })).resolves.toMatchObject({
             rows: [{ remoteSessionId: 'old', title: 'Shared title' }], totalCount: 1 });
         expect(new Set(hydrated)).toEqual(new Set(['old']));

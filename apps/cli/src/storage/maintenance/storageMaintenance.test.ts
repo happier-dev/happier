@@ -5,6 +5,9 @@ import { tmpdir } from 'node:os';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
 import { MachineStoragePolicyV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createActivityLog } from '@/daemon/guard/activityLog';
@@ -32,12 +35,25 @@ import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/r
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { createStoragePolicyFixture } from '../storagePolicy.testkit';
 
-const tagIndex = vi.hoisted(() => ({ available: true }));
+const tagIndex = vi.hoisted(() => ({ available: true, requests: [] as (readonly string[])[],
+  linked: new Map<string, RawSessionListRow>() }));
 vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => {
   const actual = await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>();
-  return { ...actual, lookupSessionsByTags: async () => tagIndex.available
-    ? { state: 'available' as const, sessions: [] } : { state: 'unavailable' as const } };
+  return { ...actual, lookupSessionsByTags: async ({ tags }: { tags: readonly string[] }) => {
+    if (!tagIndex.available) return { state: 'unavailable' as const };
+    tagIndex.requests.push(tags);
+    const matches = tags.flatMap(tag => {
+      const session = tagIndex.linked.get(tag);
+      return session ? [{ session, identity: { sessionId: session.id, externalIdentityTag: tag, tagMatched: true } }] : [];
+    });
+    return { state: 'available' as const, tags, sessions: matches.map(match => match.session),
+      externalIdentities: matches.map(match => match.identity) };
+  } };
 });
+vi.mock('@/api/client/accountEncryptionCurrentness', async importOriginal => ({
+  ...await importOriginal<typeof import('@/api/client/accountEncryptionCurrentness')>(),
+  fetchAccountEncryptionCurrentnessFromServer: async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, updatedAt: 1 }),
+}));
 
 // The Node timer module is the external clock boundary; use Vitest's same fake clock.
 const clockBoundary = vi.hoisted(() => ({ onArm: undefined as ((delay?: number) => void) | undefined }));
@@ -306,6 +322,60 @@ describe('one due-time storage maintenance owner with real retained files', () =
     }
     return { f, source, target, actor, write, walks: () => walks, inUse, service };
   }
+
+  it('uses the cleanup link protection for deadlines, Leaving soon and totals across 1,000 Pi logs', async () => {
+    const { f, source, service, write } = await piHistoryFixture();
+    const [linked, hosted, due] = await Promise.all([write('linked', 40), write('hosted', 39), write('due', 38)]);
+    for (let offset = 0; offset < 997; offset += 50) {
+      await Promise.all(Array.from({ length: Math.min(50, 997 - offset) }, (_, index) => write(`recent-${offset + index}`, 1)));
+    }
+    for (const [remoteSessionId, currentStorageState] of [['linked', 'machine_only'], ['hosted', 'hosted']] as const) {
+      const tag = resolveExternalSessionIdentityTag({ machineId: 'machine', agentId: 'pi', remoteSessionId }, source.key.sourceKey);
+      tagIndex.linked.set(tag, { ...createSessionRecordFixture({
+        id: `happier-${remoteSessionId}`, encryptionMode: 'plain', metadata: '{}',
+      }), currentStorageState });
+    }
+    const running = service();
+    const status = () => running.localHistoryStatus({ machineId: 'machine', includeTotals: true });
+    try {
+      const history = await running.localHistory?.();
+      if (!history) throw new Error('Expected local history');
+      await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+      await expect.soft(history.list({ search: 'linked' })).resolves.toMatchObject({
+        rows: [{ remoteSessionId: 'linked', linkedSessionId: 'happier-linked', leavesAtMs: null }],
+      });
+      await expect.soft(history.list({ leavingSoon: true, sort: 'leaving' })).resolves.toMatchObject({
+        totalCount: 2, rows: [
+          { remoteSessionId: 'hosted', leavesAtMs: Date.now() - 9 * day },
+          { remoteSessionId: 'due', leavesAtMs: Date.now() - 8 * day },
+        ],
+      });
+      tagIndex.requests.length = 0;
+      await expect.soft(status()).resolves.toMatchObject({ leavingSoonCount: 2, sources: [{ count: 1000, leavingSoonCount: 2 }] });
+      expect.soft(tagIndex.requests.map(tags => tags.length)).toEqual([3]);
+
+      await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 1 } } });
+      tagIndex.requests.length = 0;
+      await expect.soft(status()).resolves.toMatchObject({ leavingSoonCount: 999 });
+      expect.soft(tagIndex.requests.map(tags => tags.length)).toEqual([200, 200, 200, 200, 200]);
+
+      await f.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+      tagIndex.available = false;
+      await expect.soft(status()).resolves.toMatchObject({ leavingSoonCount: 0 });
+      await expect.soft(history.list({ leavingSoon: true })).resolves.toMatchObject({ rows: [], totalCount: 0 });
+      tagIndex.available = true;
+      await running.initialize();
+      expect(f.errors).toEqual([]);
+      await expect(fs.stat(linked)).resolves.toBeDefined();
+      await expect(fs.stat(hosted)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(fs.stat(due)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      running.dispose();
+      tagIndex.available = true;
+      tagIndex.linked.clear();
+      tagIndex.requests.length = 0;
+    }
+  });
 
   it('publishes the enabled cleanup deadline and leaving-soon totals before the next start', async () => {
     const { f, service, write } = await piHistoryFixture();

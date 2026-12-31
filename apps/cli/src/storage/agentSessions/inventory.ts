@@ -40,7 +40,10 @@ export type LocalHistorySource = Readonly<{
 }>;
 
 export type InventoryEntry = Readonly<{ source: LocalHistorySource; candidate: IndexedExternalSessionCandidate }>;
-type ReadLeavesAt = (activityMs: number, record: KeptSession | undefined) => number | null;
+export type RowDeadline = Readonly<{
+    usesCleanup: boolean;
+    read(activityMs: number, record: KeptSession | undefined, annotation: AgentSessionInventoryItem['annotation']): number | null;
+}>;
 type SourceFailure = Readonly<{ source: LocalHistorySource; failure: ExternalSessionProviderFailureError }>;
 type SourceRead<T> = Readonly<{ source: LocalHistorySource; value: T }> | SourceFailure;
 type InventorySnapshot = readonly SourceRead<readonly InventoryEntry[]>[];
@@ -107,10 +110,11 @@ function currentKeep(candidate: IndexedExternalSessionCandidate, record: KeptSes
 
 /** One rule for the "Leaving soon" filter and its count. */
 export function readLeavesSoon(
-    entry: InventoryEntry, record: KeptSession | undefined, readLeavesAt: ReadLeavesAt | undefined, beforeMs: number,
+    entry: InventoryEntry, record: KeptSession | undefined, deadline: RowDeadline | undefined, beforeMs: number,
+    annotation: AgentSessionInventoryItem['annotation'],
 ) {
     const kept = currentKeep(entry.candidate, record);
-    const dueAt = readLeavesAt?.(entry.candidate.updatedAtMs, kept) ?? null;
+    const dueAt = deadline?.read(entry.candidate.updatedAtMs, kept, annotation) ?? null;
     return { activity: kept?.activityMs ?? entry.candidate.updatedAtMs, kept: kept !== undefined, dueAt,
         soon: dueAt !== null && dueAt <= beforeMs };
 }
@@ -125,12 +129,12 @@ export function candidateLocator(candidate: IndexedExternalSessionCandidate): Ca
     };
 }
 
-async function annotateInventoryRows(groups: ReadonlyMap<LocalHistorySource, readonly InventoryEntry[]>, signal?: AbortSignal) {
-    const inputs = [...groups].flatMap(([source, entries]) => source.annotation
+async function annotateInventoryRows(rows: readonly InventoryEntry[], signal?: AbortSignal) {
+    const inputs = [...bySource(rows)].flatMap(([source, entries]) => source.annotation
         ? [{ ...source.annotation, entries, candidates: entries.map(entry => entry.candidate) }]
         : []);
     const first = inputs[0];
-    const facts = new Map<string, Annotation>();
+    const facts = new Map(rows.map(entry => [localHistoryEntryKey(entry), unknownAnnotation]));
     if (!first) return facts;
     try {
         const { annotations, annotationsIncomplete, unresolvedMatchedRows } = await annotateExternalSessionCandidateGroups({
@@ -158,7 +162,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
     discover(agentIds?: readonly string[], signal?: AbortSignal): Promise<readonly LocalHistorySource[]>;
     readKept(): Promise<readonly KeptSession[]>;
     releaseStaleKeeps?(kept: readonly KeptSession[], signal?: AbortSignal): Promise<void>;
-    prepareDates?(source: LocalHistorySource, signal?: AbortSignal): Promise<ReadLeavesAt>;
+    prepareDates?(source: LocalHistorySource, signal?: AbortSignal): Promise<RowDeadline>;
     now?: () => number;
     noticeMs?: number;
 }>) {
@@ -249,7 +253,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         options: Readonly<{
             /** hydrate: a page's rows, releasing stale Keeps. annotate: only the links and titles a move to Trash needs. */
             hydrate: boolean; annotate?: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
-            dates?: ReadonlyMap<LocalHistorySource, ReadLeavesAt>;
+            dates?: ReadonlyMap<LocalHistorySource, RowDeadline>;
             annotations?: ReadonlyMap<string, Annotation>;
             onSourceFailure?: (outcome: SourceFailure) => void;
             useCensusDetails?: true;
@@ -258,9 +262,10 @@ export function createAgentSessionsInventory(deps: Readonly<{
         if (!selected.length) return [];
         const records = keptIndex(options.records ?? await deps.readKept());
         const groups = bySource(selected);
-        const annotations = options.annotations ?? (options.hydrate || options.annotate
-            ? await timeWebLatencyPhase('storage.history.page-links', () => annotateInventoryRows(groups, options.signal))
-            : new Map<string, Annotation>());
+        const annotations = options.hydrate || options.annotate
+            ? await timeWebLatencyPhase('storage.history.page-links', () => annotateInventoryRows(
+                selected.filter(entry => !options.annotations?.has(localHistoryEntryKey(entry))), options.signal))
+            : new Map<string, Annotation>();
         const items = new Map<string, AgentSessionInventoryItem>();
         const stale: KeptSession[] = [];
         for (const [source, sourceRows] of groups) {
@@ -296,6 +301,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
                     const keptActivity = retained ? readKeptSessionActivity(retained, observedActivity) : null;
                     const activeRecord = keptActivity === null ? undefined : retained;
                     if (retained && !activeRecord) stale.push(retained);
+                    const link = options.annotations?.get(key) ?? annotations.get(key) ?? unknownAnnotation;
                     items.set(key, {
                         ...source.key, storage: source.storage,
                         paths: log.paths, remoteSessionId,
@@ -304,8 +310,8 @@ export function createAgentSessionsInventory(deps: Readonly<{
                         sizeBytes: log.sizeBytes ?? entry.candidate.logFacts?.sizeBytes ?? null,
                         subagentTranscripts: log.subagentTranscripts,
                         keptAtMs: activeRecord?.keptMs ?? null,
-                        ...(annotations.get(key) ?? unknownAnnotation),
-                        leavesAtMs: options.dates?.get(source)?.(currentActivity, activeRecord) ?? null,
+                        ...link,
+                        leavesAtMs: options.dates?.get(source)?.read(currentActivity, activeRecord, link.annotation) ?? null,
                         ...(source.externalSource && { externalSource: source.externalSource }),
                     });
                 }
@@ -416,7 +422,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         const noteFailure = ({ source, failure }: SourceFailure) => failures.set(source, {
             source: source.key, label: source.label, code: failure.code, retryable: failure.retryable,
         });
-        const dates = new Map<LocalHistorySource, ReadLeavesAt>();
+        const dates = new Map<LocalHistorySource, RowDeadline>();
         const prepareDates = deps.prepareDates;
         const prepared = await timeWebLatencyPhase('storage.history.retention', () => Promise.all(census.map(async outcome => {
             const { source } = outcome;
@@ -435,7 +441,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
             }
             return outcome.value;
         })));
-        const now = (deps.now ?? Date.now)();
+        const soonAt = (deps.now ?? Date.now)() + (deps.noticeMs ?? 0);
         const details = ({ candidate }: InventoryEntry) => censusDetails.get(candidate) ?? candidate;
         const matches = (entry: InventoryEntry) => {
             const { candidate } = entry;
@@ -445,26 +451,36 @@ export function createAgentSessionsInventory(deps: Readonly<{
                 && (!search || [candidate.remoteSessionId, cwd, title, candidate.logFacts?.primaryPath]
                     .some(value => value?.toLowerCase().includes(search)));
         };
-        let inventoried = prepared.flat().flatMap(entry => {
+        const readsDeadline = input.leavingSoon || input.sort === 'leaving';
+        const provisional = prepared.flat().flatMap(entry => {
             const cwd = details(entry).cwd;
             if (input.projectPath && cwd && cwd !== input.projectPath) return [];
-            const { soon, kept, ...facts } = readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
-                dates.get(entry.source), now + (deps.noticeMs ?? 0));
-            return (input.leavingSoon && !soon) || (input.kept && !kept) ? [] : [{ entry, ...facts }];
+            const key = localHistoryEntryKey(entry);
+            const record = records.get(key);
+            const deadline = dates.get(entry.source);
+            // Assume a clear annotation only to narrow the batch before reading links.
+            const facts = readLeavesSoon(entry, record, deadline, soonAt, 'clear');
+            return (input.leavingSoon && !facts.soon) || (input.kept && !facts.kept)
+                ? [] : [{ entry, key, record, deadline, ...facts }];
         });
-        let annotations: ReadonlyMap<string, Annotation> | undefined;
+        const linkCandidates = provisional.flatMap(row =>
+            input.linked || (readsDeadline && row.deadline?.usesCleanup && row.dueAt !== null) ? [row.entry] : []);
+        const annotations = linkCandidates.length ? await timeWebLatencyPhase('storage.history.filter-links', () =>
+            annotateInventoryRows(linkCandidates, signal)) : undefined;
         let annotationsIncomplete = false;
-        if (input.linked) {
-            const linked = await timeWebLatencyPhase('storage.history.filter-links', () =>
-                annotateInventoryRows(bySource(inventoried.map(row => row.entry)), signal));
-            annotations = linked;
-            inventoried = inventoried.filter(({ entry }) => {
-                const facts = linked.get(localHistoryEntryKey(entry));
-                if (facts?.linkedSessionId != null) return true;
-                if (!facts || facts.annotation === 'unknown') annotationsIncomplete = true;
-                return false;
-            });
-        }
+        const inventoried = provisional.flatMap(row => {
+            const link = annotations?.get(row.key);
+            if (readsDeadline && row.deadline?.usesCleanup && row.dueAt !== null) {
+                const actual = readLeavesSoon(row.entry, row.record, row.deadline, soonAt, link?.annotation ?? 'unknown');
+                if (input.leavingSoon && !actual.soon) return [];
+                row = { ...row, ...actual };
+            }
+            if (input.linked && link?.linkedSessionId == null) {
+                if (!link || link.annotation === 'unknown') annotationsIncomplete = true;
+                return [];
+            }
+            return [row];
+        });
         if (search || project) {
             await timeWebLatencyPhase('storage.history.search-titles', () =>
                 readSearchDetails(inventoried.flatMap(({ entry }) => matches(entry) ? [] : [entry]), noteFailure, signal));
@@ -508,7 +524,7 @@ export function createAgentSessionsInventory(deps: Readonly<{
         };
     }
 
-    return { retainView, invalidate, readSnapshot, walk, enrich, roots, find, findWithin, list };
+    return { retainView, invalidate, readSnapshot, walk, enrich, roots, find, findWithin, list, annotate: annotateInventoryRows };
 }
 
 export type AgentSessionsInventory = ReturnType<typeof createAgentSessionsInventory>;

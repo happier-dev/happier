@@ -6,7 +6,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { StorageItemRefV1 } from '@happier-dev/protocol/storage/storageV1';
 import type { AgentSessionInventoryItem } from '../agentSessions/inventory';
-import { agentSessionBulkRemove } from '../agentSessions/management';
+import { agentSessionBulkRemove, readAgentSessionRetentionHold } from '../agentSessions/management';
 import { physicalStoragePathWithoutFollowingLeaf, storagePathContains, storagePathDirname, storagePathJoin, storagePathsEqual, storagePathToFs } from '../storagePath';
 import { createStorageFilesystemAdapter } from '../trash/filesystemAdapter';
 import { assertStoragePathIdentity, readStoragePathIdentity, removeStoragePath, type StoragePathIdentity } from '../trash/removeStoragePath';
@@ -36,9 +36,8 @@ function sessionVerdict(row: AgentSessionInventoryItem, paths: readonly string[]
         || paths.some(path => context.inUseIndex.paths.overlaps(path))) return held('in_use');
     const bulkRemove = agentSessionBulkRemove(row.agentId, row.storage ?? 'files');
     if (!bulkRemove.allowed) return { ...held('always_kept'), reason: { code: 'always_kept', detail: { cause: bulkRemove.reason } } };
-    if (row.keptAtMs !== null) return held('always_kept');
-    // Keep linkage private in Storage, including for a delegate with Machine Manage.
-    if (row.annotation !== 'clear') return held('facts_unavailable');
+    const retentionHold = readAgentSessionRetentionHold(row.keptAtMs !== null, row.annotation);
+    if (retentionHold !== null) return held(retentionHold);
     return { verdict: 'caution', reason: { code: 'not_rebuildable' }, collectable: true };
 }
 

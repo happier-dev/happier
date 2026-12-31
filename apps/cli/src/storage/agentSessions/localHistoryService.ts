@@ -20,9 +20,9 @@ import { agentSessionStorageRef } from '../categories/agentSessions';
 import { logger } from '@/ui/logger';
 import {
     candidateLocator, createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
-    type AgentSessionInventoryItem, type CandidateLocator, type LocalHistorySource,
+    type AgentSessionInventoryItem, type CandidateLocator, type LocalHistorySource, type RowDeadline,
 } from './inventory';
-import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays } from './management';
+import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays, readAgentSessionRetentionHold } from './management';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
 
 const dayMs = 86_400_000;
@@ -45,12 +45,16 @@ function cleanupDays(periods: CleanupPeriods, source: LocalHistorySource): numbe
     return agentSessionCleanup(source).allowed ? readAgentCleanupDays(periods, source.key.agentId) : null;
 }
 
-function readRowDeadline(nativeDays: number | null | undefined, happierDays: number | null) {
-    return (activityMs: number, kept?: KeptSession): number | null => {
-        const native = nativeDays == null ? null : dueAt(kept?.touchedMtimeMs ?? activityMs, nativeDays);
-        const happier = happierDays === null || kept ? null : dueAt(activityMs, happierDays);
-        if (native === null) return happier;
-        return happier === null ? native : Math.min(native, happier);
+function readRowDeadline(nativeDays: number | null | undefined, happierDays: number | null): RowDeadline {
+    return {
+        usesCleanup: happierDays !== null,
+        read(activityMs, kept, annotation) {
+            const native = nativeDays == null ? null : dueAt(kept?.touchedMtimeMs ?? activityMs, nativeDays);
+            const happier = happierDays === null || readAgentSessionRetentionHold(kept !== undefined, annotation) !== null
+                ? null : dueAt(activityMs, happierDays);
+            if (native === null) return happier;
+            return happier === null ? native : Math.min(native, happier);
+        },
     };
 }
 
@@ -64,7 +68,7 @@ function leavesAt(
     kept?: KeptSession,
 ): number | null {
     const days = periods.get(localHistorySourceKey(source));
-    return readRowDeadline(days, null)(activityMs, kept);
+    return readRowDeadline(days, null).read(activityMs, kept, 'unknown');
 }
 
 function nativeFailure(code: 'invalid_request' | 'unsupported' | 'not_found', message: string): never {
@@ -326,25 +330,32 @@ export function createLocalHistoryService(deps: Readonly<{
             const periods = periodsFromRows(retentionRows.flatMap(row => 'value' in row ? [{ source: row.source, retention: row.value }] : []));
             const records = new Map((await kept.read()).map(record => [keptSessionKey(record), record]));
             const soonAt = now() + noticeMs;
-            leavingSoonCount = 0;
-            for (const outcome of snapshot) {
-                if ('failure' in outcome) continue;
+            const sources = snapshot.flatMap(outcome => {
+                if ('failure' in outcome) return [];
                 const key = localHistorySourceKey(outcome.source.key);
                 const period = periods.get(key);
-                const happierDays = cleanupDays(cleanupPeriods, outcome.source);
-                const readLeavesAt = readRowDeadline(period, happierDays);
+                const deadline = readRowDeadline(period, cleanupDays(cleanupPeriods, outcome.source));
+                return [{ key, period, deadline, entries: outcome.value }];
+            });
+            const candidates = sources.flatMap(({ deadline, entries }) => deadline.usesCleanup ? entries.filter(entry =>
+                readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), deadline, soonAt, 'clear').soon) : []);
+            const annotations = await timeWebLatencyPhase('storage.history.totals-links', () => inventory.annotate(candidates, signal));
+            leavingSoonCount = 0;
+            for (const { key, period, deadline, entries } of sources) {
                 let sourceLeavingSoonCount = 0;
                 let sizeBytes: number | null = 0;
-                for (const entry of outcome.value) {
+                for (const entry of entries) {
                     const bytes = entry.candidate.logFacts?.sizeBytes;
                     sizeBytes = bytes == null || sizeBytes === null ? null : sizeBytes + bytes;
-                    if (readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), readLeavesAt, soonAt).soon) {
+                    const entryKey = localHistoryEntryKey(entry);
+                    const annotation = annotations.get(entryKey)?.annotation ?? 'unknown';
+                    if (readLeavesSoon(entry, records.get(entryKey), deadline, soonAt, annotation).soon) {
                         sourceLeavingSoonCount++;
                     }
                 }
                 totals.set(key, {
-                    count: outcome.value.length, sizeBytes,
-                    ...((period !== undefined || happierDays !== null) && { leavingSoonCount: sourceLeavingSoonCount }),
+                    count: entries.length, sizeBytes,
+                    ...((period !== undefined || deadline.usesCleanup) && { leavingSoonCount: sourceLeavingSoonCount }),
                 });
                 leavingSoonCount += sourceLeavingSoonCount;
             }
