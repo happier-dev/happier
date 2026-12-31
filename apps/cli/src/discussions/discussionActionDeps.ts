@@ -1154,7 +1154,7 @@ export function createDiscussionActionDeps(options: Readonly<{
         // The participants list isn't among this Session's calls. The Home refuses a post that its person wants to see first.
         readAnswerPolicy: own ? async () => {
           const discussionId = SessionInputSourceSessionV1Schema.safeParse(context.sessionInputSource).data?.discussionAddressing?.discussionId;
-          return discussionId === undefined ? undefined : { ok: true, discussionId, answerPolicy: 'when_addressed', informationalReturn: false };
+          return discussionId === undefined ? null : { ok: true, discussionId, answerPolicy: 'when_addressed', informationalReturn: false };
         } : readAnswerPolicy, credentials: options.credentials, serverHttpBaseUrl: serverUrl });
       if ('failure' in bound) return bound.failure;
       if (bound.actionId !== 'discussion.post' && bound.actionId !== 'discussion.reply') return failure('invalid_parameters');

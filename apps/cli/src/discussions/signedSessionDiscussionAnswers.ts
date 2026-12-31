@@ -56,7 +56,7 @@ export function createSignedSessionDiscussionAnswers(params: Readonly<{
           ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}) }),
         mentionedAccountIds: [], mentionedSessionIds: [], replyTarget: { kind: 'message', messageId: addressing.messageId } },
       context: { surface: 'agent', authority: 'account_automation', serverId: params.deps.serverId, defaultSessionId: own.sessionId,
-        actionCaller: { kind: 'session', sessionId: own.sessionId },
+        actionCaller: { kind: 'session', sessionId: own.sessionId, starterDepth: 0, turnDepth: 0 },
         discussionReplyReturn: { serverId: serverIdentityId, requestLocalId: localId,
           ...(progress.acceptedTurnId ? { acceptedTurnId: progress.acceptedTurnId } : {}) } } });
     const errorCode = result !== null && typeof result === 'object' && 'errorCode' in result ? String(result.errorCode) : null;

@@ -287,7 +287,7 @@ export function createSessionAccountActionExecutor(params: Readonly<{
           if (response.result.kind !== 'action.execution' || response.result.requestId !== requestId) return uncertain();
           const { outcome } = response.result;
           const stateField = isSessionStateFieldActionId(actionId);
-          if (stateField && params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
+          if (isSessionStateFieldActionId(actionId) && params.writeOwnSessionField && isSessionFieldLeftToOwnProcessV1(outcome)) return await params.writeOwnSessionField(actionId, input, context);
           // Without its person's sign-in the daemon only knows what they switched off or want to be asked about.
           // The process applies its own rules to its own Session, and to the Discussions it takes part in.
           const ownToProcess = stateField ? requestedSessionId === params.client.sessionId
