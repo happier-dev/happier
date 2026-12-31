@@ -1065,7 +1065,7 @@ describe('CLI host Message admission', () => {
       resolveInstallationId: () => 'api-installation',
       externalActionMachineRequestPrivateKey: new Uint8Array(64),
       // Home signs and verifies installation-scoped admission across this boundary.
-      verifyPat: async () => ({ ok: true, authority: 'account_automation', expiresAt: null, ...principal }),
+      verifyPat: async () => ({ ok: true, authority: 'account_automation', expiresAt: null, parentTokenId: null, ...principal }),
       mintExecutionAuthorization: async () => ({ ok: true, authorization }),
       verifyExecutionAuthorization: async () => true,
       resolveTarget: async ({ target, onAdmittedSessionMachine }) => {

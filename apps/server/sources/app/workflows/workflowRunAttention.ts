@@ -11,13 +11,12 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 export async function readWorkflowRunOriginWakeCandidatesInTx(tx: Tx, input:
     | Readonly<{ originSessionId: string; runId?: string }>
     | Readonly<{ accountIds: readonly string[]; originSessionIds?: readonly string[] }>) {
-    const reportStates: ReadonlySet<string> = new Set(WORKFLOW_RUN_WORKER_REPORT_STATES_V1);
     const read = async (where: Prisma.AutomationRunWhereInput, sessionIds?: readonly string[]) => {
         const sessionFilter = sessionIds ? { in: [...sessionIds] } : { not: null };
         const pendingReport = {
             originDeliveryAckRevision: { not: null },
             revision: { gt: tx.automationRun.fields.originDeliveryAckRevision },
-            state: { in: [...reportStates] },
+            state: { in: [...WORKFLOW_RUN_WORKER_REPORT_STATES_V1] },
         } satisfies Prisma.AutomationRunWhereInput;
         const readArm = (arm: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({ where: {
             ...where, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null }, ...arm,
@@ -39,7 +38,7 @@ export async function readWorkflowRunOriginWakeCandidatesInTx(tx: Tx, input:
     if ('originSessionId' in input) return read(input.runId ? { id: input.runId } : {}, [input.originSessionId]);
     const rows: Awaited<ReturnType<typeof read>> = [];
     const accounts = [...new Set(input.accountIds)];
-    const fixedBindings = reportStates.size + 5;
+    const fixedBindings = WORKFLOW_RUN_WORKER_REPORT_STATES_V1.length + 5;
     const origins = input.originSessionIds === undefined ? [undefined] : portableQueryChunks({
         values: [...new Set(input.originSessionIds)], bindingsPerValue: 2, fixedBindings,
     });

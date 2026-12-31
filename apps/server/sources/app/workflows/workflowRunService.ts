@@ -5130,6 +5130,7 @@ export async function transitionWorkflowRun(params: Readonly<{ accountId: string
             deliveryBefore = {
                 state: previous.state,
                 originSessionId: null,
+                resultRecipientSessionId: previous.resultRecipientSessionId,
                 revision: previous.revision,
                 originDeliveryAckRevision: previous.originDeliveryAckRevision,
                 attention: false,

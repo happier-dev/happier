@@ -1,3 +1,4 @@
+import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from "@happier-dev/protocol/account/encryptionMigrate";
 import { createAccountScopedCryptoMaterialSnapshotV1 } from "@happier-dev/protocol/crypto/accountScopedCipher";
 import { convertWorkflowRunAccountEncryptionV1 } from "@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1";
 import { resolveWorkflowRunDataKeyV1 } from "@happier-dev/protocol/workflows/workflowRunDataKeyV1";
@@ -453,7 +454,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
             material: { type: "legacy", secret: recoverySecret, contentRoot } });
         const inventoryRun = async () => {
             const inventory = await inTx(tx => readAutomationAccountEncryptionMigrationInventoryInTx({ tx, accountId }));
-            const run = inventory.runs.find(row => row.runId === runId);
+            const run = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory).runs.find(row => row.runId === runId);
             if (!run?.workflow) throw new Error("Missing pending delivery from the Account conversion inventory");
             return { ...run, workflow: run.workflow };
         };

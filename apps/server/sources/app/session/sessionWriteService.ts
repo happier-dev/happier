@@ -90,7 +90,7 @@ import {
     scheduleSessionActivityRemoteAlerts,
     type SubmitSessionActivityRemoteAlertsParams,
 } from "@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts";
-import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
+import { scheduleSessionTurnFollowAlertInTx, type SessionTurnFollowOccurrence } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
 import { parseSessionMessageSidechainId } from "./parseSessionMessageSidechainId";
 import {
     type SessionReadCursorOperation,
@@ -3949,7 +3949,7 @@ export async function publishSettledSessionFinishedInTx(params: Readonly<{
             afterTx(tx, () => { void eventRouter.emitSessionBroadcast({ userId: session.accountId, sessionId: session.id, payload }); });
         }
         const event = interruption ?? "ready";
-        const onceOccurrence = {
+        const onceOccurrence: SessionTurnFollowOccurrence = {
             event, turnId, agentStateVersion: session.agentStateVersion, transcriptSeq: session.seq,
             ...(session.active && helpersOut ? { helpersOut } : {}),
         };
