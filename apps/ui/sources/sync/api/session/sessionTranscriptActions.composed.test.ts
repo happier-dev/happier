@@ -124,19 +124,29 @@ it.each([
         });
     });
     homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
-        body: { messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
+        select: (_input, request) => {
+            const id = new URL(request.url).searchParams.get('messageId');
+            return { body: { messages: id === null ? messages : messages.filter(row => row.id === id),
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+        },
     });
 
-    const result = await runWithServerRequestAuthorityForServerAccountScope({
+    const readCapture = (messageIds?: readonly string[]) => runWithServerRequestAuthorityForServerAccountScope({
         scope: { serverId, accountId: requesterAccountId },
         activeRequest: async () => { throw new Error('Capture requires the source Home authority'); },
     }, async authority => {
         const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
             includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false });
-        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, assertCurrent: () => {} });
+        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, messageIds, assertCurrent: () => {} });
     });
-    expect(result).toEqual({ kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
-        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] });
+    const ownRequest = { kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
+        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] };
+    expect(await readCapture()).toEqual(ownRequest);
+    expect(await readCapture([requesterAccountId])).toEqual(ownRequest);
+    expect(await readCapture([ownerAccountId])).toMatchObject({ ok: false, errorCode: 'session_transcript_content_unavailable' });
+    expect(homes.requests.map(request => new URL(request.path, request.serverUrl))
+        .filter(url => url.pathname.endsWith('/messages')).map(url => url.searchParams.get('messageId')))
+        .toEqual([null, requesterAccountId, ownerAccountId]);
 });
 
 it('retains ordinary transcript pagination when no exact message is requested', async () => {

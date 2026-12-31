@@ -1,3 +1,9 @@
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { BotTemplateDraftV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
@@ -49,28 +55,59 @@ function unmounted<T>(name: string): T {
   return new Proxy(unavailable, { get: unavailable }) as T;
 }
 
-it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester_e2ee', 'signed_daemon'] as const)('saves a private template from the restricted Agent Session tool through %s', async host => {
+it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester_e2ee', 'signed_daemon', 'owned_plain', 'owned_e2ee', 'read_only'] as const)('drafts a private template through %s', async host => {
   const accountId = 'template-author';
   const sessionId = 'c000000000000000000000007';
   const serverId = configuration.activeServerId;
   const origin = 'https://template-agent.test';
   let token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
-  const encryption = host === 'requester_e2ee' ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } : null;
+  const encryption = (host === 'requester_e2ee' || host === 'owned_e2ee') ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) } : null;
   const mode = encryption ? 'e2ee' : 'plain';
   // An encrypted Account's Home also names the Account's own signed key.
   const ownRecipient = encryption ? await createArtifactOwnerRecipientFixture({ homeId: 'srv_template_home', accountId, accountSecret: encryption.secret }) : undefined;
   const settings = AccountSettingsSchema.parse({ actionsSettingsV1: normalizeActionsSettingsV1({ v: 1 }) });
   const policy = { getAccountSettings: () => settings, getActionsSettings: () => settings.actionsSettingsV1 };
-  const metadata = { host: 'author', path: '/workspace' };
+  const capture = host === 'owned_plain' || host === 'owned_e2ee' || host === 'read_only';
+  const identity = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex;
+  const agentTargetKey = buildBackendTargetKeyV2({ kind: 'agent', identity });
+  const purpose = { consumer: identity, purpose: 'repository' };
+  const privateValues = {
+    host: 'private-computer', path: '/private-folder', project: 'Private project name',
+    claim: 'Private claim', pullRequest: 'private PR #4582', account: 'private-account-resource',
+    providerModel: 'private-crew-model', providerConnection: 'private-provider-connection',
+  };
+  const metadata = capture ? {
+    host: privateValues.host, path: privateValues.path, flavor: 'codex',
+    modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey, modelId: 'native-model' } },
+    work: { sessionRolesV1: {
+      notes: `${privateValues.claim} ${privateValues.pullRequest}`, overrides: {},
+      ...(host === 'owned_e2ee' ? {
+        roleId: 'reviewer',
+        sessionRoles: { reviewer: { roleId: 'reviewer', name: 'Reviewer',
+          instructions: roleInstructionsFromTextV1('Explain which checks ran.'), runsAs: { kind: 'session' },
+          workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } },
+      } : { sessionRoles: {} }),
+      crew: { source: { kind: 'project', name: privateValues.project }, rows: [{
+        rowId: 'private-row-id', label: 'Second reviewer', as: 'subagent', job: 'Read checks',
+        setup: { kind: 'custom', setup: { connectedAccounts: [{ purpose, choice: { account: 'team', resourceId: privateValues.account } }],
+          placement: { fixed: { serverId, machineId: privateValues.host }, directory: privateValues.path },
+          preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'account_provider_connection',
+            agentTargetKey, providerConnectionId: privateValues.providerConnection, modelId: privateValues.providerModel } },
+        } },
+      }] },
+    } },
+  } : { host: 'author', path: '/workspace' };
   const owner = createSessionOwnerMetadataV1({ metadata });
   if (!owner.ok) throw new Error('Invalid owner fixture');
   const sharedMetadata = projectSessionSharedMetadataV1({ metadata, agentState: null });
-  let row = createSessionRecordFixture({ id: sessionId, ownerAccountId: accountId, encryptionMode: mode,
-    share: null, metadataLayoutVersion: 1, dataEncryptionKey: null,
+  let row = createSessionRecordFixture({ id: sessionId, ownerAccountId: host === 'read_only' ? 'another-owner' : accountId, encryptionMode: mode,
+    share: host === 'read_only' ? { accessLevel: 'view', canApprovePermissions: false } : null, metadataLayoutVersion: 1, dataEncryptionKey: null,
     metadata: encryption ? encodeBase64(encryptLegacy(sharedMetadata, encryption.secret)) : JSON.stringify(sharedMetadata),
-    ownerMetadata: encryption ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: encryption, ownerMetadata: owner.ownerMetadata,
-      randomBytes: length => new Uint8Array(length).fill(23) }) : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) });
+    ...(host === 'read_only' ? {} : { ownerMetadata: encryption
+      ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        material: encryption, ownerMetadata: owner.ownerMetadata, randomBytes: length => new Uint8Array(length).fill(23) })
+      : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata) }) });
   const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
   const installation = { version: 1 as const, installationId: 'template-installation', createdAt: 1,
     publicKey: encodeBase64(keys.publicKey, 'base64url'), privateKey: encodeBase64(keys.secretKey, 'base64url') };
@@ -90,6 +127,21 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     ? Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_template_home' } } }))
     : nativeFetch(url, init));
   const artifacts = new Map<string, Record<string, unknown>>();
+  const chosenText = 'Check the release notes on every run.';
+  const unselectedText = 'Private transcript text.';
+  const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+  const message = (id: string, text: string, actorAccountId: string, seq: number) => {
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId,
+      sessionRelationship: actorAccountId === accountId ? 'owner' as const : 'sharedEditor' as const };
+    const value = { role: 'user', content: { type: 'text', text }, meta: {
+      happierInputAuthorityV1: settleSessionInputRequestV1({ request: admission.request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt }),
+      happierProvenanceV1: settleSessionMessageProvenanceV1({ request: admission.request, requestedProvenance: admission.provenance, inputAdmissionReceipt }),
+    } };
+    return { id, seq, localId: null, sidechainId: null, messageRole: 'user', createdAt: seq, inputAdmissionReceipt,
+      content: encryption ? { t: 'encrypted', c: encodeBase64(encryptLegacy(value, encryption.secret)) } : { t: 'plain', v: value } };
+  };
+  const messages = [message('chosen', chosenText, accountId, 1), message('other', unselectedText, accountId, 2),
+    message('guest', 'A guest’s request.', 'guest', 3)];
   const homeObservation: { mintStatus?: number; verifyStatus?: number; patchStatus?: number; requestError?: string } = {};
   // Only Home HTTP and OS process identity are substituted; the Session tool,
   // capability transport, daemon admission and credentialed Action host are real.
@@ -108,6 +160,12 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     if (path === '/v2/account/settings') return { status: 200, data: { content: encryption
       ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material: encryption, payload: settings,
         randomBytes: length => new Uint8Array(length).fill(29) }) } : { t: 'plain', v: settings }, version: 1 } };
+    if (path === `/v1/sessions/${sessionId}/messages`) {
+      expect(host).not.toBe('read_only');
+      const messageId = new URL(String(url)).searchParams.get('messageId');
+      expect(messageId).not.toBeNull();
+      return { status: 200, data: { messages: messages.filter(row => row.id === messageId), hasMore: false, nextAfterSeq: null, nextBeforeSeq: null } };
+    }
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: row } };
     if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
       ...createAccountEncryptionCurrentnessFixture({ mode }), ...ownRecipient } };
@@ -203,6 +261,44 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
     // template.draft requires the canonical server Bots feature; Account Action
     // settings keep their defaults, including discoverable-only tool exposure.
     features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true } }, capabilities: {} }) };
+  if (capture) {
+    const executor = createCliActionExecutorFromCredentials({
+      credentials, serverId, serverApiUrl: origin, actionsSettingsProvider: policy,
+      resolveServerFeaturesSnapshot: () => features,
+    });
+    const result = await executor.execute('template.draft', {
+      sourceSessionRef: { serverId, sessionId }, messageIds: ['chosen'],
+    }, { surface: 'cli', serverId });
+    if (host === 'read_only') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'session_target_unavailable' });
+      expect(artifacts.size).toBe(0);
+    } else {
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { draftArtifactId: expect.any(String), sourceSessionRef: { sessionId } } });
+      expect(artifacts.size).toBe(1);
+      const artifactId = [...artifacts.keys()][0]!;
+      const artifact = await runWithServerHttpBaseUrl({ serverId, serverApiUrl: origin }, () =>
+        createCredentialedAccountArtifactStore(credentials, { serverIdentityId: 'srv_template_home' }).read(artifactId));
+      const draft = BotTemplateDraftV1Schema.parse(JSON.parse(artifact!.body!));
+      expect(draft.content).toMatchObject({
+        startsAs: { preset: { preferredAgentTargetKey: agentTargetKey, preferredModelSelection: { ref: { modelId: 'native-model' } } },
+          role: host === 'owned_e2ee'
+            ? { instructions: roleInstructionsFromTextV1('Explain which checks ran.'), workspaceWrites: 'deny' }
+            : { instructions: [], workspaceWrites: 'allow' } },
+        memoryRules: [],
+      });
+      expect(draft.candidates.memoryRules).toEqual([{ key: 'rule-1', selected: false, personal: false, sourceRef: 'request:chosen', text: chosenText }]);
+      expect(draft.candidates).not.toHaveProperty('crew');
+      for (const value of [...Object.values(privateValues), unselectedText, 'private-row-id']) expect(artifact!.body).not.toContain(value);
+      expect(artifacts.get(artifactId)?.body).toBeTypeOf('string');
+      if (encryption) expect(artifacts.get(artifactId)?.body).not.toContain(chosenText);
+      const foreign = await executor.execute('template.draft', {
+        sourceSessionRef: { serverId, sessionId }, messageIds: ['guest'],
+      }, { surface: 'cli', serverId });
+      expect(foreign).toMatchObject({ ok: false, errorCode: 'session_transcript_content_unavailable' });
+      expect(artifacts.get(artifactId)).toMatchObject({ headerVersion: 1, bodyVersion: 1 });
+    }
+    return;
+  }
   const requesterHost = host === 'requester_daemon' || host === 'requester_e2ee' || host === 'signed_daemon';
   const channel = requesterHost ? await createRequesterCurrentnessSocketHarness() : null;
   const directory = await mkdtemp(join(tmpdir(), 'template-agent-bootstrap-'));
@@ -320,6 +416,10 @@ it.each(['credentialed_host', 'installed_daemon', 'requester_daemon', 'requester
       const carrier = z.object({ body: z.string() }).parse(decodePlainArtifactStoredContent(String(artifacts.get(incumbentId)!.body)));
       expect(JSON.parse(carrier.body)).toMatchObject({ content: refreshedContent });
     }
+    const selectionFromAgent = await runtime.executeTool({ toolName: 'action_execute', toolCallId: 'draft-tool-with-message-selection', args: {
+      actionId: 'template.draft', input: { sourceSessionRef: { serverId, sessionId }, messageIds: ['chosen'] },
+    } });
+    expect(selectionFromAgent).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     const revisionFromAgent = await runtime.executeTool({ toolName: 'action_execute', toolCallId: 'draft-tool-with-revision', args: {
       actionId: 'template.draft', input: { sourceSessionRef: { serverId, sessionId }, content: refreshedContent,
         expectedRevision: { headerVersion: 2, bodyVersion: 2 } },

@@ -8,7 +8,7 @@ import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js'
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
-import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
+import { RoleArtifactV1Schema, type RoleArtifactV1 } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
 import { PromptBundleActionEntryV1Schema, readSkillBundleMarkdownV1, validatePromptBundleBodyV1AgainstSchemaId } from '../../prompts/library/promptBundleSchemas.js';
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
@@ -85,6 +85,13 @@ export type BotTemplatePausedWorkflowV1 = z.infer<typeof pausedWorkflowStarter>;
 export type BotTemplateSoftwareNeedV1 = z.infer<typeof BotTemplateSoftwareNeedV1Schema>;
 export type BotTemplateAccountNeedV1 = z.infer<typeof BotTemplateAccountNeedV1Schema>;
 export type BotTemplateMcpNeedV1 = z.infer<typeof BotTemplateMcpNeedV1Schema>;
+
+export function createBotTemplateDefaultRoleV1({ name = 'Bot template', engine }: {
+  name?: string; engine?: RoleArtifactV1['engine'];
+}): RoleArtifactV1 {
+  return { name, instructions: [], ...(engine ? { engine } : {}), runsAs: { kind: 'session' },
+    workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+}
 
 const identity = lazyZodSchema(() => z.strictObject({ name: text(), description: z.string(),
   face: z.optional(SessionBotFaceV1Schema), madeFromName: z.optional(z.string()) }));

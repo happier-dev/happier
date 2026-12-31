@@ -3,7 +3,7 @@ import { BotTemplateActionInputSchemasV1 } from '@happier-dev/protocol/bots/temp
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { copyBotTemplateDraft, requestBotTemplateDraft } from './botTemplateDraftActions';
+import { copyBotTemplateDraft, draftBotTemplateFromSession, requestBotTemplateDraft } from './botTemplateDraftActions';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -13,6 +13,26 @@ import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/impor
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 afterEach(() => { standardCleanup(); resetRuntimeFetch(); vi.restoreAllMocks(); });
+
+it('returns the canonical editor address and passes through the owner’s refusal', async () => {
+    const sourceSessionRef = { serverId: 'canonical-home', sessionId: 'owned-session' };
+    const draftArtifactId = '6db991e9-0ccd-4b6c-81b7-332124a17401';
+    const refusal = { ok: false as const, errorCode: 'session_target_unavailable', error: 'Unavailable',
+        details: { reason: 'owned_session_required' } };
+    const execute = vi.fn().mockResolvedValueOnce({ ok: true, result: { draftArtifactId,
+        sourceSessionRef, revision: { headerVersion: 1, bodyVersion: 1 },
+        summary: { identity: { name: 'Bot template', description: '' },
+            includes: { memoryRules: 0, skills: 0, software: 0, connectedAccounts: 0, mcpServers: 0 },
+            leftOut: { memoryRules: 1, skills: 0 } } } }).mockResolvedValueOnce(refusal);
+    const input = { ...sourceSessionRef, serverId: 'local-home-id', messageIds: ['picked'] };
+    await expect(draftBotTemplateFromSession(execute, input)).resolves.toEqual({
+        ok: true, address: { draftArtifactId, sourceSessionRef },
+    });
+    expect(execute).toHaveBeenNthCalledWith(1, 'template.draft', {
+        sourceSessionRef: { serverId: 'local-home-id', sessionId: 'owned-session' }, messageIds: ['picked'],
+    });
+    await expect(draftBotTemplateFromSession(execute, input)).resolves.toBe(refusal);
+});
 
 describe('Give a copy…', () => {
     it('sends the selected Team to the existing draft Action with the source Bot', async () => {
@@ -124,7 +144,7 @@ describe('Give a copy…', () => {
         expect(input.sourceSessionRef).toEqual({ serverId: 'home', sessionId: 'garden-bot' });
         expect(input.content.identity).toMatchObject({ name: 'Garden keeper', face: { seed: 'garden-seed' } });
         expect(input.content.startsAs).toMatchObject({
-            role: { instructions: [], engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } },
+            role: { name: 'Garden keeper', workspaceWrites: 'allow', instructions: [], engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } },
             skills: [],
         });
         expect(calls.some(({ actionId }) => actionId === 'prompt_doc.get')).toBe(false);

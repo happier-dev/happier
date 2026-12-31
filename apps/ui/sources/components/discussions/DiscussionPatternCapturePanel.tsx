@@ -364,32 +364,60 @@ export function WorkflowCapturePanel(props: CapturePanelPlace & Readonly<{
   );
 }
 
-/** Choose from what happened and open the editor with it, when there are no steps to settle first. */
+const NONE_CHOSEN: ReadonlySet<string> = new Set();
+
+/**
+ * Choose from what happened and open an editor with it, when there are no steps to settle first. Choosing nothing is
+ * fine, and so is work that can't be read: what always comes along is enough to start. The choice outlives a refusal.
+ */
 export function CaptureChoicePanel(props: CapturePanelPlace & Readonly<{
   copy: CaptureChoiceCopy;
-  choices: Omit<WorkflowCaptureChoices, 'onReview'>;
-  /** Why the editor didn't open. */
-  problem: string | null;
-  canOpenEditor: boolean;
-  openingEditor: boolean;
-  onOpenEditor: () => void;
+  groups: WorkflowCaptureChoices['groups'];
+  state?: WorkflowCaptureChoices['state'];
+  /** Gets the chosen rows in reading order; answers why the editor didn't open, or `null` once it has. */
+  openEditor: (chosenIds: readonly string[]) => Promise<string | null>;
 }>) {
+  const { groups, onClose, state } = props;
+  const [chosen, setChosen] = React.useState(NONE_CHOSEN);
+  const [opening, setOpening] = React.useState(false);
+  const [problem, setProblem] = React.useState<string | null>(null);
+  // A second press can arrive before the button draws as busy.
+  const running = React.useRef(false);
+  const openEditor = async () => {
+    if (running.current) return;
+    running.current = true;
+    setOpening(true);
+    setProblem(null);
+    try {
+      const refusal = await props.openEditor(groups.flatMap((group) => group.items)
+        .filter((item) => chosen.has(item.id)).map((item) => item.id));
+      if (refusal === null) onClose();
+      else setProblem(refusal);
+    } finally {
+      running.current = false;
+      setOpening(false);
+    }
+  };
+  const choices = { groups, state, chosen, onToggle: (id: string) => {
+    setProblem(null);
+    setChosen((current) => toggled(current, id));
+  } };
   return (
     <CapturePanelFrame
       {...props}
-      action={<OpenInEditorButton disabled={!props.canOpenEditor} loading={props.openingEditor} onPress={props.onOpenEditor} />}
+      action={<OpenInEditorButton disabled={state?.kind === 'loading'} loading={opening} onPress={() => { void openEditor(); }} />}
     >
-      {props.problem === null ? null : (
+      {problem === null ? null : (
         <SurfaceStateCard
           testID="discussion-pattern-capture-problem"
           size="line"
           layout="inline"
           kind="warning"
           accessibilitySemantics="alert"
-          title={props.problem}
+          title={problem}
         />
       )}
-      <Choose choices={props.choices} copy={props.copy} />
+      <Choose choices={choices} copy={props.copy} />
     </CapturePanelFrame>
   );
 }

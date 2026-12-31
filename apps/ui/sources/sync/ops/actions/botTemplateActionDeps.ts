@@ -13,6 +13,10 @@ import { ArtifactAccessActionOutputSchemasV1 } from '@happier-dev/protocol/artif
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readUiPreparedBirthTarget } from './preparedSessionBirth';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
+import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readOwnSessionCaptureRequestsForAuthority } from '@/sync/api/session/sessionTranscriptActions';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
@@ -122,23 +126,35 @@ export async function readUiBotTemplateAuthorDraft(input: Readonly<{
 }
 
 /** Owner-only Session snapshot, shared by content Actions that consume private work metadata. */
-export async function readUiOwnedSessionForAction(account: LazyActionAccountContext, ref: BotTemplateDraftV1['sourceSessionRef'], context: Pick<ActionExecutorContext, 'signal'>) {
-    account.assertCurrent(); context.signal?.throwIfAborted();
-    const { session } = await runWithServerRequestAuthorityForServerAccountScope({
+export async function readUiOwnedSessionForAction(account: LazyActionAccountContext, ref: BotTemplateDraftV1['sourceSessionRef'],
+    context: Pick<ActionExecutorContext, 'signal'>, messageIds?: readonly string[]) {
+    const assertCurrent = () => { account.assertCurrent(); context.signal?.throwIfAborted(); };
+    assertCurrent();
+    return runWithServerRequestAuthorityForServerAccountScope({
         scope: account.accountLifetime.scope, activeRequest: account.request,
         ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
-    }, authority => readSessionSnapshotForAuthority({ authority, sessionId: ref.sessionId,
-        includeTurns: false, isCurrent: account.accountLifetime.isCurrent }));
-    account.assertCurrent(); context.signal?.throwIfAborted();
-    if (!session || !admitProjectWorkspaceCensusForSubject({
-        subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
-        rowServerId: ref.serverId, censusServerId: account.serverId, viewerAccountId: account.accountId,
-    }).admitted) return unavailable('session_target_unavailable');
-    const metadata = readSessionOwnerMetadataView(session);
-    if (!metadata) return unavailable('session_target_unavailable');
-    const agentId = resolveAgentIdFromSessionMetadata(metadata);
-    return { metadata, revision: session.metadataVersion,
-        ...(typeof metadata.machineId === 'string' && agentId ? { executionTarget: { machineId: metadata.machineId, agentId } } : {}) };
+    }, async authority => {
+        const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: ref.sessionId,
+            includeTurns: false, isCurrent: account.accountLifetime.isCurrent });
+        assertCurrent();
+        if (!session || !admitProjectWorkspaceCensusForSubject({
+            subject: { kind: 'session', ownerAccountId: session.ownerAccountId, access: session.access, accessLevel: session.accessLevel },
+            rowServerId: ref.serverId, censusServerId: account.serverId, viewerAccountId: account.accountId,
+        }).admitted) return unavailable('session_target_unavailable');
+        const metadata = readSessionOwnerMetadataView(session);
+        if (!metadata) return unavailable('session_target_unavailable');
+        const agentId = resolveAgentIdFromSessionMetadata(metadata);
+        const base = { metadata, revision: session.metadataVersion,
+            ...(typeof metadata.machineId === 'string' && agentId ? { executionTarget: { machineId: metadata.machineId, agentId } } : {}) };
+        if (!messageIds) return base;
+        const selected = await readOwnSessionCaptureRequestsForAuthority({
+            authority, session, requesterAccountId: account.accountId, assertCurrent, messageIds, signal: context.signal,
+        });
+        if ('ok' in selected) throw createActionExecuteFailureError(selected);
+        const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
+        const modelSelection = agentTarget ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) : null;
+        return { ...base, agentTarget, modelSelection, requests: selected.items };
+    });
 }
 
 /** The one writer of the Bot's address of its private draft; `expected` keeps another client's newer address. */
@@ -238,9 +254,9 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             updateInstance: writeInstance,
         },
         open,
-        readDraftSource: async (ref, context) => {
-            const { metadata } = await readUiOwnedSessionForAction(account, ref, context);
-            return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata };
+        readDraftSource: async (ref, context, messageIds) => {
+            const source = await readUiOwnedSessionForAction(account, ref, context, messageIds);
+            return { ...source, draftRef: readSessionStateFieldFromMetadata(source.metadata, 'intent.templateDraftRef') ?? null };
         },
         writeSourceDraftRef: (source, ref, context) => writeSessionTemplateDraftRef(account, source, ref, null, 'template.draft', context.signal),
         // Release already admitted this owner-held Artifact and these exact named operands.

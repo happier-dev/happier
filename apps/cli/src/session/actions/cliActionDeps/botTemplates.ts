@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readSelectedOwnSessionCaptureRequestsV1 } from '@happier-dev/protocol/workflows';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -99,7 +101,7 @@ export function createCliBotTemplateActionDeps(
       if (!metadata) return refuse('session_target_unavailable');
       const { resolveAgentIdFromSessionMetadata } = await import('@happier-dev/agents');
       const agentId = resolveAgentIdFromSessionMetadata(metadata);
-      return { metadata, revision: raw.metadataVersion,
+      return { metadata, revision: raw.metadataVersion, target, ownerAccountId, sessionReadContext,
         ...(typeof metadata.machineId === 'string' && agentId ? { executionTarget: { machineId: metadata.machineId, agentId } } : {}) };
     };
     return createBotTemplateActionExecuteV1({
@@ -173,11 +175,29 @@ export function createCliBotTemplateActionDeps(
         });
         if (!result.ok) refuse(result.code);
       } },
-      readDraftSource: async source => {
-        const { metadata } = await readOwnedSession(source);
-        const { readSessionStateFieldFromMetadata } = await import('@happier-dev/agents');
-        return { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata,
+      readDraftSource: async (source, _context, messageIds) => {
+        const { metadata, target, ownerAccountId, sessionReadContext } = await readOwnedSession(source);
+        const { readSessionStateFieldFromMetadata, resolveAgentExecutionTargetFromSessionMetadata } = await import('@happier-dev/agents');
+        const base = { draftRef: readSessionStateFieldFromMetadata(metadata, 'intent.templateDraftRef') ?? null, metadata,
           serverId: host.actionHomeId };
+        if (!messageIds) return base;
+        const { resolveSessionModelSelectionFromMetadata } = await import('@happier-dev/agents/session/state/metadataReaders');
+        const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata);
+        const modelSelection = agentTarget ? resolveSessionModelSelectionFromMetadata(metadata, buildBackendTargetKeyV2(agentTarget)) : null;
+        const { fetchEncryptedTranscriptMessagesPage } = await import('@/session/replay/fetchEncryptedTranscriptMessages');
+        const { openSessionMessageContent } = await import('@/session/transport/encryption/sessionEncryptionContext');
+        const selected = await readSelectedOwnSessionCaptureRequestsV1({
+          sessionId: source.sessionId, requesterAccountId: ownerAccountId, ownerAccountId, metadata, agentTarget, messageIds,
+          readMessage: async messageId => {
+            const page = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials?.token ?? refuse('not_authenticated'),
+              resolveAuthorizationHeaders: request => host.resolveServerRequestHeaders(sessionReadContext, args.actionId, request),
+              sessionId: source.sessionId, messageId, limit: 1, scope: 'main', role: 'user', signal });
+            return page.messages[0];
+          },
+          openMessage: row => openSessionMessageContent({ ...target, content: row.content }),
+        });
+        if ('ok' in selected) throw createActionExecuteFailureError(selected);
+        return { ...base, agentTarget, modelSelection, requests: selected.items };
       },
       writeSourceDraftRef: async (source, ref) => {
         const credentials = params.credentials ?? refuse('not_authenticated');

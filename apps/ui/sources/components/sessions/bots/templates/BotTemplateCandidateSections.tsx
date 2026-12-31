@@ -2,6 +2,10 @@ import * as React from 'react';
 import { StyleSheet } from 'react-native-unistyles';
 import { botTemplateEditorStyles as styles } from './botTemplateEditorStyles';
 import { decodeBase64 } from '@/encryption/base64';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { readSessionCaptureRequestMessageId } from '@/components/workflows/authoring/sessionCaptureRequestRef';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -26,13 +30,25 @@ type Props = Readonly<{ buffer: BotTemplateEditorBuffer; save: BotTemplateSave }
 export function BotTemplateMemorySection({ buffer, save }: Props) {
     const candidates = useBotTemplateEditorValue(buffer, state => state.draft.candidates.memoryRules);
     const copied = useBotTemplateEditorValue(buffer, state => state.draft.content.memoryRules);
+    const source = useBotTemplateEditorValue(buffer, state => state.draft.sourceSessionRef);
+    const router = useRouter();
     const [personalExpanded, setPersonalExpanded] = React.useState(false);
     const personal = candidates.filter(candidate => candidate.personal);
+    // What the person asked in a Session (Save as Bot template) is no memory; each rule leads back to its message.
+    const asked = candidates.length > 0 && candidates.every(candidate => readSessionCaptureRequestMessageId(candidate.sourceRef) !== null);
+    const renderSource = (candidate: (typeof candidates)[number]) => {
+        const messageId = readSessionCaptureRequestMessageId(candidate.sourceRef);
+        return messageId === null ? null : <TextLinkButton testID={`bot-template-memory-source:${candidate.key}`} label={t('botTemplates.showMessage')}
+            onPress={() => router.push(buildScopedSessionRouteHref({ ...source, messageId }) as never)} />;
+    };
     const renderCandidate = (candidate: (typeof candidates)[number]) => <Item key={candidate.key} title={candidate.text}
-        subtitle={candidate.personal ? t('botTemplates.personalFact') : candidate.topic} showChevron={false}
+        subtitle={candidate.personal ? t('botTemplates.personalFact') : candidate.topic ?? renderSource(candidate)} showChevron={false}
+        // A request can be a whole page; its message shows the rest.
+        titleLines={candidate.sourceRef === undefined ? undefined : 4}
         rightElement={<Switch testID={`bot-template-memory:${candidate.key}`} value={candidate.selected}
             onValueChange={selected => { buffer.selectMemory(candidate.key, selected); void buffer.commit(save); }} />} />;
-    return <ItemGroup title={t('botTemplates.fromMemory')} description={t('botTemplates.memoryDescription')}>
+    return <ItemGroup title={t(asked ? 'workflows.start.capture.session.requestsTitle' : 'botTemplates.fromMemory')}
+        description={asked ? `${t('botTemplates.askedRulesHint')} ${t('botTemplates.saveAsStays')}` : t('botTemplates.memoryDescription')}>
         {candidates.filter(candidate => !candidate.personal).map(renderCandidate)}
         {copied.filter(rule => !candidates.some(candidate => candidate.key === rule.key)).map(rule =>
             <Item key={rule.key} title={rule.text} subtitle={rule.topic} showChevron={false}

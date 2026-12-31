@@ -4,6 +4,7 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { projectSessionStartPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
 import { canSaveSkillFor, openSkillFromFinishedWork, type OpenSkillFromWork, type SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
+import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { newProfileFromSessionRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -12,6 +13,7 @@ import type { PopoverAnchor } from '@/components/ui/popover';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -34,6 +36,7 @@ const PRESET_ID = `${SESSION_USE_AGAIN_MENU_ID}.preset`;
 const CREW_ID = `${SESSION_USE_AGAIN_MENU_ID}.crew`;
 const WORKFLOW_ID = `${SESSION_USE_AGAIN_MENU_ID}.workflow`;
 const SKILL_ID = `${SESSION_USE_AGAIN_MENU_ID}.skill`;
+const BOT_TEMPLATE_ID = `${SESSION_USE_AGAIN_MENU_ID}.botTemplate`;
 
 const LazySessionWorkflowCapture = retryableLazy(async () => ({
     default: (await import('@/components/workflows/authoring/SessionWorkflowCapture')).SessionWorkflowCapture,
@@ -41,10 +44,14 @@ const LazySessionWorkflowCapture = retryableLazy(async () => ({
 const LazySessionSkillCapture = retryableLazy(async () => ({
     default: (await import('@/components/workflows/authoring/SessionSkillCapture')).SessionSkillCapture,
 }));
+const LazySessionBotTemplateCapture = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/authoring/SessionBotTemplateCapture')).SessionBotTemplateCapture,
+}));
 
 /**
  * "Use again" in a Session's ⋯ menu: keep how it started as a Preset, its agents as a Crew, its work as a Workflow or,
- * once it is finished, as a Skill. Each opens the editor that already owns it, unsaved; what goes into a Workflow or a Skill is chosen first, in `panel`. The rows are read when the menu opens, not while the Session works.
+ * once it is finished, as a Skill, and its setup as a Bot template. Each opens the editor that already owns it, unsaved or as a private
+ * draft; what goes into a Workflow, a Skill or a Bot template is chosen first, in `panel`. The rows are read when the menu opens, not while the Session works.
  */
 export function useSessionUseAgain(input: Readonly<{
     sessionId: string;
@@ -62,6 +69,7 @@ export function useSessionUseAgain(input: Readonly<{
     const { sessionId, serverId, session, accountScope, accountLifetime, iconColor, loading = false } = input;
     const router = useRouter();
     const workflows = useWorkflowsAvailability({ scopeKind: 'spawn', serverId: serverId ?? undefined });
+    const botsEnabled = useFeatureDecision('bots', { scopeKind: 'spawn', serverId: serverId ?? undefined })?.state === 'enabled';
     const activeServerId = useStorage(state => state.profileScope?.serverId);
     const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
     const roles = React.useMemo(() => readSessionRolesV1(ownerMetadata), [ownerMetadata]);
@@ -81,8 +89,9 @@ export function useSessionUseAgain(input: Readonly<{
     // A Workflow is saved in the active Home. Somebody who can only read the Session did none of its work.
     const workflowOffered = workflows.available && accountLifetime !== null && session !== null && session.accessLevel !== 'view'
         && areServerProfileIdentifiersEquivalent(activeServerId, serverId);
+    const templateReady = accountLifetime !== null && serverId !== null;
     const captureKey = `${serverId ?? ''}\n${sessionId}`;
-    const [capture, setCapture] = React.useState<Readonly<{ key: string; kind: 'workflow' | 'skill'; open: boolean; anchor?: PopoverAnchor }> | null>(null);
+    const [capture, setCapture] = React.useState<Readonly<{ key: string; kind: 'workflow' | 'skill' | 'botTemplate'; open: boolean; anchor?: PopoverAnchor }> | null>(null);
     const closeCapture = React.useCallback(() => setCapture(current => current && { ...current, open: false }), []);
     const readName = () => {
         const shown = session ? getSessionName(session, serverId, { fallbackToWorkspace: false }) : '';
@@ -118,6 +127,9 @@ export function useSessionUseAgain(input: Readonly<{
             ...(own && finished ? [row(SKILL_ID, 'book-open', t('crews.useAgainSkill'),
                 loading ? t('common.loading') : skillRefusal ? t(`crews.skill.reasons.${skillRefusal}`) : t('crews.useAgainSkillHint'),
                 loading || skillRefusal !== null)] : []),
+            // How it is set up can be kept at any time, by whoever owns it.
+            ...(own && botsEnabled && isSessionAccessOwner(session?.access, session?.accessLevel) ? [row(BOT_TEMPLATE_ID, BOTS_GLYPH, t('botTemplates.saveAs'),
+                t(loading ? 'common.loading' : templateReady ? 'botTemplates.saveAsHint' : 'common.unavailable'), loading || !templateReady)] : []),
         ];
     });
     const available = own || workflowOffered;
@@ -144,14 +156,18 @@ export function useSessionUseAgain(input: Readonly<{
             else void openSkill([]).then(result => {
                 if (result.kind === 'unavailable') Modal.alert(t('crews.useAgainSkill'), t(`crews.skill.reasons.${result.reason}`));
             });
+        } else if (actionId === BOT_TEMPLATE_ID) {
+            setCapture({ key: captureKey, kind: 'botTemplate', open: true, anchor });
         } else return false;
         return true;
     });
     // Kept once opened, so closing it to look at the chat keeps what was chosen.
-    const panel = React.useMemo(() => capture?.key === captureKey && workflowOffered && accountLifetime !== null && serverId !== null ? (
+    const panel = React.useMemo(() => capture?.key === captureKey && (workflowOffered || capture.kind === 'botTemplate') && accountLifetime !== null && serverId !== null ? (
         <React.Suspense fallback={null}>
             {capture.kind === 'skill' ? <LazySessionSkillCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
                 accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} openSkill={openSkill} />
+                : capture.kind === 'botTemplate' ? <LazySessionBotTemplateCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
+                    accountLifetime={accountLifetime} readable={workflowOffered} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />
                 : <LazySessionWorkflowCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
                     accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />}
         </React.Suspense>

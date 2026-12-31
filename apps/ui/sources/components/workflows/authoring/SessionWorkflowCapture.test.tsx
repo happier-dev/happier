@@ -6,7 +6,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import type { WorkflowSessionCaptureSourcesV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -44,6 +44,10 @@ const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { readWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
 const accountTransport = await import('@/sync/api/externalActionAccountTransport');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+const { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, settleSessionMessageProvenanceV1 } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+const { SessionMessageV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionMessagesPageV1');
 const { useSessionUseAgain } = await import('@/components/sessions/work/useSessionUseAgain');
 
 const SESSION_ID = 'finished-session';
@@ -82,11 +86,15 @@ beforeEach(async () => {
 afterEach(async () => { await standardCleanup(); await disconnectActiveServerConnection(); });
 
 /** The Session's ⋯ menu, as its header uses it: the row is pressed, then its panel stands beside it. */
-async function openSaveAsWorkflow() {
+async function openSaveAsWorkflow({ inDestination = false } = {}) {
     const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
         latestTurnStatus: 'completed',
         metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
-    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, { body: createPlainSessionByIdResponseFixture(session) });
+    const { session: own } = createPlainSessionByIdResponseFixture(session);
+    // Home names the owner on every Session row; the shared fixture leaves it out.
+    home.answer(serverId, `/v2/sessions/${SESSION_ID}`, { body: { session: { ...own, ownerAccountId: 'account-a' } } });
+    // The open Session is in the App's store; the pane beside it renders nothing before that.
+    if (inDestination) getStorage().getState().applySessions([session]);
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('missing_account_scope');
     let latest: ReturnType<typeof useSessionUseAgain> | undefined;
@@ -97,7 +105,10 @@ async function openSaveAsWorkflow() {
         return <>{latest.panel}</>;
     }
     const wrapper = ({ children }: React.PropsWithChildren) =>
-        <InjectedAuthProvider credentials={credentials}><ModalProvider>{children}</ModalProvider></InjectedAuthProvider>;
+        <InjectedAuthProvider credentials={credentials}><ModalProvider>{!inDestination ? children : <AppPaneProvider>
+            <DestinationInstanceHost tabId="capture" ref={{ kind: 'session', params: { id: SESSION_ID, serverId } }} pathname={`/session/${SESSION_ID}`}
+                focused visible phone={false} navigation={router.value!.spies as never}>{children}</DestinationInstanceHost>
+        </AppPaneProvider>}</ModalProvider></InjectedAuthProvider>;
     const screen = await renderScreen(<Header />, { wrapper });
     const offered = () => latest?.item?.submenu?.readChoices?.().some(row => row.id === 'header.useAgain.workflow') === true;
     const press = () => act(async () => { latest!.select('header.useAgain.workflow'); });
@@ -106,12 +117,17 @@ async function openSaveAsWorkflow() {
         press: () => act(async () => { latest!.select('header.useAgain.skill'); }),
         whileWorking: () => screen.update(<Header working />),
     };
+    const template = {
+        row: () => latest?.item?.submenu?.readChoices?.().find(row => row.id === 'header.useAgain.botTemplate'),
+        press: () => act(async () => { latest!.select('header.useAgain.botTemplate'); }),
+    };
+    if (inDestination) await vi.waitFor(async () => { await act(async () => {}); expect(offered()).toBe(true); });
     expect(offered()).toBe(true);
     await press();
     const row = (id: string) => screen.findByTestId(`discussion-pattern-capture-message:${id}`);
     const editor = () => screen.findByTestId('discussion-pattern-capture-open-editor');
     const settled = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
-    return { screen, row, editor, settled, press, offered, skill, asViewer: () => screen.update(<Header accessLevel="view" />) };
+    return { screen, row, editor, settled, press, offered, skill, template, asViewer: () => screen.update(<Header accessLevel="view" />) };
 }
 
 it('makes a workflow of what a Session did: choose, settle what is open, open the unsaved draft', async () => {
@@ -274,10 +290,12 @@ it('makes a skill of the pieces the person picks from finished work, also when t
     const { Modal } = await import('@/modal');
     const show = vi.spyOn(Modal, 'show').mockReturnValue('skill-editor');
     const seeded = () => (show.mock.calls.at(-1)?.[0].props as { params: { modeKey: string; initialWriteDraft: { text: string } } }).params;
-    const { screen, row, editor, settled, skill } = await openSaveAsWorkflow();
+    const { screen, row, editor, settled, skill, template } = await openSaveAsWorkflow();
     await settled(() => expect(row('plan:notes')).not.toBeNull());
     await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
     expect(skill.row()?.disabled).toBe(false);
+    // This Home has Bots turned off.
+    expect(template.row()).toBeUndefined();
     computer.answer.mockResolvedValueOnce({ ok: false, errorCode: 'execution_run_state_unavailable', error: 'execution_run_state_unavailable' });
     await skill.press();
     await settled(() => expect(screen.findByTestId('discussion-pattern-capture-sources-failed')).not.toBeNull());
@@ -298,6 +316,65 @@ it('makes a skill of the pieces the person picks from finished work, also when t
     await skill.whileWorking();
     expect(skill.row()).toBeUndefined();
     show.mockRestore();
+});
+
+/** The person's own requests, as their Home stores them; `gone` ones can't be read any more. */
+function answerOwnRequests(texts: Readonly<Record<string, string>>, gone: ReadonlySet<string>) {
+    const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+    const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'account-a', sessionRelationship: 'owner' as const };
+    const rows = Object.entries(texts).map(([id, text], index) => SessionMessageV1Schema.parse({
+        id, seq: index + 1, localId: null, sidechainId: null, messageRole: 'user', createdAt: index + 1, inputAdmissionReceipt,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: {
+            happierInputAuthorityV1: settleSessionInputRequestV1({ request: admission.request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt }),
+            happierProvenanceV1: settleSessionMessageProvenanceV1({ request: admission.request, requestedProvenance: admission.provenance, inputAdmissionReceipt }),
+        } } },
+    }));
+    home.answer(serverId, `/v1/sessions/${SESSION_ID}/messages`, { select: (_input, request) => {
+        const id = new URL(request.url).searchParams.get('messageId');
+        return { body: { messages: rows.filter(row => row.id === id && !gone.has(row.id)), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null } };
+    } });
+    computer.answer.mockResolvedValue({ ok: true, result: { kind: 'session_sources', items: [...work, ...rows.map((row, index) => (
+        { id: `request:${row.id}`, kind: 'request', title: 'Request', requestText: texts[row.id]!, outcome: 'submitted', order: 10 + index, dependsOnIds: [] }))] } });
+}
+const draftsMade = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts');
+
+it('makes one private Bot template of the messages the person picks, and keeps the choice when it is refused', async () => {
+    const gone = new Set(['links']);
+    answerOwnRequests({ tone: 'Write for customers, not for us', links: 'Check every link twice', once: 'Rename this file' }, gone);
+    const { features } = createWorkflowActionHttpTransport({ fixtureResponse: async () => ({ ok: true, result: { definitions: [] } }), accountId: () => 'account-a' });
+    const body = { ...features, features: { ...features.features, bots: { ...features.features.bots, enabled: true } } };
+    home.answer(serverId, '/v1/features', { body });
+    home.answer(serverId, '/v1/features/authenticated', { body });
+    await getServerFeaturesSnapshot({ serverId, force: true });
+    const { screen, row, editor, settled, template } = await openSaveAsWorkflow({ inDestination: true });
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
+    expect(template.row()).toMatchObject({ title: 'botTemplates.saveAs', subtitle: 'botTemplates.saveAsHint', disabled: false });
+    await template.press();
+    await settled(() => expect(row('request:tone')).not.toBeNull());
+    // Only what the person asked can become a rule, and nothing is picked for them.
+    expect(row('plan:notes')).toBeNull();
+    expect(screen.getTextContent()).toContain('botTemplates.saveAsStays');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:request:tone');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:request:links');
+
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(screen.getTextContent(screen.findByTestId('discussion-pattern-capture-problem')!)).toContain('botTemplates.saveAsMessageGone'));
+    expect(['tone', 'links', 'once'].map(id => row(`request:${id}`)?.props.accessibilityState?.checked)).toEqual([true, true, false]);
+    expect(draftsMade()).toHaveLength(0);
+
+    gone.clear();
+    const press = editor()!.props.onPress as () => void;
+    await act(async () => { press(); press(); });
+    // The editor is loaded on demand and then reads the new draft from its Home.
+    await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findByTestId('bot-template-editor'), screen.getTextContent()).not.toBeNull(); });
+    expect(draftsMade()).toHaveLength(1);
+    expect(screen.findByTestId('discussion-pattern-capture')).toBeNull();
+    expect(['rule-1', 'rule-2'].map(key => screen.findByTestId(`bot-template-memory:${key}`)?.props.value)).toEqual([false, false]);
+    expect(screen.getTextContent()).toContain('Check every link twice');
+    expect(screen.getTextContent()).not.toContain('Rename this file');
+    await screen.pressByTestIdAsync('bot-template-memory-source:rule-2');
+    expect(router.value?.spies.push.mock.lastCall?.[0]).toBe(`/session/${SESSION_ID}/message/server%3Alinks?serverId=${serverId}`);
 });
 
 it('says when the work could not be read and reads it again, or that there is nothing yet', async () => {

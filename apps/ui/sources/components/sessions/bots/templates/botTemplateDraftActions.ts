@@ -1,6 +1,6 @@
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents';
 import type { BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateAddressV1';
-import { projectBotTemplateFaceV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { createBotTemplateDefaultRoleV1, projectBotTemplateFaceV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateActionOutputSchemasV1, type BotTemplateOpenInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
@@ -9,7 +9,7 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles
 import { StoredLaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotFaceV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { createEmptyCustomProfile } from '@/sync/domains/profiles/profileMutations';
@@ -64,8 +64,7 @@ export async function requestBotTemplateDraft(execute: ReturnType<typeof useMoun
     } else {
         const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(metadata) ?? undefined;
         const engine = sessionSelectionToRoleEngineV1({ agentTarget });
-        role = { name, instructions: [], ...(engine ? { engine } : {}), runsAs: { kind: 'session' },
-            workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+        role = createBotTemplateDefaultRoleV1({ name, engine });
     }
     const face = readSessionBotFaceV1(session.metadata?.botFace);
     const accountPetId = face?.pet?.kind === 'accountPet' ? face.pet.accountPetId : undefined;
@@ -92,6 +91,27 @@ export async function requestBotTemplateDraft(execute: ReturnType<typeof useMoun
         return drafted;
     }
     return execute('template.open', { draftArtifactId: draft.data.draftArtifactId, sourceSessionRef, presentation: 'pane' });
+}
+
+export type DraftBotTemplateFromSessionInput = Readonly<{
+    sessionId: string;
+    serverId: string;
+    messageIds: readonly string[];
+}>;
+export type DraftBotTemplateFromSessionResult = Readonly<{
+    ok: true;
+    address: Pick<BotTemplateOpenInputV1, 'draftArtifactId' | 'sourceSessionRef'>;
+}> | ActionExecuteFailure;
+
+/** Supply the mounted Action executor for the Session's Home. The address opens in the existing editor. */
+export async function draftBotTemplateFromSession(execute: ReturnType<typeof useMountedActionExecution>['execute'],
+    { sessionId, serverId, messageIds }: DraftBotTemplateFromSessionInput): Promise<DraftBotTemplateFromSessionResult> {
+    const result = await execute('template.draft', { sourceSessionRef: { sessionId, serverId }, messageIds });
+    if (!result.ok) return result;
+    const draft = BotTemplateActionOutputSchemasV1['template.draft'].safeParse(result.result);
+    if (!draft.success) return { ok: false, errorCode: 'invalid_result', error: 'invalid_result' };
+    const { draftArtifactId, sourceSessionRef } = draft.data;
+    return { ok: true, address: { draftArtifactId, sourceSessionRef } };
 }
 
 export async function copyBotTemplateDraft(execute: ReturnType<typeof useMountedActionExecution>['execute'], input: Readonly<{
