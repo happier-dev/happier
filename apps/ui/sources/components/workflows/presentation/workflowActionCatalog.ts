@@ -1,7 +1,7 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import { findActionSpec, isWorkflowStepActionSpecV1, listActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionDiscoveryDefinitionSummaryV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { ACTION_IDS, WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_IDS, WORKFLOW_STEP_PROMOTED_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ActionJsonSchemaProjectionError, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { resolveWorkflowActionInputV1, serializeActionSpec } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
@@ -76,6 +76,10 @@ let knownHostActionIds: ReadonlySet<string> | null = null;
 
 function getKnownHostActionIds(): ReadonlySet<string> {
     return (knownHostActionIds ??= new Set<string>(ACTION_IDS));
+}
+
+function isKnownHostActionId(actionId: string): actionId is ActionId {
+    return getKnownHostActionIds().has(actionId);
 }
 
 function attachFormHydrator(spec: WorkflowActionSpec, hydrate: () => WorkflowActionSpec): WorkflowActionSpec {
@@ -178,24 +182,24 @@ export function listWorkflowStepActionSpecs(projection?: PluginProjectionV2 | nu
     let host: WorkflowActionSpec[];
     if (discovery !== undefined && !includeForms) {
         host = [];
-        const knownHostIds = getKnownHostActionIds();
         for (const summary of discovered!.values()) {
-            if (!selected?.has(summary.id) || !knownHostIds.has(summary.id)) continue;
+            const actionId = summary.id;
+            if (!selected?.has(actionId) || !isKnownHostActionId(actionId)) continue;
             const automation = summary.automation;
             const operand = readPrimaryOperand(automation);
-            const description = resolveActionDescription({ id: summary.id });
+            const description = resolveActionDescription({ id: actionId });
             const base: WorkflowActionSpec = {
-                id: summary.id,
-                title: resolveWorkflowActionTitle(summary.id, summary),
+                id: actionId,
+                title: resolveWorkflowActionTitle(actionId, summary),
                 ...(automation === undefined ? {} : { automation }),
                 ...(operand === undefined ? {} : { operand }),
-                ...resolveHostActionPickerPresentation(summary.id),
+                ...resolveHostActionPickerPresentation(actionId),
                 ...(description === null ? {} : { description }),
             };
             host.push(attachFormHydrator(base, () => {
-                const declaration = findActionSpec(summary.id);
+                const declaration = findActionSpec(actionId);
                 return declaration
-                    ? projectWorkflowHostActionSpecs([declaration], new Set([summary.id]), purpose, new Map([[summary.id, summary]]))[0] ?? base
+                    ? projectWorkflowHostActionSpecs([declaration], new Set([actionId]), purpose, new Map([[actionId, summary]]))[0] ?? base
                     : base;
             }));
         }
