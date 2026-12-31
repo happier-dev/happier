@@ -89,7 +89,9 @@ describe('page editor record transport', () => {
 
         const originFailure = { ...denial, details: { reason: DEPLOYMENT_VERSION_ORIGIN_UNVERIFIED_REASON_V1 } } as const;
         const originActions: AdmittedPageEditorVersionActions = { ...actions, save: async () => originFailure };
-        const origin = createPageEditorRecordTransport(target, originActions, async () => ({ ok: true, result: null }));
+        const origin = createPageEditorRecordTransport(target, originActions, async () => ({ ok: true, result: {
+            pageFiles: [], serving: { versions: [{ id: 'original', value: { kind: 'text', text: 'Today' } }], originalVersionId: 'original', rules: [], allowedOrigins: [] },
+        } }));
         expect(await origin.publish(null, draft, 'a', inputs)).toEqual({ kind: 'refused', reason: 'addressNotChecked' });
     });
 

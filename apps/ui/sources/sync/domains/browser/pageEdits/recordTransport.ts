@@ -147,7 +147,7 @@ export function createPageEditorRecordTransport(
         if (isApproval(prepared.result)) return { ok: true as const, result: prepared.result };
 
         const receipt = await actions.save({ environmentId, key, expectedRevision, ...prepared.result, ...publication });
-        if (!receipt.ok) return isOriginUnverifiedFailure(receipt) ? { ok: false as const, reason: 'addressNotChecked' } : receipt;
+        if (!receipt.ok) return isOriginUnverifiedFailure(receipt) ? { ok: false as const, reason: 'addressNotChecked' as const } : receipt;
         if (isApproval(receipt.result)) return receipt;
 
         const { revision } = receipt.result;
