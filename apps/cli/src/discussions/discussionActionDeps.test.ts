@@ -1107,7 +1107,7 @@ describe('Home Discussion resource transport', () => {
     expect(roster).toMatchObject({ participants: [{ display: {
       agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
     }, launchUnavailable: true }] });
-    expect(roster.participants[0]).not.toHaveProperty('launch');
+    expect(roster).not.toHaveProperty('participants.0.launch');
   });
   it('keeps an encrypted inviter’s Crew references out of a plain Discussion and reuses the admitted identity on retry', async () => {
     const participantSlotId = 'crew-slot';

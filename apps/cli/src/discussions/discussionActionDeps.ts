@@ -1031,7 +1031,8 @@ export function createDiscussionActionDeps(options: Readonly<{
         ? await openForShare(await getSummary(parsed.data.discussionId)) : null;
       let preparedInvite: z.infer<typeof DiscussionPreparedInviteResponseV1Schema> | undefined;
       if (actionId === 'discussion.invite') {
-        const { discussionId, participant, answerPolicy } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
+        const inviteInput = DISCUSSION_ACTION_INPUT_SCHEMAS_V1[actionId].parse(actionInput);
+        const { discussionId, participant } = inviteInput;
         if (participant.kind === 'model') {
           const { participantSlotId, launch } = participant;
           const account = await readAccountStorage();
@@ -1065,7 +1066,8 @@ export function createDiscussionActionDeps(options: Readonly<{
               tag: discussionParticipantLaunchTagV1(launch, salt),
             });
             const body = DiscussionStoredInviteRequestV1Schema.parse({
-              participant: { kind: 'model', participantSlotId, launch: sealed }, ...(answerPolicy ? { answerPolicy } : {}),
+              participant: { kind: 'model', participantSlotId, launch: sealed },
+              ...('answerPolicy' in inviteInput && inviteInput.answerPolicy ? { answerPolicy: inviteInput.answerPolicy } : {}),
             });
             const acceptedInvite = DiscussionInviteResponseV1Reader.safeParse(await request(bound, body));
             if (!acceptedInvite.success) return failure('discussion_invalid_content');

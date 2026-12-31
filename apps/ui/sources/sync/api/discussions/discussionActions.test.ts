@@ -212,7 +212,7 @@ it('refuses a readable encrypted invite launch and hides it in the roster', asyn
     expect(roster).toMatchObject({ participants: [{ display: {
         agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' },
     }, launchUnavailable: true }] });
-    expect(roster.participants[0]).not.toHaveProperty('launch');
+    expect(roster).not.toHaveProperty('participants.0.launch');
 });
 it('seals and opens an E2EE post with the held envelope and keeps the cold summary fallback', async () => {
     const transport = http('e2ee');
