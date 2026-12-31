@@ -12,7 +12,7 @@ function copyUpdateEntry(reviewUpdates: string, updatesTitle: string, stopFollow
     };
 }
 
-const botTemplateUpdateEntryTranslations = {
+const botTemplateUpdateEntryTranslations: Record<SupportedLanguage, ReturnType<typeof copyUpdateEntry>> = {
     en: copyUpdateEntry('Review updates', "What's new", 'Stop following', "v{version} available", "Review"),
     fr: copyUpdateEntry('Vérifier les mises à jour', 'Nouveautés', 'Ne plus suivre', "v{version} disponible", "Vérifier"),
     de: copyUpdateEntry('Updates prüfen', 'Was ist neu?', 'Nicht mehr folgen', "v{version} verfügbar", "Prüfen"),
@@ -25,7 +25,7 @@ const botTemplateUpdateEntryTranslations = {
     pl: copyUpdateEntry('Sprawdź aktualizacje', 'Co nowego', 'Przestań śledzić', "Dostępna v{version}", "Sprawdź"),
     'zh-Hans': copyUpdateEntry('查看更新', '新增内容', '停止关注', "v{version} 可用", "查看"),
     'zh-Hant': copyUpdateEntry('查看更新', '新增內容', '停止追蹤', "v{version} 可用", "查看"),
-} satisfies Record<SupportedLanguage, ReturnType<typeof copyUpdateEntry>>;
+};
 
 export function copy(words: readonly string[], language: SupportedLanguage) {
     return {

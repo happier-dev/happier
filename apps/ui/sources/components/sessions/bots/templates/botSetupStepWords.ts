@@ -45,7 +45,9 @@ function starterMoment({ schedule }: StarterStep): string | null {
 /** The day it would run first, as the words "First time …" take it. */
 export function starterFirstDate(step: StarterStep): string | null {
     if (typeof step.nextRunAt !== 'number') return null;
-    const dateOf = (at: number) => describeRepeatEdition(at, step.schedule?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone, false).fullDate;
+    const { schedule } = step;
+    const timezone = (schedule && schedule.kind !== 'once' ? schedule.timezone : null) ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const dateOf = (at: number) => describeRepeatEdition(at, timezone, false).fullDate;
     const date = dateOf(step.nextRunAt);
     return date === dateOf(Date.now() + 86_400_000) ? t('botTemplates.setupStarter.tomorrow', { date }) : date;
 }
