@@ -24,7 +24,7 @@ import {
     sealWorkflowProgressStoredEnvelopeV1,
     serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol/workflows';
-import { executeWorkflowVisitorPhaseV1 } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
+import { executeWorkflowVisitorPhaseV1, WorkflowVisitorDecisionInputV1Schema } from '@happier-dev/protocol/workflows/workflowVisitorReleaseV1';
 import { WorkflowRunCancelResultV1Schema, WorkflowRunControlResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_ON_STOP_HTTP_PROJECTION_V1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
@@ -458,12 +458,12 @@ describe('visitor round Actions at the Home', () => {
                 });
                 if (retained.kind !== 'available') throw new Error('Expected the retained visitor answer');
                 expect(retained.content.result).toEqual(timely ? answer : undefined);
-                const decision = await executeWorkflowVisitorPhaseV1({
+                const decision = await executeWorkflowVisitorPhaseV1(WorkflowVisitorDecisionInputV1Schema.parse({
                     phase: 'visitor_decision', address, revision: row.revision,
                     question: { askWinner: question.askWinner, askNext: question.askNext, eligibleVersions: question.eligibleVersions },
-                    explicitAnswer: retained.content.result as typeof answer | undefined,
-                }, { ...context, nowMs: Date.now() });
-                if ('keep' in decision && decision.keep !== undefined) {
+                    explicitAnswer: retained.content.result,
+                }), { ...context, nowMs: Date.now() });
+                if ('keep' in decision && decision.keep && 'environmentId' in decision.keep) {
                     const kept = await action(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, decision.keep);
                     expect(kept.statusCode, kept.body).toBe(200);
                 }
