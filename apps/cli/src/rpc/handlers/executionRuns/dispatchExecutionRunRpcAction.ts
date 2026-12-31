@@ -1056,7 +1056,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
             context: {
               surface: caller.surface,
               authority: caller.authority,
-              actionCaller: caller.actionCaller ?? agentStart?.caller,
+              actionCaller: caller.actionCaller ?? (agentStart?.caller.kind === 'session' ? agentStart.caller : undefined),
               actionRequestAttributionV1: requestedBy,
               approvalProfileId: actionOptions?.approvalProfileId,
               approvalProfileTeamOrGroupDerived: actionOptions?.approvalProfileTeamOrGroupDerived,

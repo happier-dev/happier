@@ -1322,17 +1322,14 @@ function createWorkflowFinalResult(
   settledReport?: WorkflowFinalResultV1['result'],
 ): WorkflowFinalResultV1 {
   const kind = step?.result.kind ?? 'json';
-  let result = settledReport;
-  if (!result) {
-    if (kind === 'json') result = { kind, value };
-    else {
-      if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
-      result = { kind, value };
-    }
-  }
+  const readResult = (): WorkflowFinalResultV1['result'] => {
+    if (kind === 'json') return { kind, value };
+    if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
+    return { kind, value };
+  };
   return {
     kind: 'happier.workflow-final-result.v1',
-    result,
+    result: settledReport ?? readResult(),
     producerInvocation: { recordId: producer.recordId },
     ...(producer.runId === runId ? {} : { producerRunId: producer.runId }),
   };

@@ -4544,7 +4544,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     holdRunReport?: true;
     retry: () => Promise<void>;
   }>) {
-    const sessionStarter = { kind: 'session', sessionId: starter.sessionId } as const;
+    const sessionStarter: StartedByV1 | undefined = starter.sessionId ? { kind: 'session', sessionId: starter.sessionId } : undefined;
     return resolveWorkerReturnRecipient({
       starter,
       readStarter: async candidate => {

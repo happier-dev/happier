@@ -1070,7 +1070,7 @@ type PermissionModeQueueSessionBinding = {
   sessionId: string;
   onUserMessage: (handler: SessionProviderInputConsumer) => void;
   updateMetadata: (updater: (current: Metadata) => Metadata) => Promise<void> | void;
-  getMetadataSnapshot?: () => unknown;
+  getMetadataSnapshot?: () => Metadata | null | undefined;
   hasSessionManager?: () => boolean;
   refreshSessionSnapshotFromServerBestEffort?: (opts?: { reason: 'connect' | 'waitForMetadataUpdate' }) => Promise<void>;
   /** Committed transcript seq used to suppress replay of exact host-consumed local commands. */

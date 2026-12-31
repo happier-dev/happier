@@ -1400,7 +1400,7 @@ async function runHostedSessionRuntime(
   let lastPublishedHeldContextCount: number | undefined;
   const publishHeldContextCount = (count: number): void => {
     if (lastPublishedHeldContextCount === count) return;
-    const nothingPublished = !lastPublishedHeldContextCount && session.getAgentState?.()?.heldContextCount === undefined;
+    const nothingPublished = !lastPublishedHeldContextCount && session.getAgentStateSnapshot?.()?.heldContextCount === undefined;
     lastPublishedHeldContextCount = count;
     if (count === 0 && nothingPublished) return;
     updateAgentStateBestEffort(session, state => {

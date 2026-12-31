@@ -86,7 +86,7 @@ export async function admitDeploymentArchiveChildForHost(input: ArchiveChildRequ
     const requester = local ? undefined : readRequesterAccountActionContext(authorization);
     const execution = local?.execution ?? requester?.deploymentChildExecution;
     const job = local?.job ?? requester?.deploymentChild;
-    if (!authorization || !execution || !job
+    if (!authorization || !execution || !job || job.kind !== 'build' && job.kind !== 'member' && job.kind !== 'review'
         || (input.candidateFolder
             ? job.actionId !== 'deployments.deploy' || job.kind !== 'review' && (job.kind !== 'member' || job.phase !== 'activate')
             : job.kind !== 'build' && (job.kind !== 'member' || job.phase === 'cleanup'))

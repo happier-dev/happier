@@ -20616,7 +20616,7 @@ describe('runHostSessionRuntime', () => {
       harness.session.hasPendingProviderInput = vi.fn(() => false);
       harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
       let agentState: import('@happier-dev/session-core/state').AgentState = {};
-      harness.session.getAgentState = vi.fn(() => agentState);
+      harness.session.getAgentStateSnapshot = vi.fn(() => agentState);
       harness.session.updateAgentState = vi.fn(async (
         updater: (state: import('@happier-dev/session-core/state').AgentState) => import('@happier-dev/session-core/state').AgentState,
       ) => { agentState = updater(agentState); });
@@ -20726,7 +20726,7 @@ describe('runHostSessionRuntime', () => {
       await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
       const restarted = createHarness('session-1', { accountId: 'runtime-catalog-account' });
       let restartedState: import('@happier-dev/session-core/state').AgentState = { heldContextCount: 9 };
-      restarted.session.getAgentState = vi.fn(() => restartedState);
+      restarted.session.getAgentStateSnapshot = vi.fn(() => restartedState);
       restarted.session.updateAgentState = vi.fn(async (
         updater: (state: import('@happier-dev/session-core/state').AgentState) => import('@happier-dev/session-core/state').AgentState,
       ) => { restartedState = updater(restartedState); });

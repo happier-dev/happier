@@ -90,7 +90,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
       ...(file.title ? { title: file.title } : {}), ...checked(file), ...(mime ? { mime } : {}), sourcePath: file.path } };
   };
   const project = params.projectKey ? { projectKey: params.projectKey } : {};
-  const record = async ({ artifactId, bodyVersion, ...item }: ListedArtifact) => {
+  const record = async ({ artifactId, bodyVersion, ...item }: VersionedWorkerArtifactV1) => {
     let code: string | undefined;
     const timeout = AbortSignal.timeout(configuration.sessionControlHttpTimeoutMs);
     const recordSignal = publication ? AbortSignal.any([publication, timeout]) : timeout;

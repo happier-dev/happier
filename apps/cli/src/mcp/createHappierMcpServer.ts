@@ -1108,7 +1108,7 @@ function createHappierMcpToolRuntime(
           const started = SessionSpawnNewActionResultV1Schema.safeParse(result.result);
           if (!started.success) return result;
           const answer = started.data;
-          if (!answer.sessionId || answer.type === 'error'
+          if (answer.type === 'error' || !answer.sessionId
             || answer.type === 'success' && answer.initialInput.status === 'rejected') return result;
           const initialInputLocalId = answer.type === 'pending' ? answer.initialInputLocalId
             : 'localId' in answer.initialInput ? answer.initialInput.localId : undefined;

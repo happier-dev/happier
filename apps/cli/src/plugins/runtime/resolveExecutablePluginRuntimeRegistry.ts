@@ -8690,7 +8690,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         async projectMcpServerItems(catalog, projectRefusals) {
             const declarations = authoritativeContributes.mcpServers ?? [];
             return projectPluginMcpServerItems({ catalog,
-                activePlugins: projectRefusals?.size ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
+                activePlugins: projectRefusals ? declarations.filter(entry => !entry.pluginId || !projectRefusals.has(entry.pluginId)) : declarations,
             });
         },
         async materializePluginMcpServers(input) {

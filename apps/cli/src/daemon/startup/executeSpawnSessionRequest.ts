@@ -471,7 +471,7 @@ export async function executeSpawnSessionRequest(
             }
             throw error;
         }
-        if (!requesterCurrent) {
+        if (!requesterRuntime || !requesterCurrent) {
             return projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Account runtime unavailable');
         }
         params = { ...params, credentials: requesterRuntime.bootstrap.credentials, api: requesterRuntime.api,
