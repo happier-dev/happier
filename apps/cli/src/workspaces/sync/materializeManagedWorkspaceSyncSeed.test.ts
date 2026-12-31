@@ -406,7 +406,7 @@ describe.skipIf(process.platform === 'win32')('managed target workspace seed', (
         },
       },
       workspace: { hostRoot: f.source, targetRoot: f.root },
-      projectFiles: { activeServerDir: f.root, selection: { kind: 'copy_once',
+      projectFiles: { activeServerDir: f.root, requesterAccountId: 'owner', selection: { kind: 'copy_once',
         contentPolicy: createContentPolicy({ extraIgnorePatterns: [ignoreFile] }) },
         resolveScmRegistry: async () => createScmBackendRegistry([]),
         onWorkspaceSeed: baseline => { if (baseline !== undefined) baselines.push(baseline); },

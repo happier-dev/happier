@@ -105,6 +105,7 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
 }>): Promise<Readonly<{ ok: true; placement: SessionTargetPlacement; target: ManagedSessionTarget; signal: AbortSignal;
     /** The Session's plain target key (names its guest directory and authority). */
     sessionKey: string;
+    requesterAccountId: string;
     /** A step of the Session's end in the target, run (latest first) while the target authority is still live. */
     onSessionEnd(step: () => Promise<void>): void }> | Readonly<{ ok: false; result: Extract<SpawnSessionResult, { type: 'error' }> }>> {
     const sessionKey = plainSessionTargetKey(input.sessionKey);
@@ -135,7 +136,8 @@ export async function prepareSessionTargetPlacement(input: Readonly<{
         const relay = await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid,
             ...(controllerWorkspace ? { workspaceOnly: { holderPath: target.holderPath, rootPath: controllerWorkspace.rootPath } } : {}),
             socketPath: input.socketPath ?? createSessionHolderSocketPath() });
-        return { ok: true, target, signal: lifetime.signal, sessionKey, onSessionEnd: step => { endSteps.push(step); }, placement: { id: target.id, holderPath: target.holderPath, helperPath: target.helperPath,
+        return { ok: true, target, signal: lifetime.signal, sessionKey, requesterAccountId: input.requesterAccountId,
+            onSessionEnd: step => { endSteps.push(step); }, placement: { id: target.id, holderPath: target.holderPath, helperPath: target.helperPath,
             socketDirectory: target.socketDirectory, relaySocketPath: relay.socketPath,
             ...(controllerWorkspace ? { controllerWorkspace } : { primarySocketPath: input.primarySocketPath ?? createTargetHolderSocketPath(target) }) } };
     } catch (error) {
@@ -412,7 +414,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
     agent: Readonly<{ id: string; catalog: SessionTargetAgentCatalog }> | null;
     workspace: Readonly<{ hostRoot: string; targetRoot: string }>;
     /** The admitted Project files choice; absent selection means Copy once. */
-    projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string;
+    projectFiles?: Readonly<{ selection?: SessionProjectFilesV1; activeServerDir: string; requesterAccountId: string;
         /** The copy this Session was given at its creation. It holds the person's work, so a reopened Session goes on there. */
         retainedCopyRoot?: string;
         /** The origin recorded for that exact retained checkout. */
@@ -627,6 +629,10 @@ export async function prepareSessionTargetWorkspace(
             throw refusal('project_files_mode_unavailable', 'This Project files mode is unavailable for the target');
         }
         const targetPathForRoot = (root: string) => posix.join(input.target.home, '.happier', 'workspaces', createHash('sha256').update(root).digest('hex'));
+        // Each requester has a private Sync link. Its guest folder also needs requester scope,
+        // like a finite copy, when two Accounts may start from the same source.
+        const { requesterAccountId } = input.projectFiles;
+        const targetPathForCopy = (root: string) => targetPathForRoot(JSON.stringify([requesterAccountId, root]));
         const retainedGitPath = input.projectFiles.selection?.kind === 'git_clone' ? input.projectFiles.retainedGitCheckoutPath : undefined;
         if (retainedGitPath && await (await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed'))
             .inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath: retainedGitPath, signal }) === 'reused') {
@@ -654,7 +660,7 @@ export async function prepareSessionTargetWorkspace(
             if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
         } else if (input.projectFiles.projectFilesSourceWorkspace) {
             const sourceWorkspace = input.projectFiles.projectFilesSourceWorkspace;
-            const targetRootPath = targetPathForRoot(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
+            const targetRootPath = targetPathForCopy(JSON.stringify([sourceWorkspace.serverId, sourceWorkspace.machineId, sourceWorkspace.rootPath]));
             // A reopened Session goes on in its copy, and a new one in the work a kept target already holds for this folder.
             // A sync relationship outlives the Session by itself.
             const keptRoot = input.projectFiles.retainedCopyRoot ?? (input.projectFiles.selection?.kind === 'sync' ? undefined : targetRootPath);
@@ -684,7 +690,8 @@ export async function prepareSessionTargetWorkspace(
             const sourcePath = await realpath(input.workspace.hostRoot);
             const { materializeManagedWorkspaceSyncSeed } = await import('@/workspaces/sync/materializeManagedWorkspaceSyncSeed');
             const materialized = await materializeManagedWorkspaceSyncSeed({ target: input.target,
-                sourcePath, targetPath: targetPathForRoot, activeServerDir: input.projectFiles.activeServerDir,
+                sourcePath, targetPath: targetPathForCopy, retainedTargetPath: input.projectFiles.retainedCopyRoot,
+                activeServerDir: input.projectFiles.activeServerDir,
                 registry: await input.projectFiles.resolveScmRegistry?.(signal), signal, onProgress: input.projectFiles.onProgress,
                 ...(input.projectFiles.selection && 'contentPolicy' in input.projectFiles.selection
                     && input.projectFiles.selection.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });

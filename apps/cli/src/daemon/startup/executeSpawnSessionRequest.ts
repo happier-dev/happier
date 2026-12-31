@@ -2383,6 +2383,7 @@ export async function executeSpawnSessionRequest(
                         workspace: { hostRoot: directory,
                             targetRoot: effectiveOptionsForSpawn.managedTargetPlacement.workspaceRoot },
                         ...(projectFiles === null ? {} : { projectFiles: { selection: projectFiles,
+                            requesterAccountId: sessionTarget.requesterAccountId,
                             ...(retainedOrigin ? { retainedCopyRoot: retainedOrigin.targetWorkspace.rootPath } : {}),
                             ...(retainedOrigin && isManagedWorkspaceRefV2(retainedOrigin.targetWorkspace)
                                 && retainedOrigin.targetWorkspace.managedId === managedPlacement.managedId

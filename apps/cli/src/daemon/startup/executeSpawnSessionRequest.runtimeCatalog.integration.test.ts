@@ -3827,7 +3827,9 @@ describe('executeSpawnSessionRequest', () => {
         return;
       }
       if (existingClone || localSeed) {
-        expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1' });
+        // The guest already holds this copy, so the start says that it went on there.
+        expect(result).toEqual({ type: 'success', sessionId: 'enrolled-session-1',
+          ...(localSeed ? { retainedCopy: expect.objectContaining({ folder: expect.stringContaining('/guest/.happier/workspaces/') }) } : {}) });
         expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalledOnce();
         if (handedOff) {
           // It runs in its new place, and only then is the old one ended in its record.

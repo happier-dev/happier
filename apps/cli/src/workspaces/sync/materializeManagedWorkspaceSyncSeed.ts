@@ -160,6 +160,7 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
   target: ManagedWorkspaceSyncSeedTarget;
   sourcePath: string;
   targetPath: string | ((sourceRoot: string) => string);
+  retainedTargetPath?: string;
   activeServerDir: string;
   signal: AbortSignal;
   registry?: ScmBackendRegistry;
@@ -182,14 +183,17 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       const transferRoot = workspaceTransfer.contentOnly ? null
         : await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: input.sourcePath, registry });
       const hostRoot = transferRoot?.repositoryRoot ?? input.sourcePath;
-      const targetPath = typeof input.targetPath === 'function' ? input.targetPath(hostRoot) : input.targetPath;
+      const defaultTargetPath = typeof input.targetPath === 'function' ? input.targetPath(hostRoot) : input.targetPath;
+      const inspect = (targetPath: string) => inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath, signal: input.signal });
+      const { retainedTargetPath } = input;
+      const keptTargetPath = retainedTargetPath && retainedTargetPath !== defaultTargetPath
+        && await inspect(retainedTargetPath) === 'reused' ? retainedTargetPath : undefined;
+      const targetPath = keptTargetPath ?? defaultTargetPath;
       const workspace = { hostRoot, targetRoot: targetPath };
       const targetRoot = transferRoot?.sessionRelativeCwd
         ? posix.join(targetPath, transferRoot.sessionRelativeCwd) : targetPath;
-      // A shared-kept target is already its own working copy. Session startup
-      // never grants replacement of its contents, including its Git directory.
-      const state = await inspectManagedWorkspaceSyncSeedTarget({ target: input.target, targetPath, signal: input.signal });
-      if (state === 'reused') return { targetRoot, workspace, outcome: 'reused' as const };
+      // Startup keeps the existing copy intact, including its Git directory.
+      if (keptTargetPath || await inspect(targetPath) === 'reused') return { targetRoot, workspace, outcome: 'reused' as const };
       const publishProgress = (sizeBytes?: number) => {
         try { input.onProgress?.(workspaceSyncSeedCopyProgress(sizeBytes)); }
         catch { logger.warn('[managed] Project files progress publication failed'); }
