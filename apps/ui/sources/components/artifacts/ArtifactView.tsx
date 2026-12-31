@@ -2,6 +2,7 @@ import * as React from 'react';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ARTIFACT_HTML_BUNDLE_MIME_V1, isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactRevisionAcceptanceV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { readArtifactReviewTextV1 } from '@happier-dev/protocol/artifacts/artifactExportV1';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -323,7 +324,11 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     const text = body.state === 'ready' && artifact?.isDecrypted && isArtifactTextDocument(artifact) && typeof artifact.body === 'string' ? artifact.body : null;
     // A reader gets the words, not the envelope some kinds are stored in, so its findings are placed in those words.
     const readText = React.useMemo(() => text === null || artifact === null ? null : readArtifactBodyText(artifact, text), [artifact, text]);
-    const review = useDocumentReview({ artifactId: props.artifactId, shownVersion: artifact?.bodyVersion, scope, enabled: text !== null });
+    const canReviewText = React.useMemo(() => {
+        if (body.state !== 'ready' || !artifact?.isDecrypted) return false;
+        return readArtifactReviewTextV1({ header: artifact.rawHeader ?? artifact.header ?? null, body: artifact.body ?? null }).ok;
+    }, [artifact, body.state]);
+    const review = useDocumentReview({ artifactId: props.artifactId, shownVersion: artifact?.bodyVersion, scope, enabled: canReviewText });
     const router = useRouter();
     const { onChooseVersion } = props;
     const openVersion = React.useCallback((bodyVersion: number) => {
@@ -355,7 +360,7 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // comments column stands beside it from the first frame, so nothing moves when threads arrive (lab K1-A/R).
     const docColumn = collaboration !== null;
     // Under the text who read it, at the page's foot what the person asks for (agents-at-work lab, story 6).
-    const steps = useDocumentReviewSteps({ review, artifact: text === null ? null : artifact, scope, lifetime: props.lifetime ?? (areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null),
+    const steps = useDocumentReviewSteps({ review, artifact: canReviewText ? artifact : null, scope, lifetime: props.lifetime ?? (areServerAccountScopesEqual(scope, activeScope) ? activeLifetime : null),
         canChange: operations.canEdit, canStart: areServerAccountScopesEqual(scope, activeScope), column: props.presentation === 'pane' ? null : docColumn ? 'wide' : 'reading', earlier: earlier !== null });
 
     const askForChange = useAskForChange({ artifactId: props.artifactId, title: artifact?.title || t('artifacts.untitled'), bodyVersion: artifact?.bodyVersion,

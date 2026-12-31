@@ -756,8 +756,15 @@ export async function readPromptDocInLibrary(params: Readonly<{
   const artifact = await params.store.read(params.artifactId, params.signal ? { signal: params.signal } : undefined);
   throwIfAborted(params.signal);
   if (!artifact) return { ok: false, errorCode: 'prompt_doc_not_found', error: 'prompt_doc_not_found' };
+  const document = readPromptDocArtifactContentV1(artifact);
+  if (!document.ok) return document;
+  return { ...document, artifactId: params.artifactId, revision: artifact.revision,
+    ...(artifact.provenance ? { provenance: { savedBy: artifact.provenance.savedBy } } : {}) };
+}
+/** Decodes the kind-owned payload after the Artifact reader has supplied its saved content. */
+export function readPromptDocArtifactContentV1(artifact: Pick<PromptLibraryStoredArtifact, 'header' | 'body'>) {
   if (artifact.header?.kind !== 'prompt_doc.v2') {
-    return { ok: false, errorCode: 'prompt_doc_wrong_kind', error: 'prompt_doc_wrong_kind' };
+    return { ok: false, errorCode: 'prompt_doc_wrong_kind', error: 'prompt_doc_wrong_kind' } as const;
   }
   const header = PromptDocArtifactHeaderV1Schema.safeParse(artifact.header);
   const body = parseArtifactBody(artifact.body, (value) => {
@@ -765,10 +772,9 @@ export async function readPromptDocInLibrary(params: Readonly<{
     return parsed.success ? parsed.data : null;
   });
   if (!header.success || !body) {
-    return { ok: false, errorCode: 'prompt_doc_invalid_body', error: 'prompt_doc_invalid_body' };
+    return { ok: false, errorCode: 'prompt_doc_invalid_body', error: 'prompt_doc_invalid_body' } as const;
   }
-  return { ok: true, artifactId: params.artifactId, title: header.data.title, markdown: body.markdown, revision: artifact.revision,
-    ...(artifact.provenance ? { provenance: { savedBy: artifact.provenance.savedBy } } : {}) };
+  return { ok: true, title: header.data.title, markdown: body.markdown } as const;
 }
 
 export async function updatePromptBundleInLibrary(params: Readonly<{

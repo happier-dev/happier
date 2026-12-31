@@ -1,3 +1,6 @@
+import { withArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifactExcerptV1';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { materializeReviewDocumentEditionV1 } from '@happier-dev/protocol/reviews/reviewKindsV1';
 import { DocPassageRefV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
@@ -201,20 +204,50 @@ Repeat. Repeat.`;
     const revision = { headerVersion: 4, bodyVersion: 7 };
     const ref = { kind: 'doc', artifactId: 'release-notes', serverId: 'home-a' };
     const stored: ReturnType<typeof plainStoredComment>[] = [];
-    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
-      const comment = commentForCreate(body);
+    const execute: ReviewCommentActionExecutor = async () => ({ items: [], cursor: null });
+    execute.createBatch = async items => items.map(({ input, principal }) => {
+      const request = ReviewCommentCreateRequestV1Schema.parse(input);
+      const comment = ReviewCommentV1Schema.parse({
+        ...commentForCreate(input), author: principal?.actor,
+        ...(request.appearance ? { appearances: [request.appearance] } : {}),
+      });
       stored.push(plainStoredComment(comment));
-      return { status: 200, data: { comment, replayed: false } };
+      return { ok: true, comment, replayed: false };
     });
 
-    await expect(service().materialize({ run: { ...run(), intentInput: {
-      reviewReviewerId: 'claude', scope: 'document',
-      subject: { kind: 'document', artifactId: ref.artifactId, bodyVersion: revision.bodyVersion },
-      reviewDocumentEdition: { ref, title: 'Release notes', markdown, revision },
-    } }, reviewedFingerprint: null, findings: [
-      { ...findings[1]!, id: 'precise', evidence: quote },
-      { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
-    ] })).resolves.toMatchObject({ status: 'materialized', commentIds: ['comment-precise', 'comment-ambiguous'] });
+    const subject = { kind: 'document' as const, artifactId: ref.artifactId, bodyVersion: revision.bodyVersion };
+    const records = createInMemoryReviewRecordPortV1();
+    const runIdentity = { runId: 'native-review', callId: 'call', sidechainId: 'call' };
+    const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async () => runIdentity);
+    const executor = createActionExecutor({
+      reviewRecords: () => records,
+      reviewEnginesList: async () => ({ items: [{ value: 'claude', label: 'Claude' }] }),
+      artifactAction: async ({ actionId, input }) => {
+        expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
+        expect(input).toMatchObject({ artifactId: ref.artifactId, revision: { bodyVersion: revision.bodyVersion } });
+        return { artifact: { artifactId: ref.artifactId, header: withArtifactExcerptV1({ title: 'Release notes' }, markdown),
+          body: markdown, revision, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'review-machine' }),
+      executionRunStart,
+    });
+    const started = await executor.execute('review.start', { target: { kind: 'detached' }, instructions: 'Review the saved Document.',
+      scope: 'document', subject, reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+    { surface: 'ui', authority: 'present_user', serverIdentityId: ref.serverId });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: runIdentity }] } });
+    const [sessionId, admitted] = executionRunStart.mock.calls[0]!;
+    expect(sessionId).toBeNull();
+    expect(admitted).toMatchObject({ intentInput: { subject, reviewDocumentEdition: { ref, title: 'Release notes', markdown, revision } } });
+
+    // The Computer's Run gets the edition admitted by Review Start, then publishes the provider findings.
+    const owner = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute });
+    const materialized = await owner.materialize({ run: { ...run(), ...runIdentity, sessionId, intentInput: admitted.intentInput },
+      reviewedFingerprint: null, findings: [
+        { ...findings[1]!, id: 'precise', evidence: quote },
+        { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
+      ],
+    });
+    expect(materialized, JSON.stringify(materialized)).toMatchObject({ status: 'materialized', commentIds: ['comment-precise', 'comment-ambiguous'] });
 
     const [precise, ambiguous] = stored.map(({ structural, sensitiveEnvelope }) => {
       const opened = openReviewCommentSensitiveEnvelopeV1({ structural, envelope: sensitiveEnvelope, mode: 'plain' });
@@ -2482,7 +2515,8 @@ it('opens the current Document edition when a detached native Review starts anot
     readPullRequestComparisonPage: async () => { throw new Error('Document requested SCM evidence'); },
     readDocumentEdition: async request => {
       expect(request).toEqual({ artifactId: subject.artifactId });
-      return { ok: true, edition, subject: current };
+      return materializeReviewDocumentEditionV1(request, { id: subject.artifactId,
+        revision: edition.revision, header: withArtifactExcerptV1({ title: edition.title }, edition.markdown), body: edition.markdown });
     },
   });
   expect(prepared).toMatchObject({ reviewInput: { subject: current }, reviewDocumentEdition: edition });

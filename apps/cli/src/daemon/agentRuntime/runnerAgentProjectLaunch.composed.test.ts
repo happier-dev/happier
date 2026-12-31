@@ -1667,6 +1667,173 @@ it('refuses missing private Session custody before resolving a custodian Project
   expect(h.nativeEffects()).toBe(0);
 });
 
+it.skipIf(process.platform !== 'linux').each([
+  { provider: 'claude', intent: 'agent' },
+  { provider: 'codex', intent: 'agent' },
+  { provider: 'codex', intent: 'scm_commit_message' },
+  { provider: 'codex', intent: 'review' },
+] as const)('opens a folderless $provider $intent Run in the member’s workspace', async ({ provider, intent }) => {
+  const [{ createAuthoredAdmittedPluginRuntimeFixture }, { resolveCliEngineRegistry }, { ExecutionRunHostBridge }, { runWithScmAccountScope }] = await Promise.all([
+    import('@/plugins/testkit/admittedRuntime'), import('@/agent/runtime/registry/engineRegistry'),
+    import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'), import('@/scm/accountScope'),
+  ]);
+  const machineAccess = { custodianAccountId: 'custodian', role: 'use' } as const;
+  const h = await harness({ machineAccess, hostToolchain: true });
+  const daemonCwd = join(h.cwd, '..', 'daemon-cwd');
+  await mkdir(daemonCwd);
+  if (intent !== 'agent') {
+    for (const [cwd, marker] of [[daemonCwd, 'host-fixture'], [h.cwd, 'member-fixture']] as const) {
+      const file = marker + '.txt';
+      execFileSync('git', ['init', '--initial-branch=main'], { cwd });
+      await writeFile(join(cwd, file), 'original\n');
+      execFileSync('git', ['add', file], { cwd });
+      execFileSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-m', 'Initial'], { cwd });
+      await writeFile(join(cwd, file), marker + '-change\n');
+    }
+  }
+  const { bootstrap } = h.projectLaunchContext.requester;
+  const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, requester: bootstrap.attribution };
+  const homeServerIdentityId = bootstrap.homeServerIdentityId!;
+  const home = join(h.cwd, '..');
+  const runtimeHome = join(home, 'runtime');
+  const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ ...requesterIdentity, homeServerIdentityId }),
+    home, workspaceRoot: h.cwd, agentUid: process.getuid!(), agentGid: process.getgid!() };
+  const isolation: HostAgentIsolationLaunchContext = { requesterIdentity, managedHappierBinaryPath: '/managed/happier', read: () => ({
+    enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [h.cwd], memberIdentity,
+    localTransport: { agentUid: memberIdentity.agentUid, agentGid: memberIdentity.agentGid },
+    launch: { managedHappierBinaryPath: '/managed/happier', runtimeHome, selectedEnvironmentKeys: [], selectedMaterials: [],
+      sessionMcpContext: { v: 1, socketPath: join(home, 'mcp.sock'), bearerToken: 'fixture-token' } },
+  }) };
+  const { existsSync } = await vi.importActual<typeof fs>('node:fs');
+  // The fake managed installation supplies the relay path. The provider fixture never opens the relay.
+  vi.spyOn(fs, 'existsSync').mockImplementation(path => String(path).startsWith(
+    '/managed/node_modules/@happier-dev/iroh-native/native/happier-session-holder.') || existsSync(path));
+  const { execFileWithDeadline } = await vi.importActual<typeof nativeProcess>('@happier-dev/cli-common/process');
+  vi.mocked(nativeProcess.execFileWithDeadline).mockImplementation(async (...request) => {
+    const [command, args, options] = request;
+    if (command === 'sudo' && args?.includes('/managed/happier') && options?.inputBytes) {
+      const frame = await readAgentLaunchFrame(Readable.from([options.inputBytes], { objectMode: false }), undefined, true);
+      if ('action' in frame && frame.action === 'resolve_cwd' && frame.cwd === daemonCwd) {
+        return { stdout: JSON.stringify({ status: 'unavailable', reason: 'cwd_unavailable' }), stderr: '' };
+      }
+      const result = await runAgentIsolationMemberReadinessBoundary({ request, nativeHome: { path: home, uid: memberIdentity.agentUid } });
+      if (result) return result;
+    }
+    return execFileWithDeadline(...request);
+  });
+  checkout.launch = async (input, output) => {
+    const frame = await readAgentLaunchFrame(input);
+    await runWorkspaceEffectWorker(frame.args.slice(1), {
+      input, output, signal: new AbortController().signal, currentDirectory: () => frame.cwd,
+    });
+  };
+  const resolvedFolders: string[] = [];
+  const prompts: string[] = [];
+  const preparedRunIds: string[] = [];
+  const toolId = provider === 'claude' ? 'claude-cli' : 'codex-cli';
+  const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async (request, context: AgentExecutionRunRuntimeContextV1) => {
+    if (request.kind === 'fork') throw new Error('Fixture supports create and resume only');
+    const launch = await authorizePluginExecLaunchForHost(context.services.exec, {
+      executable: { kind: 'systemTool', id: toolId }, cwd: { root: 'workspace', relativePath: '' },
+    }, { agentIsolation: isolation, nativeLaunch: context.executionRun.services.nativeLaunch });
+    try {
+      const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }));
+      resolvedFolders.push(frame.cwd);
+    } finally { await launch.release(); }
+    return await openFiniteConversationFixture({ request,
+      readCheckpointId: event => event.kind === 'provider-session-id' ? event.providerSessionId : null,
+      open() {
+        let listener: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        return {
+          watch(next) { listener = next; next({ kind: 'provider-session-id', providerSessionId: 'original-provider-thread' });
+            return { dispose() { listener = undefined; } }; },
+          async send(input) {
+            prompts.push(input.input.text);
+            listener?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+            listener?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+            listener?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: 'Native Run completed.' });
+            listener?.({ kind: 'turn-complete', turnId: input.delivery.turnId });
+            return { status: 'admitted' as const };
+          },
+          async cancel() { return { status: 'notRunning' as const }; },
+          async dispose() {},
+        };
+      },
+    });
+  };
+  const plugin = definePlugin({ id: 'acme.folderless-run', version: '1.0.0', displayName: 'Project resume Agent',
+    entrypoints: { daemon: './daemon.mjs' },
+    hostAccess: { required: [
+      { id: 'native-process', capability: 'process', reason: 'Open the native Agent', scope: { executables: [{ kind: 'systemTool', id: toolId }] } },
+      { id: 'native-cwd', capability: 'filesystem', reason: 'Open the admitted workspace', scope: { locations: [{ root: 'workspace' }], access: ['read'] } },
+    ], optional: [] },
+    systemTools: { [toolId]: { title: 'Native Agent process boundary', executableNames: ['sh'] } },
+    agents: { agent: { declaration: { title: 'Project Agent', runtime: { kind: 'custom' }, primary: 'executionRuns',
+      capabilities: { executionRuns: { open: ['create', 'resume'], checkpoint: true, stop: true, workspaceWrites: 'deny' },
+        tools: { delivery: 'native_mcp', noTools: true } } },
+      factory: () => ({ executionRuns: { open } }),
+    } },
+  });
+  const { pluginReloadController } = await import('@/plugins/runtime/reload/singleton');
+  const fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+    ...(intent === 'agent' ? {} : { controller: pluginReloadController }),
+    runtimeOptions: { agentIsolation: isolation,
+      ...(intent === 'agent' ? {} : { pluginIds: [plugin.manifest.id, 'happier.scm.backend.git'] }) },
+    plugins: [{ manifest: plugin.manifest, files: {
+    'agent-runtime.mjs': `let open; export function configure(callback) { open = callback; }
+      export function createRuntime() { return { executionRuns: { open: (request, context) => open(request, context) } }; }`,
+    'daemon.mjs': `import * as leaf from './agent-runtime.mjs'; export function activate(api) {
+      api.agents.register('agent', leaf.createRuntime); }
+      export function configureUnitLeaf(open) { leaf.configure(open); return { activate }; }`,
+  }, instantiateCommittedModule(module) {
+    const configure = module.configureUnitLeaf;
+    if (typeof configure !== 'function') throw new Error('Provider boundary fixture unavailable');
+    return configure(open) as PluginDaemonModuleNamespace;
+  } }] });
+  onTestFinished(() => fixture.dispose());
+  const identity = { pluginId: plugin.manifest.id, localId: 'agent' };
+  const agentId = `${identity.pluginId}/${identity.localId}`;
+  const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });
+  const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog({ resolveAgentIdentity: () => identity });
+  const bridge = new ExecutionRunHostBridge({ parentProvider: provider, cwd: daemonCwd,
+    happyHomeDir: fixture.happyHomeDir, sendAcp: async () => {},
+    resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }) });
+  onTestFinished(() => bridge.dispose());
+  const { createHostScmCommandRunner, runWithRequesterScmCommandRunner } = await import('@/scm/runtime');
+  let nativePreparation: Promise<import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunNativeOperation> | undefined;
+  const started = await runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => true }),
+    () => runWithScmAccountScope('guest', () => bridge.start({ sessionId: null, intent, backendTarget: { kind: 'builtInAgent', agentId },
+    instructions: 'Open the native Agent.', modelSelection: null, connectedServices: null, permissionMode: 'read_only',
+    ...(intent === 'agent' ? { retentionPolicy: 'resumable', runClass: 'long_lived' } as const
+      : { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const),
+    ...(intent === 'review' ? { intentInput: { scope: 'changes', changeType: 'uncommitted' } } : {}),
+    ioMode: 'request_response',
+    projectLaunchContext: { ...h.projectLaunchContext,
+      prepareNativeOperation(_directory, signal, runId) {
+        return nativePreparation ??= (async () => {
+          preparedRunIds.push(runId);
+          return { requesterIdentity, homeServerIdentityId, memberIdentity, workingDirectory: h.cwd, agentIsolation: isolation,
+            signal, materialTarget: { runtimeHome, memberIdentity }, async dispose() {} };
+        })();
+      },
+    },
+  })));
+  await vi.waitFor(() => {
+    const liveRun = bridge.getPublic(started.runId);
+    if (intent === 'agent') {
+      expect(liveRun, JSON.stringify(liveRun?.error)).toMatchObject({ status: 'running', turnInFlight: false });
+    } else {
+      expect(prompts, JSON.stringify(liveRun?.error)).toHaveLength(1);
+    }
+    expect(resolvedFolders).toEqual([h.cwd]);
+  });
+  if (intent !== 'agent') {
+    expect(prompts[0]).not.toContain('host-fixture');
+    expect(prompts[0]).toContain(intent === 'scm_commit_message' ? 'member-fixture-change' : 'member-fixture.txt');
+  }
+  expect(preparedRunIds).toEqual([started.runId]);
+});
+
 it.each(['ensure', 'send'] as const)('uses fresh captured Project custody when %s recreates a retained native Run', async method => {
   let phase = 'initial native launch';
   onTestFailed(() => { console.error(`Retained native Run failed during: ${phase}`); });

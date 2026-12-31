@@ -4093,7 +4093,7 @@ describe('captured Account Action response decoding', () => {
         }
     });
 
-    it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable', 'exact Document', 'unavailable exact Document', 'saved borrowed Pool for Review'] as const)(
+    it.each(['allowed', 'off', 'machine sign-in', 'left out', 'unreadable', 'exact Document', 'exact Artifacts Document', 'unavailable exact Document', 'saved borrowed Pool for Review'] as const)(
         'uses the saved setting and Reviewer Role for an encrypted Review on another Account’s Machine (%s)', async saved => {
         const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
@@ -4136,7 +4136,8 @@ describe('captured Account Action response decoding', () => {
                 randomBytes: getRandomBytes, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) });
             borrowedModel = answerBorrowedCodexPool({ teamId: 'lending-team', resourceId: 'lent-sign-in' });
         }
-        const isDocument = saved === 'exact Document' || saved === 'unavailable exact Document';
+        const isArtifactsDocument = saved === 'exact Artifacts Document';
+        const isDocument = isArtifactsDocument || saved === 'exact Document' || saved === 'unavailable exact Document';
         const document = {
             ref: { kind: 'doc', artifactId: 'private-guest-review-document', serverId: root.serverIdentityId },
             revision: { headerVersion: 4, bodyVersion: 7 },
@@ -4149,16 +4150,20 @@ describe('captured Account Action response decoding', () => {
             const { ArtifactEncryption } = await import('@/sync/encryption/artifactEncryption');
             const documentKey = new Uint8Array(32).fill(25);
             const codec = new ArtifactEncryption(documentKey);
-            const selectedIsCurrent = saved === 'exact Document';
+            const selectedIsCurrent = saved !== 'unavailable exact Document';
+            const { withArtifactExcerptV1 } = await import('@happier-dev/protocol/artifacts/artifactExcerptV1');
+            const header = isArtifactsDocument
+                ? withArtifactExcerptV1({ title: document.title }, document.markdown)
+                : { v: 1, kind: 'prompt_doc.v2', title: document.title };
+            const text = selectedIsCurrent ? document.markdown : 'The newer edition says rollback is automatic.';
+            const body = isArtifactsDocument ? text : JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1, markdown: text });
             homes.artifacts(serverId).replaceStoredRow({
                 id: document.ref.artifactId, kind: 'other', ownerAccountId: captured.accountId, access: 'owner',
                 encryptionMode: 'e2ee', publicAudience: 'none', headerVersion: document.revision.headerVersion,
                 bodyVersion: selectedIsCurrent ? subject.bodyVersion : subject.bodyVersion + 1,
                 seq: 1, createdAt: 1, updatedAt: 1,
-                header: await codec.encryptHeader({ v: 1, kind: 'prompt_doc.v2', title: document.title }),
-                body: await codec.encryptBody({ body: JSON.stringify({ v: 1, createdAtMs: 1, updatedAtMs: 1,
-                    markdown: selectedIsCurrent ? document.markdown : 'The newer edition says rollback is automatic.',
-                }) }),
+                header: await codec.encryptHeader(header),
+                body: await codec.encryptBody({ body }),
                 dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact', dataKey: documentKey,
                     contentRoot: deriveAccountContentRootV2(secret), randomBytes: getRandomBytes })),
             });
@@ -4273,7 +4278,7 @@ describe('captured Account Action response decoding', () => {
         } else if (saved === 'unavailable exact Document') {
             expect.soft(dispatched).toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable', effectAttempted: false });
             expect(homes.requestsFor(actionPath)).toHaveLength(0);
-        } else if (saved !== 'allowed' && saved !== 'exact Document' && saved !== 'saved borrowed Pool for Review') {
+        } else if (saved !== 'allowed' && !isDocument && saved !== 'saved borrowed Pool for Review') {
             expect(dispatched).toMatchObject({ ok: false, effectAttempted: false, errorCode: {
                 'machine sign-in': 'requester_agent_credential_isolation_unavailable',
                 'left out': 'role_target_unavailable',
@@ -4289,7 +4294,7 @@ describe('captured Account Action response decoding', () => {
             expect(homes.requestsFor(actionPath)).toHaveLength(0);
         } else {
             expect(dispatched).toEqual({ ok: true, result });
-            if (saved === 'exact Document') expect(installedDocumentEdition).toEqual(document);
+            if (isDocument) expect(installedDocumentEdition).toEqual(document);
             expect(received).toHaveBeenCalledExactlyOnceWith({
                 actionId, requestId: root.requestId, approvalRequired: false,
             });

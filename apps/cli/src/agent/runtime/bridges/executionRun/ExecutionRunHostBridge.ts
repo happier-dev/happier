@@ -240,7 +240,15 @@ import type {
   HostContextOnlySourceInput,
   PreparedWorkerContextItem,
 } from '@/agent/runtime/session/contextOnly/hostContextOnlyInput';
-import { deriveExecutionRunIdFromActionRequestId, omitExecutionRunRoleCompositionContext, projectExistingExecutionRunStartResult, resolveExecutionRunNotifyParent, startExecutionRun } from './startExecutionRun';
+import {
+  deriveExecutionRunIdFromActionRequestId,
+  markExecutionRunStartFailure,
+  omitExecutionRunRoleCompositionContext,
+  projectExistingExecutionRunStartResult,
+  resolveExecutionRunNotifyParent,
+  resolveExecutionRunStartIdentity,
+  startExecutionRun,
+} from './startExecutionRun';
 import { cancelCurrentExecutionRunTurn } from './cancelCurrentExecutionRunTurn';
 import type { DetachedExecutionRunTranscriptChanged, ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import { buildExecutionRunTranscriptCall, buildRetainedExecutionRunTranscriptResult, createDetachedExecutionRunTranscriptPublisher, detachedExecutionRunAnswerId, shouldPublishExecutionRunTranscriptMarker } from './executionRunTranscriptPublisher';
@@ -5271,6 +5279,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(params.projectSetupOperation && !projectLaunchContext?.forRunLifetime ? { projectSetupOperation: params.projectSetupOperation } : {}),
         ...(projectLaunchContext ? { projectLaunchContext } : {}) });
     });
+    let nativeStart: Parameters<typeof startExecutionRun>[0]['nativeStart'];
     try {
       let connectedServicesDefaultWarning: ExecutionRunState['connectedServicesDefaultWarning'];
       if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
@@ -5395,6 +5404,24 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } catch (error) {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
       }
+      const launch = params.projectLaunchContext;
+      if (params.sessionId === null && params.cwd === undefined && launch?.prepareNativeOperation) {
+        const identity = resolveExecutionRunStartIdentity(params);
+        if (identity.requestBoundRunId) {
+          if (!retained && identity.requestBoundRunId !== recoveredRunId) {
+            await this.recoverRetainedRun(identity.requestBoundRunId);
+            recoveredRunId = identity.requestBoundRunId;
+          }
+          const existing = this.runs.get(identity.requestBoundRunId);
+          if (existing) return projectExistingExecutionRunStartResult(existing);
+        }
+        // Profiles and the Run must share the workspace selected by native placement.
+        nativeStart = { identity, operation: launch.prepareNativeOperation(
+          this.cwd, params.signal ?? new AbortController().signal, identity.runId) };
+        const native = await nativeStart.operation;
+        params = { ...params, cwd: native?.memberIdentity ? native.workingDirectory : this.cwd };
+      }
+      const cwd = params.cwd ?? this.cwd;
       let reviewedFingerprint: Awaited<ReturnType<typeof readWorktreeChangeFingerprint>> | undefined;
       if (params.intent === 'review') {
         const intentInput = params.intentInput && typeof params.intentInput === 'object' && !Array.isArray(params.intentInput)
@@ -5404,14 +5431,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         // can read preferences and their worktree concurrently.
         const [accountSettings, fingerprint] = await Promise.all([
           params.accountSettings ?? this.resolveAccountSettings?.(),
-          typeof intentInput.comparisonId === 'string' ? undefined : readWorktreeChangeFingerprint(params.cwd ?? this.cwd),
+          typeof intentInput.comparisonId === 'string' ? undefined : readWorktreeChangeFingerprint(cwd),
         ]);
         reviewedFingerprint = fingerprint;
         params = { ...params, ...(accountSettings ? { accountSettings } : {}) };
       }
       let preparedParams = await prepareExecutionRunManagerStartParams(
         params,
-        params.cwd ?? this.cwd,
+        cwd,
         resolution.profileCatalog,
         {
           engineRegistry: resolution.engineRegistry,
@@ -5430,7 +5457,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ? input.source as Readonly<Record<string, unknown>> : {};
         const immutable = typeof input.comparisonId === 'string'
           && (source.kind === 'commit' || source.kind === 'revisionRange' || source.kind === 'branch' || source.kind === 'pullRequest');
-        const fingerprint = immutable ? undefined : reviewedFingerprint ?? await readWorktreeChangeFingerprint(params.cwd ?? this.cwd);
+        const fingerprint = immutable ? undefined : reviewedFingerprint ?? await readWorktreeChangeFingerprint(cwd);
         preparedParams = { ...preparedParams, intentInput: { ...input,
           reviewedFingerprint: fingerprint?.kind === 'available' ? fingerprint.fingerprint : null } };
       }
@@ -5503,6 +5530,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
         params: preparedParams,
         hostWorkingDirectory: this.cwd,
+        nativeStart,
         authoredInstructions: ingress.instructions,
         ...(ingress.cwd ? { authoredWorkingFolder: true as const } : {}),
         authoredConnectedServiceIds: Object.entries(ingress.connectedServices?.bindingsByServiceId ?? {})
@@ -5725,6 +5753,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         },
       });
       return started;
+    } catch (error) {
+      if (nativeStart && !this.runs.has(nativeStart.identity.runId)) {
+        try {
+          await params.projectLaunchContext?.disposeNativeOperation?.();
+        } catch {
+          logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId: nativeStart.identity.runId });
+        }
+        throw markExecutionRunStartFailure(error, 'noRunCreated');
+      }
+      throw error;
     } finally {
       await runtimeSnapshot.releaseOwner();
     }

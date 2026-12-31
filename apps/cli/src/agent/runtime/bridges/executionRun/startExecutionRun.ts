@@ -126,6 +126,7 @@ import { createExecutionRunCodedError, EXECUTION_RUN_ACCOUNTS_CHANGED, projectEx
 import { describeUnknownToolListActions } from '@/agent/permissions/toolListActions';
 import { resolveExecutionRunInitialInputLocalId } from './initialInput';
 import { readChosenTeamCredentialModel } from './resolveExecutionRunResumeBackendOptions';
+import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 
 type SendAcp = ExecutionRunTranscriptPublisher;
@@ -172,7 +173,7 @@ function readRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-function markExecutionRunStartFailure<T>(
+export function markExecutionRunStartFailure<T>(
   error: T,
   runCreation: 'noRunCreated',
 ): T {
@@ -342,6 +343,10 @@ type StartExecutionRunArgs = Readonly<{
   directLeadSessionCaller?: true;
   params: ExecutionRunManagerStartParams;
   hostWorkingDirectory?: string;
+  nativeStart?: Readonly<{
+    identity: ReturnType<typeof resolveExecutionRunStartIdentity>;
+    operation: Promise<ExecutionRunNativeOperation | undefined>;
+  }>;
   prepareWorkspaceTarget?: PrepareExecutionRunWorkspaceTarget;
   resolveAttachedQuietInterval?: (
     params: ExecutionRunManagerStartParams,
@@ -475,6 +480,19 @@ type StartExecutionRunArgs = Readonly<{
   ) => Promise<string | undefined>;
 }>;
 
+export function resolveExecutionRunStartIdentity(params: ExecutionRunManagerStartParams) {
+  const requester = params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
+  const reviewChoicesReceipt = params.intent === 'review' && params.sessionId === null
+    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
+      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
+    : undefined;
+  const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : params.actionRequestId?.trim();
+  const requestBoundRunId = actionRequestId
+    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, reviewChoicesReceipt ? undefined : params.fanoutIndex)
+    : null;
+  return { requestBoundRunId, reviewChoicesReceipt, runId: requestBoundRunId ?? `run_${randomUUID()}` };
+}
+
 export async function startExecutionRun(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   return await runWithScmExecutionRunAccountScope({
     admittedAccountId: args.params.admittedAccountId,
@@ -486,15 +504,8 @@ export async function startExecutionRun(args: StartExecutionRunArgs): Promise<Ex
 async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Promise<ExecutionRunStartResult> {
   if (args.params.actionRequestAttributionV1) args = { ...args, params: { ...args.params,
     actionRequestAttributionV1: materializeActionRequestAttributionV1(args.params.actionRequestAttributionV1) } };
-  const requester = args.params.requesterExecutionAuthorization ?? readRunRequesterAuthorization(args.params.projectLaunchContext?.ingress);
-  const reviewChoicesReceipt = args.params.intent === 'review' && args.params.sessionId === null
-    ? readRequesterReviewKey(requester)?.runSignIns?.reviewChoicesReceipt
-      ?? readRequesterAccountActionContext(requester)?.runSignIns?.reviewChoicesReceipt
-    : undefined;
-  const actionRequestId = reviewChoicesReceipt ? requester?.binding.requestId : args.params.actionRequestId?.trim();
-  const requestBoundRunId = actionRequestId
-    ? deriveExecutionRunIdFromActionRequestId(actionRequestId, reviewChoicesReceipt ? undefined : args.params.fanoutIndex)
-    : null;
+  const { requestBoundRunId, reviewChoicesReceipt, runId } =
+    args.nativeStart?.identity ?? resolveExecutionRunStartIdentity(args.params);
   if (requestBoundRunId) {
     await args.recoverRetainedRun?.(requestBoundRunId);
     const existing = args.runs.get(requestBoundRunId);
@@ -503,7 +514,6 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
   // Generated role guidance cannot supply an authored review scope.
   assertPreparedReviewRunStartAllowed(args.params);
   admitExecutionRunMachinePolicy(args.params);
-  const runId = requestBoundRunId ?? `run_${randomUUID()}`;
   // The scoped daemon request can outlive a maintenance read. Retain this
   // pending start through that transport, without consuming Run capacity.
   const releasePreparation = args.budgetRegistry?.retainExecutionRunPreparation(runId, args.params.intent, args.params.requesterWorkAttributionV1);
@@ -530,10 +540,12 @@ async function startExecutionRunInAccountScope(args: StartExecutionRunArgs): Pro
         return projectExistingExecutionRunStartResult(created);
       }
       args.onUncreatedRunStartEnded?.(runId);
-      try {
-        await args.params.projectLaunchContext?.disposeNativeOperation?.();
-      } catch {
-        logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId });
+      if (!args.nativeStart) {
+        try {
+          await args.params.projectLaunchContext?.disposeNativeOperation?.();
+        } catch {
+          logger.warnLocalFile('[EXECUTION RUN] Project launch cleanup failed after Start refusal', { runId });
+        }
       }
       throw markExecutionRunStartFailure(error, 'noRunCreated');
     }
@@ -563,8 +575,11 @@ async function startAdmittedExecutionRun(
       if (!followUp) throw createReviewRunCustodyRefusal();
     }
   }
-  const native = await args.params.projectLaunchContext?.prepareNativeOperation?.(
-    args.params.cwd ?? sessionWorkingDirectory(), args.params.signal ?? new AbortController().signal, runId);
+  const native = args.nativeStart
+    ? await args.nativeStart.operation
+    : await args.params.projectLaunchContext?.prepareNativeOperation?.(
+      args.params.cwd ?? args.hostWorkingDirectory ?? sessionWorkingDirectory(),
+      args.params.signal ?? new AbortController().signal, runId);
   return await (native?.memberIdentity
     ? runWithScmComparisonOperations(createMemberScmComparisonOperations({ native,
       signal: native.signal }),
