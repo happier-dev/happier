@@ -17,7 +17,7 @@ import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubsc
 import type { StorageState } from '@/sync/store/types';
 import {
     getFocusedSessionAddress,
-    subscribeSessionSurfaceVisibility,
+    subscribeFocusedSessionAddress,
 } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -120,7 +120,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
             fireAndForget(publishDesktopAppWindowSurface(next), { tag: 'appWindow.surface' });
         };
         publish();
-        const stopVisibility = subscribeSessionSurfaceVisibility(publish);
+        const stopVisibility = subscribeFocusedSessionAddress(publish);
         return stopVisibility;
     }, [scopeServerId, scopeAccountId, methods]);
 
@@ -473,7 +473,7 @@ export const CurrentSessionPresentationRuntime = React.memo(function CurrentSess
             }
             syncAll();
         }, PRESENTATION_SYNC_STORAGE_SCOPE);
-        const unsubscribeVisibility = subscribeSessionSurfaceVisibility(syncAll);
+        const unsubscribeVisibility = subscribeFocusedSessionAddress(syncAll);
         const unsubscribeComposer = subscribeSessionComposerPresentationTargets(syncAll);
         return () => {
             disposed = true;

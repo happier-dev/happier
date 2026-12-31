@@ -16,6 +16,7 @@ import {
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     resetSessionSurfaceVisibilityForTests,
+    retainVisibleSessionListSurfaces,
     setFocusedSessionId,
 } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { storage } from '@/sync/domains/state/storage';
@@ -151,6 +152,32 @@ describe('CurrentSessionPresentationRuntime subscription scope cost contract', (
         } finally {
             await screen.unmount();
             unregister();
+        }
+    });
+
+    it.each([2, 20])('keeps list-display membership from scanning %i live Sessions', async count => {
+        const scope = { serverId: 'history-presentation-home', accountId: 'history-account' };
+        activeScopeState.value = scope;
+        const sessions = Object.fromEntries(Array.from({ length: count }, (_, index) => {
+            const session = createSessionFixture({ id: `session-${index}`, serverId: scope.serverId, active: true });
+            return [session.id, session];
+        }));
+        let scans = 0;
+        storage.setState({
+            profileScope: scope,
+            sessions: new Proxy(sessions, { ownKeys(target) { scans++; return Reflect.ownKeys(target); } }),
+        });
+        const screen = await renderScreen(<CurrentSessionPresentationRuntime />);
+        try {
+            const before = scans;
+            const release = retainVisibleSessionListSurfaces([{ serverId: scope.serverId, sessionId: 'history-row' }], 'list-display');
+            release();
+            expect.soft(scans - before).toBe(0);
+            const beforeFocus = scans;
+            setFocusedSessionId('session-0', scope.serverId);
+            expect(scans).toBeGreaterThan(beforeFocus);
+        } finally {
+            await screen.unmount();
         }
     });
 

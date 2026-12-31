@@ -354,13 +354,23 @@ export function useFocusedSessionId(): string | null {
     );
 }
 
+export function subscribeFocusedSessionAddress(listener: () => void): () => void {
+    let previous = getFocusedSessionAddress();
+    return subscribeSessionSurfaceVisibility(() => {
+        const address = getFocusedSessionAddress();
+        if (address === previous) return;
+        previous = address;
+        listener();
+    });
+}
+
 export function getFocusedSessionAddress(): SessionAddress | null {
     return sessionSurfaceVisibilityState.focusedSessionAddress;
 }
 
 export function useFocusedSessionAddress(): SessionAddress | null {
     return React.useSyncExternalStore(
-        subscribeSessionSurfaceVisibility,
+        subscribeFocusedSessionAddress,
         getFocusedSessionAddress,
         getFocusedSessionAddress,
     );
