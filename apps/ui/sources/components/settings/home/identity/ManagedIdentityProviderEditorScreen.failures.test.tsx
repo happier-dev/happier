@@ -238,6 +238,12 @@ describe('managed provider failures through the real Action client', () => {
         />);
         expect(screen.getTextContent()).toContain('identityAdministration.oidcSecretAgainForSettings');
         expect(screen.getTextContent()).not.toContain('identityAdministration.secretRetain');
+        // The secret confirms the rules with it, so they are on screen without opening the advanced settings.
+        for (const rule of ['allowed-users', 'allowed-domains', 'groups-any', 'groups-all']) {
+            expect(screen.findByTestId(`identity-provider-${rule}`)).not.toBeNull();
+        }
+        await screen.pressByTestIdAsync('identity-provider-advanced-toggle');
+        expect(screen.findByTestId('identity-provider-store-refresh-token')).toBeNull();
         const reentered = 'new-issuer-secret';
         await act(async () => {
             screen.changeTextByTestId('identity-provider-client-id', 'changed-client');

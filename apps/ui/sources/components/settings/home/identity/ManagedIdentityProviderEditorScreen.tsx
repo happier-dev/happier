@@ -24,6 +24,7 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { readManagedOidcSecretService } from '@/sync/ops/connectedAccounts/managedOidcBrokerAdministration';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -79,6 +80,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
     createProvider?: ManagedOidcCreate;
     additionalDirty?: boolean;
+    /** The page's own fields for who may sign in, in place of the ones under advanced settings. */
     additionalFields?: (editable: boolean, created: ManagedIdentityProviderV1 | null) => React.ReactNode;
     testIdPrefix?: string;
     saveTestId?: string;
@@ -516,7 +518,19 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     if (props.loading) {
         return <ItemGroup><SurfaceStateCard kind="loading" size="line" title={t('common.loading')} /></ItemGroup>;
     }
-    const callbackUrl = provider?.callbackUrl ?? null;
+    const savedInService = provider?.kind === 'oidc' && Boolean(provider.brokerCredential);
+    const secretService = !provider || savedInService ? readManagedOidcSecretService(props.scope, owner, draft.issuer) : undefined;
+    if (!provider && secretService === null) {
+        return <ItemGroup><SurfaceStateCard
+            testID={`${props.testIdPrefix ?? 'identity-provider'}-secret-service-missing`}
+            kind="warning"
+            size="line"
+            title={t('identityAdministration.oidcSecretServiceMissing')}
+            reason={t('identityAdministration.oidcSecretServiceMissingHint')}
+        /></ItemGroup>;
+    }
+    const secretInService = savedInService || Boolean(secretService);
+    const callbackUrl = secretService ? secretService.callbackUrl : provider?.callbackUrl ?? null;
     const validationSignIn = validationFailure?.code === 'team_authentication_required' && ownerTeamId !== null
         ? presentTeamSignInRequired({
             code: validationFailure.code,
@@ -556,15 +570,15 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
                 announce="alert"
                 action={props.onRefreshRequested && refreshRetryable ? { label: t('common.retry'), onPress: props.onRefreshRequested, testID: `${props.testIdPrefix ?? 'identity-provider'}-refresh-retry`, loading: props.refreshing, disabled: props.refreshing } : null}
             /> : null}
-            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} secretAgain={provider?.kind === 'oidc' && Boolean(provider.brokerCredential)} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
-            {callbackUrl ? (
+            <ManagedOidcProviderFields ownerKind={props.owner.kind} draft={draft} isEdit={isEdit} secretInService={secretInService} rulesOnPage={Boolean(props.additionalFields)} advanced={advanced} editable={fieldsEditable} onAdvancedChange={setAdvanced} onChange={update} inputRefs={inputRefs} validation={validation} testIdPrefix={props.testIdPrefix} />
+            {callbackUrl || secretService ? (
                 <ItemGroup description={t('identityAdministration.callbackUrlHint')}>
                     <SettingRow
                         setting={settings.settings.callbackUrl}
                         testID={`${props.testIdPrefix ?? 'identity-provider'}-callback-url`}
-                        subtitle={callbackUrl}
+                        subtitle={callbackUrl ?? t('identityAdministration.oidcCallbackAfterIssuer')}
                         rightElement={<CopiedPill visible={copyFeedback.isCopied()} testID={`${props.testIdPrefix ?? 'identity-provider'}-callback-url-copied`} />}
-                        onPress={() => void copyCallbackUrl(callbackUrl)}
+                        onPress={callbackUrl ? () => void copyCallbackUrl(callbackUrl) : undefined}
                         showChevron={false}
                     />
                 </ItemGroup>

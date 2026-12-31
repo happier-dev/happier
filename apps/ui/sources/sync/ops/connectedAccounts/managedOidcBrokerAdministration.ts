@@ -4,13 +4,26 @@ import {
     OIDC_BROKER_ACTIONS, OIDC_BROKER_PLUGIN_ID, OIDC_BROKER_SECRET_MODE, OIDC_BROKER_SERVICE_ID,
     projectOidcBrokerSignInBinding, type OidcBrokerCredentialV1,
 } from '@happier-dev/protocol/identity/oidcBrokerV1';
-import type { ManagedOidcProviderConfigV1 } from '@happier-dev/protocol/identity/providers';
+import type { ManagedIdentityProviderOwnerV1, ManagedOidcProviderConfigV1 } from '@happier-dev/protocol/identity/providers';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { bindUiBrokerAccount, connectedAccountBrokerFailure, inspectUiDeploymentBrokerProfileCustody } from './connectedAccountBroker';
 import { enrollScopedBrokerEntry, grantScopedBrokerPermission, readScopedBrokerEntryDigest } from './scopedBrokerEnrollment';
+
+/**
+ * Where the client secret of a Team's provider goes: undefined when the Home keeps it, null when this App cannot
+ * reach the service that keeps it. The service's callback address follows the issuer.
+ */
+export function readManagedOidcSecretService(scope: ServerAccountScope, owner: ManagedIdentityProviderOwnerV1, issuer: string):
+    Readonly<{ callbackUrl: string | null }> | null | undefined {
+    if (owner.kind !== 'team') return undefined;
+    const custody = inspectUiDeploymentBrokerProfileCustody(resolveServerProfileScopeIdForIdentifier(scope.serverId));
+    if (custody.kind === 'none') return undefined;
+    if (custody.kind !== 'bound') return null;
+    return { callbackUrl: resolveBrokerOAuthCallbackV1(custody.pin.callbackUrl, issuer.trim())?.href ?? null };
+}
 
 export async function prepareManagedOidcBrokerCredential(input: Readonly<{
     scope: ServerAccountScope;

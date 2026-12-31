@@ -24,8 +24,10 @@ export const ManagedOidcProviderFields = React.memo(function ManagedOidcProvider
     draft: ManagedOidcProviderDraft;
     ownerKind?: 'home' | 'team';
     isEdit: boolean;
-    /** Saving changed sign-in settings needs the client secret typed again. */
-    secretAgain?: boolean;
+    /** A separate service keeps the client secret, so changed sign-in settings and rules need it typed again. */
+    secretInService?: boolean;
+    /** The page has its own fields for who may sign in. */
+    rulesOnPage?: boolean;
     advanced: boolean;
     editable: boolean;
     onAdvancedChange: (advanced: boolean) => void;
@@ -42,13 +44,22 @@ export const ManagedOidcProviderFields = React.memo(function ManagedOidcProvider
             <FieldTextInput {...input} ref={props.inputRefs?.[key]} testID={`${prefix}-${id}`} accessibilityLabel={t(settings.settings[key].titleKey)} value={props.draft[key]} editable={props.editable} error={props.validation?.field === key ? managedOidcValidationMessage(props.validation) : null} onChangeText={(value) => props.onChange(key, value)} />
         } />
     );
+    const rules = <>
+        {field('usersAllowlist', 'allowed-users', { multiline: true }, t('identityAdministration.allowRulesHint'))}
+        {field('emailDomains', 'allowed-domains', { multiline: true })}
+        {field('groupsAny', 'groups-any', { multiline: true })}
+        {field('groupsAll', 'groups-all', { multiline: true })}
+    </>;
+    // A secret typed again also confirms the rules, so they are on screen with it.
+    const rulesBesideSecret = !props.rulesOnPage && props.isEdit && Boolean(props.secretInService);
     return <>
         <SettingSection section={settings.sectionRefs.configuration}><ItemGroup title={t('identityAdministration.configuration')}>
             {field('displayName', 'name')}
             {field('issuer', 'issuer')}
             {field('clientId', 'client-id')}
-            {field('clientSecret', 'client-secret', { secureTextEntry: true, autoComplete: 'off' }, props.isEdit ? t(props.secretAgain ? 'identityAdministration.oidcSecretAgainForSettings' : 'identityAdministration.secretRetain') : undefined)}
+            {field('clientSecret', 'client-secret', { secureTextEntry: true, autoComplete: 'off' }, props.isEdit ? t(props.secretInService ? 'identityAdministration.oidcSecretAgainForSettings' : 'identityAdministration.secretRetain') : undefined)}
         </ItemGroup></SettingSection>
+        {rulesBesideSecret ? <ItemGroup title={t('teams.authentication.detail.restrictions')}>{rules}</ItemGroup> : null}
         <SettingSection section={settings.sectionRefs.advanced}><ItemGroup>
             <ExpandableItem expanded={props.advanced} onExpandedChange={props.onAdvancedChange} header={({ headerProps }) => <Item onPress={headerProps.onPress} accessibilityRole={headerProps.accessibilityRole} accessibilityExpanded={headerProps.accessibilityState.expanded} testID={`${prefix}-advanced-toggle`} title={t(props.advanced ? 'identityAdministration.hideAdvanced' : 'identityAdministration.advanced')} showChevron={false} />}>
                 {props.advanced ? <>
@@ -71,11 +82,8 @@ export const ManagedOidcProviderFields = React.memo(function ManagedOidcProvider
                     {field('emailClaim', 'email-claim')}
                     {field('groupsClaim', 'groups-claim')}
                     <SettingRow setting={settings.settings.fetchUserInfo} showChevron={false} rightElement={<Switch testID={`${prefix}-fetch-user-info`} value={props.draft.fetchUserInfo} disabled={!props.editable} onValueChange={(value) => props.onChange('fetchUserInfo', value)} />} />
-                    <SettingRow setting={settings.settings.storeRefreshToken} showChevron={false} rightElement={<Switch testID={`${prefix}-store-refresh-token`} value={props.draft.storeRefreshToken} disabled={!props.editable} onValueChange={(value) => props.onChange('storeRefreshToken', value)} />} />
-                    {field('usersAllowlist', 'allowed-users', { multiline: true }, t('identityAdministration.allowRulesHint'))}
-                    {field('emailDomains', 'allowed-domains', { multiline: true })}
-                    {field('groupsAny', 'groups-any', { multiline: true })}
-                    {field('groupsAll', 'groups-all', { multiline: true })}
+                    {props.secretInService ? null : <SettingRow setting={settings.settings.storeRefreshToken} showChevron={false} rightElement={<Switch testID={`${prefix}-store-refresh-token`} value={props.draft.storeRefreshToken} disabled={!props.editable} onValueChange={(value) => props.onChange('storeRefreshToken', value)} />} />}
+                    {props.rulesOnPage || rulesBesideSecret ? null : rules}
                     {field('buttonColor', 'button-color', {}, t('identityAdministration.brandingHint'))}
                     {field('iconHint', 'icon-hint')}
                 </> : null}

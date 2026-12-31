@@ -190,6 +190,9 @@ export type OidcEditorWords = Readonly<{
     oidcPreviousCredentialWithdrawalUnconfirmed: string;
     oidcSecretAgainForRules: string;
     oidcSecretAgainForSettings: string;
+    oidcCallbackAfterIssuer: string;
+    oidcSecretServiceMissing: string;
+    oidcSecretServiceMissingHint: string;
     clientAuthenticationMethod: string;
     clientSecretPost: string;
     clientSecretBasic: string;
@@ -425,6 +428,9 @@ export const oidcEditorWordsEnglish: Pick<Readonly<Record<IdentityAdministration
         oidcPreviousCredentialWithdrawalUnconfirmed: 'Provider saved. The previous credential may still work. Revoke it at your identity provider.',
         oidcSecretAgainForRules: 'Enter the client secret again to save these rules.',
         oidcSecretAgainForSettings: 'Enter the client secret again if you change sign-in settings. Otherwise leave it blank.',
+        oidcCallbackAfterIssuer: 'Enter the issuer URL to see this address.',
+        oidcSecretServiceMissing: 'This app can’t add this connection',
+        oidcSecretServiceMissingHint: 'A separate service keeps client secrets for this Home, and this app can’t reach it. Open the Home in the latest Happier app and add the connection there.',
         clientAuthenticationMethod: 'Client authentication', clientSecretPost: 'POST body', clientSecretBasic: 'HTTP Basic', storeRefreshToken: 'Store refresh token', buttonColor: 'Sign-in button color', iconHint: 'Sign-in icon',
         allowRulesHint: 'Enter one value per line. Leave blank for no restriction.', brandingHint: 'Leave blank to use the default sign-in appearance.', invalidScopes: 'Include openid in the requested scopes.', refreshFailed: 'Couldn’t refresh this connection', refreshFailedHint: 'Your edits are kept. Retry to check for changes on the Home.',
         oidcValidationUnavailable: "This sign-in provider is unavailable for validation.",

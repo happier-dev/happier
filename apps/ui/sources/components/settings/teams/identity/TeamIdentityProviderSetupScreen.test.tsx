@@ -242,6 +242,67 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
         expect(screen.findByTestId('team-oidc-groups-all')?.props.accessibilityLabel).toBe('identityAdministration.groupsAll');
     });
 
+    it('asks who may sign in once, with the advanced settings open too', async () => {
+        const screen = await renderSetup();
+        await screen.pressByTestIdAsync('team-oidc-advanced-toggle');
+        expect(screen.findByTestId('team-oidc-scopes')).not.toBeNull();
+        const shown = (name: string) => screen.findAllByProps({ testID: `team-oidc-${name}` }).length;
+        for (const rule of ['allowed-users', 'allowed-domains', 'groups-any', 'groups-all']) expect(shown(rule)).toBe(shown('scopes'));
+    });
+
+    it.each([
+        ['this Home', 'srv_home_one', 'https://service-home.example'],
+        ['another Home at the same address', 'srv_home_two', 'https://service-home.example'],
+    ])('with a secret service pinned to %s, shows the callback address or says the App cannot reach it', async (_which, pinnedHomeId, homeOrigin) => {
+        const appConfig = await import('@/sync/runtime/appConfig');
+        const { resolveBrokerOAuthCallbackV1 } = await import('@happier-dev/protocol/broker/brokerOAuthV1');
+        const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(7));
+        const callbackUrl = 'https://broker.test/v1/broker/oauth/callback';
+        const pin = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: {
+            v: 1, brokerId: 'secret-service', homeId: pinnedHomeId, homeOrigin, callbackUrl,
+            appCallbackUrl: 'https://app.test/oauth/connected-account/callback', proofLifetimeMs: 55_000,
+            wrappingKey: { keyId: 'key-1', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        } });
+        try {
+            serverId = await harness.addHome({ name: 'Service Home', serverUrl: homeOrigin, accountId: 'account-1',
+                teamsEnabled: true, serverIdentityId: 'srv_home_one' });
+            await harness.selectHomes([serverId]);
+            answerTeam();
+            const screen = await renderScreen(<TeamIdentityProviderSetupScreen serverId={serverId} teamId="team-1" providerKind="oidc" />);
+            if (pinnedHomeId === 'srv_home_two') {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('team-oidc-secret-service-missing')).not.toBeNull());
+                expect(screen.getTextContent()).toContain('identityAdministration.oidcSecretServiceMissingHint');
+                expect(screen.findByTestId('team-oidc-client-secret')).toBeNull();
+                return;
+            }
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('identityAdministration.oidcCallbackAfterIssuer'));
+            await act(async () => screen.changeTextByTestId('team-oidc-issuer', 'https://id.example/tenant'));
+            const addressFor = (issuer: string) => resolveBrokerOAuthCallbackV1(callbackUrl, issuer)!.href;
+            expect(screen.getTextContent()).toContain(addressFor('https://id.example/tenant'));
+
+            // A saved provider moved to another issuer needs that issuer's address, not the saved one.
+            const owner = { kind: 'team', teamId: 'team-1' } as const;
+            const savedAddress = addressFor('https://id.example');
+            const entryDigest = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+            const saved = ManagedIdentityProviderV1Schema.parse({ ...provider(), callbackUrl: savedAddress, brokerCredential: {
+                v: 1, owner, homeId: pinnedHomeId, brokerId: 'secret-service', entryDigest,
+                permission: { permissionId: '2ea589ea-5c45-47c7-ab55-22107e42d441', permissionDigest: entryDigest },
+                returnUrl: `${homeOrigin}/oauth/provider-1/callback`, callbackUrl: savedAddress,
+            } });
+            harness.answer(serverId, '/v1/identity/providers/list', { body: { items: [saved], unreadableCount: 0 } });
+            const editor = await renderScreen(<TeamManagedIdentityProviderEditorScreen
+                serverId={serverId} teamId="team-1" connectionId="connection-1" providerId="provider-1" />);
+            await waitForHomeGovernance(() => expect(editor.getTextContent()).toContain(savedAddress));
+            await act(async () => editor.changeTextByTestId('identity-provider-issuer', 'https://moved.example'));
+            expect(editor.getTextContent()).toContain(addressFor('https://moved.example'));
+            expect(editor.getTextContent()).not.toContain(savedAddress);
+        } finally {
+            pin.mockRestore();
+        }
+    });
+
     it('creates the Team-owned OIDC provider and attaches that exact provider to the Team', async () => {
         const screen = await renderSetup();
         await fillOidc(screen);
