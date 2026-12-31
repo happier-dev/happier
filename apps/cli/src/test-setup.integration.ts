@@ -14,6 +14,7 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[]>> = 
   'scripts/build.test.ts': ['@happier-dev/agents'],
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk', '@happier-dev/triage-protocol', '@happier-dev/triage-sources'],
   'src/daemon/agentRuntime/runnerManagedProviderPublicHandoff.composed.integration.test.ts': ['@happier-dev/plugin-sdk'],
+  'src/deployments/deploymentReviewParity.composed.integration.spec.ts': ['@happier-dev/plugins-deploy-railway', '@happier-dev/plugins-machine-railway'],
   'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/bundleDaemonRuntime.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],
