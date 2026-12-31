@@ -75,6 +75,12 @@ describe('an Agent start waiting for its answer', () => {
         for (const fact of [t('newSession.startAs.agent'), 'Codex', t('actionPresentation.fieldLabels.Computer'), builtInApprovalProfileTitle(profileId)!,
             t('agentInput.permissionMode.default'), firstMessage]) expect(text).toContain(fact);
         for (const raw of ['happier.agent.codex', 'resumable', 'long_lived', 'request_response', '600000', profileId, '(json)']) expect(text).not.toContain(raw);
+        // A Run with a title says it first, once; its other labels wait with the host's values.
+        if ('display' in actionArgs) {
+            expect(text.split(actionArgs.display.title)).toHaveLength(2);
+            expect(text.indexOf(actionArgs.display.title)).toBeLessThan(text.indexOf('Codex'));
+            expect(text).not.toContain(actionArgs.display.participantLabel);
+        }
         // The task can run long, so nothing a person decides waits unseen beneath it.
         expect(text.indexOf(firstMessage)).toBeGreaterThan(text.indexOf(builtInApprovalProfileTitle(profileId)!));
         await expandDisclosureAsync(page.findAllByTestId('approvals.technical-details'));

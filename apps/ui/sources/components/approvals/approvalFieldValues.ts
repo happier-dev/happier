@@ -22,6 +22,7 @@ import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPoli
 import {
     WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
 } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -310,6 +311,15 @@ export function readApprovalChoiceLabels(row: Pick<Extract<ApprovalActionFieldsP
         ? tLoose(option.labelKey) : option.label).join(', ') ?? row.value;
 }
 
+/** A Run's title is what a person tells it by, so it reads on its own; its other labels stay under Technical details. */
+function liftRunTitle(row: ApprovalActionFieldsPresentation['rows'][number], actionArgs: unknown): ApprovalActionFieldsPresentation['rows'] | null {
+    const { title } = readRecord(readRecord(actionArgs).display);
+    if (row.kind !== 'value' || typeof title !== 'string') return null;
+    const entries = row.entries?.filter(entry => entry.label !== 'Title') ?? [];
+    return [{ kind: 'value', path: 'display.title', title: localizeBuiltinInputFieldTitle('Title'), value: title },
+        ...(entries.length > 0 ? [{ ...row, entries }] : [])];
+}
+
 /** Use the App vocabulary for host fields, including labels inferred from structured input. */
 function localizeHostApprovalFieldTitles(actionId: string, actionArgs: unknown, described: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     const presentation = actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1 ? presentSessionInputHandoffFields(described, actionArgs) : described;
@@ -324,6 +334,8 @@ function localizeHostApprovalFieldTitles(actionId: string, actionArgs: unknown, 
     const nextAdminAccess = previousAdminAccess?.kind === 'value'
         ? presentation.rows.find(row => row.kind === 'value' && row.path === 'adminAccess.mode') : undefined;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
+        const runTitle = row.path === 'display' && readAgentStartActionV1(actionId)?.kind === 'execution_run' ? liftRunTitle(row, actionArgs) : null;
+        if (runTitle) return runTitle;
         if (row.kind === 'value' && row.technical) return [row];
         if (nextAdminAccess && row === previousAdminAccess) return [];
         if (row === nextAdminAccess && row.kind === 'value' && previousAdminAccess?.kind === 'value') {

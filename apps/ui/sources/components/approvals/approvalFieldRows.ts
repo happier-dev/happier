@@ -546,7 +546,8 @@ function placeRunStart(presentation: ApprovalFieldsPresentation, request: Approv
     const { rows } = presentation;
     const isFolder = (row: ApprovalFieldRow) => row.path === 'cwd';
     const isTask = (row: ApprovalFieldRow) => row.path === 'instructions';
-    return { ...presentation, rows: [...rows.filter(row => !isFolder(row) && !isTask(row)), ...computer, ...rows.filter(isFolder), ...rows.filter(isTask)] };
+    const isTitle = (row: ApprovalFieldRow) => row.path === 'display.title';
+    return { ...presentation, rows: [...rows.filter(isTitle), ...rows.filter(row => !isFolder(row) && !isTask(row) && !isTitle(row)), ...computer, ...rows.filter(isFolder), ...rows.filter(isTask)] };
 }
 
 /** The facts a person judges: what the reader already knows and what no person reads waits in Technical details. */
