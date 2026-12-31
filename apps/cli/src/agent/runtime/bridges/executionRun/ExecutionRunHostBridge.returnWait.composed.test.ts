@@ -1,11 +1,12 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { expect, it, vi } from 'vitest';
 
-import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentRoutingIdForContributionIdentity, indexAgentRoutingIdsByContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
 import { sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
+import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { startHappyServer } from '@/mcp/startHappyServer';
 import { readPendingExecutionRunWorkerUpdates } from '@/daemon/executionRunRegistry';
 import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
@@ -151,3 +152,68 @@ it.each(['starting', 'reopened'] as const)('settles the captured wait when the h
     },
   });
 }, 60_000);
+
+it.each(['session-stop', 'workflow-input-stop', 'shared-wait'] as const)(
+  'stops only exclusive Run output waits on %s', async mode => {
+    const background = createNativeSessionBoundary();
+    const foreground = createNativeSessionBoundary();
+    using reads = vi.spyOn(ExecutionRunHostBridge.prototype, 'waitForOutput');
+    await withAdmittedSessionRun({
+      parentRuntime: true,
+      nativeParentTurn: true,
+      resume: true,
+      registerHomeRoutes(home) {
+        home.post('/v2/sessions/admitted-session/pending/:id/discard', async (_request, reply) =>
+          reply.code(404).send({ error: 'not-found' }));
+      },
+      run: async fixture => {
+        await fixture.submitLeadPrompt('Start independent work and wait for the other helper.');
+        fixture.nativeOpen.mockImplementationOnce(background.open);
+        const backgroundRun = await fixture.startAttachedFromLead();
+        await background.waitForInputs(1);
+        fixture.nativeOpen.mockImplementationOnce(foreground.open);
+        const { runId: foregroundRunId } = await fixture.startAttachedFromLead();
+        await foreground.waitForInputs(1);
+
+        const waitForOutput = { kind: 'review_walkthrough', comparisonId: 'comparison' };
+        const waiting = fixture.rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_AGENT_TOOL_CALL_V1, {
+          toolName: 'action_execute',
+          toolCallId: crypto.randomUUID(),
+          args: { actionId: EXECUTION_RUN_GET_ACTION_ID_V1,
+            input: { sessionId: fixture.session.sessionId, runId: foregroundRunId, waitForOutput } },
+        });
+        await Promise.race([
+          vi.waitFor(() => expect(reads).toHaveBeenCalledWith(foregroundRunId, waitForOutput, expect.anything()),
+            { timeout: 12_000 }),
+          waiting.then(() => { throw new Error('The Run output wait ended before Stop.'); }),
+        ]);
+        const otherWait = mode === 'shared-wait' ? fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET,
+          { runId: foregroundRunId, waitForOutput }, { verifiedPeerAuthority: 'present_user' }) : undefined;
+        if (otherWait) await vi.waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
+
+        if (mode === 'workflow-input-stop') {
+          const [localId] = fixture.readLeadInputs()[0]?.inputIds ?? [];
+          if (!localId) throw new Error('Missing admitted step input');
+          await expect(cancelSessionInput({ credentials: fixture.credentials, sessionId: fixture.session.sessionId, localId }))
+            .resolves.toMatchObject({ kind: 'turn_cancel_requested' });
+        } else {
+          await fixture.rpc.invokeLocal('abort', {}, { verifiedPeerAuthority: 'present_user' });
+        }
+
+        await waiting;
+        background.complete(JSON.stringify({ summary: 'Background work completed', deliverables: [] }));
+        const observeRun = (runId: string) => fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT,
+          { runId, timeoutSeconds: 10 }, { verifiedPeerAuthority: 'present_user' });
+        await expect(observeRun(backgroundRun.runId)).resolves.toMatchObject({ ok: true, status: 'succeeded' });
+        if (otherWait) {
+          expect(foreground.isDisposed()).toBe(false);
+          foreground.complete(JSON.stringify({ summary: 'Shared work completed', deliverables: [] }));
+          await expect(otherWait).resolves.toMatchObject({ run: { status: 'succeeded' } });
+        } else {
+          await vi.waitFor(() => expect(foreground.isDisposed()).toBe(true), { timeout: 5_000 });
+          await expect(observeRun(foregroundRunId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+        }
+      },
+    });
+  }, 60_000,
+);

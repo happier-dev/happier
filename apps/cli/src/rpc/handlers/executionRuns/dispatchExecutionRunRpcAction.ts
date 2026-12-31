@@ -1435,7 +1435,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           canSend: observation?.canResumeInterruptedInput,
         })) return invalidParams();
       }
-      if (parsed.waitForOutput) await params.manager.waitForOutput(parsed.runId, parsed.waitForOutput, opts?.signal);
+      if (parsed.waitForOutput) {
+        const starter = opts?.runtimeAccountContext ? readAdmittedAgentStarterV1(opts.runtimeAccountContext) : undefined;
+        const releaseWait = params.manager.observeRunWait?.(parsed.runId, starter);
+        try {
+          await params.manager.waitForOutput(parsed.runId, parsed.waitForOutput, opts?.signal);
+        } finally {
+          releaseWait?.();
+        }
+      }
       const observedInputTurn = parsed.waitForInputId
         ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal,
           opts?.permissionRequestStore === undefined ? undefined : observation?.onInputAttention)

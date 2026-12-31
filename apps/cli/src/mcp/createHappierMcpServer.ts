@@ -579,15 +579,32 @@ function createHappierMcpToolRuntime(
   /** The bound Session's host handles Run requests for the requester of this admitted turn. */
   const readBoundRunOptions = (options?: Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]) => {
     const caller = options?.actionCaller;
-    const actionRequestAttributionV1 = options?.runtimeAccountContext?.actionRequestAttributionV1;
-    const localActionContext = toolSurface === 'agent' && actionRequestAttributionV1?.requester
+    const context = options?.runtimeAccountContext;
+    const actionRequestAttributionV1 = context?.actionRequestAttributionV1;
+    const requesterContext = toolSurface === 'agent' && actionRequestAttributionV1?.requester
       && caller?.kind === 'session' && caller.sessionId === client.sessionId
       ? { surface: 'agent' as const, actionCaller: caller, actionRequestAttributionV1 }
       : undefined;
-    return !localActionContext && !options?.signal && !options?.onSnapshot ? undefined : {
-      ...(localActionContext ? { localActionContext } : {}),
+    return !requesterContext && !options?.signal && !options?.onSnapshot ? undefined : {
+      ...(requesterContext ? { localActionContext: requesterContext } : {}),
       ...(options?.signal ? { signal: options.signal } : {}),
       ...(options?.onSnapshot ? { onSnapshot: options.onSnapshot } : {}),
+    };
+  };
+
+  const readBoundRunWaitOptions = (options?: Parameters<NonNullable<ActionExecutorDeps['executionRunWait']>>[2]) => {
+    const bound = readBoundRunOptions(options);
+    const context = options?.runtimeAccountContext;
+    if (toolSurface !== 'agent' || !context?.sessionInputSource) return bound;
+    return {
+      ...bound,
+      localActionContext: {
+        ...bound?.localActionContext,
+        surface: 'agent' as const,
+        actionCaller: context.actionCaller,
+        sessionInputSource: context.sessionInputSource,
+        runtimeRunId: context.runtimeRunId,
+      },
     };
   };
 
@@ -793,7 +810,7 @@ function createHappierMcpToolRuntime(
       executionRunList: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.list(request, readBoundRunOptions(options))),
       executionRunGet: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
-        await executionRuns.get(request, readBoundRunOptions(options))),
+        await executionRuns.get(request, request.waitForOutput ? readBoundRunWaitOptions(options) : readBoundRunOptions(options))),
       executionRunStop: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.stop(request, readBoundRunOptions(options))),
       executionRunAction: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => {
@@ -806,15 +823,8 @@ function createHappierMcpToolRuntime(
         await executionRuns.send({ ...request, sessionId }, readRunTurnContext(options))),
       executionRunStreamStart: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
         await executionRuns.streamStart(request, readRunTurnContext(options))),
-      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () => {
-        const bound = readBoundRunOptions(options);
-        const context = options?.runtimeAccountContext;
-        if (toolSurface !== 'agent' || !context?.sessionInputSource) return await executionRuns.wait(request, bound);
-        return await executionRuns.wait(request, { ...bound, localActionContext: {
-          ...bound?.localActionContext, surface: 'agent', actionCaller: context.actionCaller,
-          sessionInputSource: context.sessionInputSource, runtimeRunId: context.runtimeRunId,
-        } });
-      }),
+      executionRunWait: async (sessionId, request, options) => await runForBoundSession(sessionId, async () =>
+        await executionRuns.wait(request, readBoundRunWaitOptions(options))),
 
       ...(sessionList ? { sessionList } : {}),
       ...(opts?.sessionRead ? { sessionRead: opts.sessionRead } : {}),
