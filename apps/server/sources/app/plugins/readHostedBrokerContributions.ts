@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
-import type { CustomFetch } from 'openid-client';
 import type { HttpService } from '@happier-dev/cli-common/plugins/http';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import type { BrokerEntryHeaderV1, BrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -43,8 +42,16 @@ export type HostedBrokerOperatorOptions = Readonly<{
     openOperatorWebSocket?: HttpService['openWebSocket'];
 }>;
 
+/** What this transport reads of a request. It fits both the platform's fetch and an OpenID client's own fetch type. */
+type HostedBrokerProviderFetch = (url: string | URL | Request, init?: Readonly<{
+    method?: string;
+    headers?: RequestInit['headers'];
+    body?: string | object | null;
+    signal?: AbortSignal | null;
+}>) => Promise<Response>;
+
 /** Adapt the native exchanges to the Broker's shared HTTP transport. */
-export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): CustomFetch {
+export function createHostedBrokerProviderFetch(http: Pick<HttpService, 'request'>, signal: AbortSignal): HostedBrokerProviderFetch {
     return async (url, init) => {
         const headers = new Headers(init?.headers);
         const { method, body } = init ?? {};
