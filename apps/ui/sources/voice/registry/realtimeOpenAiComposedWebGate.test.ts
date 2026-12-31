@@ -2461,6 +2461,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
     serveHostedVoiceCalls();
     const serveHosted = voiceRequest.getMockImplementation();
+    const stored: Record<string, unknown>[] = [];
     voiceRequest.mockImplementation((path, init, url) => {
       if (path === '/v2/sessions/query') {
         const query = JSON.parse(String(init?.body)) as { storage: string };
@@ -2471,8 +2472,15 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       if (path === '/v2/sessions/archived') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
       if (path === `/v1/sessions/${conversation.id}/messages` && (init?.method ?? 'GET') === 'GET') {
         return Response.json({ messages: [{ id: 'local-words', localId: null, seq: 1, createdAt: 1, messageRole: 'user',
-          content: { t: 'plain', v: buildRealtimeConversationRawRecord({ id: 'local-words', role: 'user', text: earlierWords }) } }],
+          content: { t: 'plain', v: buildRealtimeConversationRawRecord({ id: 'local-words', role: 'user', text: earlierWords }) } }, ...stored],
           hasMore: false, nextBeforeSeq: null });
+      }
+      if (path === `/v2/sessions/${conversation.id}/messages` && init?.method === 'POST') {
+        const { localId, messageRole, content } = JSON.parse(String(init.body)) as Record<string, unknown>;
+        const seq = stored.length + 2;
+        const note = { id: `stored-note-${seq}`, seq, localId, createdAt: seq };
+        stored.push({ ...note, messageRole, content });
+        return Response.json({ didWrite: true, message: note });
       }
       return serveHosted?.(path, init, url);
     });
