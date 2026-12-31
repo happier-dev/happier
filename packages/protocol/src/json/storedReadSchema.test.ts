@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import * as m from 'zod/mini';
-import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart, optionalAnswerSection } from './storedReadSchema.js';
+import { answerReader, createAnswerReadSchema, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart, optionalAnswerSection } from './storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../plugins/actions/jsonSchemaValidation.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
-import { lazyZodSchema } from '../lazyZodSchema.js';
+import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 
 describe('stored JSON schema derivation', () => {
     it('shares one stored projection for a resolved definition and its concrete schema', () => {
@@ -316,6 +316,142 @@ it('projects deferred Mini and Core readers with their concrete reference identi
 });
 
 describe('answers of a newer Home', () => {
+    it('reads stored data of a marked part through the projection of that part', () => {
+        const versions = z.union([z.tuple([z.literal(1)]), z.tuple([z.literal(1), z.literal(2)])]);
+        const marked = exactAnswerPart(defineStoredReadProjection(versions, () => z.pipe(
+            z.transform((value: unknown) => Array.isArray(value) ? value.filter(version => version <= 2) : value), versions,
+        )));
+        const schema = z.strictObject({ versions: marked });
+        expect(createStoredReadSchema(schema).parse({ versions: [1, 2, 3], extra: true })).toEqual({ versions: [1, 2] });
+        expect(createStoredReadSchema(schema.shape.versions).parse([1, 2, 3])).toEqual([1, 2]);
+        expect(answerReader(schema).safeParse({ versions: [1, 2, 3] }).success).toBe(false);
+    });
+
+    it('keeps an exact part registered by a lazy definition', () => {
+        const part = lazyDefinition(() => exactAnswerPart(z.strictObject({ kind: z.literal('known') })));
+        const answer = answerReader(z.strictObject({ part }));
+        expect(part.safeParse({ kind: 'known', extra: true }).success).toBe(false);
+        expect(answer.safeParse({ part: { kind: 'known' }, extra: true })).toEqual({
+            success: true, data: { part: { kind: 'known' } },
+        });
+        expect(answer.safeParse({ part: { kind: 'known', extra: true } }).success).toBe(false);
+    });
+
+    it.each(['unmarked', 'marked'] as const)('keeps a marked answer exact when the %s answer is read first', first => {
+        const part = z.strictObject({ kind: z.literal('known') });
+        const unmarked = answerReader(z.strictObject({ part }));
+        const marked = answerReader(lazyZodSchema(() => z.strictObject({ part: exactAnswerPart(part) })));
+        const future = { part: { kind: 'known', extra: true } };
+        if (first === 'unmarked') expect(unmarked.parse(future)).toEqual({ part: { kind: 'known' } });
+        expect(part.safeParse(future.part).success).toBe(false);
+        expect(marked.safeParse(future).success).toBe(false);
+        expect(unmarked.parse(future)).toEqual({ part: { kind: 'known' } });
+    });
+
+    it('keeps reference identity in the published schema when a part is marked', () => {
+        const part = lazyZodSchema(() => z.strictObject({ kind: z.literal('known') }).check(z.refine(() => true)));
+        const plain = z.strictObject({ one: part, two: part, three: part });
+        const marked = z.strictObject({ one: exactAnswerPart(part), two: part, three: exactAnswerPart(part) });
+        const json = (schema: typeof plain) => JSON.stringify(z.toJSONSchema(schema, { reused: 'ref' }));
+        expect(json(marked)).toBe(json(plain));
+    });
+
+    it('keeps a marked lazy union intact when its containing union retries', () => {
+        const part = lazyDefinition(() => exactAnswerPart(z.union([
+            z.strictObject({ kind: z.literal('proof'), token: z.string() }),
+            z.strictObject({ kind: z.literal('denied') }),
+        ])));
+        const answer = answerReader(z.union([part, z.strictObject({ kind: z.literal('local') })]));
+        expect(answer.parse({ kind: 'local', extra: true })).toEqual({ kind: 'local' });
+        expect(answer.safeParse({ kind: 'proof', token: 'valid', extra: true }).success).toBe(false);
+    });
+
+    it('keeps reflection exact and builds the tolerant projection only after the first refusal', () => {
+        let constructions = 0;
+        let projections = 0;
+        let checks = 0;
+        const source = lazyZodSchema(() => {
+            constructions += 1;
+            return z.strictObject({ items: z.array(z.strictObject({ id: z.string() })) }).check(
+                z.refine(() => { checks += 1; return true; }),
+            );
+        });
+        defineStoredReadProjection(source, () => {
+            projections += 1;
+            return z.object({ items: z.array(z.object({ id: z.string() })) });
+        });
+        const wrapped = createAnswerReadSchema(source);
+        expect(constructions).toBe(0);
+        const exact = { items: [{ id: 'existing' }] };
+        expect(wrapped.parse(exact)).toEqual(exact);
+        expect(constructions).toBe(1);
+        expect(projections).toBe(0);
+        expect(checks).toBe(1);
+        expect(wrapped._zod.def).toBe(source._zod.def);
+        expect(wrapped.shape.items).toBe(source.shape.items);
+        expect(JSON.stringify(z.toJSONSchema(wrapped))).toBe(JSON.stringify(z.toJSONSchema(source)));
+        const future = { items: [{ id: 'existing', rowExtra: true }], rootExtra: true };
+        expect(wrapped.parse(future)).toEqual(exact);
+        expect(answerReader(source).parse(future)).toEqual(exact);
+        expect(projections).toBe(1);
+    });
+
+    it('uses the original input and a fresh issue list after a checked object has refused it', async () => {
+        const source = z.strictObject({ value: z.string().check(z.trim()) }).check(
+            z.refine(async value => value.value === 'admitted', { message: 'refused value' }),
+        );
+        const wrapped = createAnswerReadSchema(source);
+        expect(await wrapped.parseAsync({ value: ' admitted ', extra: true })).toEqual({ value: 'admitted' });
+        const refused = await wrapped.safeParseAsync({ value: 'refused', extra: true });
+        expect(refused.success ? [] : refused.error.issues).toMatchObject([{ code: 'custom', message: 'refused value' }]);
+    });
+
+    it('keeps three untagged union members distinct and reflects their existing options', () => {
+        const source = z.union([
+            z.strictObject({ id: z.string(), nested: z.strictObject({ value: z.string() }) }),
+            z.strictObject({ id: z.string(), cursor: z.string() }),
+            z.strictObject({ id: z.string(), issue: z.literal('refused') }),
+        ]);
+        const wrapped = createAnswerReadSchema(source);
+        expect(wrapped.def.options).toBe(source.def.options);
+        expect(JSON.stringify(z.toJSONSchema(wrapped))).toBe(JSON.stringify(z.toJSONSchema(source)));
+        for (const [exact, extra] of [
+            [{ id: 'a', nested: { value: 'kept' } }, { nested: { value: 'kept', nestedExtra: true } }],
+            [{ id: 'b', cursor: 'next' }, {}],
+            [{ id: 'c', issue: 'refused' }, {}],
+        ]) {
+            const future = { ...exact, ...extra, rootExtra: true };
+            expect(wrapped.parse(future)).toEqual(exact);
+            expect(wrapped.parse(future)).toEqual(answerReader(source).parse(future));
+        }
+    });
+
+    it('composes wrapped definitions while keeping exact children and native discriminators', () => {
+        const proof = exactAnswerPart(z.strictObject({ token: z.string() }));
+        const known = z.strictObject({
+            kind: z.literal('known'), row: z.strictObject({ id: z.string() }), proof: z.optional(proof),
+        });
+        const wrapped = createAnswerReadSchema(known);
+        const other = z.strictObject({ kind: z.literal('other') });
+        const exact = { kind: 'known', row: { id: 'value' } };
+        const future = { ...exact, row: { ...exact.row, rowExtra: true }, rootExtra: true };
+        expect(z.array(wrapped).parse([future])).toEqual([exact]);
+        expect(z.union([wrapped, other]).parse(future)).toEqual(exact);
+        expect(z.discriminatedUnion('kind', [wrapped, other]).parse(future)).toEqual(exact);
+        expect(createAnswerReadSchema(z.extend(wrapped, { next: z.string() })).parse({ ...future, next: 'page' }))
+            .toEqual({ ...exact, next: 'page' });
+        expect(wrapped.shape.row).toBe(known.shape.row);
+        expect(wrapped.shape.row.safeParse(future.row).success).toBe(false);
+        const enclosing = createAnswerReadSchema(z.strictObject({ values: z.array(wrapped) }));
+        expect(enclosing.parse({ values: [future], envelopeExtra: true })).toEqual({ values: [exact] });
+        expect(enclosing.safeParse({ values: [{ ...future, proof: { token: 'proof', extra: true } }] }).success)
+            .toBe(false);
+        const moreSpecific = z.strictObject({ ...known.shape, evidence: z.string() });
+        const plainUnion = createAnswerReadSchema(z.union([wrapped, moreSpecific, other]));
+        expect(plainUnion.parse({ ...exact, evidence: 'present' })).toEqual({ ...exact, evidence: 'present' });
+        expect(plainUnion.parse({ ...future, evidence: 'present' })).toEqual({ ...exact, evidence: 'present' });
+    });
+
     it('leaves an unknown field of a closed part out and keeps what open objects carry', () => {
         const answer = z.looseObject({ row: z.strictObject({ id: z.string(), viewer: z.optional(z.strictObject({ unread: z.boolean() })) }) });
         const read = answerReader(answer);
