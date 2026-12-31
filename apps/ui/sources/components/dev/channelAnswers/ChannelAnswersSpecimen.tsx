@@ -54,7 +54,7 @@ function Pair() {
 }
 
 function ByItself() {
-    return <SentByItselfLetter head={{ title: 'Lena', question: 'Do you deliver to Austria?', detail: t('channelAnswer.from', { account: '@littlekiln · Nora' }) }}
+    return <SentByItselfLetter head={{ title: 'Lena', question: 'Do you deliver to Austria?', channel: 'telegram', detail: t('channelAnswer.from', { account: '@littlekiln · Nora' }) }}
         allowedBy={SENTENCE} text={DELIVERY} sent={{ at: SENT_AT }} {...useAskFirst(true, 'channel-answer.ask-first')} />;
 }
 
