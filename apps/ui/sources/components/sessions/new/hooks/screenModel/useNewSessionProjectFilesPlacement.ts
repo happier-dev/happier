@@ -58,7 +58,7 @@ export function readSelectedManagedProject(input: Readonly<{
     const { hydratedPlacement: hydrated, machine } = input;
     const source = hydrated?.kind === 'machine' ? hydrated.projectFilesSource : undefined;
     const workspace = hydrated?.kind === 'in_place' ? hydrated.workspace
-        : source?.kind === 'managed' ? source.workspace : undefined;
+        : source && 'kind' in source ? source.workspace : undefined;
     if (!workspace || !machine || !areServerProfileIdentifiersEquivalent(machine.serverId, workspace.serverId)) return;
     if (input.selectedPath
         && normalizeWorkspaceRootPathV1(input.selectedPath) !== normalizeWorkspaceRootPathV1(workspace.rootPath)) return;
