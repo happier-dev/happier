@@ -886,6 +886,12 @@ test('workspace input identity includes extended config and shipped resource mod
   const extended = join(root, 'tsconfig.tests.json');
   writeFileSync(extended, JSON.stringify({ compilerOptions: { strict: true } }));
   const before = readWorkspacePackageInputFingerprint({ packageDir: root });
+  // A run on a worker gets some files as read-only links.
+  chmodSync(join(root, 'package.json'), 0o644);
+  const writable = readWorkspacePackageInputFingerprint({ packageDir: root });
+  chmodSync(join(root, 'package.json'), 0o444);
+  assert.equal(readWorkspacePackageInputFingerprint({ packageDir: root }), writable);
+  chmodSync(join(root, 'package.json'), 0o644);
   writeFileSync(extended, JSON.stringify({ compilerOptions: { strict: false } }));
   assert.notEqual(readWorkspacePackageInputFingerprint({ packageDir: root }), before);
   if (process.platform !== 'win32') {

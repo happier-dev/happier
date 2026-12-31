@@ -816,7 +816,8 @@ function readWorkspacePackageInputIdentity({
   for (const path of paths) {
     const identityPath = identityPathFor(path);
     const stat = lstatSync(path, { bigint: true });
-    partHash(pathPart(path)).update(`${identityPath}\0${stat.mode}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
+    // A read-only link to a source is the same input as its writable copy: one in ten builds of a worker repeated another for it.
+    partHash(pathPart(path)).update(`${identityPath}\0${stat.mode | 0o200n}\0${readWorkspaceBuildFileDigestAtStat(path, stat)}\0`);
   }
   const compiler = partHash('compiler');
   compiler.update(`compiler-installation:${identityPathFor(compilerInstallationDir)}\0`);
