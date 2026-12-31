@@ -33,6 +33,7 @@ describe('Home search FTS5 owner', () => {
             ].join('\n'), 'utf8');
 
             const compiled = spawnSync('bun', [
+                '--conditions=happier-source',
                 builder,
                 `--target=bun-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`,
                 `--entrypoint=${entrypoint}`,
