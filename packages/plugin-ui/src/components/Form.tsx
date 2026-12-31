@@ -704,7 +704,7 @@ type FormCommonProps = Readonly<{
   // Custom-entry and several-line confidential hints belong to the host's shared input controls, rather than
   // author Form fields.
   hints: Omit<ActionFormHints, 'fields'> & Readonly<{
-    fields: readonly Omit<ActionFormHints['fields'][number], 'allowCustomValue' | 'multiline'>[];
+    fields: readonly Omit<ActionFormHints['fields'][number], 'allowCustomValue' | 'emptyValue' | 'multiline'>[];
   }>;
   value: Readonly<Record<string, unknown>>;
   onChange: (value: Record<string, unknown>) => void;
