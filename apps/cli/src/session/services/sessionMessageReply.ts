@@ -1,5 +1,6 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { createHash } from 'node:crypto';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import axios from '@/api/client/credentialAxios';
 import { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, readSessionInputAuthority, readSessionInputRequest,
   type SessionMessageProvenance, type SessionInputReplyIntentV1, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -31,7 +32,7 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { logger } from '@/ui/logger';
 import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from './resolveSessionTransportContext';
-import { sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
+import { bindPeerSessionReturn, PEER_SESSION_RETURN_BINDING_META_KEY, sendSessionMessage, waitForSessionInputResult } from './sendSessionMessage';
 
 type ReplyPublisher = Pick<ApiSessionClient, 'mutateSessionMessageReply'>;
 /** Original custody supplies every routing/correlation fact; Account composition supplies the resource codec. */
@@ -233,6 +234,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   displayText?: string;
   outcome: 'answer' | 'pass' | 'failed' | 'cancelled' | 'terminal_no_result';
   mode: 'wait' | 'continue';
+  deferToNextTurn?: boolean;
   /** Actual answering Session from the question owner, not display attribution. */
   senderSessionId?: string;
   answeredBy?: SessionMessageProvenance;
@@ -267,7 +269,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
         ...(input.requestKind === 'question_deferred' ? {} : { returnedAnswer: {
           requestSessionId: input.requestSessionId, requestLocalId: input.requestLocalId,
-          outcome: input.outcome, delivery: 'wake',
+          outcome: input.outcome, delivery: input.deferToNextTurn ? 'next_turn' : 'wake',
           ...(senderSessionId ? { senderSessionId } : {}),
           ...(input.answeredBy ? { answeredBy: input.answeredBy } : {}),
           ...(input.sourceMessageRef ? { sourceMessageRef: input.sourceMessageRef } : {}),
@@ -350,14 +352,23 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         });
         continue;
       }
-      if (target.mode === 'e2ee') {
+      const peerReturnSource = !progress.humanOrigin && !progress.discussion
+        && readSessionAccessProjectionRoleV1(target.rawSession) === 'recipient' ? progress.sourceSession : undefined;
+      if (target.mode === 'e2ee' || peerReturnSource
+        && (input.credentials.encryption || target.accountEncryptionCurrentness?.mode !== 'plain')) {
         const original = await findPersistedSessionUserMessageAdmission({
           token: input.credentials.token, sessionId: entry.requestSessionId, localId: entry.requestLocalId,
-          queryContext: { encryptionMode: 'e2ee', ...target.ctx }, signal: input.signal, includeRetainedInput: true,
+          queryContext: target.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...target.ctx },
+          signal: input.signal, includeRetainedInput: true,
         }).catch(() => null);
         const request = original && (readSessionInputRequest(original.meta, 'stored') ?? readSessionInputAuthority(original.meta, 'stored'));
         const destination = request && replyDestination(request.discussionAddressing, request.replyIntent?.humanOrigin, request.sourceSession);
-        if (!destination || !sameStrictJsonValue(destination, replyDestination(progress.discussion, progress.humanOrigin, progress.sourceSession))) {
+        const peerBinding = peerReturnSource
+          ? bindPeerSessionReturn(input.credentials, entry.requestSessionId, entry.requestLocalId, peerReturnSource) : undefined;
+        const matches = peerReturnSource
+          ? peerBinding !== undefined && original?.meta[PEER_SESSION_RETURN_BINDING_META_KEY] === peerBinding
+          : destination && sameStrictJsonValue(destination, replyDestination(progress.discussion, progress.humanOrigin, progress.sourceSession));
+        if (!matches) {
           logger.debug('[SessionReply] Original return destination unavailable or inconsistent', {
             requestSessionId: entry.requestSessionId, requestLocalId: entry.requestLocalId,
           });
@@ -410,6 +421,7 @@ export async function recoverSessionMessageRepliesForMachine(input: Readonly<{
         requestKind: 'session_input', acceptedTurnId: progress.acceptedTurnId,
         ...(entry.returnRecipient ? { recipient: entry.returnRecipient } : {}),
         message, outcome: outcome.kind, mode: 'wait', signal: input.signal,
+        deferToNextTurn: peerReturnSource !== undefined,
         answeredBy: { v: 1, kind: 'happierSession', sourceSessionId: entry.requestSessionId, via: 'action' },
         ...(progress.actionRequestAttributionV1 ? { actionRequestAttributionV1: progress.actionRequestAttributionV1 } : {}),
         ...(sourceMessageRef ? { sourceMessageRef } : {}),

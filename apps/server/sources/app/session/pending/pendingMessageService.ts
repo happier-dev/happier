@@ -204,7 +204,7 @@ import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationAuth
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, isSessionMessageReplyPublicationLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx,
-    reopenUnacceptedSessionInputReplyAfterRefusalInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
+    readAdmittedAccountAgentReturnSource, reopenUnacceptedSessionInputReplyAfterRefusalInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { admitDiscussionFollowAddressingInTx, acknowledgeDiscussionFollowInputInTx, admitSessionFollowRelationsForInputInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -2541,10 +2541,20 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             }
 
             const reply = params.reply === undefined ? undefined : SessionMessageReplyAdmissionV1Schema.safeParse(params.reply);
-            if (reply !== undefined && (!reply.success || admission.kind === 'machine' && reply.data.humanOrigin !== undefined
-                || admission.kind === 'account' && (reply.data.mode !== 'wait' && reply.data.humanOrigin === undefined
-                    || reply.data.sourceSession !== undefined || reply.data.discussion !== undefined || reply.data.workflow !== undefined || reply.data.actionRequestAttributionV1 !== undefined
-                    || reply.data.humanOrigin !== undefined && admission.authentication.authority !== 'present_user'))) return { ok: false, error: 'invalid-params' } as const;
+            if (reply !== undefined) {
+                if (!reply.success) return { ok: false, error: 'invalid-params' } as const;
+                const { mode, sourceSession, humanOrigin, discussion, workflow, actionRequestAttributionV1 } = reply.data;
+                if (admission.kind === 'machine' && humanOrigin !== undefined) return { ok: false, error: 'invalid-params' } as const;
+                if (admission.kind === 'account') {
+                    const agentReturn = mode === 'return' && verifiedPeerSessionId !== undefined
+                        && sourceSession?.sourceSessionId === verifiedPeerSessionId && !sourceSession.discussionAddressing && !humanOrigin;
+                    if (discussion || workflow || actionRequestAttributionV1
+                        || humanOrigin && admission.authentication.authority !== 'present_user'
+                        || !agentReturn && (sourceSession || mode !== 'wait' && !humanOrigin)) {
+                        return { ok: false, error: 'invalid-params' } as const;
+                    }
+                }
+            }
             if (reply?.success && reply.data.discussion?.participantSessionId !== undefined
                 && reply.data.discussion.participantSessionId !== sessionId) return { ok: false, error: 'invalid-params' } as const;
             const foreignDiscussionHold = admission.kind === 'machine' && reply?.success
@@ -3144,6 +3154,15 @@ async function isWorkflowRunInputForSessionOwnerInTx(tx: Tx, params: Readonly<{
 }
 
 /** Retry and target settlement must preserve the same original routing facts. */
+// Account Pending retains the private return destination. The receiving host
+// settles the neutral protected request without carrying that destination.
+function matchesSettledReplyAdmission(progress: SessionMessageReplyProgressV1, reply: SessionMessageReplyAdmissionV1 | undefined,
+    receipt: SessionInputAdmissionReceiptV1 | undefined, content: PrismaJson.SessionPendingMessageContent, localId: string): boolean {
+    return reply === undefined && Boolean(readAdmittedAccountAgentReturnSource(progress,
+        receipt?.issuer === 'authenticatedAccount' ? receipt.actorAccountId : null))
+        || matchesOriginalReplyAdmission(progress, reply, content, localId);
+}
+
 function matchesOriginalReplyAdmission(progress: SessionMessageReplyProgressV1, reply: SessionMessageReplyAdmissionV1 | undefined,
     content?: PrismaJson.SessionPendingMessageContent, localId?: string): boolean {
     if (!reply && isContinuationLocalId(localId) && progress.mode === 'wait' && progress.workflow?.purpose === 'invocation') {
@@ -3760,7 +3779,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
                 if (!committed) return { ok: false, error: "not-found" } as const;
                 const receipt = readStoredSessionInputAdmissionReceipt(committed.inputAdmissionReceipt);
                 const progress = committed.replyProgress == null ? null : SessionMessageReplyProgressV1Schema.safeParse(committed.replyProgress);
-                if (progress && (!progress.success || !usesRetainedHomeReply && !matchesOriginalReplyAdmission(progress.data, assertedReply, committed.content, localId))
+                if (progress && (!progress.success || !usesRetainedHomeReply && !matchesSettledReplyAdmission(progress.data, assertedReply, receipt, committed.content, localId))
                     || !progress && assertedReply !== undefined) return { ok: false, error: 'conflict' } as const;
                 // Materialization is custody, not permission for a later provider
                 // effect. Reuse the original destination admission decision here.
@@ -3927,7 +3946,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
             }
             // A current publisher's refusal of the exact claim does not change its original reply intent.
             if (progress && (!progress.success || !usesRetainedHomeReply && (!preDispatchRefusal || assertedReply !== undefined)
-                && !matchesOriginalReplyAdmission(progress.data, assertedReply, existing.content, localId))) {
+                && !matchesSettledReplyAdmission(progress.data, assertedReply, receipt, existing.content, localId))) {
                 return { ok: false, error: 'conflict' } as const;
             }
             const predecessorLocalId = existing.predecessorLocalId !== null

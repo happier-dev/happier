@@ -2385,9 +2385,6 @@ describe('Agent Session message to a Session on another Machine', () => {
         const ask = (reply: 'wait' | 'return') => ({ sessionId: f.foreign.id, message: 'On which day is the shop closed?', reply,
           ...(reply === 'wait' ? { timeoutSeconds: 20 } : {}) });
         const diagnostics = (answer: unknown) => JSON.stringify({ answer, requests: f.requests.filter((request) => !request.path.startsWith("/v1/updates")).slice(-12) });
-        // A later answer would have to name the asking Session.
-        const later = await f.call('session.message.send', ask('return'));
-        expect(later, diagnostics(later)).toMatchObject({ ok: false, errorCode: 'session_reply_return_unavailable' });
         // Somebody else's message in the sender's Session doesn't use the sender's right.
         const steering = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
         expect(await f.callForPerson(steering.id, 'session.message.send', ask('wait'))).toMatchObject({ ok: false, errorCode: 'permission_denied' });
@@ -2403,6 +2400,18 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(asked.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
         expect(asked.replyProgress).not.toHaveProperty('humanOrigin');
         expect(asked.replyProgress).not.toHaveProperty('sourceSession');
+
+        const now = BigInt(Date.now());
+        await db.sessionTurn.create({ data: { sessionId: f.s1.id, turnId: 'turn-1', status: 'in_progress',
+          startedAt: now, updatedAt: now } });
+        const later = await f.call('session.message.send', { ...ask('return'), localId: 'ask-for-later' });
+        expect(later, diagnostics(later)).toMatchObject({ ok: true, result: { status: 'accepted', localId: 'ask-for-later' } });
+        const returned = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+          sessionId: f.foreign.id, localId: 'ask-for-later',
+        } } });
+        expect(returned.replyProgress).toMatchObject({ mode: 'return', disposition: 'return_pending',
+          sourceSession: { sourceSessionId: f.s1.id, sourceTurnId: 'turn-1' }, outcome: { kind: 'answer' } });
+        expect(JSON.stringify(returned.content)).not.toContain(f.s1.id);
       } finally {
         await f.close();
       }

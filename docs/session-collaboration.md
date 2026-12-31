@@ -145,11 +145,17 @@ writes and their duplicate reconciliation, use the same decision. A caller witho
 access receives the endpoint's missing-Session `404`.
 
 An Agent writes to another person's Session as its own person, through their Account and
-their **Can steer**; the message doesn't name the Session that asked. So `reply: "wait"` reads
-the answer as that person would, and `reply: "return"` is refused with
-`session_reply_return_unavailable` before anything is sent: a later answer needs a verified
-source Session. If the person may only read, the refusal is `session_access_forbidden` with
-the reason `session_shared_view_only`.
+their **Can steer**. The message keeps the asking Session private. With `reply: "wait"`,
+the Agent reads the answer with that person's access. With `reply: "return"`, Home
+binds the answer to the verified asking Session at admission. Later reads use the
+person's current access to the colleague's Session. The answer reaches the asking
+Session as information for its next turn. An encrypted requester Account verifies
+that the original question binds the answer to its asking Session, including when
+the colleague's Session is plaintext. The answer uses the asking Session's storage
+mode. A Session stopped by a person holds the answer until it resumes. A Session
+put to sleep while idle can wake to receive it.
+If the person may only read, the refusal is `session_access_forbidden` with the
+reason `session_shared_view_only`.
 
 A plaintext Home Cloud Session uses the Session owner's consent for its exact
 Connected Account. A shared editor can Open or Send with that account while the

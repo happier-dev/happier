@@ -6,7 +6,8 @@ import type { SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession
 import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, readActionErrorCodeV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -33,7 +34,7 @@ import { PENDING_SESSION_WAKE_PROOF_META_KEY, buildPendingSessionWakeBindingV1, 
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_MESSAGE_PROVENANCE_META_KEY, SessionInputRequestSchema, SessionMessageProvenanceSchema, stripSessionInputProtectedMeta, readSessionInputAuthority, readSessionInputSenderSessionIdV1, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, type SessionInputReplyIntentV1, type SessionInputEnqueueResultV1, type SessionInputSourceSessionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { ProviderErrorV1, SessionInputRequest, SessionMessageProvenance, SessionInputAdmissionRejectionCodeV1, SessionMessageSendResultV1, SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2, PendingMessageRequestedActionV1, ParticipantRecipientV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import type { PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -1811,6 +1812,23 @@ async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
     ? { homeId, accountId, sessionId, machineId, installationId: machine.installationId } : null;
 }
 
+export const PEER_SESSION_RETURN_BINDING_META_KEY = 'happierPeerSessionReturnBindingV1';
+
+export function bindPeerSessionReturn(credentials: StoredCredentials, sessionId: string, localId: string, source: SessionInputSourceSessionV1) {
+  if (!credentials.encryption) return undefined;
+  // The receiving Account can open the message but cannot derive its
+  // requester's Account key or use the tag to discover the source Session.
+  const key = resolveAccountContentSecretKey(credentials.encryption);
+  try {
+    return createHmac('sha256', key).update(JSON.stringify([
+      PEER_SESSION_RETURN_BINDING_META_KEY, sessionId, localId, source.sourceSessionId,
+      source.sourceTurnId, source.sourceInputId ?? null, source.via,
+    ])).digest('base64url');
+  } finally {
+    key.fill(0);
+  }
+}
+
 export function sendSessionMessage(
   params: SendProtectedSessionMessageParams,
 ): Promise<SendProtectedSessionMessageResult>;
@@ -2001,16 +2019,12 @@ export async function sendSessionMessage(
   const interSessionSteer = fromAnotherSession && params.requestedAction?.kind === 'steer_now';
   const sessionRole = readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
   const agentRequest = readAgentRequestToSharedSession(sessionTarget.rawSession, protectedAdmission?.request);
-  if (agentRequest?.replyIntent?.mode === 'return') {
-    // A later answer goes to the Session that asked, and this message can't name it.
-    return { ok: false, code: 'session_reply_return_unavailable',
-      message: 'Nothing was sent. A Session of another person can\u2019t send its answer back later. Ask again with reply "wait".' };
-  }
+  const peerReturnSource = agentRequest?.replyIntent?.mode === 'return' ? agentRequest.sourceSession : undefined;
   if (agentRequest) {
     const admission = buildTrustedHostSessionInputAdmissionV1(agentRequest.producer === 'happierMcp' ? 'mcp' : 'agent',
       undefined, agentRequest.permission.requestedPermissionCeiling);
     protectedAdmission = { ...admission, request: { ...admission.request,
-      ...(agentRequest.replyIntent ? { replyIntent: agentRequest.replyIntent } : {}) } };
+      ...(agentRequest.replyIntent?.mode === 'wait' ? { replyIntent: agentRequest.replyIntent } : {}) } };
   }
   const waitsAtHome = params.waitsAtHome || (sessionRole === 'recipient' && executionRunRecipient === undefined
     && isOwnHomeMcpSessionSendV1(params.callerInputAuthorization?.binding));
@@ -2024,6 +2038,9 @@ export async function sendSessionMessage(
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
+  if (peerReturnSource && (!usesSharedAccountPending || !params.resolveAuthorizationHeaders)) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_unauthorized' } };
+  }
   const canWaitForCollection = fromAnotherSession && sourceRequest?.v === 1 && executionRunRecipient === undefined
     && !sourceRequest.replyIntent && !sourceRequest.returnedAnswer && !sourceRequest.followDeliveryV1
     && !sourceRequest.discussionAddressing && !sourceRequest.sourceSession?.discussionAddressing
@@ -2098,7 +2115,7 @@ export async function sendSessionMessage(
       request: { ...protectedAdmission.request, actionRequestAttributionV1: attribution } };
   }
   const replyIntent = protectedAdmission?.request.replyIntent;
-  if (replyIntent) {
+  if (replyIntent || peerReturnSource) {
     const { readSessionMessageReplyCapability } = await import('./sessionMessageReply');
     const capability = await readSessionMessageReplyCapability({ credentials: params.credentials, sessionId,
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -2110,7 +2127,7 @@ export async function sendSessionMessage(
     if (capability === 'unsupported') return { ok: false, code: 'unsupported',
         admissionResult: { status: 'rejected', code: 'session_input_target_update_required' } };
   }
-  const replyAdmission = replyIntent ? { ...replyIntent,
+  const replyAdmission = peerReturnSource ? { mode: 'return' as const, sourceSession: peerReturnSource } : replyIntent ? { ...replyIntent,
     ...(protectedAdmission?.request.discussionAddressing
       ? { discussion: protectedAdmission.request.discussionAddressing } : {}),
     ...(protectedAdmission?.request.v === 2
@@ -2213,8 +2230,17 @@ export async function sendSessionMessage(
   )) return { ok: false, code: 'credential_scope_denied' };
   const callerMeta = stripSessionInputProtectedMeta(sanitizeSessionInputForgeEvidenceMetaV1(params.messageMeta ?? {}));
   delete callerMeta[SESSION_MESSAGE_PROVENANCE_META_KEY];
+  delete callerMeta[PEER_SESSION_RETURN_BINDING_META_KEY];
+  const peerReturnBinding = peerReturnSource
+    ? bindPeerSessionReturn(params.provenSenderCredentials ?? params.credentials, sessionId, localId, peerReturnSource)
+    : undefined;
+  if (peerReturnSource && !peerReturnBinding
+    && (accountEncryptionCurrentness?.mode !== 'plain' || sessionTarget.mode === 'e2ee')) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'encryption_material_unavailable' } };
+  }
   const baseMeta = {
     ...callerMeta,
+    ...(peerReturnBinding ? { [PEER_SESSION_RETURN_BINDING_META_KEY]: peerReturnBinding } : {}),
     // Important: `source: 'cli'` is reserved for CLI-authored transcript traffic that
     // the running agent runtime should treat as "self-sent" (e.g. local provider echoes).
     // A `happier session send` prompt is user intent and must be delivered to the runtime
