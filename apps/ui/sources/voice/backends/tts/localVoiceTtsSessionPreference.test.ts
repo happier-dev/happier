@@ -44,6 +44,7 @@ const statusReply = DaemonVoiceInferenceModelsStatusResponseSchema.parse({ ok: t
   installState: 'installed', progress: null, lastError: null, updatedAtMs: 1,
   voices: [{ id: 'af_heart', title: 'Heart' }, { id: 'am_adam', title: 'Adam' }], defaultVoiceId: 'af_heart',
 }] });
+if (!statusReply.ok) throw new Error('Expected ok statusReply fixture');
 const serverFeatures = FeaturesResponseSchema.parse({ features: {
   voice: { enabled: true }, execution: { runs: { enabled: true } },
   machines: { enabled: true, liveStream: { enabled: true, serverRouted: { enabled: true } } },
