@@ -408,6 +408,36 @@ it.each(['before readiness', 'after readiness', 'replacement pid', 'replacement 
     }
   });
 
+it('ends a start whose hosted Session died before its open, also while its exit can\'t be recorded at the Home', async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);
+  const pid = 999_123_457;
+  h.trackedSessionsByKey.clear();
+  h.tracked.pid = pid;
+  h.tracked.sessionRunnerPid = pid;
+  h.tracked.runnerProcessIdentity = { pid, processStartTimeMs: 1 };
+  h.tracked.startedBy = 'daemon';
+  // A Session in a shared host has no child process of its own.
+  delete h.tracked.childProcess;
+  delete h.tracked.agentRuntimeDaemonServiceSessionOpenAttestation;
+  h.trackedSessionsByKey.set(h.tracked.trackingKey, h.tracked);
+  const get = vi.mocked(axios.get).getMockImplementation()!;
+  vi.mocked(axios.get).mockImplementation(async (url, options) => {
+    if (String(url).endsWith(`/v2/sessions/${h.sessionId}`)) throw new Error('Home unavailable');
+    return await get(url, options);
+  });
+  const caller = new AbortController();
+  const opened = h.daemon.awaitAgentSessionOpen({ sessionId: h.sessionId, timeoutMs: null, signal: caller.signal });
+  opened.catch(() => {});
+  try {
+    await h.daemon.onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
+    expect(h.trackedSessionsByKey.has(h.tracked.trackingKey)).toBe(true);
+    await expect(Promise.race([opened, new Promise(resolve => setTimeout(resolve, 5_000, 'still waiting'))]))
+      .resolves.toMatchObject({ status: 'runner_exited' });
+  } finally {
+    caller.abort();
+  }
+}, 60_000);
+
 it('reopens a guest Session with the restored broker revision when the runner retains the old revision', async () => {
   const timing = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   const agentTargetKey = 'agent:happier.agent.codex/codex';
