@@ -29,7 +29,7 @@ const asked: Message = { kind: 'user-text', id: 'asked', localId: null, createdA
 const replied: Message = { kind: 'user-text', id: 'replied', localId: null, createdAt: 3, text: 'Reply in this step' };
 const answer = (text: string, extra: Partial<AgentTextMessage> = {}): AgentTextMessage =>
     ({ kind: 'agent-text', id: 'answer', localId: null, createdAt: 2, text, ...extra });
-const segment = (segmentState: 'streaming' | 'complete' | 'interrupted') => ({ happierStreamSegmentV1: { v: 1, segmentKind: 'assistant', segmentLocalId: 'segment', segmentState } });
+const segment = (segmentState: 'streaming' | 'complete' | 'interrupted') => ({ happierStreamSegmentV1: { v: 1 as const, segmentKind: 'assistant' as const, segmentLocalId: 'segment', segmentState } });
 
 async function show(messages: readonly Message[], turns: readonly SessionTurnV1[] = []) {
     const source = { ...createTestSessionTranscriptSource({ messages: [...messages], serverId: 'home' }), useSessionTurns: () => turns, navigate: () => {} };
@@ -118,7 +118,7 @@ describe('The files of a step report as the entries they were kept as', () => {
     const row = (id: string, path: string, at: number, sessionId = 'step-session'): ReturnedResultRow => ({
         key: id, serverId: 'home', returnedVersion: 1, latestVersion: 1, returned: { v: 1, at, by: { kind: 'workflow_run', id: 'run', sessionId } },
         artifact: { id, title: `Kept ${id}`, isDecrypted: true, header: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: at, updatedAt: at,
-            provenance: { savedBy: { kind: 'account', id: 'account' }, source: { machineId: 'machine', sessionId, path, sha: 'a'.repeat(64) } } } as ReturnedResultRow['artifact'],
+            provenance: { savedBy: { kind: 'person', accountId: 'account' }, source: { machineId: 'machine', sessionId, path, sha: 'a'.repeat(64) } } },
     });
 
     it('gives each answer of a repeated step the entry kept after it, and leaves a file without one alone', () => {

@@ -43,7 +43,7 @@ export function WorkflowStepAnswer(props: Readonly<{
     const recordId = step?.invocationRecordId;
     // A computer that went away leaves its last text open; the turn then says that it is over.
     const writing = step !== null && isAgentTextMessageActivelyStreamingForSelection(message)
-        && turns?.findLast(turn => turn.workflowInvocation?.runId === runId && turn.workflowInvocation?.invocationRecordId === recordId)?.terminalAt === undefined;
+        && turns?.slice().reverse().find(turn => turn.workflowInvocation?.runId === runId && turn.workflowInvocation?.invocationRecordId === recordId)?.terminalAt === undefined;
     const report = runId !== undefined && !writing ? readWorkflowStepReport(message) : null;
     const shown = React.useMemo(() => report === null || runId === undefined ? null : {
         message: { ...message, text: report.summary },

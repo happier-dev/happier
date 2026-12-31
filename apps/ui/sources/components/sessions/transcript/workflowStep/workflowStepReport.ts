@@ -79,7 +79,7 @@ export function resolveKeptDeliverables(
         const kept = results.filter(({ artifact, returned }) => returned.by.kind === 'workflow_run'
             && returned.by.sessionId === item.sessionId && artifact.provenance?.source?.path === item.path);
         // Newest first.
-        const row = kept.findLast(({ returned }) => returned.at >= answeredAt) ?? kept[0];
+        const row = kept.slice().reverse().find(({ returned }) => returned.at >= answeredAt) ?? kept[0];
         return row ? { ...readReturnedArtifactReference(row.artifact, row.returnedVersion), ...(item.checks ? { checks: item.checks } : {}) } : item;
     });
 }
