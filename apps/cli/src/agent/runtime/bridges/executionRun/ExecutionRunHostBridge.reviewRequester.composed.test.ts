@@ -1,14 +1,20 @@
 import { AsyncResource } from 'node:async_hooks';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
+import { ScmDiffSummaryGenerateInputSchema, ScmDiffSummaryGenerateOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 
 import { reloadConfiguration } from '@/configuration';
+import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
+import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
+import { executeScmDiffSummaryAction } from '@/scm/actions/executeScmDiffSummaryAction';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -200,7 +206,8 @@ it('carries the recorded Review requester through the bridge to the plugin, incl
   }
 });
 
-it.each(['review', 'scm_diff_summary'] as const)('gives a separated member no Git facts of a folder their own OS user cannot enter (%s)', async intent => {
+it.each([['review', 'the Run'], ['scm_diff_summary', 'the Run'], ['scm_diff_summary', 'only its input']] as const)(
+  'gives a separated member no Git facts of a folder their own OS user cannot enter (%s, named by %s)', async (intent, namedBy) => {
   const directory = await mkdtemp(join(tmpdir(), 'happier-review-member-'));
   onTestFinished(() => rm(directory, { recursive: true, force: true }));
   const repository = async (fileName: string, mode: number) => {
@@ -270,7 +277,7 @@ it.each(['review', 'scm_diff_summary'] as const)('gives a separated member no Gi
       machineId: machine.machineId, sendAcp: async () => {}, resolveAccountSettings: async () => ({}),
       resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }),
     });
-    const start = async (repository: typeof ownerRepository) => {
+    const start = async (repository: typeof ownerRepository, inputRepository = repository) => {
       const ingress: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'present_user',
         verifyMachineAdmissionCurrent: async () => true,
         machineAdmission: { actorAccountId: requester.accountId, custodianAccountId: 'installed-account', ...machine,
@@ -287,7 +294,7 @@ it.each(['review', 'scm_diff_summary'] as const)('gives a separated member no Gi
         retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
         ...(intent === 'review' ? { intent, permissionMode: 'read_only', roleId: role.roleId, resolvedRole: role,
           intentInput: { changeType: 'committed', base: { kind: 'commit', baseCommit: repository.headCommit } } }
-          : { intent, permissionMode: 'no_tools', intentInput: { cwd: repository.rootPath, source: { kind: 'workingTree' }, outputs: ['summary'] } }),
+          : { intent, permissionMode: 'no_tools', intentInput: { cwd: inputRepository.rootPath, source: { kind: 'workingTree' }, outputs: ['summary'] } }),
         projectLaunchContext: { ingress, isCurrent: () => true, resolveRuntime: async () => null, ...native },
       });
       await bridge!.waitForTerminal(started.runId);
@@ -297,12 +304,97 @@ it.each(['review', 'scm_diff_summary'] as const)('gives a separated member no Gi
     expect(own, JSON.stringify(own)).toMatchObject({ status: 'succeeded' });
     expect(prompts).toEqual([expect.stringContaining('member-own.txt')]);
 
+    if (namedBy === 'only its input') {
+      expect(await start(memberRepository, ownerRepository)).toMatchObject({ status: 'succeeded' });
+      expect(prompts).toEqual([expect.stringContaining('member-own.txt'), expect.stringContaining('member-own.txt')]);
+      expect(prompts.join('\n')).not.toContain('owner-only.txt');
+      return;
+    }
     const refusal = await start(ownerRepository).then(run => run, (error: unknown) => error);
     expect.soft(prompts.join('\n')).not.toContain('owner-only.txt');
     expect(refusal).toMatchObject({ code: 'agent_isolation_unavailable' });
     expect(String(refusal)).not.toContain('owner-only.txt');
   } finally {
     memberOs.closedFolder = undefined;
+    await bridge?.dispose();
+    await fixture?.dispose();
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+  }
+});
+
+it.each(['~/project/', '/absolute/project/'] as const)('updates the saved result of a summary without a Session for a folder written like %s', async spelling => {
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-summary-home-' });
+  onTestFinished(() => rm(repository.rootPath, { recursive: true, force: true }));
+  await writeFile(join(repository.rootPath, repository.trackedPath), 'changed for the summary\n');
+  const directory = await mkdtemp(join(tmpdir(), 'happier-summary-state-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const cwd = `${spelling.startsWith('~') ? `~/${basename(repository.rootPath)}` : repository.rootPath}/`;
+  const plugin = definePlugin({ id: 'test.summary-home', version: '0.0.0', displayName: 'Summary home',
+    entrypoints: { daemon: './daemon.mjs' }, agents: { writer: {
+      declaration: { title: 'Writer', runtime: { kind: 'custom' }, primary: 'executionRuns',
+        capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' } } },
+      factory: () => ({ executionRuns: { open: (request, context) => {
+        if (request.kind !== 'create') throw new Error('Expected a new summary');
+        return createFiniteExecutionRunHostRuntime({
+          request, signal: context.signal,
+          unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+          mapFailure: error => ({ code: 'fixture_failure', severity: 'error', message: String(error) }),
+          async execute({ emit }) {
+            emit({ kind: 'output-delta', channel: 'assistant', text: '{"summaryMarkdown":"Changes a file."}' });
+            return { status: 'complete' };
+          },
+        });
+      } } } satisfies AgentRuntime),
+    } } });
+  let fixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
+  let bridge: ExecutionRunHostBridge | undefined;
+  vi.stubEnv('HAPPIER_HOME_DIR', directory);
+  vi.stubEnv('HOME', dirname(repository.rootPath));
+  reloadConfiguration();
+  try {
+    fixture = await createAuthoredAdmittedPluginRuntimeFixture({
+      happyHomeDir: directory, controller: pluginReloadController,
+      runtimeOptions: { pluginIds: [plugin.manifest.id, 'happier.scm.backend.git'], agentIsolation: {
+        requesterIdentity: selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'fixture-home',
+          hostAccountAgent: { accountId: 'installed-account', custodianAccountId: 'installed-account',
+            machineId: 'fixture-machine', installationId: 'fixture-installation' } }),
+        read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }),
+      } },
+      plugins: [{ manifest: plugin.manifest, files: { 'daemon.mjs': 'export function activate() {}' },
+        instantiateCommittedModule: () => ({ activate: plugin.activate }) }],
+    });
+    const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.registry });
+    const profileCatalog = await engineRegistry.resolveExecutionRunProfileCatalog();
+    bridge = new ExecutionRunHostBridge({
+      parentProvider: 'codex', cwd: directory, happyHomeDir: directory, runtimeAccountId: 'installed-account',
+      machineId: 'fixture-machine', sendAcp: async () => {}, resolveAccountSettings: async () => ({}),
+      resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }),
+    });
+    await runWithScmAccountScope('installed-account', async () => {
+      const generated = ScmDiffSummaryGenerateOutputSchema.parse(await executeScmActionOperation({
+        actionId: 'scm.diffSummary.generate', workingDirectory: directory,
+        input: { cwd, source: { kind: 'workingTree' }, outputs: ['summary'], modelSelector: { modelId: 'default' } },
+        executeDiffSummary: ({ request }) => executeScmDiffSummaryAction({
+          request: ScmDiffSummaryGenerateInputSchema.parse(request),
+          machineId: 'fixture-machine', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+          // The Action's transport to this bridge. The fixture's own Agent answers instead of the named one.
+          executeCanonicalAction: async (_actionId, input) => {
+            const { cwd: runFolder, intentInput, localInputId, retentionPolicy, runClass, ioMode } = ExecutionRunStartRequestSchema.parse(input);
+            return { ok: true, result: await bridge!.start({ sessionId: null, intent: 'scm_diff_summary', cwd: runFolder, intentInput,
+              admittedAccountId: 'installed-account', instructions: 'Explain the change.', permissionMode: 'no_tools',
+              localInputId, retentionPolicy, runClass, ioMode,
+              backendTarget: { kind: 'agent', identity: { pluginId: plugin.manifest.id, localId: 'writer' } } }) };
+          },
+        }),
+      }));
+      expect(generated, JSON.stringify(generated)).toMatchObject({ success: true, runId: expect.any(String) });
+      await vi.waitFor(async () => expect(await scmDiffSummaryResultStore.read({ cwd: repository.rootPath, resultId: generated.resultId! }),
+        JSON.stringify(bridge!.getPublic(generated.runId!))).toMatchObject({ success: true,
+        result: { output: { runId: generated.runId, outputs: { summary: { state: 'complete',
+          value: { summaryMarkdown: 'Changes a file.' } } } } } }));
+    });
+  } finally {
     await bridge?.dispose();
     await fixture?.dispose();
     vi.unstubAllEnvs();

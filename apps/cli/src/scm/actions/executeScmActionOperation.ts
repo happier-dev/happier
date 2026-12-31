@@ -1462,16 +1462,18 @@ async function executeScmActionOperationInAccountScope(params: ExecuteScmActionO
     }
     let request = parsed.data;
     if (params.actionId === 'scm.diffSummary.generate' || params.actionId === 'scm.diffSummary.draftPullRequest') {
-        const scopedRequest = ScmDiffSummaryGenerateInputSchema.parse(request);
+        const parsedRequest = ScmDiffSummaryGenerateInputSchema.parse(request);
+        // One spelling from here on: the capture, the saved result and the Run each look this folder up.
+        const authorized = resolveCwd(parsedRequest.cwd, params.workingDirectory, params.accessPolicy ?? resolveFilesystemAccessPolicy());
+        const scopedRequest = authorized.ok ? { ...parsedRequest, cwd: authorized.cwd } : parsedRequest;
         const sourceSessionId = typeof scopedRequest.source.sessionId === 'string' ? scopedRequest.source.sessionId : undefined;
-        if (!await admitReviewScope(params, { cwd: scopedRequest.cwd,
+        if (!authorized.ok || !await admitReviewScope(params, { cwd: scopedRequest.cwd,
             ...(params.sessionId ?? scopedRequest.sessionId ? { sessionId: params.sessionId ?? scopedRequest.sessionId } : {}),
             ...(sourceSessionId ? { sourceSessionId } : {}) })) {
             return { success: false, errorCode: 'DIFF_UNAVAILABLE', error: 'Comparison evidence is unavailable for this caller.' };
         }
-        if (params.actionId === 'scm.diffSummary.draftPullRequest') {
-            request = { ...scopedRequest, pullRequestDraft: scopedRequest.pullRequestDraft ?? {}, outputs: ['summary'] };
-        }
+        request = params.actionId === 'scm.diffSummary.draftPullRequest'
+            ? { ...scopedRequest, pullRequestDraft: scopedRequest.pullRequestDraft ?? {}, outputs: ['summary'] } : scopedRequest;
     }
     const localActionId = params.actionId;
     const requesterContext = params.actionContext && projectVerifiedExternalActionRequesterContext(params.actionContext);
