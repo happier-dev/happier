@@ -264,7 +264,9 @@ export const VoiceSetupBlockProjection = React.memo(function VoiceSetupBlockProj
     const layoutPresented = useLayoutPresentationActive();
     // Saved dismissals settle first; a failed Home read retains the owner's visible default layout.
     const dismissalSettled = homeLayout.hasSnapshot || homeLayout.status !== 'loading';
-    const active = voiceEnabled && dismissalSettled && !dismissed && (!complete || presentation.panelOpen);
+    // The Settings page already projects readiness. Let setup observe current permission there,
+    // while Home can use retained history to stay idle until its panel opens.
+    const active = voiceEnabled && dismissalSettled && !dismissed && (props.shared !== undefined || !complete || presentation.panelOpen);
     React.useLayoutEffect(() => { if (!active) props.publish(null); }, [active, props.publish]);
     React.useLayoutEffect(() => () => props.publish(null), [props.publish]);
     // Pause live readiness/agent projection while the hosting surface is hidden behind another
