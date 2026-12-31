@@ -7,7 +7,7 @@ import { discardAccountPrivateFileCandidate, discardAfterRefusal, settleAccountP
     workflowRunFileUploadPrefix, writeAccountPrivateFileCandidate } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { assertWorkflowStoredEnvelopeOuterForMode } from "./runs/storedContent";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 import { openPrivateBinaryContent, preparePrivateBinaryContent, readStagedPrivateBinaryStoredSize } from "@/storage/privateFiles/privateBinaryContent";
 import { readWorkflowRunOwnerCurrentnessInTx, readWorkflowRunWithKeyProjectionInTx, WorkflowRunAccessError, workflowRunKeyFactsSelect } from "./workflowRunAccess";
 
@@ -46,7 +46,7 @@ type WorkflowRunFileUpload = Readonly<{ id: string; t: 'plain' | 'encrypted'; st
 export async function writeWorkflowRunInvocationFile<Result>(input: Readonly<{
     accountId: string; runId: string; file?: WorkflowRunFileUpload;
     acquirePublicationLocksInTx?: (tx: Tx) => Promise<void>;
-}>, commit: (tx: Tx, mode: 'plain' | 'e2ee', save: () => Promise<boolean>) => Promise<Result>, unavailable: Result): Promise<Result> {
+}>, commit: (tx: Tx, mode: 'plain' | 'e2ee', save: () => Promise<boolean>) => Promise<Result>, unavailable: Result): Promise<ResolvedTransactionResult<Result>> {
     const { accountId, runId, file } = input;
     const candidate = file ? {
         ...preparePrivateBinaryContent(workflowRunFileContentPath(accountId, runId, file.id), { t: file.t, staged: file.staged }),
@@ -56,7 +56,7 @@ export async function writeWorkflowRunInvocationFile<Result>(input: Readonly<{
     let committed = false;
     try {
         if (candidate) await writeAccountPrivateFileCandidate({ ...candidate, bytes: candidate.stored });
-        const result = await inTx(async tx => {
+        const result = await inTx<Result>(async tx => {
             // inTx can retry. Only the successful transaction may own this candidate.
             committed = false;
             await input.acquirePublicationLocksInTx?.(tx);

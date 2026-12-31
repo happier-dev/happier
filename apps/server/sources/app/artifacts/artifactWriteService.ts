@@ -1581,7 +1581,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             dataEncryptionKey: params.dataEncryptionKey,
             provenance: params.provenance ?? null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
-            bodyWrittenBy: created.bodyWrittenBy,
+            bodyWrittenBy: projectArtifactBodyWriter(created, params.actorUserId).bodyWrittenBy,
         },
     };
 }

@@ -64,7 +64,9 @@ async function readAcceptedReportInTx(tx: Tx, input: WorkflowRunReportUpload, mo
     if (root?.id !== invocation.parentRecordId) return 'report_claim_inactive' as const;
     const current = await readCurrentWorkflowRunInvocationRowInTx(tx, { runId, parentRecordId: root.id, memberOrdinal: 0n });
     if (current?.id !== invocationId) return 'report_claim_inactive' as const;
-    const frozen = validateAutomationStoredContentEnvelopeOuterForMode({ raw: invocation.run.executionInputEnvelope, mode });
+    const raw = invocation.run.executionInputEnvelope;
+    if (raw === null) return 'report_not_declared' as const;
+    const frozen = validateAutomationStoredContentEnvelopeOuterForMode({ raw, mode });
     if (frozen.kind !== 'available' || frozen.envelope.t !== 'plain') return 'report_not_declared' as const;
     const definition = AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(frozen.envelope.v).data?.inlineDefinition;
     const authored = definition?.blocks.length === 1 ? definition.blocks[0] : undefined;
