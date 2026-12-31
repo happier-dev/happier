@@ -21,7 +21,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainV2SessionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventorySnapshotV1Schema, DaemonLocalServiceInventorySnapshotResponseV1Schema, DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -633,6 +633,25 @@ describe('composed UI Action front-door adapters', () => {
         const result = await createFrontDoorRuntimeActionExecutor()({ actionId: 'localServices.inventory.list',
             input: { machineId: snapshot.machineId }, context: { surface: 'ui', serverId } });
         expect(LocalServiceInventorySnapshotV1Schema.parse(result)).toEqual(snapshot);
+    });
+
+    it('surfaces an unavailable Session program read through the App Action front door', async () => {
+        const serverId = await homes.addHome({ name: 'Programs', serverUrl: 'https://programs-front-door.test', accountId: 'alice' });
+        const machineId = 'programs-machine';
+        const machine = createHydratedPlainMachineFixture({ id: machineId, accountId: 'alice' });
+        storage.setState({ profileScope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' } });
+        storage.getState().applyMachines([machine], false, { sourceServerId: serverId, sourceAccountId: 'alice' });
+        daemonRpc.mockImplementation(async request => {
+            expect(request).toMatchObject({ serverId, machineId,
+                method: RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH,
+                payload: { machineId, sessionProgramSummary: { sessionId: 'session-one', includePrograms: true } },
+            });
+            return DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse({ protocolVersion: 1, changed: true,
+                summary: { runningCount: 0, ports: [], programs: [], refreshUnavailable: true } });
+        });
+        const result = await createFrontDoorRuntimeActionExecutor()({ actionId: 'localServices.inventory.list',
+            input: { machineId, sessionId: 'session-one', projection: 'session_programs' }, context: { surface: 'ui', serverId } });
+        expect(result).toMatchObject({ ok: false, errorCode: 'local_service_inventory_unavailable' });
     });
 
     it('preserves admission failures and rejects platform failures without executing disabled or cancelled work', async () => {

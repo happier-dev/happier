@@ -5,11 +5,12 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { fetchLocalServiceInventorySummaryViaMachineRpc } from '../inventory/machineRpc';
+import { projectLocalServiceSessionProgramsActionResultV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { fetchLocalServiceInventorySummaryViaMachineRpc, watchLocalServiceSessionProgramSummaryViaMachineRpc } from '../inventory/machineRpc';
 import type { LocalServiceRpcFailureMetadata } from '../rpcFailure';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherStartResponseV1Schema, type DaemonLocalServiceLauncherLeafRequestV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
+import { LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, resolveLocalServiceActionKindForRuntimeActionId } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RuntimeActionExecute, RuntimeActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ProjectServiceRelocateInputV1Schema, ProjectServiceRelocateResultV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -389,6 +390,20 @@ export function createLocalServicesRuntimeActionExecutor(
 
         if (args.actionId === 'localServices.inventory.list' || args.actionId === 'localServices.inventory.refresh') {
             if (!machineId) return disabledResult('local_services_machine_unavailable');
+            if (args.actionId === 'localServices.inventory.list') {
+                const sessionPrograms = LocalServiceInventorySessionProgramsInputV1Schema.safeParse(parsed.input);
+                if (sessionPrograms.success) {
+                    const scope = catalogBinding?.lifetime.scope;
+                    if (!scope) return disabledResult('local_services_runtime_action_unbacked');
+                    const summary = await watchLocalServiceSessionProgramSummaryViaMachineRpc({
+                        serverId: serverId ?? scope.serverId, accountId: scope.accountId, machineId,
+                        projection: { sessionId: sessionPrograms.data.sessionId, includePrograms: true },
+                        signal: args.context.signal,
+                    });
+                    if (!summary?.programs) return routeFailureResult(args.context, 'inventory', 'request_failed');
+                    return projectLocalServiceSessionProgramsActionResultV1(summary);
+                }
+            }
             if (args.actionId === 'localServices.inventory.list' && isRecord(parsed.input) && parsed.input.projection === 'count') {
                 const result = await fetchLocalServiceInventorySummaryViaMachineRpc({ machineId, serverId,
                     ...(catalogBinding ? { accountId: catalogBinding.lifetime.scope.accountId } : {}), signal: args.context.signal });

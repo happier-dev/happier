@@ -171,8 +171,9 @@ export async function watchLocalServiceSessionProgramSummaryViaMachineRpc(input:
     machineId: string;
     accountId: string;
     projection: NonNullable<DaemonLocalServiceInventoryWatchRequestV1['sessionProgramSummary']>;
-    signal: AbortSignal;
+    signal?: AbortSignal;
 }>) {
+    if (input.signal?.aborted) return null;
     try {
         const payload = DaemonLocalServiceInventoryWatchRequestV1Schema.parse({
             machineId: input.machineId, sessionProgramSummary: input.projection,

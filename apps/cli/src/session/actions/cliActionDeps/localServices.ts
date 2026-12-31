@@ -6,7 +6,7 @@ import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v
 import { configuration } from '@/configuration';
 import { openBrowser } from '@/ui/openBrowser';
 import type { CliActionDepsParams } from './types';
-import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySessionProgramsResultV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema, LocalServiceInventoryCountResponseV1Schema, projectLocalServiceSessionProgramsActionResultV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -120,8 +120,8 @@ export function createCliLocalServiceActionDeps(
       if (sessionPrograms?.success) {
         const observed = DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema.parse(response);
         if (!observed.changed) return executionRunActionFailure('request_cancelled');
-        const result = LocalServiceInventorySessionProgramsResultV1Schema.safeParse({ summary: observed.summary });
-        return result.success ? result.data : executionRunActionFailure(RPC_ERROR_CODES.UPDATE_REQUIRED);
+        if (!observed.summary.programs) return executionRunActionFailure(RPC_ERROR_CODES.UPDATE_REQUIRED);
+        return projectLocalServiceSessionProgramsActionResultV1(observed.summary);
       }
       const countProjection = args.actionId === 'localServices.inventory.list' && 'projection' in request && request.projection === 'count';
       const result = countProjection ? LocalServiceInventoryCountResponseV1Schema.parse(response) : domainRpc && 'snapshotResponseSchema' in domainRpc

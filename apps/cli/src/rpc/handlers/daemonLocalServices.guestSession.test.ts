@@ -385,6 +385,18 @@ describe("Services ingress admission of a guest's own Session", () => {
       };
       const held = await read(Promise.resolve(open));
       expect(JSON.stringify(held)).not.toMatch(/different-session-worker|owner-worker|private-command|private-owner-folder/);
+      const refreshed = inventoryRegistry.getSnapshot();
+      inventoryRegistry.replaceSnapshot({
+        ...refreshed,
+        generatedAt: refreshed.generatedAt + 1,
+        refreshState: 'error',
+        diagnostics: [{ code: 'scan_failed', severity: 'error', message: 'private scanner diagnostic' }],
+      });
+      await expect(watch('guest-session')).resolves.toEqual({
+        protocolVersion: 1, changed: true, summary: { ...held, refreshUnavailable: true },
+      });
+      publish([first, sibling, sameGuestsOtherSession, ownersWorker]);
+      await expect(watch('guest-session')).resolves.toEqual(open);
       const parkedWatch = (previous: typeof held) => {
         subscribed.mockClear();
         const response = watch('guest-session', previous, requestId);

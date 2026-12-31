@@ -10,6 +10,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
@@ -59,6 +60,7 @@ export type SessionRunningProgramItem = Readonly<{
 export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     summary?: LocalServiceSessionProgramSummaryV1 | null;
+    refreshUnavailable?: true;
     guest?: boolean;
     /** Static lists are ready by default. Live lists use the inventory feed's read status. */
     inventoryStatus?: 'loading' | 'error' | 'ready';
@@ -316,6 +318,7 @@ type PopoverBodyProps = Readonly<{
     guestRunningLabel: string | null;
     exitedCount: number;
     inventoryStatus?: SessionRunningProgramsPillProps['inventoryStatus'];
+    refreshUnavailable?: true;
     hasUnlistedPrograms?: boolean;
     /** The room the anchored popover or phone sheet leaves; only the rows scroll inside it. */
     maxHeight: number;
@@ -558,14 +561,16 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                         : t('session.machineOfflineNoticeTitle')}</Text>
                     <Text style={styles.disconnectedText}>{formatOfflineDetail(props.lastSeenAt)}</Text>
                 </View>
+            ) : props.refreshUnavailable && props.programs.length > 0 ? (
+                <SurfaceFreshnessLine testID="session-running-programs-last-known" reason={t('localServices.rowStatus.lastKnown')} />
             ) : null}
         </View>
     );
 
     if (props.programs.length === 0) {
-        const status = props.disconnected || unlistedPrograms ? null
-            : props.inventoryStatus === 'error' ? t('localServices.inventory.errorTitle')
-                : props.inventoryStatus === 'loading' ? t('localServices.inventory.loadingTitle') : null;
+        const status = props.disconnected ? null
+            : props.refreshUnavailable || (!unlistedPrograms && props.inventoryStatus === 'error') ? t('localServices.inventory.errorTitle')
+                : !unlistedPrograms && props.inventoryStatus === 'loading' ? t('localServices.inventory.loadingTitle') : null;
         const hasCounts = props.runningCount > 0 || props.exitedCount > 0;
         const showEmpty = !props.disconnected && !status && !unlistedPrograms && !hasCounts;
         return (
@@ -666,11 +671,15 @@ export function SessionRunningProgramsPill(
     const runningCount = props.summary?.programs?.length ?? props.summary?.runningCount ?? runningPrograms.length;
     const exitedCount = props.summary ? (props.summary.exitedCount ?? 0) : errorPrograms.length;
     const reportedCount = props.summary ? runningCount + exitedCount : props.programs.length;
-    const hasVisibleItems = runningCount > 0
+    const refreshLabel = props.refreshUnavailable && !disconnected
+        ? t(reportedCount > 0 ? 'localServices.rowStatus.lastKnown' : 'localServices.rowStatus.unavailable')
+        : null;
+    const showTrigger = runningCount > 0
         || exitedCount > 0
+        || refreshLabel !== null
         || (disconnected && props.programs.length > 0);
 
-    if (!hasVisibleItems && !props.forceOpenEmpty) {
+    if (!showTrigger && !props.forceOpenEmpty) {
         return null;
     }
 
@@ -685,7 +694,7 @@ export function SessionRunningProgramsPill(
     const uniquePorts = props.summary?.ports ?? [...new Set(runningPrograms.flatMap(program => program.ports ?? []))];
     const portsSummary = !guestRunningLabel && uniquePorts.length > 0 ? uniquePorts.map((port) => `:${port}`).join(' ') : null;
 
-    const pillDotStatus: ServiceRowStatus = disconnected
+    const pillDotStatus: ServiceRowStatus = disconnected || refreshLabel
         ? 'stale'
         : exitedCount > 0
             ? 'failed'
@@ -695,12 +704,12 @@ export function SessionRunningProgramsPill(
 
     return (
         <View ref={anchorRef}>
-            {hasVisibleItems ? (
+            {showTrigger ? (
                 <Pressable
                     testID={pillTestId}
                     accessibilityRole="button"
                     accessibilityLabel={
-                        guestRunningLabel
+                        refreshLabel ? `${t('localServices.runningPrograms.title')} · ${refreshLabel}` : guestRunningLabel
                             ? disconnected ? `${guestRunningLabel} · ${formatOfflineDetail(props.lastSeenAt)}` : guestRunningLabel
                             : disconnected
                             ? formatDisconnectedSummary(reportedCount, props.lastSeenAt)
@@ -728,7 +737,9 @@ export function SessionRunningProgramsPill(
                         status={pillDotStatus}
                         testID={`${pillTestId}-dot`}
                     />
-                    {guestRunningLabel ? (
+                    {refreshLabel ? (
+                        <Text numberOfLines={1} style={styles.pillMuted}>{refreshLabel}</Text>
+                    ) : guestRunningLabel ? (
                         <Text numberOfLines={1} style={disconnected ? styles.pillMuted : styles.pillWord}>{guestRunningLabel}</Text>
                     ) : compact ? (
                         <Text style={disconnected ? styles.pillMuted : styles.pillCount}>{String(reportedCount)}</Text>
@@ -795,6 +806,7 @@ export function SessionRunningProgramsPill(
                         guestRunningLabel={guestRunningLabel}
                         exitedCount={exitedCount}
                         inventoryStatus={props.inventoryStatus}
+                        refreshUnavailable={props.refreshUnavailable}
                         machineName={props.machineName}
                         hasUnlistedPrograms={props.hasUnlistedPrograms}
                         disconnected={disconnected}

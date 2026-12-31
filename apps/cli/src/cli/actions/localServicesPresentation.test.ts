@@ -2,10 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLocalServiceActionConfirmationNonceV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { loadActionSpecAsync } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
-import { captureConsoleText } from '@/testkit/logger/captureOutput';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import type { RpcHandler } from '@/api/rpc/types';
+import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
+import { registerDaemonLocalServicesMachineRpcHandlers } from '@/rpc/handlers/daemonLocalServices';
+import { createCliLocalServiceActionDeps } from '@/session/actions/cliActionDeps/localServices';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { captureConsoleJsonOutput, captureConsoleText } from '@/testkit/logger/captureOutput';
 
 import { findCompiledActionCliCommandAsync, listCompiledActionCliCommandsForRootAsync } from './compiledCommands';
 import { loadActionCliPresentation } from './commandPresentation';
+import { runCompiledActionCliCommand } from './executeCommand';
 import { composeActionCliInput, parseActionCliCommandInput } from './parseCommandInput';
 
 describe('compiled Services command presentation', () => {
@@ -115,6 +122,85 @@ describe('compiled Services command presentation', () => {
       expect(await presentation?.presentSuccess?.(snapshot, { command, input, callerInput: input, json: false })).toBe(true);
       expect(output.text()).toContain('No detected services');
     } finally { output.restore(); }
+  });
+
+  it('reports an unavailable Session scan in text and JSON', async () => {
+    const command = await findCompiledActionCliCommandAsync(['services', 'inventory', 'list']);
+    if (!command) throw new Error('Expected a compiled inventory command');
+    const machineId = 'machine-a';
+    const sessionId = 'session-a';
+    let scanUnavailable = false;
+    let now = 1_000_000;
+    const runtime = createLocalServicesDaemonRuntime({
+      machineId, startLoop: false, inventoryEnabled: () => true, now: () => now,
+      scan: async () => ({
+        listeners: [], processes: new Map(), workspaces: [],
+        diagnostics: scanUnavailable ? [{
+          code: 'linux_procfs_scan_failed', severity: 'warning', message: 'Machine scan fixture detail',
+        }] : [],
+      }),
+    });
+    const handlers = new Map<string, RpcHandler>();
+    registerDaemonLocalServicesMachineRpcHandlers({
+      registerHandler: (method, handler) => { handlers.set(method, handler); },
+    }, { machineId, localServicesInventory: runtime.inventoryRoutes });
+    const credentials = { token: 'fixture-only', encryption: null };
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      ...createCliLocalServiceActionDeps({ credentials }, {
+        projectHomeId: 'home-a',
+        projectHomeAdmission: async () => null,
+        withProjectHome: operation => operation(),
+        executionRunActionFailure: (errorCode, error = errorCode) => ({ ok: false, errorCode, error }),
+        callMachineAction: async ({ method, request, signal }) => {
+          const handler = handlers.get(method);
+          if (!handler) throw new Error('Expected a registered inventory RPC');
+          return await handler(request, signal ? { signal } : undefined);
+        },
+      }),
+    });
+    const run = (json = false) => runCompiledActionCliCommand({
+      command,
+      argv: [...command.path, '--machine-id', machineId, '--session-id', sessionId,
+        '--projection', 'session_programs', ...(json ? ['--json'] : [])],
+      deps: {
+        readCredentialsFn: async () => credentials,
+        getServerProfileFn: async () => { throw new Error('No stored profile in this fixture'); },
+        hasSessionMcpContextFn: () => false,
+        createExecutorFn: () => ({
+          execute: executor.execute,
+          resolveSessionTarget: async () => ({ ok: true, sessionId }),
+        }),
+      },
+    });
+    const originalExitCode = process.exitCode;
+    try {
+      const text = captureConsoleText();
+      try {
+        await run();
+        expect(text.text()).toContain('No detected services');
+        text.lines.length = 0;
+        scanUnavailable = true;
+        now += 60_000;
+        await run();
+        expect.soft(text.text()).toContain('Session programs could not be refreshed');
+        expect.soft(text.text()).not.toContain('No detected services');
+        expect.soft(text.text()).not.toContain('Machine scan fixture detail');
+        expect.soft(process.exitCode).toBe(1);
+      } finally { text.restore(); }
+
+      const json = captureConsoleJsonOutput();
+      try {
+        await run(true);
+        expect(json.json()).toMatchObject({
+          ok: false, error: { code: 'local_service_inventory_unavailable' },
+        });
+        expect(json.logs.join('')).not.toContain('Machine scan fixture detail');
+      } finally { json.restore(); }
+    } finally {
+      process.exitCode = originalExitCode;
+      await runtime.stop();
+    }
   });
 
   it('prints a program port once while retaining an unrelated listener on the same port', async () => {

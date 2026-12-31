@@ -322,6 +322,8 @@ export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.s
   runningCount: z.number().check(z.int(), z.nonnegative()),
   /** Recorded failures in this Session; absent when none remain. */
   exitedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
+  /** The native inventory could not refresh. The rows, if any, are last known. */
+  refreshUnavailable: z.optional(z.literal(true)),
   ports: z.array(SessionBackgroundProgramPortV1Schema.shape.port),
   /** Open guest panel rows, with only the facts needed for presentation and exact Stop. */
   programs: z.optional(z.array(z.strictObject({
@@ -335,8 +337,16 @@ export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSes
 
 /** The finite Session inventory Action always requests the projected rows. */
 export const LocalServiceInventorySessionProgramsResultV1Schema = lazyZodSchema(() => z.strictObject({
-  summary: z.required(LocalServiceSessionProgramSummaryV1Schema, { programs: true }),
+  summary: z.required(z.omit(LocalServiceSessionProgramSummaryV1Schema, { refreshUnavailable: true }), { programs: true }),
 }));
+
+/** Finite Actions carry a typed refusal instead of publishing last-known rows as a success. */
+export function projectLocalServiceSessionProgramsActionResultV1(summary: LocalServiceSessionProgramSummaryV1) {
+  if (summary.refreshUnavailable) {
+    return { ok: false, errorCode: 'local_service_inventory_unavailable', error: 'Session programs could not be refreshed' } as const;
+  }
+  return LocalServiceInventorySessionProgramsResultV1Schema.parse({ summary });
+}
 
 export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), summary: LocalServiceSessionProgramSummaryV1Schema }),
