@@ -87,7 +87,7 @@ export const ARTIFACT_ACTION_COPY = {
   'artifact.publish_from_file': ['Save a file as a document', 'Turn a file on a machine into a document in your account.'],
   'artifact.revisions.list': ['List document versions', 'See the earlier versions of a document.', { titleKey: 'workflows.actionTitles.artifactRevisions' }],
   'artifact.revisions.restore': ['Restore document version', 'Make an earlier version of a document the current one.', { titleKey: 'workflows.actionTitles.artifactRestore' }],
-  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ['Accept document version', 'Record acceptance for this saved version of a returned document.'],
+  [ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1]: ['Accept document version', 'Accept this saved version of a document.'],
   'artifact.revisions.trim': ['Clear old document versions', 'Delete old versions of a document, keeping the current version, the files it uses, and any versions pinned by a Project.'],
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: ['Read storage inventory', 'See scoped storage totals and one page of the largest stored items.', { titleKey: 'workflows.actionTitles.artifactUsage' }],
   'artifact.public_link.create': ['Create document link', 'Create an anonymous or signed-in link to a document.', { titleKey: 'workflows.actionTitles.artifactShare' }],

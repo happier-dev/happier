@@ -1416,6 +1416,7 @@ const en = {
         projects_deploymentDefaults_set: "Set Project deployment defaults",
         projects_sources_moveToTeam: "Move Source to Team",
         projects_sources_setupRequirements: "Read Source setup requirements",
+        artifact_revisions_accept: "Accept document version",
         artifact_revisions_trim: "Clear old document versions",
         artifact_public_link_update: "Update document link",
         artifact_public_link_comments_list: "Read link comments",
