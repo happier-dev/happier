@@ -67,7 +67,7 @@ import { createUiSessionSpawnUserAttemptId } from '@/sync/domains/session/spawn/
 import { resolveVoiceConversationSelection } from '@/voice/binding/resolveVoiceConversationSelection';
 import { projectVoiceConversationBindingIdentity } from '@/voice/binding/voiceConversationBindingMetadata';
 import type { VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
-import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
+import type { ResolvedVoiceConversationSelection, VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
@@ -122,7 +122,7 @@ function completeVoiceConversationPreparation(params: Readonly<{
     scope: VoiceConversationScopeMetadata;
     machineId?: string | null;
     sessionId: string;
-    selection?: VoiceConversationSelection;
+    selection?: ResolvedVoiceConversationSelection;
     attempt?: VoiceCarrierAttempt;
     preparation: VoiceCarrierPreparation;
 }>): string {
@@ -935,7 +935,7 @@ async function buildGlobalVoiceAgentStartupInstructions(
 async function ensureVoiceConversationSessionForVoiceHomeUnguarded(
     requirements: VoiceHomeConversationSessionRequirements | null,
     signal: AbortSignal,
-    conversationSelection?: VoiceConversationSelection,
+    conversationSelection?: ResolvedVoiceConversationSelection,
     onConversationSelection?: (selection: VoiceConversationSelection) => void,
     onAgentSelection?: VoiceAgentSelectionObserver,
     attempt?: VoiceCarrierAttempt,
@@ -1201,7 +1201,7 @@ function matchesVoiceConversationExecutionSelection(params: Readonly<{
 type VoiceSessionRootPreparation = Readonly<{
     sessionRootAddress: SessionAddress;
     signal?: AbortSignal;
-    conversationSelection?: VoiceConversationSelection;
+    conversationSelection?: ResolvedVoiceConversationSelection;
     onAgentSelection?: VoiceAgentSelectionObserver;
     onConversationSelection?: (selection: VoiceConversationSelection) => void;
     attempt?: VoiceCarrierAttempt;

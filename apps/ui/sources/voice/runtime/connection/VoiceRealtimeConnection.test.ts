@@ -173,7 +173,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       }
     };
     await driver.open({ signal: abort.signal, onControl: () => {}, onTransport: () => {}, onRemoteClose: () => {} });
-    function* replay() {
+    function* replay(): Generator<VoiceRealtimeJsonValue> {
       const audio = 'A'.repeat(1_280);
       for (let frame = 0; frame < 6_000; frame++) yield { type: 'input_audio_buffer.append', audio };
       yield { type: 'input_audio_buffer.commit' };

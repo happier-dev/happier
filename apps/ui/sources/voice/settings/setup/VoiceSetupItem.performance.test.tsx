@@ -106,7 +106,7 @@ describe('Home Voice setup demand', () => {
         const rows = Object.fromEntries(Array.from({ length: count }, (_, index) => {
             const id = 'home-row-' + index;
             const row = buildSessionListRenderableFromSession(createSessionFixture({ id, serverId: account.scope.serverId }));
-            return [id, { ...row, metadata: { ...row.metadata, get hiddenSystemSession() { return readRow(); } } }];
+            return [id, { ...row, metadata: { ...row.metadata!, get hiddenSystemSession() { return readRow(); } } }];
         }));
         storage.setState({ sessionListRowsByServerId: { [account.scope.serverId]: rows } });
         let status = 'loading';

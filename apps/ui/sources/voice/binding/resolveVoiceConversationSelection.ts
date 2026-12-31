@@ -16,7 +16,7 @@ import {
 import { matchesVoiceConversationScope } from '@/voice/persistence/voiceConversationScopeMetadata';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
-import type { VoiceConversationSelection } from './voiceConversationBindingTypes';
+import type { ResolvedVoiceConversationSelection, VoiceConversationSelection } from './voiceConversationBindingTypes';
 
 function matchesConversationMachine(state: ReturnType<typeof storage.getState>, address: SessionAddress, machineId: string) {
     // A row that was never on screen names its Machine only in its opened owner display.
@@ -111,7 +111,7 @@ export async function resolveVoiceConversationSelection(input: Readonly<{
     requestedSessionRootAddress?: SessionAddress | null;
     runningHomeConversationOnly?: boolean;
     signal?: AbortSignal;
-}>): Promise<VoiceConversationSelection> {
+}>): Promise<ResolvedVoiceConversationSelection> {
     if (input.conversationSelection) return input.conversationSelection;
     if (input.requestedConversationSessionAddress) {
         return { kind: 'continue', conversationSessionAddress: input.requestedConversationSessionAddress };

@@ -26,8 +26,6 @@ import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/ses
 import {
   SessionMetadataTuplePatchV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewInputV2Schema} from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import {
-  V2SessionListResponseSchema} from '@happier-dev/protocol/sessions/control/contract';
 import { MachineAccessGrantsListResponseV1Schema} from '@happier-dev/protocol/machines/machineAccessV1';
 import { ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import {
@@ -116,7 +114,7 @@ const spawnResponse = vi.fn();
 const trustedSpawnResponse = vi.fn<HiddenSessionSpawnFixture>();
 const spawnRequests = vi.fn();
 const listResponse = vi.fn();
-let sessionListWireOverride: ReturnType<typeof V2SessionListResponseSchema.parse> | null = null;
+let sessionListWireOverride: Readonly<{ sessions: readonly unknown[]; hasNext?: boolean; nextCursor?: string | null }> | null = null;
 const metadataPatchResponse = vi.fn<(sessionId: string) => Promise<void>>();
 const metadataPatchStatuses: number[] = [];
 let runnerInitWritesBeforePatch = 0;

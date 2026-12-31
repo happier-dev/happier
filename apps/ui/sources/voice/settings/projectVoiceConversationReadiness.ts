@@ -39,7 +39,7 @@ export function readVoiceProviderConnectionSelection(
 export function projectVoiceProviderConnectionSettings(
     selection: ReturnType<typeof readVoiceProviderConnectionSelection>,
     catalog: ProviderConnectionsCatalogV1 | null,
-) {
+): 'ready' | 'missing_required_setting' | 'unknown' | undefined {
     if (!selection) return undefined;
     if (!catalog) return 'unknown';
     return resolveAccountCustomProviderBearerV1(catalog, selection.id, selection.protocol).kind === 'ready'

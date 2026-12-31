@@ -138,7 +138,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 return { ok: false, errorCode: 'session_reply_return_unavailable', error: 'session_reply_return_unavailable',
                     details: { admission } };
             }
-            if (reply === 'wait' && onReplyTimeout) {
+            if (reply === 'wait' && onReplyTimeout && localId) {
                 onReplyTimeout(localId);
                 return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
             }
