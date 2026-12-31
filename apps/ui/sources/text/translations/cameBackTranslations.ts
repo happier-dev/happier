@@ -74,7 +74,7 @@ type CameBackCopy = Readonly<{
         failed: (facts: Pick<CheckedFacts, 'name'>) => string; skipped: (facts: Pick<CheckedFacts, 'name'>) => string }>;
     /** A file an older worker only named: it opens while that computer answers. */
     onWorkersComputer: string;
-    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; tooLarge: string; other: string; step: string; viewOnly: string; notListed: string }>;
+    notKept: Readonly<{ outside: string; missing: string; unreachable: string; somebodyElse: string; locked: string; tooLarge: string; other: string; step: string; notYours: string; notListed: string }>;
     /** A Task given to a person: they are asked, answer, and give it back. */
     person: Readonly<typeof personInEnglish>;
     /** Somebody Responsible for a colleague's Task works on their own and gives one version back to it. */
@@ -111,7 +111,7 @@ export const cameBackTranslations = {
             tooLarge: 'Not kept. It’s too large to send back. It’s still on the worker’s computer.',
             other: 'Not kept. Ask the worker to send it again.',
             step: 'Not kept.',
-            viewOnly: 'Not added to this Session’s results, because the worker can only view it.',
+            notYours: 'Not added to this Session’s results, because it belongs to somebody else or to a Team.',
             notListed: 'Not added to this Session’s results.',
         },
         person: personInEnglish,
@@ -147,7 +147,7 @@ export const cameBackTranslations = {
             tooLarge: 'Nicht aufbewahrt. Zu groß zum Zurückschicken. Liegt noch auf dem Computer des Workers.',
             other: 'Nicht aufbewahrt. Bitte den Worker, es noch einmal zu senden.',
             step: 'Nicht aufbewahrt.',
-            viewOnly: 'Nicht zu den Ergebnissen dieser Session hinzugefügt, weil der Worker es nur ansehen kann.',
+            notYours: 'Nicht zu den Ergebnissen dieser Session hinzugefügt, weil es jemand anderem oder einem Team gehört.',
             notListed: 'Nicht zu den Ergebnissen dieser Session hinzugefügt.',
         },
         person: {
@@ -243,7 +243,7 @@ export const cameBackTranslations = {
             tooLarge: 'No se guardó. Es demasiado grande para enviarlo. Sigue en el ordenador del worker.',
             other: 'No se guardó. Pide al worker que lo envíe de nuevo.',
             step: 'No se guardó.',
-            viewOnly: 'No se añadió a los resultados de esta sesión porque el worker solo puede verlo.',
+            notYours: 'No se añadió a los resultados de esta sesión porque es de otra persona o de un equipo.',
             notListed: 'No se añadió a los resultados de esta sesión.',
         },
         person: {
@@ -337,7 +337,7 @@ export const cameBackTranslations = {
             tooLarge: 'Non conservé. Trop volumineux pour être renvoyé. Il est toujours sur l’ordinateur du worker.',
             other: 'Non conservé. Demande au worker de le renvoyer.',
             step: 'Non conservé.',
-            viewOnly: 'Non ajouté aux résultats de cette session, car le worker peut seulement le consulter.',
+            notYours: 'Non ajouté aux résultats de cette session, car il appartient à quelqu’un d’autre ou à une équipe.',
             notListed: 'Non ajouté aux résultats de cette session.',
         },
         person: {
@@ -432,7 +432,7 @@ export const cameBackTranslations = {
             tooLarge: 'Non conservato. È troppo grande da inviare. È ancora sul computer del worker.',
             other: 'Non conservato. Chiedi al worker di inviarlo di nuovo.',
             step: 'Non conservato.',
-            viewOnly: 'Non aggiunto ai risultati di questa sessione, perché il worker può solo vederlo.',
+            notYours: 'Non aggiunto ai risultati di questa sessione, perché è di un’altra persona o di un team.',
             notListed: 'Non aggiunto ai risultati di questa sessione.',
         },
         person: {
@@ -526,7 +526,7 @@ export const cameBackTranslations = {
             tooLarge: 'Não foi guardado. É grande demais para enviar. Continua no computador do worker.',
             other: 'Não foi guardado. Peça ao worker para enviá-lo de novo.',
             step: 'Não foi guardado.',
-            viewOnly: 'Não foi adicionado aos resultados desta sessão, porque o worker só o pode ver.',
+            notYours: 'Não foi adicionado aos resultados desta sessão, porque é de outra pessoa ou de uma equipa.',
             notListed: 'Não foi adicionado aos resultados desta sessão.',
         },
         person: {
@@ -621,7 +621,7 @@ export const cameBackTranslations = {
             tooLarge: 'No s’ha desat. És massa gran per enviar-lo. Encara és a l’ordinador del worker.',
             other: 'No s’ha desat. Demana al worker que el torni a enviar.',
             step: 'No s’ha desat.',
-            viewOnly: 'No s’ha afegit als resultats d’aquesta sessió, perquè el worker només el pot veure.',
+            notYours: 'No s’ha afegit als resultats d’aquesta sessió, perquè és d’una altra persona o d’un equip.',
             notListed: 'No s’ha afegit als resultats d’aquesta sessió.',
         },
         person: {
@@ -716,7 +716,7 @@ export const cameBackTranslations = {
             tooLarge: 'Nie zachowano. Zbyt duże, aby odesłać. Nadal jest na komputerze workera.',
             other: 'Nie zachowano. Poproś workera, aby wysłał to ponownie.',
             step: 'Nie zachowano.',
-            viewOnly: 'Nie dodano do wyników tej sesji, bo worker może to tylko wyświetlać.',
+            notYours: 'Nie dodano do wyników tej sesji, bo należy do kogoś innego albo do zespołu.',
             notListed: 'Nie dodano do wyników tej sesji.',
         },
         person: {
@@ -811,7 +811,7 @@ export const cameBackTranslations = {
             tooLarge: 'Не сохранено. Слишком большой размер для отправки. Файл остался на компьютере исполнителя.',
             other: 'Не сохранено. Попросите исполнителя отправить снова.',
             step: 'Не сохранено.',
-            viewOnly: 'Не добавлено в результаты этой сессии: исполнитель может только просматривать.',
+            notYours: 'Не добавлено в результаты этой сессии: это принадлежит другому человеку или команде.',
             notListed: 'Не добавлено в результаты этой сессии.',
         },
         person: {
@@ -906,7 +906,7 @@ export const cameBackTranslations = {
             tooLarge: '保存されませんでした。大きすぎて送れません。ワーカーのコンピューターにはまだあります。',
             other: '保存されませんでした。もう一度送るようワーカーに頼んでください。',
             step: '保存されませんでした。',
-            viewOnly: 'ワーカーは閲覧しかできないため、このセッションの結果には追加されませんでした。',
+            notYours: '別の人またはチームのものなので、このセッションの結果には追加されませんでした。',
             notListed: 'このセッションの結果に追加されませんでした。',
         },
         person: {
@@ -998,7 +998,7 @@ export const cameBackTranslations = {
             tooLarge: '未保存。文件太大，无法发回。它仍在工作会话的电脑上。',
             other: '未保存。请让工作会话再发送一次。',
             step: '未保存。',
-            viewOnly: '未添加到此会话的结果，因为工作会话只能查看它。',
+            notYours: '未添加到此会话的结果，因为它属于其他人或团队。',
             notListed: '未添加到此会话的结果。',
         },
         person: {
@@ -1090,7 +1090,7 @@ export const cameBackTranslations = {
             tooLarge: '未保存。檔案太大，無法傳回。它仍在工作階段的電腦上。',
             other: '未保存。請讓工作階段再傳送一次。',
             step: '未保存。',
-            viewOnly: '未加入此工作階段的結果，因為它只能檢視這個項目。',
+            notYours: '未加入此工作階段的結果，因為它屬於其他人或團隊。',
             notListed: '未加入此工作階段的結果。',
         },
         person: {

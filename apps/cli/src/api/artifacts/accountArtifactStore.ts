@@ -2245,15 +2245,17 @@ export function createAccountArtifactStore(params: Readonly<{
     const options = { signal, allowHostedDeploymentRead: false };
     const write = async () => {
       const basis = await fetchStored(artifactId, signal);
-      if (!basis || bodyVersion > basis.bodyVersion || !canReadStoredArtifact(basis, { ownerOnly: true, expectedOwner: owner })) {
-        return { ok: false, errorCode: 'not_found', error: 'not_found' } as const;
+      if (!basis || bodyVersion > basis.bodyVersion) return { ok: false, errorCode: 'not_found', error: 'not_found' } as const;
+      if (!canReadStoredArtifact(basis, { ownerOnly: true, expectedOwner: owner })) {
+        return { ok: false, errorCode: 'artifact_owner_mismatch', error: 'artifact_owner_mismatch' } as const;
       }
       return withPredecessorHistory(options, async history => {
         const opened = await openStored(basis, undefined, options, undefined, history);
         const { header } = openHeader(opened, basis.header, basis.id);
         if (!getArtifactKindPolicyV1(header.kind).browserListed
           || refuseGenericTypedArtifactWriteV1(ARTIFACT_UPDATE_ACTION_ID_V1, header.kind, { surface: 'agent' })) {
-          return { ok: false, errorCode: 'unsupported_artifact_update', error: 'unsupported_artifact_update' } as const;
+          // A Review or a Workflow never carries a return: nothing to record, and nothing went wrong.
+          return;
         }
         const previous = readArtifactReturnedV1(header);
         const returnedNow = !previous || bodyVersion > readReturnedBodyVersionV1(previous);

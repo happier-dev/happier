@@ -34,6 +34,7 @@ describe('existing entries listed in a worker report', () => {
   let entryReads: string[];
   let beforeWrite: (() => Promise<void>) | undefined;
   let refuseWrite: boolean;
+  let hidden: Set<string>;
   const credentials = () => ({ token, encryption: mode === 'plain' ? null : enrolled.encryption });
   const store = () => createAccountArtifactStore({
     credentials: credentials(), serverIdentityId: homeId, getAccountEncryptionMode: async () => mode,
@@ -53,6 +54,7 @@ describe('existing entries listed in a worker report', () => {
     entryReads = [];
     beforeWrite = undefined;
     refuseWrite = false;
+    hidden = new Set();
     await updateMachineRegistration(() => ({ machineId, accountId }));
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const { pathname, searchParams } = new URL(url);
@@ -68,6 +70,8 @@ describe('existing entries listed in a worker report', () => {
           : createAccountEncryptionCurrentnessRequestFixture(credentials())();
       }
       if (pathname.startsWith('/v1/artifacts/')) entryReads.push(pathname);
+      // The Home answers a document this Account may not read like an id nobody has.
+      if (hidden.has(pathname.split('/')[3]!)) return { status: 404, data: { error: 'artifact_not_found' } };
       return home.handle('GET', pathname, undefined, config);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, input, config) => {
@@ -119,7 +123,8 @@ describe('existing entries listed in a worker report', () => {
     return { id, original };
   };
 
-  const post = async (id: string, version?: number, { worker = sessionId, requester = accountId, sessionProject, signal, checks }: {
+  const post = async (id: string, version?: number, { worker = sessionId, requester = accountId, sessionProject, signal, checks, refused }: {
+    /** The code the published report names when the return couldn’t be recorded. */ refused?: string;
     checks?: ReturnedCheckV1[]; worker?: string; requester?: string; sessionProject?: string; signal?: AbortSignal;
   } = {}) => {
     const item = { kind: 'artifact' as const, artifactId: id, ...(version === undefined ? {} : { bodyVersion: version }),
@@ -146,7 +151,7 @@ describe('existing entries listed in a worker report', () => {
       return;
     }
     await expect(outcome).resolves.toMatchObject({ persisted: true });
-    expect(committed).toEqual([{ summary: 'Returned a result', deliverables: [item] }]);
+    expect(committed).toEqual([{ summary: 'Returned a result', deliverables: [refused ? { ...item, notKept: { code: refused } } : item] }]);
   };
 
   it.each(['plain', 'e2ee'] as const)('records the new version and attribution together in %s, then ignores forwards, repeats and older versions', async encryption => {
@@ -211,7 +216,7 @@ describe('existing entries listed in a worker report', () => {
   it('leaves a colleague’s document and a foreign requester’s checks alone', async () => {
     const { id } = await publish();
     const before = home.rows.get(id);
-    await post(id, 2, { requester: 'different-account', checks: [links] });
+    await post(id, 2, { requester: 'different-account', checks: [links], refused: 'permission_denied' });
     expect(home.rows.get(id)).toEqual(before);
     expect(attempted).toEqual([]);
   });
@@ -233,7 +238,7 @@ describe('existing entries listed in a worker report', () => {
 
   it('keeps the report but never writes an edition higher than current', async () => {
     const { id, original } = await publish({ latest: 3 });
-    await post(id, 4);
+    await post(id, 4, { refused: 'not_found' });
     expect(entryReads).toEqual([`/v1/artifacts/${id}`]);
     expect(attempted).toEqual([]);
     expect((await reopen(id))?.header).toEqual(original.header);
@@ -243,13 +248,27 @@ describe('existing entries listed in a worker report', () => {
     const { id } = await publish();
     await post(id);
     expect(entryReads).toEqual([]);
-    await post(id, 2, { requester: 'different-account' });
+    await post(id, 2, { requester: 'different-account', refused: 'permission_denied' });
     expect(entryReads).toEqual([]);
     const owned = home.rows.get(id)!;
     const shared = { ...owned, ownerAccountId: 'colleague', access: 'edit' };
     home.rows.set(id, shared);
-    await post(id, 2);
+    await post(id, 2, { refused: 'artifact_owner_mismatch' });
     expect(home.rows.get(id)).toEqual(shared);
+    expect(attempted).toEqual([]);
+  });
+
+  it('names another owner only for a document this Account can read, and answers a hidden one like one that doesn’t exist', async () => {
+    const { id } = await publish();
+    const { ownerAccountId: _own, ...stored } = home.rows.get(id)!;
+    const team = { ...stored, owner: { kind: 'team', teamId: 'team-1' }, access: 'view', canManageGrants: false, canDelete: false };
+    home.rows.set(id, team);
+    await post(id, 2, { refused: 'artifact_owner_mismatch' });
+    expect(home.rows.get(id)).toEqual(team);
+
+    hidden.add(id);
+    await post(id, 2, { refused: 'not_found' });
+    await post('3f0c2a43-6b7e-4c55-9d0c-6f3f1b2e9a10', 2, { refused: 'not_found' });
     expect(attempted).toEqual([]);
   });
 
@@ -269,7 +288,7 @@ describe('existing entries listed in a worker report', () => {
   it('leaves the report and header intact after an unsuccessful write', async () => {
     const { id, original } = await publish();
     refuseWrite = true;
-    await post(id, 2);
+    await post(id, 2, { refused: 'update_failed' });
     expect(attempted.length).toBeGreaterThan(0);
     expect((await reopen(id))?.header).toEqual(original.header);
   });

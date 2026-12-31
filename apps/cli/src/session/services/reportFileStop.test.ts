@@ -380,7 +380,7 @@ describe('Stop while keeping a worker report', () => {
     const edition = { kind: 'artifact' as const, artifactId, bodyVersion: 1, title: 'The result' };
     home.writes.mockImplementation((url, input, config) =>
       new URL(url).pathname === `/v1/artifacts/${artifactId}`
-        ? Promise.resolve({ status: 403, data: { error: 'artifact_view_only' } })
+        ? Promise.resolve({ status: 403, data: { error: 'artifact_access_forbidden' } })
         : originalPost(url, input, config));
 
     await createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report, deliverables: [edition],
@@ -389,7 +389,7 @@ describe('Stop while keeping a worker report', () => {
     });
 
     expect(committed.map(({ report }) => report.deliverables)).toEqual([
-      [{ ...edition, notKept: { code: 'artifact_view_only' } }],
+      [{ ...edition, notKept: { code: 'artifact_access_forbidden' } }],
     ]);
     const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
       store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));

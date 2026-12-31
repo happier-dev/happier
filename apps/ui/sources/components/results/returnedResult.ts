@@ -63,7 +63,7 @@ function describeNotKept(code: string): string {
 
 /** The document itself is kept. Only its return couldn’t be recorded on it. */
 function describeNotListed(code: string): string {
-    return t(code === 'artifact_view_only' ? 'sessionWork.cameBack.notKept.viewOnly' : 'sessionWork.cameBack.notKept.notListed');
+    return t(code === 'artifact_owner_mismatch' ? 'sessionWork.cameBack.notKept.notYours' : 'sessionWork.cameBack.notKept.notListed');
 }
 
 function readAddress(url: string): Readonly<{ host: string; pullRequest: Readonly<{ title: string; repository: string }> | null }> {
