@@ -27,7 +27,9 @@ import type { createAutomationTriggerInstallationEvidenceWriter } from './automa
 
 const automationEventStoredDefinitionsAnswer = answerReader(AutomationEventStoredDefinitionsReadResultV1Schema);
 
-export function safeReadAutomationEventStoredDefinitionsV1(value: unknown) {
+export function safeReadAutomationEventStoredDefinitionsV1(
+  value: unknown,
+): ReturnType<typeof AutomationEventStoredDefinitionsReadResultV1Schema.safeParse> {
   return automationEventStoredDefinitionsAnswer.safeParse(value);
 }
 
