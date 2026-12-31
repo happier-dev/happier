@@ -123,6 +123,8 @@ function resolveUiWebMetroSpawnEnv(params: Readonly<{
         }
       : {}),
     HAPPIER_UI_METRO_CACHE_VERSION_BUST: params.metroCacheVersionBust,
+    // Its cache version is new with every run, so nothing of it is worth keeping.
+    HAPPIER_UI_METRO_CACHE_ROOT: resolvePath(params.tmpDir, 'metro-cache'),
     // Expo's localhost mode passes the hostname directly to `server.listen`. Pin its
     // resolution to the same IPv4 loopback origin returned by the E2E URL normalizer.
     NODE_OPTIONS: resolveUiWebMetroNodeOptions(params.env.NODE_OPTIONS),

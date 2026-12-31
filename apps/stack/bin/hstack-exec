@@ -732,19 +732,22 @@ serve() { # checkout-id folder size places needs command...
   (cd "$run" && git init -q && sed $'s/ /\t/2' "$list/files" | git update-index --index-info) >/dev/null 2>&1
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
+  packages=$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
   # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
   # leaves the two folders named here out of it; a checkout from before that patch keeps nothing. Other versions of foreign
   # packages may translate differently and get a cache of their own, and so do the installations from before `nested`: a
   # translation names the files it imports, and those lie elsewhere there.
   if grep -qs VITEST_FS_MODULE_CACHE_FOLDERS "$run"/patches/vitest@*; then
     export VITEST_FS_MODULE_CACHE_FOLDERS="[\"$run\",\"$installed\"]"
-    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$([ ! -d "$installed/nested" ] || echo nested-)$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
+    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$([ ! -d "$installed/nested" ] || echo nested-)$packages
     export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
   else export VITEST_FS_MODULE_CACHE=false; fi
   # What a Home, a daemon or a Session keeps that a run starts from source names the files by their full path, so each
   # place has its own: the runs in it have the same folder. On 28 December 2026 two slow tests with one of each took 65 and
   # 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
   export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
+  # The same for Expo, which translated the whole App anew in each run until 31 December 2026 (apps/ui/metro.config.js).
+  export HAPPIER_UI_METRO_CACHE_ROOT="$base/cache/$place/metro" HAPPIER_UI_METRO_CACHE_IDENTITY="$packages"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &

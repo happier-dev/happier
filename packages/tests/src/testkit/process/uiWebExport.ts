@@ -11,7 +11,7 @@ import { runLoggedCommand } from './spawnProcess';
 import { buildUiWebExpoProcessEnv, readPositiveEnvInt } from './uiWebEnv';
 import type { StartedUiWeb } from './uiWebTypes';
 import { terminateProcessTreeByPid } from './processTree';
-import { buildUiWebExportCacheKey, resolveUiWebExportMode } from './uiWebExportCacheKey';
+import { buildUiWebExportCacheKey, buildUiWebTransformIdentity, resolveUiWebExportMode } from './uiWebExportCacheKey';
 import { redactHarnessLogText } from './harnessLogRedaction';
 import { type TestProcessLease, withTestProcessLease } from './testProcessLease';
 import {
@@ -358,13 +358,9 @@ function buildRuntimeConfig(env: NodeJS.ProcessEnv): UiWebRuntimeConfig {
   };
 }
 
-function buildExportEnv(env: NodeJS.ProcessEnv, cacheKey: string): NodeJS.ProcessEnv {
+function buildExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const debug = String(env.EXPO_PUBLIC_DEBUG ?? '1').trim() || '1';
   const nodeEnv = resolveUiWebExportMode(env);
-  const metroCacheVersionBust = createHash('sha256')
-    .update(cacheKey)
-    .digest('hex')
-    .slice(0, 16);
   return buildUiWebExpoProcessEnv({
     ...process.env,
     ...env,
@@ -380,7 +376,7 @@ function buildExportEnv(env: NodeJS.ProcessEnv, cacheKey: string): NodeJS.Proces
     EXPO_PUBLIC_SERVER_URL: '',
     EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: '',
     EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON: '',
-    HAPPIER_UI_METRO_CACHE_VERSION_BUST: metroCacheVersionBust,
+    HAPPIER_UI_METRO_CACHE_VERSION_BUST: buildUiWebTransformIdentity(env),
   });
 }
 
@@ -711,7 +707,7 @@ async function prepareUiWebExport(
 
     for (;;) {
       try {
-        const exportEnv = buildExportEnv(expoEnv, cacheKey);
+        const exportEnv = buildExportEnv(expoEnv);
         const shouldPinMetroPort = !exportEnv.RCT_METRO_PORT && !exportEnv.EXPO_METRO_PORT && !exportEnv.METRO_PORT;
         const metroPort = shouldPinMetroPort ? await reserveAvailablePort() : null;
         const pinnedExportEnv = shouldPinMetroPort && metroPort != null

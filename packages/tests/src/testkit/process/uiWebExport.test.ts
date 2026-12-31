@@ -41,7 +41,7 @@ vi.mock('./spawnProcess', () => {
 });
 
 import { __testables as uiWebExportTestables, resolveUiWebExportRootDir, startUiWebExport } from './uiWebExport';
-import { buildUiWebExportCacheKey } from './uiWebExportCacheKey';
+import { buildUiWebExportCacheKey, buildUiWebTransformIdentity } from './uiWebExportCacheKey';
 import { repoRootDir } from '../paths';
 
 function buildLegacyExportCacheKeyForTest(env: NodeJS.ProcessEnv): string {
@@ -95,8 +95,14 @@ describe('uiWebExport (cache clearing)', () => {
     const plain = key({});
     expect(key({ HAPPIER_E2E_UI_WEB_EXPORT_TIMEOUT_MS: '900000', HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: 'one' })).toBe(plain);
     expect(key({ EXPO_PUBLIC_HAPPIER_SOCKET_FORCE_WEBSOCKET: '1' })).not.toBe(plain);
+    const translated = buildUiWebTransformIdentity({});
     vi.stubEnv('HAPPIER_E2E_UI_WEB_SOURCE_FINGERPRINT', 'sources at the start of the run');
-    try { expect(key({})).toContain('sources at the start of the run'); } finally { vi.unstubAllEnvs(); }
+    try {
+      expect(key({})).toContain('sources at the start of the run');
+      // Other sources reuse what was translated; another setting that is built in does not.
+      expect(buildUiWebTransformIdentity({})).toBe(translated);
+      expect(buildUiWebTransformIdentity({ EXPO_PUBLIC_DEBUG: '0' })).not.toBe(translated);
+    } finally { vi.unstubAllEnvs(); }
   });
 
     let namespace: string;

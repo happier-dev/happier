@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { resolveUiWebSourceFingerprint } from './uiWebSourceFingerprint';
 
 export function resolveUiWebExportMode(env: NodeJS.ProcessEnv): 'development' | 'production' {
@@ -26,8 +28,8 @@ function buildUiWebExportEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   };
 }
 
-export function buildUiWebExportCacheKey(env: NodeJS.ProcessEnv): string {
-  const relevantEntries = Object.entries(buildUiWebExportEnv(env))
+function readBuildSettings(env: NodeJS.ProcessEnv): [string, string | undefined][] {
+  return Object.entries(buildUiWebExportEnv(env))
     .filter(([key]) =>
       key.startsWith('EXPO_PUBLIC_')
       || (key.startsWith('HAPPIER_E2E_UI_WEB_EXPORT_') && !/_(?:TIMEOUT_MS|NAMESPACE)$/u.test(key))
@@ -40,8 +42,13 @@ export function buildUiWebExportCacheKey(env: NodeJS.ProcessEnv): string {
       || key === 'BABEL_ENV'
     )
     .sort(([left], [right]) => left.localeCompare(right));
+}
 
-  relevantEntries.push(['__UI_WEB_SOURCE_FINGERPRINT__', resolveUiWebSourceFingerprint()]);
+export function buildUiWebExportCacheKey(env: NodeJS.ProcessEnv): string {
+  return JSON.stringify([...readBuildSettings(env), ['__UI_WEB_SOURCE_FINGERPRINT__', resolveUiWebSourceFingerprint()]]);
+}
 
-  return JSON.stringify(relevantEntries);
+/** What changes a translated file without changing the file. Metro itself looks at the content of each file. */
+export function buildUiWebTransformIdentity(env: NodeJS.ProcessEnv): string {
+  return createHash('sha256').update(JSON.stringify(readBuildSettings(env))).digest('hex').slice(0, 16);
 }
