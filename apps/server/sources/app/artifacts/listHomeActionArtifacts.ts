@@ -22,6 +22,10 @@ function projectHeader(row: ArtifactInventoryItemForCaller & { storedSizeBytes?:
 
 export async function listHomeActionArtifacts(request: FastifyRequest, rawInput: unknown, signal?: AbortSignal): Promise<ActionExecuteResult> {
     const input = ArtifactActionInputSchemasV1["artifact.list"].parse(rawInput);
+    if (input.returned !== undefined) {
+        return { ok: false, errorCode: "client_required",
+            error: "Use a signed-in app or CLI to list the documents and files returned for the chosen leads." };
+    }
     const actorAccountId = request.userId;
     const credential = readSessionAccessAuthenticationFromRequest(request);
     if (input.artifactIds !== undefined) {

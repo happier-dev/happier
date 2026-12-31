@@ -129,6 +129,11 @@ export const ArtifactListInputV1Schema = lazyZodSchema(() => z.strictObject({
   search: z.optional(z.string()), kind: z.optional(z.string().check(z.minLength(1))),
   /** Private header membership evaluated by the keyholding Action host. */
   projectKey: z.optional(z.string().check(z.minLength(1))),
+  /** Keyholding host matches the making or receiving Session and the time it was returned. */
+  returned: z.optional(z.strictObject({
+    sessionIds: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+    since: z.optional(z.int().check(z.nonnegative())),
+  })),
   kinds: z.optional(z.array(z.string().check(z.minLength(1)))),
   approvalStates: z.optional(z.array(ApprovalArtifactStateV1Schema)),
   includeBinaryBodyPresence: z.optional(z.literal(true)),

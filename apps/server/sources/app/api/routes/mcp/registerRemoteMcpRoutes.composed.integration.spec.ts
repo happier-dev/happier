@@ -493,6 +493,14 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             }
         });
 
+        it("requires a signed-in device to list documents returned for selected leads", async () => {
+            expect(await call("artifact.list", { returned: { sessionIds: ["chosen-lead"] } })).toMatchObject({
+                isError: true,
+                value: { errorCode: "client_required" },
+            });
+            expect(dispatch).not.toHaveBeenCalled();
+        });
+
         it("keeps private approval artifacts behind their Action admission", async () => {
             expect(await call("artifact.list", { kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn })).toMatchObject({
                 isError: true,

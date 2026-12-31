@@ -201,7 +201,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     inputSchema: ArtifactActionInputSchemasV1[id], outputSchema: ArtifactActionOutputSchemasV1[id],
     ...(['artifact.public_link.create', 'artifact.create', 'artifact.update', 'artifact.publish_from_file', 'artifact.get', 'artifact.revisions.restore'].includes(id)
       ? { projectObservationOutput: projectPublicLinkCreationObservation } : {}),
-    approvalPresentation: { summary: () => ARTIFACT_ACTION_COPY[id][1],
+    approvalPresentation: { summary: input => id === 'artifact.list' && readRecord(input).returned !== undefined
+      ? 'See the documents and files returned for the chosen leads.'
+      : ARTIFACT_ACTION_COPY[id][1],
       // The confirm already names the document; the link's raw share id stays exact under Technical details.
       ...(id === 'artifact.public_link.revoke' ? { technicalInputPaths: ['shareId'], inputHints: { fields: [...PUBLIC_LINK_SUBJECT_FIELDS,
         { path: 'shareId', title: 'Link', widget: 'text' }] } } : {}),
@@ -237,7 +239,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ] : id === 'artifact.list' ? [{ path: 'sort', title: 'Sort', widget: 'select',
       options: ARTIFACT_LIST_SORTS_V1.map(value => ({ value, label: ARTIFACT_SORT_LABELS[value],
         labelKey: `artifacts.browser.sort.${value}` })),
-    }, { path: 'audience', title: 'Show', widget: 'select', options: [{ value: 'received', label: 'Only what others shared with you' }] }]
+    }, { path: 'audience', title: 'Show', widget: 'select', options: [{ value: 'received', label: 'Only what others shared with you' }] },
+    { path: 'returned', title: 'Returned results', widget: 'json',
+      description: 'Documents and files made by or returned to the selected lead Sessions.' }]
       : id === STORAGE_INVENTORY_READ_ACTION_ID_V1 ? [{ path: 'sort', title: 'Sort', widget: 'select',
         options: [{ value: 'size_desc', label: 'Largest first' }] }] : [] },
     cli: { acceptsServerId: true, commands: [{ path: id.split('.').map((segment) => segment.replaceAll('_', '-')), visibility: 'canonical' }] },

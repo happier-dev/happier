@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { readArtifactReturnedV1, readReturnedBodyVersionV1, readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { matchesReturnedResultSelectionV1, readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { createProjectAnchorOfKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -79,20 +79,19 @@ export function useReturnedResults(scope: ReturnedResultsScope, { enabled, reuse
         const identityOf = createProjectGroupIdentityKeyResolver();
         const resolveProject = (home: string, key: string) => identityOf({ serverId: home, projectKey: anchorOf(home, key) });
         const project = projectKey === undefined ? undefined : resolveProject(serverId, projectKey);
+        const selection = { sessionIds: sessionId === undefined ? undefined : new Set([sessionId]), includeAccount: snapshots };
         const matching: ReturnedResultRow[] = [];
         for (const artifact of artifacts) {
             const header = artifact.rawHeader;
             if (!header) continue;
             const returned = readReturned(header);
-            if (!returned || (returned.by.kind === 'account' && !snapshots)) continue;
+            if (!returned || !matchesReturnedResultSelectionV1(returned, selection)) continue;
             const artifactServerId = artifact.sourceServerId ?? inventoryServerId;
             if (project !== undefined) {
                 if (typeof header.projectKey !== 'string'
                     || resolveProject(artifactServerId, header.projectKey) !== project) continue;
             } else {
-                if (runId !== undefined) {
-                    if (returned.by.kind !== 'workflow_run' || returned.by.id !== runId) continue;
-                } else if (sessionId !== returned.forSessionId && sessionId !== readReturnedSessionIdV1(returned)) continue;
+                if (runId !== undefined && (returned.by.kind !== 'workflow_run' || returned.by.id !== runId)) continue;
                 if (!areServerProfileIdentifiersEquivalent(artifactServerId, serverId)) continue;
             }
             matching.push({ key: artifact.id, serverId: artifactServerId, artifact, returned,

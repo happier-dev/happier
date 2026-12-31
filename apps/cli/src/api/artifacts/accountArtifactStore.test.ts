@@ -20,6 +20,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, decod
   sealEncryptedDataKeyEnvelopeV1, createWorkflowDefinitionActions,
   workflowDefinitionArtifactSharingAdapterV1, readLaunchProfileArtifactV1,
   launchProfileArtifactSharingAdapterV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol';
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListPageV1';
+import { ArtifactReturnedV1Schema, readArtifactReturnedV1, readReturnedBodyVersionV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -3584,6 +3586,91 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(delivered).toHaveLength(0);
     expect((await list({ kinds: ['approval_request.v1', 'future.document.v3'] })).items.map(item => item.artifactId))
       .toEqual([...internal.map(item => item.id), 'legacy-approval', 'future']);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('lists returned documents across selected leads in one %s inventory walk', async mode => {
+    const machineKey = new Uint8Array(32).fill(13);
+    const credentials = { token: OWNER_TOKEN, encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey,
+      publicKey: x25519.getPublicKey(machineKey) } };
+    const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
+    const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
+      : encodeBase64(encryptWithDataKey(value, key.dataKey));
+    const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const returnedAt = 100;
+    const row = (id: string, projectKey: string, updatedAt: number, returned?: Omit<ArtifactReturnedV1, 'v'>) => ({
+      id, ownerAccountId: 'owner', access: 'owner' as const, publicAudience: 'none' as const, encryptionMode: mode,
+      header: encode({ kind: 'markdown', title: id, projectKey,
+        ...(returned ? { returned: ArtifactReturnedV1Schema.parse({ v: 1, ...returned }) } : {}) }),
+      dataEncryptionKey: key.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+      headerVersion: 4, bodyVersion: 7, seq: 1, createdAt: 1, updatedAt,
+    });
+    const chosen = Array.from({ length: 20 }, (_, i) => `lead-${i}`);
+    const exact = row('returned-a', 'project-a', 5, {
+      at: returnedAt, by: { kind: 'execution_run', id: 'run-a', sessionId: 'helper-a' }, forSessionId: chosen[0], bodyVersion: 3,
+    });
+    const rows = [
+      ...Array.from({ length: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 }, (_, index) => row(`other-${index}`, 'project-a', 1000 - index)),
+      row('private-work', 'project-a', 9, { at: returnedAt, by: { kind: 'session', id: 'private-lead' } }),
+      row('account-post', 'project-a', 8, { at: returnedAt, by: { kind: 'account', id: 'owner', sessionId: chosen[0]! }, forSessionId: chosen[0] }),
+      row('old-return-recent-edit', 'project-b', 7, { at: returnedAt - 1, by: { kind: 'session', id: chosen[1]! } }),
+      row('returned-b', 'project-b', 6, { at: returnedAt + 1, by: { kind: 'workflow_run', id: 'run-b', sessionId: chosen[1] }, forSessionId: 'other-lead' }),
+      exact,
+      row('last-lead', 'project-b', 4, { at: returnedAt, by: { kind: 'session', id: chosen[19]! } }),
+    ];
+    const paths: string[] = [];
+    const listRequests: string[] = [];
+    mockGet.mockImplementation(async (rawUrl: string) => {
+      const url = new URL(rawUrl);
+      paths.push(url.pathname);
+      if (url.pathname === '/v1/artifacts/returned-a') return { status: 200, data: { ...exact, body: encode({ body: 'Later edit' }) } };
+      if (url.pathname === '/v1/artifacts/returned-a/revisions/3') {
+        return { status: 200, data: { bodyVersion: 3, createdAt: 1, sizeBytes: 15, body: encode({ body: 'Returned edition' }) } };
+      }
+      expect(url.pathname).toBe('/v1/artifacts');
+      for (const value of url.searchParams.values()) {
+        expect(value).not.toMatch(/lead-|helper-a|private-work|project-a|project-b/);
+      }
+      expect(url.searchParams.has('includeBody')).toBe(false);
+      const cursor = url.searchParams.get('cursor');
+      if (cursor) expect(cursor).toBe(encodeAccountArtifactListCursor({
+        artifactId: rows[ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 - 1]!.id,
+        updatedAt: rows[ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 - 1]!.updatedAt,
+      }));
+      listRequests.push(cursor ?? 'first');
+      const start = cursor ? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 : 0;
+      const limit = Number(url.searchParams.get('limit'));
+      return { status: 200, data: artifactListResponse(rawUrl, rows.slice(start, start + limit)) };
+    });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+      artifactAction: createCliArtifactActions({ store, beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null,
+        authorizationHeaders: () => async () => ({}) }),
+    });
+    const context = { surface: 'cli', serverId: 'home', authority: 'present_user', runtimeAccountId: 'owner', expectedAccountId: 'owner' } as const;
+    const list = async (sessionIds: string[], projectKey?: string) => {
+      const result = await executor.execute('artifact.list', { returned: { sessionIds, since: returnedAt }, projectKey }, context);
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error(result.errorCode);
+      return ArtifactActionOutputSchemasV1['artifact.list'].parse(result.result).items;
+    };
+    await expect(executor.execute('artifact.list', { returned: { sessionIds: [] } }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(paths).toEqual([]);
+    const two = await list(chosen.slice(0, 2));
+    expect(two.map(item => item.artifactId)).toEqual(['returned-b', 'returned-a']);
+    const firstWalk = listRequests.splice(0);
+    expect(firstWalk).toHaveLength(2);
+    expect((await list(chosen)).map(item => item.artifactId)).toEqual(['returned-b', 'returned-a', 'last-lead']);
+    expect(listRequests.splice(0)).toEqual(firstWalk);
+    expect((await list(chosen, 'project-a')).map(item => item.artifactId)).toEqual(['returned-a']);
+    const selected = two.find(item => item.artifactId === exact.id)!;
+    const returned = readArtifactReturnedV1(selected.header)!;
+    paths.length = 0;
+    await expect(executor.execute('artifact.get', {
+      artifactId: selected.artifactId, revision: { bodyVersion: readReturnedBodyVersionV1(returned) },
+    }, context)).resolves.toMatchObject({
+      ok: true, result: { artifact: { artifactId: exact.id, revision: { bodyVersion: 3 }, body: 'Returned edition' } },
+    });
+    expect(paths).toEqual(['/v1/artifacts/returned-a', '/v1/artifacts/returned-a/revisions/3']);
   });
 
   it('returns an updated-desc page without opening later transport pages before the caller requests them', async () => {

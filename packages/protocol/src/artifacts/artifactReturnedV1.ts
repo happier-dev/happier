@@ -42,6 +42,21 @@ export function readReturnedSessionIdV1(returned: Pick<ArtifactReturnedV1, 'by'>
   return returned.by.kind === 'session' ? returned.by.id : returned.by.sessionId;
 }
 
+/** Select returned work from the private header opened by the requester. */
+export function matchesReturnedResultSelectionV1(returned: ArtifactReturnedV1, selection: Readonly<{
+  sessionIds?: ReadonlySet<string>;
+  since?: number;
+  includeAccount?: true;
+}>): boolean {
+  if (returned.by.kind === 'account' && !selection.includeAccount) return false;
+  if (selection.since !== undefined && returned.at < selection.since) return false;
+  const sessionIds = selection.sessionIds;
+  if (sessionIds === undefined) return true;
+  const makingSessionId = readReturnedSessionIdV1(returned);
+  return (returned.forSessionId !== undefined && sessionIds.has(returned.forSessionId))
+    || (makingSessionId !== undefined && sessionIds.has(makingSessionId));
+}
+
 /** What the host that commits a report hands the publisher beside the file. Never part of an Action's input. */
 export type ArtifactReturnPublicationV1 = Readonly<{
   returned: ArtifactReturnedV1;

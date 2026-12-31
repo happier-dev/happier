@@ -4,6 +4,7 @@ import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type Appr
 import { throwIfAborted } from '../abortSignal.js';
 import { getArtifactKindPolicyV1 } from './artifactSharingV1.js';
 import type { ArtifactActionInputV1 } from './artifactActionsV1.js';
+import { matchesReturnedResultSelectionV1, readArtifactReturnedV1 } from './artifactReturnedV1.js';
 import type { ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { BOT_TEMPLATE_ARTIFACT_KIND_V1 } from '../bots/templates/botTemplateV1.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '../activity/accountNoticeArtifactKindsV1.js';
@@ -38,12 +39,18 @@ export type ArtifactListPageOptionsV1 = Readonly<Pick<ArtifactListSelectionOptio
 
 /** Public hosts select membership before paging. The executor admits private approval callers. */
 export function artifactActionListSelectionV1(input: ArtifactActionInputV1<'artifact.list'> & Readonly<{ signal?: AbortSignal }>): ArtifactListSelectionOptionsV1 {
-  const { kind, kinds, approvalStates, projectKey, ...options } = input;
+  const { kind, kinds, approvalStates, projectKey, returned, ...options } = input;
   const requested = kinds ?? (kind === undefined ? undefined : [kind]);
   const sort = input.sort ?? 'updated_desc';
-  const selection: ArtifactListSelectionOptionsV1 = projectKey === undefined
+  const returnedSelection = returned && { sessionIds: new Set(returned.sessionIds), since: returned.since };
+  const selection: ArtifactListSelectionOptionsV1 = projectKey === undefined && returnedSelection === undefined
     ? { ...options, sort }
-    : { ...options, sort, headerFilter: header => header.projectKey === projectKey };
+    : { ...options, sort, headerFilter: header => {
+      if (projectKey !== undefined && header.projectKey !== projectKey) return false;
+      if (returnedSelection === undefined) return true;
+      const result = readArtifactReturnedV1(header);
+      return result !== null && matchesReturnedResultSelectionV1(result, returnedSelection);
+    } };
   if (requested === undefined) return { ...selection, ...(input.sharedWithTeamId ? {} : { browserListed: true }) };
   const selected = requested.filter(value => (kind === undefined || value === kind)
     && (getArtifactKindPolicyV1(value).browserListed || isApprovalArtifactKindV1(value)
