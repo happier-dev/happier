@@ -1,8 +1,8 @@
-import { account, bridgePackagedHostModules, packaged, resetTriageDispatchFixture } from './triageAccountDispatch.test-support';
+import { account, bridgePackagedTriageHostModules, packaged, resetTriageDispatchFixture } from './triageAccountDispatch.test-support';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -83,7 +83,6 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
     const { WorkflowRunFailureAgentActions } = await import('@/components/workflows/run/WorkflowRunFailureAgentActions');
     const { AgentActionButton } = await import('@happier-dev/plugin-ui/components');
     const subject = { kind: 'workflowRun', serverId: scope.serverId, runId: '00000000-0000-4000-8000-000000000053' } as const;
-    await bridgePackagedHostModules(packaged.investigationHostModules);
     packaged.readTriageDeclarationBytes.mockRejectedValueOnce(new Error('Bundled declaration fetch failed'));
     let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
     try {
@@ -148,7 +147,6 @@ it.each([
     const previousPlatform = Platform.OS;
     Object.assign(Platform, { OS: 'ios' });
     onTestFinished(() => { Object.assign(Platform, { OS: previousPlatform }); });
-    await bridgePackagedHostModules(packaged.channelsGlanceHostModules);
     await account.restore({ machines: hasMachine ? [createMachineFixture({ id: 'existing-channels-machine', active: false, activeAt: 0 })] : [],
         features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
             ui: { enabled: true, reactNativeBundles: { enabled: true } } } } }) });
@@ -350,7 +348,6 @@ it('reads the Account census when an already-bound Account notice dispatches Tri
     const { createAccountNoticeInvestigation } = await import('@/hooks/inbox/accountNoticeInvestigation');
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
     const subject = { kind: 'workflowRun', serverId: scope.serverId, runId: '00000000-0000-4000-8000-000000000055' } as const;
-    await bridgePackagedHostModules(packaged.investigationHostModules);
     let screen: Awaited<ReturnType<typeof renderMountedCurrentUiContext>> | undefined;
     try {
         screen = await renderMountedCurrentUiContext(<></>, { withAppShellActions: true });
@@ -588,7 +585,14 @@ it('publishes late Account linked work and selected message Actions to the real 
     } finally { await screen.unmount(); }
 });
 
+let disposeHostModules: (() => void)[] = [];
+beforeAll(async () => {
+    disposeHostModules = await bridgePackagedTriageHostModules();
+});
 afterEach(resetTriageDispatchFixture);
+afterAll(() => {
+    for (const dispose of disposeHostModules) dispose();
+});
 
 async function restoreHomesWithDistinctTasks() {
     const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
@@ -604,7 +608,6 @@ async function restoreHomesWithDistinctTasks() {
     await Promise.all([homeA, homeB].map(serverId => getServerFeaturesSnapshot({ serverId, force: true })));
 
     const declaration = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[0]!;
-    await bridgePackagedHostModules(packaged.nativeTaskSurfaceHostModules);
     const fullDeclaration = await declaration.loadDeclaration?.() ?? declaration;
     const collectionContracts = fullDeclaration.normalizedManifest!.contributes.accountCollections.map(contribution =>
         normalizePluginAccountCollectionContractV1({ pluginId: declaration.pluginId, contribution }));
@@ -901,14 +904,8 @@ async function prepareTriageAccountDispatchScenario(
     const unansweredRead = Promise.withResolvers<void>();
     const browserComment = scenario === 'browser GitHub comment';
     const homeWidgets = scenario === 'Home widget inputs';
-    if (homeWidgets) await bridgePackagedHostModules([
-        ...new Set([...packaged.investigationHostModules, ...packaged.latestWidgetHostModules]),
-    ]);
     const hostControls = scenario === 'personal host controls';
     const personalDetail = scenario === 'personal detail' || scenario === 'personal send picker' || hostControls;
-    if (personalDetail || browserComment || scenario === 'client mounted E2EE') {
-        await bridgePackagedHostModules(packaged.nativeTaskSurfaceHostModules);
-    }
     const availableMachine = scenario === 'available Machine sources' || scenario === 'available Machine linked Resource' || scenario === 'Home search';
     const sessionGithub = scenario === 'Account GitHub Session plain' || scenario === 'Account GitHub Session E2EE';
     const withMachine = scenario === 'unavailable optional Machine' || availableMachine || sessionGithub;
@@ -1598,13 +1595,10 @@ async function prepareTriageAccountDispatchScenario(
             },
         };
         if (personalDetail && !hostControls) {
-            const { PluginReactNativeSurface } = await import('@/components/plugins/reactNative/PluginReactNativeSurface');
-            await waitForHomeGovernance(async () => {
-                await flushHookEffects();
-                const embedded = screen.tree.root.findAllByType(PluginReactNativeSurface).filter(node =>
-                    node.props.renderContext.surface.mount?.kind === 'embedded');
-                expect(embedded, JSON.stringify(screen.tree.toJSON())).toHaveLength(1);
-                expect(embedded[0]!.findAll(node => node.props.children === 'Native task notes from Account').length).toBeGreaterThan(0);
+            await waitForHomeGovernance(() => {
+                const notes = screen.findAllHostsByTestId('triage-task-story:notes');
+                expect(notes).toHaveLength(1);
+                expect(notes[0]!.findAll(node => node.props.children === 'Native task notes from Account').length).toBeGreaterThan(0);
             });
         }
         await waitForHomeGovernance(async () => {

@@ -1,7 +1,7 @@
-import { account, bridgePackagedHostModules, packaged, resetTriageDispatchFixture } from './triageAccountDispatch.test-support';
+import { account, bridgePackagedTriageHostModules, resetTriageDispatchFixture } from './triageAccountDispatch.test-support';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -26,6 +26,14 @@ const { TaskResourcesListResponseV1Schema } = await import('../../../../../../..
 const { GITHUB_PLUGIN_ID } = await import('../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
 const { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } = await import('../../../../../../../packages/plugins/triage/src/ui/navigation/location');
 
+let disposeHostModules: (() => void)[] = [];
+beforeAll(async () => {
+    disposeHostModules = await bridgePackagedTriageHostModules();
+});
+afterAll(() => {
+    for (const dispose of disposeHostModules) dispose();
+});
+
 afterEach(async () => {
     readGithubDeclarationBytes.mockReset();
     await resetTriageDispatchFixture();
@@ -34,7 +42,6 @@ afterEach(async () => {
 async function mountTasksPage(withOptionalSource: boolean) {
     type HomeSocket = Parameters<NonNullable<NonNullable<Parameters<typeof account.restore>[0]>['captureSocket']>>[0];
     const sockets: HomeSocket[] = [];
-    await bridgePackagedHostModules(packaged.nativeTaskSurfaceHostModules);
     await account.restore({
         currentAccount: true, machines: [], serverIdentityId: 'srv_triage_account_dispatch',
         features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,

@@ -1,10 +1,6 @@
-import { onTestFinished, vi } from 'vitest';
-import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { vi } from 'vitest';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
-import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
-import { readWorkspacePackages, resolveWorkspaceSource } from '../../../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 import type { BundledPluginUiDeclaration } from '../../../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.d.mts';
 import type { PluginHostBundledUiDeclaration } from './reader';
 import type { BundledPluginUiArtifactsModule } from './bundledPluginUiArtifactsLoader';
@@ -13,29 +9,26 @@ import type { BundledPluginUiArtifactsModule } from './bundledPluginUiArtifactsL
 type MachineRpcRequest = Readonly<{ method: string; payload: any }>;
 type PackagedTriageAssets = {
     bytes: Uint8Array<ArrayBufferLike>;
+    hostPackages: Set<string>;
     githubBytes: Uint8Array<ArrayBufferLike>;
     githubAccountBytes: Uint8Array<ArrayBufferLike>;
     channelsAccountBytes: Uint8Array<ArrayBufferLike>;
     channelsGlanceBytes: Uint8Array<ArrayBufferLike>;
-    channelsGlanceHostModules: string[];
     detailBytes: Uint8Array<ArrayBufferLike>;
     pageBytes: Uint8Array<ArrayBufferLike>;
     sessionEntriesBytes: Uint8Array<ArrayBufferLike>;
     mountedBytes: Uint8Array<ArrayBufferLike>;
     machineRpc: ReturnType<typeof vi.fn<(request: MachineRpcRequest) => unknown>>;
     readTriageDeclarationBytes: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    investigationHostModules: string[];
-    nativeTaskSurfaceHostModules: string[];
     tasksWidgetBytes: Uint8Array<ArrayBufferLike>;
     latestWidgetBytes: Uint8Array<ArrayBufferLike>;
     readTriageLatestWidgetBytes: ReturnType<typeof vi.fn<() => Promise<void>>>;
-    latestWidgetHostModules: string[];
 };
 
-const packaged = vi.hoisted((): PackagedTriageAssets => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
-    channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), channelsGlanceHostModules: [] as string[], detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
-    machineRpc: vi.fn<(request: MachineRpcRequest) => unknown>(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
-    nativeTaskSurfaceHostModules: [] as string[], tasksWidgetBytes: new Uint8Array(), latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
+const packaged = vi.hoisted((): PackagedTriageAssets => ({ hostPackages: new Set<string>(), bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
+    channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
+    machineRpc: vi.fn<(request: MachineRpcRequest) => unknown>(), readTriageDeclarationBytes: vi.fn(async () => {}),
+    tasksWidgetBytes: new Uint8Array(), latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}) }));
 export { packaged };
 
 // Only packaged-asset IO is substituted. Compile the current authored Account
@@ -55,8 +48,17 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
     const { normalizePluginAccountCollectionContractV1} = await import('@happier-dev/protocol/plugins/data/collectionsV1');
     const root = resolve(process.cwd(), '../..');
     const packages = await readWorkspacePackages(root);
+    const compile = async (input: Parameters<typeof compileUniversalPluginUiCommonJs>[0]) => {
+        const artifact = await compileUniversalPluginUiCommonJs(input);
+        for (const specifier of artifact.externalSpecifiers) {
+            if (/^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier)) {
+                packaged.hostPackages.add(specifier);
+            }
+        }
+        return artifact;
+    };
     const projectRoot = join(root, 'packages/plugins/triage');
-    const compiled = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const compiled = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/accountRuntime.ts'), artifactId: 'triage-account-runtime',
         requestedExports: ['activate'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -74,7 +76,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath, bytes: compiled.bytes }]),
         files: [{ relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
-    const detailCompiled = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const detailCompiled = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/internalTasks/detail.tsx'), artifactId: 'triage-internal-task-detail-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -86,7 +88,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: detailPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: detailPath, bytes: detailCompiled.bytes }]),
         files: [{ relativePath: detailPath, digest: computePluginUiArtifactSha256DigestV1(detailCompiled.bytes), byteSize: detailCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const pageCompiled = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const pageCompiled = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/ui/surface.tsx'), artifactId: 'triage-list-page-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -98,23 +100,19 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: pagePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: pagePath, bytes: pageCompiled.bytes }]),
         files: [{ relativePath: pagePath, digest: computePluginUiArtifactSha256DigestV1(pageCompiled.bytes), byteSize: pageCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const mountedCompiled = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const mountedCompiled = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/actions/mountedUi.ts'), artifactId: 'triage-mounted-ui-action-native',
         requestedExports: ['activate'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
     packaged.mountedBytes = mountedCompiled.bytes;
-    packaged.investigationHostModules = [...new Set([...compiled.externalSpecifiers, ...mountedCompiled.externalSpecifiers])];
-    packaged.nativeTaskSurfaceHostModules = [...new Set([
-        ...packaged.investigationHostModules, ...detailCompiled.externalSpecifiers, ...pageCompiled.externalSpecifiers,
-    ])];
     const mountedPath = 'react-native/triage-mounted-ui-action-native/entry.cjs.bundle';
     const mountedArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: mountedCompiled.artifactId, tier: 'reactNative',
         entry: mountedPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: mountedPath, bytes: mountedCompiled.bytes }]),
         files: [{ relativePath: mountedPath, digest: computePluginUiArtifactSha256DigestV1(mountedCompiled.bytes), byteSize: mountedCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: mountedCompiled.esbuildVersion }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
-    const sessionEntriesCompiled = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const sessionEntriesCompiled = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/sessions/cockpit/sessionLinkedEntriesSurface.tsx'), artifactId: 'triage-session-entries-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -126,26 +124,24 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: sessionEntriesPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: sessionEntriesPath, bytes: sessionEntriesCompiled.bytes }]),
         files: [{ relativePath: sessionEntriesPath, digest: computePluginUiArtifactSha256DigestV1(sessionEntriesCompiled.bytes), byteSize: sessionEntriesCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: sessionEntriesCompiled.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const latestWidget = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const latestWidget = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/ui/widget/latestWidget.tsx'), artifactId: 'triage-latest-widget-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
     packaged.latestWidgetBytes = latestWidget.bytes;
-    packaged.latestWidgetHostModules = [...latestWidget.externalSpecifiers];
     const latestPath = `react-native/${latestWidget.artifactId}/entry.cjs.bundle`;
     const latestArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: latestWidget.artifactId, tier: 'reactNative',
         entry: latestPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: latestPath, bytes: latestWidget.bytes }]),
         files: [{ relativePath: latestPath, digest: computePluginUiArtifactSha256DigestV1(latestWidget.bytes), byteSize: latestWidget.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: latestWidget.esbuildVersion }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const tasksWidget = await compileUniversalPluginUiCommonJs({ projectRoot,
+    const tasksWidget = await compile({ projectRoot,
         entryPath: join(projectRoot, 'src/ui/widget/tasksWidget.tsx'), artifactId: 'triage-tasks-widget-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
-    packaged.nativeTaskSurfaceHostModules.push(...tasksWidget.externalSpecifiers);
     packaged.tasksWidgetBytes = tasksWidget.bytes;
     const tasksPath = `react-native/${tasksWidget.artifactId}/entry.cjs.bundle`;
     const tasksArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: tasksWidget.artifactId, tier: 'reactNative',
@@ -164,20 +160,19 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
     const githubModule = await vi.importActual<Readonly<{ PLUGIN_MANIFEST: unknown }>>(githubManifestSource);
     const githubManifest = PluginPortableReleaseManifestV1Schema.parse(githubModule.PLUGIN_MANIFEST);
     const githubRoot = join(root, 'packages/plugins/scm-github');
-    const githubCompiled = await compileUniversalPluginUiCommonJs({ projectRoot: githubRoot,
+    const githubCompiled = await compile({ projectRoot: githubRoot,
         entryPath: join(githubRoot, 'src/ui/renderSurface.tsx'), artifactId: 'github-detail-native',
         requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
     packaged.githubBytes = githubCompiled.bytes;
-    packaged.nativeTaskSurfaceHostModules.push(...githubCompiled.externalSpecifiers);
     const githubPath = 'react-native/github-detail-native/entry.cjs.bundle';
     const githubArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: 'github-detail-native', tier: 'reactNative',
         entry: githubPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: githubPath, bytes: githubCompiled.bytes }]),
         files: [{ relativePath: githubPath, digest: computePluginUiArtifactSha256DigestV1(githubCompiled.bytes), byteSize: githubCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] }, hostUiApiRange: '^1.0.0' });
-    const githubAccountCompiled = await compileUniversalPluginUiCommonJs({ projectRoot: githubRoot,
+    const githubAccountCompiled = await compile({ projectRoot: githubRoot,
         entryPath: join(githubRoot, 'src/accountRuntime.ts'), artifactId: 'github-account-runtime',
         requestedExports: ['activate'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -205,7 +200,7 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
     const channelsModule = await vi.importActual<Readonly<{ PLUGIN_MANIFEST: unknown }>>(channelsManifestSource);
     const channelsManifest = PluginPortableReleaseManifestV1Schema.parse(channelsModule.PLUGIN_MANIFEST);
     const channelsRoot = join(root, 'packages/plugins/channels');
-    const channelsCompiled = await compileUniversalPluginUiCommonJs({ projectRoot: channelsRoot,
+    const channelsCompiled = await compile({ projectRoot: channelsRoot,
         entryPath: join(channelsRoot, 'src/accountRuntime.ts'), artifactId: 'channels-account-runtime',
         requestedExports: ['activate'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
@@ -217,14 +212,13 @@ export async function buildPackagedTriageCatalog(readGithubTriageDeclarationByte
         entry: channelsPath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: channelsPath, bytes: channelsCompiled.bytes }]),
         files: [{ relativePath: channelsPath, digest: computePluginUiArtifactSha256DigestV1(channelsCompiled.bytes), byteSize: channelsCompiled.bytes.byteLength }],
         builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['activate'] }, hostUiApiRange: '^1.0.0' });
-    const channelsGlance = await compileUniversalPluginUiCommonJs({
+    const channelsGlance = await compile({
         projectRoot: channelsRoot, entryPath: join(channelsRoot, 'src/ui/glance/channelsGlance.tsx'),
         artifactId: 'channels-glance-native', requestedExports: ['renderSurface'], exportConditions: ['happier-source'],
         resolveSourceImport: specifier => packages.has(packageNameOfSpecifier(specifier))
             ? resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] }) : undefined,
     });
     packaged.channelsGlanceBytes = channelsGlance.bytes;
-    packaged.channelsGlanceHostModules = [...channelsGlance.externalSpecifiers];
     const glancePath = 'react-native/channels-glance-native/entry.cjs.bundle';
     const glanceArtifact = PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: channelsGlance.artifactId, tier: 'reactNative',
         entry: glancePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: glancePath, bytes: channelsGlance.bytes }]),
@@ -337,17 +331,9 @@ vi.mock('expo/fetch', async () => (await import('@/dev/testkit/mocks/expoFetch')
     .createExpoFetchModuleMock((input, init) => account.home.request(input, init)));
 
 export const account = createProviderSettingsAccountHarness();
-export async function bridgePackagedHostModules(specifiers: readonly string[]) {
-    // Load the real Vitest namespaces for the artifact's call-time Node requires.
-    const packages = await readWorkspacePackages(resolve(process.cwd(), '../..'));
-    const require = createRequire(import.meta.url);
-    await Promise.all(specifiers
-        .filter(specifier => /^@happier-dev\/(?:plugin-sdk|plugin-ui|protocol)(?:\/|$)/u.test(specifier))
-        .map(async specifier => {
-            const bridge = await loadVitestModuleForNodeRequire(pathToFileURL(require.resolve(specifier)),
-                () => import(pathToFileURL(resolveWorkspaceSource(packages, specifier, { conditions: ['react-native', 'browser'] })).href));
-            onTestFinished(bridge.dispose);
-        }));
+export function bridgePackagedTriageHostModules(): Promise<(() => void)[]> {
+    // The compiled artifacts still require their genuine host packages at call time.
+    return Promise.all([...packaged.hostPackages].map(loadVitestPackageForNodeRequire));
 }
 
 export async function resetTriageDispatchFixture() {
