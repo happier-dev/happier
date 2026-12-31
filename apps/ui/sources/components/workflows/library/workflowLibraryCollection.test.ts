@@ -86,6 +86,25 @@ it.each(['library', 'sharedWithYou'] as const)('shows that the first trigger is 
     expect(summarize(false, 'needs-you-run')).toContain('workflows.triggers.row.off');
 });
 
+it('tells two schedules of the same name apart by the words their own steps were saved with', () => {
+    const definition = { version: 1, inputs: [{ name: 'targets', valueType: 'json', required: true }],
+        blocks: [{ kind: 'action', id: 'publish', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'x' } } }] };
+    const post = (id: string, description: string | null, target: object = { kind: 'inline', definition }) => set(id, {
+        name: 'Publish scheduled social post', target,
+        context: { executionTarget: { kind: 'session' }, inputs: { targets: [{ scheduledPostId: id }] },
+            inlineDefinition: definition, display: { name: 'Publish scheduled social post', description } },
+    });
+    const rows = project([post('first', 'Tomatoes are in\n\nSow them now'), post('second', 'Winter hours'), post('bare', null),
+        post('saved', 'What the Workflow does', { kind: 'workflow', ref: '10000000-0000-4000-8000-000000000091' })]);
+    const line = (id: string) => rows.find(row => row.key === `account-trigger:${id}`)!;
+    const plain = line('bare').triggerSummary;
+    expect(new Set(rows.map(row => row.name))).toEqual(new Set(['Publish scheduled social post']));
+    expect(line('first').triggerSummary).toBe(`${plain} ·\u00A0Tomatoes are in Sow them now`);
+    expect(line('second').triggerSummary).toBe(`${plain} ·\u00A0Winter hours`);
+    // A saved Workflow describes itself on its own page.
+    expect(line('saved').triggerSummary).toBe(plain);
+});
+
 it('needs the person while an enabled trigger still starts an older version', () => {
     const definitionId = '10000000-0000-4000-8000-000000000090';
     const { definitions } = WorkflowDefinitionListResultV1Schema.parse({ definitions: [{
