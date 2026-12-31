@@ -1792,7 +1792,7 @@ export class RpcHandlerManager {
             if (confidential) {
                 return await respond(request, { error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
             }
-            const preparationFailure = isProjectSource && restrictedProjectCopy && failedPhase === 'requester_preparation'
+            const preparationFailure = failedPhase === 'requester_preparation'
                 ? parseActionExecuteFailure(settledError) ?? (settledError instanceof Error ? parseActionExecuteFailure(settledError.cause) : null)
                 : null;
             const rpcErrorCode = readRpcErrorCode(settledError) ?? preparationFailure?.errorCode;
@@ -1812,14 +1812,15 @@ export class RpcHandlerManager {
             );
             const errorResponse = {
                 error: redactBugReportSensitiveText(capabilityDetails ? readOutcomeCode(error, true)
-                    : settledError instanceof Error ? settledError.message : 'Unknown error'),
+                    : preparationFailure?.error ?? (settledError instanceof Error ? settledError.message : 'Unknown error')),
                 ...(rpcErrorCode ? { errorCode: rpcErrorCode } : {}),
                 ...(error && typeof error === 'object' && 'requestId' in error && typeof error.requestId === 'string'
                     ? { requestId: error.requestId } : {}),
                 ...(error && typeof error === 'object' && 'effectAttempted' in error && typeof error.effectAttempted === 'boolean'
                     ? { effectAttempted: error.effectAttempted } : {}),
                 ...(capabilityDetails || finiteDetails ? { details: capabilityDetails ?? finiteDetails } : {}),
-                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(settledError, 'rpc.handler'),
+                failureCause: forwardedCause.success ? forwardedCause.data : projectActionFailureCauseV1(settledError,
+                    failedPhase === 'requester_preparation' ? 'rpc.requester_preparation' : 'rpc.handler'),
             };
             const outcomeCode = readOutcomeCode(settledError, true);
             const response = await respond(request, pluginError ? {

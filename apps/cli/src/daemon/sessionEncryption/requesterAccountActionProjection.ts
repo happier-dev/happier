@@ -75,7 +75,7 @@ import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machi
 import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot,
   openRestrictedProjectCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
+import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient, settleRequesterActionCleanup } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -2206,7 +2206,7 @@ async function prepareRequesterAccountActionContextWithCustody(
           const prepared = await prepareAuthorization(context, signal, true);
           if (!prepared) throw createRequesterAccountContextRetiredError(false);
           return { authorization: prepared.authorization, dispose: custody.release };
-        } catch (error) { await custody.release(); throw error; }
+        } catch (error) { await settleRequesterActionCleanup('Requester preparation', custody.release); throw error; }
       };
       const machineSetupPreset = encoded?.machineSetupPreset ?? (runCustody
         ? runCustody.machineSetupPreset : undefined);
@@ -2220,7 +2220,7 @@ async function prepareRequesterAccountActionContextWithCustody(
         ...(encoded?.reviewRunKey ? { reviewRunKey: encoded.reviewRunKey } : {}),
         ...(encoded?.secretAnswer ? { secretAnswer: encoded.secretAnswer } : {}),
         ...(retainForOperation ? { retainForOperation } : {}) }), input.signal);
-      if (!prepared) { await admitted.dispose(); return refused(phase); }
+      if (!prepared) { await settleRequesterActionCleanup('Requester preparation', admitted.dispose); return refused(phase); }
       const { mode } = admitted.accountEncryptionCurrentness;
       const recipientTransport = input.purpose.kind === 'external_action'
         && (root.data.invocationTransportKey && isPlainDeploymentReadInvocationTransportV1(binding)
@@ -2237,7 +2237,11 @@ async function prepareRequesterAccountActionContextWithCustody(
         } } : {}),
         actionsSettings: admitted.accountSettingsContext?.settings.actionsSettingsV1,
         ...(encoded?.invocation ? { invocation: encoded.invocation } : {}) };
-    } catch (error) { await admitted.dispose(); rethrowRequesterHomeReadFailure(error); return refused(phase, error); }
+    } catch (error) {
+      await settleRequesterActionCleanup('Requester preparation', admitted.dispose);
+      rethrowRequesterHomeReadFailure(error);
+      throw error;
+    }
   } finally { if (!custodyTransferred) await custody?.release(); }
 }
 

@@ -39,6 +39,7 @@ import { deriveWorkspaceSyncRelationshipId } from '@/workspaces/sync/workspaceSy
 import axios, { CanceledError } from 'axios';
 import tweetnacl from 'tweetnacl';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import type { PrepareExternalActionRequesterAccountContext } from '@/daemon/externalActions/executeExternalAction';
 import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
@@ -566,6 +567,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
   });
   let failRequesterCleanup = false;
   let refuseEffect = false;
+  let requesterPreparationError: Error | undefined;
   const prepare: PrepareExternalActionRequesterAccountContext = async ({ authorization: root, purpose, signal }) => {
     const prepared = await prepareRequesterAccountActionContext({ authorization: root, purpose: purpose ?? { kind: 'external_action' },
       machineId: 'machine', installationId: 'installation', installationPrivateKey: installation.secretKey,
@@ -578,6 +580,7 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
         privateKey: installation.secretKey, serverHttpBaseUrl: 'https://bob-home.test', signal }),
       createExecutor: admitted => {
         retired = admitted.isCurrent;
+        if (requesterPreparationError) throw requesterPreparationError;
         if (root.binding.custodianAccountId !== root.binding.accountId) {
           expect(admitted.credentials.encryption).toBeNull();
           if (mode === 'e2ee') expect(admitted.accountSettingsContext).toBeNull();
@@ -657,7 +660,24 @@ it.each(['plain', 'e2ee'] as const)('admits %s requester work through the existi
     failRequesterCleanup = false;
     refuseEffect = false;
     expect(await run(seal(authorization, params, method))).toMatchObject({ ok: true, result: { machines: [] } });
-    expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+    requesterPreparationError = new SyntaxError('Requester executor did not load');
+    const preparationFailure = await run();
+    expect(preparationFailure).toMatchObject({ error: requesterPreparationError.message,
+      failureCause: { phase: 'rpc.requester_preparation', errorClass: 'SyntaxError', errorCode: null } });
+    expect(preparationFailure).not.toHaveProperty('errorCode', RPC_ERROR_CODES.FORBIDDEN);
+    expect(await retired?.()).toBe(false);
+    const typedCause = ActionFailureCauseV1Schema.parse({
+      phase: 'requester.executor', errorClass: 'Error', errorCode: 'action_failed', httpStatus: null,
+    });
+    requesterPreparationError = new Error('Requester executor preparation failed', {
+      cause: createActionExecuteFailureError({ ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause: typedCause }),
+    });
+    expect(await run()).toMatchObject({ errorCode: 'action_failed', failureCause: typedCause });
+    requesterPreparationError = undefined;
+    expect(await run(seal(authorization, params, 'other:machines.managed.list'))).toMatchObject({
+      errorCode: RPC_ERROR_CODES.FORBIDDEN,
+      failureCause: { phase: 'rpc.admission.requester_account_preparation', errorCode: RPC_ERROR_CODES.FORBIDDEN },
+    });
     expect(await run(seal(authorization, params, 'machines.managed.get'))).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
     let freshSpawnEffects = 0;
     rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, () => { freshSpawnEffects += 1; return { type: 'success' }; });
