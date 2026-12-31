@@ -3471,6 +3471,9 @@ importers:
 
   packages/plugins/database-bigquery:
     dependencies:
+      '@happier-dev/databases':
+        specifier: 0.0.0
+        version: link:../../databases
       '@happier-dev/plugin-sdk':
         specifier: 0.0.0
         version: link:../../plugin-sdk
