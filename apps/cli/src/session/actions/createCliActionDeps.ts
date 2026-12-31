@@ -2117,6 +2117,8 @@ export function createCliActionDeps(params: CliActionDepsParams,
           }
           if (target.sessionId === readCliActionBoundSessionId(params.sessionId)
             && !context.expectedSessionAddress && !context.externalActionExecutionAuthorization) {
+            // A guest's Session starts its helper where it runs itself: that computer is awake, and the guest can't read it at the Home.
+            if (context.sessionHelperAdmissionV1) return null;
             return await resolveCurrentSessionValue('machineId', context.signal);
           }
           const transport = await resolveTransportForSession(target.sessionId, context.signal,

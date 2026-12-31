@@ -1341,7 +1341,8 @@ describe('createHappierMcpServer real host admission', () => {
       readAppliedChildSelection: () => ({ status: 'applied', backendTarget: leader,
         modelId: 'fixture-lead-model', connectedServices: null }),
     });
-    const host = hostClient(sessionId, { runtimeActionMachineId: 'machine-1',
+    // The live client of a Session names no computer for its Actions, so the start may not depend on reading one.
+    const host = hostClient(sessionId, {
       hasOwnerMetadataAuthority: () => false, getBackendTarget: () => leader,
       getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
       getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
@@ -1364,6 +1365,7 @@ describe('createHappierMcpServer real host admission', () => {
       ? { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', dataEncryptionKey: null,
           botPausedAt: paused ? 1 : null }), accessKey: { machineEnvelope: null } }
       : reply.code(401).send({ error: 'invalid_token' }));
+    home.get('/v1/machines/:machineId', async (_request, reply) => reply.code(401).send({ error: 'invalid_token' }));
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
     const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
       runId: 'fixture-helper-run', callId: 'fixture-helper-call', sidechainId: 'fixture-helper-sidechain',
