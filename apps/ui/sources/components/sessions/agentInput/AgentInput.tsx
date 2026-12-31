@@ -847,6 +847,8 @@ interface AgentInputProps {
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     /** UI-only Browser/Review presentation rendered before file/image attachments. */
     attachmentRowItems?: ReadonlyArray<AgentInputAttachmentsRowItem>;
+    /** Device-local draft files held by the transfer owner, including files with hidden rows. */
+    attachmentDraftIds?: readonly string[];
     /** The host is still reading its stored files: a reference without a row is not known to be removed yet. */
     attachmentsLoading?: boolean;
     /**
@@ -3756,9 +3758,15 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     const referencedAttachmentItems = React.useMemo(() => referencedAttachmentItemsRef.current = retainShallow(
         referencedAttachmentItemsRef.current, attachmentRowItems.filter((item) => item.attachmentId !== undefined),
     ), [attachmentRowItems]);
-    const editorAttachmentIds = React.useMemo(() => referencedAttachmentItems.flatMap((item) => (
-        item.attachmentId === undefined ? [] : [item.attachmentId]
-    )), [referencedAttachmentItems]);
+    const editorAttachmentIdsRef = React.useRef<readonly string[] | undefined>(undefined);
+    const editorAttachmentIds = React.useMemo(() => {
+        // History tracks file removal. Hiding a row when its chip is deleted still permits Undo.
+        const ids = new Set(props.attachmentDraftIds);
+        for (const { attachmentId } of referencedAttachmentItems) {
+            if (attachmentId !== undefined) ids.add(attachmentId);
+        }
+        return editorAttachmentIdsRef.current = retainShallow(editorAttachmentIdsRef.current, [...ids]);
+    }, [props.attachmentDraftIds, referencedAttachmentItems]);
     const referenceRouter = useDestinationRouter();
     const { open: openReferenceFile, canOpen: canOpenReferenceFile } = useWorkspaceFileOpener();
     const buildEditorReferences = React.useCallback((text: string, mentions = structuredInputMentions) => {

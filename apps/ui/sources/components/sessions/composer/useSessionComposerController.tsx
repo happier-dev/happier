@@ -10862,6 +10862,7 @@ export function useSessionComposerController({
                 onActiveStatusBadgeKeyChange={changeActiveStatusBadgeKey}
                 extraActionChips={agentInputExtraActionChips}
                 attachmentRowItems={sessionAttachmentRowItems}
+                attachmentDraftIds={pendingComposerDocument ? undefined : attachmentDraftManager.attachmentDraftIds}
                 attachmentsLoading={!pendingComposerDocument && attachmentDraftManager.draftsLoading}
                 isSending={isComposerSending}
                 inputPersistence={inputComposerPersistence.inputPersistence}

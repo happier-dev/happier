@@ -7,6 +7,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
 import { assertAttachmentDraftSourcesAvailable, readAttachmentDraftSourceId, readComposerAttachmentReferenceIds, removeSubmittedAttachmentDrafts, selectComposerAttachmentDrafts, type AttachmentDraft, type ComposerAttachmentReference } from './attachmentDraftModel';
 import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
@@ -38,6 +39,8 @@ export function useAttachmentDraftManager(params: Readonly<{
 }>): Readonly<{
     filePickerRef: React.RefObject<AttachmentFilePickerHandle | null>;
     drafts: readonly AttachmentDraft[];
+    /** Files this composer still holds, including inline drafts hidden until their chip is restored. */
+    attachmentDraftIds: readonly string[];
     sendableDrafts: readonly AttachmentDraft[];
     /** This device's stored files are still being read, so `drafts` may not be complete. */
     draftsLoading: boolean;
@@ -342,6 +345,10 @@ export function useAttachmentDraftManager(params: Readonly<{
         sendUpload: typeof sendUpload;
         preparePastedTextEdit: typeof preparePastedTextEdit;
     }> | null>(null);
+    const attachmentDraftIdsRef = React.useRef<readonly string[] | undefined>(undefined);
+    const attachmentDraftIds = React.useMemo(() => attachmentDraftIdsRef.current = retainShallow(
+        attachmentDraftIdsRef.current, drafts.map(draft => draft.id),
+    ), [drafts]);
     const sendableDrafts = React.useMemo(() => selectComposerAttachmentDrafts(drafts, params.references), [drafts, params.references]);
     const agentInputAttachments = React.useMemo<readonly AgentInputAttachment[]>(() => {
         void webPreviewUrlsVersion;
@@ -378,6 +385,7 @@ export function useAttachmentDraftManager(params: Readonly<{
     return React.useMemo(() => ({
         filePickerRef,
         drafts,
+        attachmentDraftIds,
         draftsLoading,
         getDraftsSnapshot,
         retainDraftsForSubmit,
@@ -404,6 +412,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         applyDraftPatch,
         clearDrafts,
         drafts,
+        attachmentDraftIds,
         draftsLoading,
         getDraftRevisionSnapshot,
         getDraftsSnapshot,

@@ -108,6 +108,7 @@ export function NewSessionComposerCard(input: Readonly<{
         hasSendableAttachments,
         attachmentsLoading,
         agentInputAttachments,
+        attachmentDraftIds,
         addWebFiles,
         attachmentDropHint,
         addPickedAttachments,
@@ -324,6 +325,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         autocompleteSuggestions={props.emptyAutocompleteSuggestions}
                         extraActionChips={extraActionChips}
                         attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
+                        attachmentDraftIds={attachmentDraftIds}
                         inputMaxHeight={props.sessionPromptInputMaxHeight}
                         maxPanelHeight={maxPanelHeight}
                         maxCardHeight={maxCardHeight}

@@ -438,6 +438,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         hasSendableAttachments,
         attachmentsLoading,
         agentInputAttachments,
+        attachmentDraftIds,
         addWebFiles,
         attachmentDropHint,
         addPickedAttachments,
@@ -868,6 +869,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         autocompleteSuggestions={emptyAutocompleteSuggestions}
                                         extraActionChips={actionChips}
                                         attachmentRowItems={projectedAttachmentRowItems} attachmentsLoading={attachmentsLoading}
+                                        attachmentDraftIds={attachmentDraftIds}
                                         onAttachmentsAdded={attachmentsUploadsEnabled ? addWebFiles : undefined}
                                         attachmentDropHint={attachmentDropHint}
                                         hasSendableAttachments={hasSendableAttachments

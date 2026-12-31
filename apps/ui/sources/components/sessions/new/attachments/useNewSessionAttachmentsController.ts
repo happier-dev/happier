@@ -156,6 +156,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     attachmentsUploadsEnabled: boolean;
     filePickerRef: ReturnType<typeof useAttachmentDraftManager>['filePickerRef'];
     drafts: ReturnType<typeof useAttachmentDraftManager>['drafts'];
+    attachmentDraftIds: ReturnType<typeof useAttachmentDraftManager>['attachmentDraftIds'];
     hasSendableAttachments: boolean;
     attachmentsLoading: boolean;
     agentInputAttachments: ReturnType<typeof useAttachmentDraftManager>['agentInputAttachments'];
@@ -212,6 +213,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const {
         filePickerRef,
         drafts,
+        attachmentDraftIds,
         draftsLoading,
         hasSendableAttachments,
         agentInputAttachments,
@@ -766,6 +768,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         attachmentsUploadsEnabled,
         filePickerRef,
         drafts,
+        attachmentDraftIds,
         hasSendableAttachments,
         attachmentsLoading: draftsLoading,
         agentInputAttachments,
