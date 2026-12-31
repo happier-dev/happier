@@ -183,9 +183,15 @@ describe('pieces that wait for one and the same thing', () => {
         showComputers();
         const projection = project({ sessions: [session('cart', 'signed_out'), session('delivery', 'signed_out'), session('codes', 'signed_out', { machineId: 'studio' })],
             tasks: [{ id: 'a', on: 'cart' }, { id: 'b', on: 'delivery' }, { id: 'c', on: 'codes' }] });
-        const { screen } = await open(projection);
-        const card = screen.findHostByTestId('session-work-failed-together')!;
-        expect(screen.getTextContent(card)).toContain(t('sessionWork.failedTogether.title', { count: 2 }));
+        const { cards, column, screen } = await open(projection);
+        // Only the person can end it, so it needs them. The other computer's sign-in is another one.
+        expect(projection.pieces.map(({ group }) => group)).toEqual(Array(3).fill('needs_you'));
+        expect(cards()).toHaveLength(1);
+        expect(column('needs_you')).toContain(cards()[0]!);
+        expect(cards()[0]).toContain(pieces(2));
+        expect(cards()[0]).toContain(t('session.accountSignedOut.action'));
+        expect(column('needs_you').replace(/\s/g, '')).toMatch(new RegExp(`^${describePieceGroup('needs_you').replace(/\s/g, '')}2(?!\\d)`));
+        expect(screen.findByTestId('session-work-failed-together')).toBeNull();
         await pressTestInstanceAsync(screen.findByTestId('session-work-cause-repair')!);
         expect(JSON.stringify(routerPush.mock.calls)).toContain('mini');
         await screen.unmount();
@@ -253,12 +259,12 @@ describe('pieces that wait for one and the same thing', () => {
         });
         expect(projection.pieces).toHaveLength(300);
         const { cards, screen } = await open(projection, value => <SessionWorkBoard projection={value} layout="stacked" onOpenItem={vi.fn()} />);
-        expect(cards()).toHaveLength(2);
-        expect(cards()[0]).toContain(QUESTION);
-        expect(cards()[0]).toContain(pieces(3));
-        expect(cards()[1]).toContain('Workshop Mini');
-        expect(cards()[1]).toContain(pieces(40));
-        expect(screen.getTextContent()).toContain(t('sessionWork.failedTogether.title', { count: 12 }));
+        expect(cards()).toHaveLength(3);
+        expect(cards()[0]).toContain(pieces(12));
+        expect(cards()[1]).toContain(QUESTION);
+        expect(cards()[1]).toContain(pieces(3));
+        expect(cards()[2]).toContain('Workshop Mini');
+        expect(cards()[2]).toContain(pieces(40));
         expect(screen.getTextContent()).toContain('Screen unknown');
         await screen.unmount();
     }, 180_000);

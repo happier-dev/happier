@@ -76,7 +76,7 @@ function* readCandidates(input: WorkTasksToSaveInput, includeRepresented = false
         const title = piece?.title || item.title;
         const groupInput = readWorkItemGroupInput(item);
         const { questionWaiting, running, state, lastAttempt } = groupInput;
-        const working = questionWaiting === true || running === true || item.status.bucket === 'working';
+        const working = (questionWaiting === true && lastAttempt === undefined) || running === true || item.status.bucket === 'working';
         const update = working ? undefined : readUpdate(input, item, attempt);
         const event = update && classifyWorkerUpdateEventV1(update);
         const failed = lastAttempt !== undefined || event === 'failed_or_stopped';

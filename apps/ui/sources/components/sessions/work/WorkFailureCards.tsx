@@ -9,10 +9,11 @@ import { useMachinePreset } from '@/components/settings/machines/managed/useMach
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import type { WorkCauseRepair } from './workFailureCause';
-import type { WorkCauseGroup } from './workPieces';
+import type { WorkCauseGroup, WorkPiece } from './workPieces';
 import { useOptionalWorkSelection } from './workSelection';
 import { describeGoOnFailure, useWorkStops } from './workStops';
 
@@ -21,7 +22,7 @@ type OnRepair = (repair: WorkCauseRepair) => void;
 /** Several that one thing stopped or holds up stand together: one reason, one press. */
 export function WorkFailureCards({ groups, onRepair, overPicture }: Readonly<{ groups: readonly WorkCauseGroup[]; onRepair: OnRepair; /** The picture below shows the pieces already. */ overPicture?: boolean }>) {
     return <View style={styles.cards}>{groups.map((group, index) => group.cause.waits
-        ? <WorkWaitCard key={group.key} first={index === 0} group={group} overPicture={overPicture} onRepair={onRepair} /> : <WorkFailureCard key={group.key} group={group} onRepair={onRepair} />)}</View>;
+        ? <WorkWaitCard key={group.key} first={index === 0} group={group} overPicture={overPicture} onRepair={onRepair} /> : <WorkFailureCard key={group.key} group={group} />)}</View>;
 }
 
 function CauseMarks({ asks = false, pieces }: Pick<WorkCauseGroup, 'pieces'> & Readonly<{ asks?: boolean }>) {
@@ -34,46 +35,72 @@ function CauseMarks({ asks = false, pieces }: Pick<WorkCauseGroup, 'pieces'> & R
     );
 }
 
-function RepairButton({ onRepair, repair, size = 'small', strong = false }: Readonly<{ repair: WorkCauseRepair; strong?: boolean; size?: 'small' | 'normal'; onRepair: OnRepair }>) {
+/** Under a finger they stand as tall as a sheet's actions. */
+const useCardButtonSize = () => useDeviceType() === 'phone' ? 'sheet' as const : 'small' as const;
+
+function RepairButton({ onRepair, repair, strong = false }: Readonly<{ repair: WorkCauseRepair; strong?: boolean; onRepair: OnRepair }>) {
+    const size = useCardButtonSize();
     if (repair.kind === 'preset') return <PresetButton onRepair={onRepair} repair={repair} />;
     return <RoundButton testID="session-work-cause-repair" size={size} display={strong ? 'default' : 'secondary'}
-        title={repair.kind === 'sign_in' ? t('session.agentAuthRequired.action') : t('stepIn.flow.open')} onPress={() => onRepair(repair)} />;
+        title={repair.kind === 'sign_in' ? t('session.accountSignedOut.action') : t('stepIn.flow.open')} onPress={() => onRepair(repair)} />;
 }
 
 /** Its limit is changed on the preset's page, by whoever may open that. */
 function PresetButton({ onRepair, repair }: Readonly<{ repair: Extract<WorkCauseRepair, { kind: 'preset' }>; onRepair: OnRepair }>) {
+    const size = useCardButtonSize();
     const { state: { value: preset } } = useMachinePreset(repair.serverId, repair.presetId);
-    return preset ? <RoundButton testID="session-work-cause-repair" size="small" display="secondary" title={t('machinePresets.openPreset')} onPress={() => onRepair(repair)} /> : null;
+    return preset ? <RoundButton testID="session-work-cause-repair" size={size} display="secondary" title={t('machinePresets.openPreset')} onPress={() => onRepair(repair)} /> : null;
 }
 
-/** The cause once, how many wait for it, and the press that deals with it. */
-function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepair, overPicture }: Readonly<{ first: boolean; group: WorkCauseGroup; overPicture?: boolean; onRepair: OnRepair }>) {
-    const { theme } = useUnistyles();
-    const asks = column === 'needs_you';
-    return (
-        <View testID="session-work-waiting-together" style={[styles.card, asks ? styles.asks : null]}>
-            {asks ? <View style={styles.askMark}><Icon name="chat-dots" size={21} color={theme.colors.state.attention.textForeground} /></View> : null}
-            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{cause.summary}</Text>
-            <Text variant="body" style={[styles.cause, asks ? styles.askingCause : null]}>{[cause.reset, t('sessionWork.waitingTogether.pieces', { count: pieces.length, behind })].filter(Boolean).join(' ')}</Text>
-            {overPicture ? null : <CauseMarks asks={asks} pieces={pieces} />}
-            {cause.repair ? <View style={[styles.actions, asks ? styles.askingActions : null]}><RepairButton size={overPicture ? 'normal' : 'small'} strong={asks && first} repair={cause.repair} onRepair={onRepair} /></View> : null}
-        </View>
-    );
-}
-
-function WorkFailureCard({ group: { cause, pieces }, onRepair }: Readonly<{ group: WorkCauseGroup; onRepair: OnRepair }>) {
-    const selection = useOptionalWorkSelection();
+/** Lets the helpers that failed on these pieces go on: the press, and what it says where it reaches only some of them. */
+function useTryAgain(pieces: readonly WorkPiece[], display: 'secondary' | 'inverted') {
     const { failedHelpers, tryAgain } = useWorkStops();
-    const count = pieces.length;
+    const size = useCardButtonSize();
     const helpers = [...new Set(pieces.flatMap(piece => piece.workerKeys))].flatMap(key => failedHelpers.get(key) ?? []);
     const able = helpers.filter(({ outcome }) => outcome?.status !== 'pending' && outcome?.status !== 'done');
     const trying = helpers.some(({ outcome }) => outcome?.status === 'pending');
     // Where only some of them can go on, it says how many the press reaches.
     const reached = pieces.filter(piece => piece.workerKeys.some(key => failedHelpers.has(key))).length;
     const notes = [
-        ...(helpers.length > 0 && reached < count ? [t('stepIn.coverage', { what: t('sessionWork.workflowCapacity.retry'), applies: reached, total: count })] : []),
+        ...(helpers.length > 0 && reached < pieces.length ? [t('stepIn.coverage', { what: t('sessionWork.workflowCapacity.retry'), applies: reached, total: pieces.length })] : []),
         ...new Set(able.flatMap(({ outcome }) => describeGoOnFailure(outcome) ?? [])),
     ];
+    return {
+        button: able.length > 0 || trying ? (
+            <RoundButton testID="session-work-failed-together-retry" size={size} display={display} title={t('sessionWork.workflowCapacity.retry')} loading={trying}
+                onPress={() => fireAndForget(tryAgain(able.map(({ key }) => key)), { tag: 'WorkFailureCards.tryAgain' })} />
+        ) : null,
+        note: notes.length === 0 ? null : <Text variant="meta" testID="session-work-failed-together-note" style={styles.note}>{notes.join(' ')}</Text>,
+    };
+}
+
+/** The cause once, how many wait for it, and the press that deals with it. */
+function WorkWaitCard({ first, group: { behind, cause, column, pieces }, onRepair, overPicture }: Readonly<{ first: boolean; group: WorkCauseGroup; overPicture?: boolean; onRepair: OnRepair }>) {
+    const { theme } = useUnistyles();
+    const asks = column === 'needs_you';
+    const again = useTryAgain(pieces, 'inverted');
+    return (
+        <View testID="session-work-waiting-together" style={[styles.card, asks ? styles.asks : null]}>
+            {asks ? <View style={styles.askMark}><Icon name="chat-dots" size={21} color={theme.colors.state.attention.textForeground} /></View> : null}
+            <Text variant="label" emphasis="semiBold" accessibilityRole="header" style={styles.title}>{cause.summary}</Text>
+            <Text variant="body" style={[styles.cause, asks ? styles.askingCause : null]}>{[cause.reset, t('sessionWork.waitingTogether.pieces', { count: pieces.length, behind })].filter(Boolean).join(' ')}</Text>
+            {overPicture ? null : <CauseMarks asks={asks} pieces={pieces} />}
+            {cause.repair || again.button ? (
+                <View style={[styles.actions, asks ? styles.askingActions : null]}>
+                    {cause.repair ? <RepairButton strong={asks && first} repair={cause.repair} onRepair={onRepair} /> : null}
+                    {again.button}
+                </View>
+            ) : null}
+            {again.note}
+        </View>
+    );
+}
+
+function WorkFailureCard({ group: { cause, pieces } }: Readonly<{ group: WorkCauseGroup }>) {
+    const selection = useOptionalWorkSelection();
+    const size = useCardButtonSize();
+    const again = useTryAgain(pieces, 'secondary');
+    const count = pieces.length;
     const keys = pieces.map(({ key }) => key);
     const chosen = selection !== null && keys.every(key => selection.keys.has(key));
     return (
@@ -82,18 +109,14 @@ function WorkFailureCard({ group: { cause, pieces }, onRepair }: Readonly<{ grou
             <Text variant="body" style={styles.cause}>{[cause.summary, cause.reset].filter(Boolean).join(' ')}</Text>
             <CauseMarks pieces={pieces} />
             <View style={styles.actions}>
-                {cause.repair ? <RepairButton repair={cause.repair} onRepair={onRepair} /> : null}
-                {able.length > 0 || trying ? (
-                    <RoundButton testID="session-work-failed-together-retry" size="small" display="secondary" title={t('sessionWork.workflowCapacity.retry')} loading={trying}
-                        onPress={() => fireAndForget(tryAgain(able.map(({ key }) => key)), { tag: 'WorkFailureCards.tryAgain' })} />
-                ) : null}
+                {again.button}
                 {selection === null ? null : (
-                    <RoundButton testID="session-work-failed-together-choose" size="small" display="inverted"
+                    <RoundButton testID="session-work-failed-together-choose" size={size} display="inverted"
                         title={chosen ? t('sessionWork.failedTogether.chosen') : t('sessionWork.failedTogether.choose', { count })}
                         onPress={() => selection.select(chosen ? [...selection.keys].filter(key => !keys.includes(key)) : [...selection.keys, ...keys])} />
                 )}
             </View>
-            {notes.length === 0 ? null : <Text variant="meta" testID="session-work-failed-together-note" style={styles.note}>{notes.join(' ')}</Text>}
+            {again.note}
         </View>
     );
 }

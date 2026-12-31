@@ -71,6 +71,8 @@ export function readWorkSessionFailure(issue: SessionRuntimeIssueV1, diagnostic?
         key: reason ? JSON.stringify([key, reason]) : key,
         summary: reason || (summary ?? describeSessionLastTurnFailure(issue)),
         ...(reset ? { reset } : {}),
+        // Nothing is wrong with the work itself: it waits for the person to sign in.
+        ...(signedOut ? { waits: true } : {}),
         ...(signIn ? { repair: { kind: 'sign_in', href: signIn } } : {}),
     };
 }

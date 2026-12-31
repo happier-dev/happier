@@ -53,6 +53,8 @@ const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'compl
 
 /** A helper that one refused key stopped, with every other one of it. */
 const KEY_REFUSED = 'key-refused';
+/** A helper whose Agent isn't signed in on its computer. */
+const SIGNED_OUT = 'signed-out';
 /** One helper that asks for everything it has. */
 const PRICES_ASKED = 'Should sale prices be rounded to whole euros?';
 
@@ -61,7 +63,8 @@ export function project(fixtures: readonly Fixture[], pieceSources?: readonly Wo
     return projectWork({
         sessionId: 'lead', serverId: 'specimen-work-home', pieceSources, workflowHeadlineRuns: [], managedRuns, ownTriggerRunIds: new Set(),
         reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
-            const refused = detail === KEY_REFUSED;
+            const signedOut = detail === SIGNED_OUT;
+            const refused = detail === KEY_REFUSED || signedOut;
             const turn = refused ? 'failed' as const : TURNS[status];
             return turn ? [{
                 sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: [], ...(detail && !refused ? { activity: detail } : {}), atMs: at, stalled: false, archived: false,
@@ -73,11 +76,12 @@ export function project(fixtures: readonly Fixture[], pieceSources?: readonly Wo
                     ...(refused ? { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) } : {}),
                 }), NOW), ...(detail === PRICES_ASKED ? { currentRequestRef: { kind: 'question' as const, requestId: id }, currentRequest: { id, kind: 'user_action' as const, tool: 'AskUserQuestion', createdAt: at,
                     arguments: { questions: [{ id: 'rounding', selection: 'single', required: true, question: detail, options: [{ id: 'yes', label: 'Yes' }, { id: 'no', label: 'No' }] }] } } } : {}) },
-                ...(refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
+                ...(signedOut ? { machineId: 'specimen-mini', failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: at, code: 'provider_endpoint_auth_required', agentId } }
+                    : refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
                     teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: 'shop-key' } } } : {}),
             }] : [];
         }),
-        agentEntries: rows.filter(row => !TURNS[row.status] && row.detail !== KEY_REFUSED).map(({ id, title, status, at, detail }) => ({
+        agentEntries: rows.filter(row => !TURNS[row.status] && row.detail !== KEY_REFUSED && row.detail !== SIGNED_OUT).map(({ id, title, status, at, detail }) => ({
             id, kind: 'subagent', status, title, metaDetail: detail ?? null, startedAtMs: at, endedAtMs: status === 'failed' ? NOW - 60_000 : null,
             provenance: 'local', detailState: 'loaded', parentId: null, runId: null, sidechainId: null, subagentId: id,
             attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
@@ -131,15 +135,15 @@ const screensAnywhere = project([
     classification: { state, readiness: { ready: false, reason: 'blocker_not_terminal' } }, ...(state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
 }; }));
 
-/** The same screens where twelve wait for one answer, seven for one full computer and five were refused by one key (lab s=7, `repair`). */
+/** The same screens where eight wait for one sign-in, four for one answer, seven for one full computer and five were refused by one key (lab s=7, `repair`). */
 const ASKED = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(0, 12));
 const NO_ROOM = new Set(SCREEN_WORK.flatMap(({ state }, index) => state === 'unstarted' ? [index] : []).slice(12, 19));
 const waits = project([...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
     REFUSED.has(index) ? 'failed' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, REFUSED.has(index) ? KEY_REFUSED : state === 'started' ? DOING[index % DOING.length] : undefined]),
-['Prices', 'claude', 'waiting', 4, PRICES_ASKED]], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
+['Prices', 'claude', 'waiting', 4, PRICES_ASKED], ['Pictures', 'claude', 'failed', 6, SIGNED_OUT]], SCREEN_WORK.map((screen, index): WorkPieceSource => ({
     ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title: screen.title, href: '/dev/work-sections', phase: { key: screen.part, title: screen.part },
     classification: { state: ASKED.has(index) || NO_ROOM.has(index) ? 'started' : screen.state, readiness: { ready: false, reason: 'blocker_not_terminal' } },
-    ...(NO_ROOM.has(index) ? { workerRunId: `screen-run-${index}` } : ASKED.has(index) ? { workerKeys: [`session:work-${BEGUN.length}`] }
+    ...(NO_ROOM.has(index) ? { workerRunId: `screen-run-${index}` } : ASKED.has(index) ? { workerKeys: [`session:work-${BEGUN.length + ([...ASKED].indexOf(index) < 8 ? 1 : 0)}`] }
         : screen.state === 'unstarted' ? { blockedBy: [{ ownerAccountId: 'nora', taskId: 'screen-3' }] } : { workerKeys: [`session:work-${BEGUN.indexOf(screen)}`] }),
 })), undefined, [...NO_ROOM].map(index => ({ title: SCREEN_WORK[index]!.title, word: 'Waits for Workshop Mini', machineName: 'Workshop Mini',
     run: createWorkflowRunSummaryFixture({ id: `screen-run-${index}`, state: 'running', startWaitReason: 'machine_start_capacity', machineId: 'specimen-mini', origin: { kind: 'direct', originSessionId: 'lead' } }) })));

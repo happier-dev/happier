@@ -41,7 +41,7 @@ afterEach(() => { storage.setState(initial, true); standardCleanup(); });
 
 const HELPERS = ['cart', 'delivery'];
 /** Two Sessions and one background Run that the same refused key stopped, and a Run that failed for its own reason. */
-function readWork(turn: string) {
+function readWork(turn: string, signedOut = false) {
     const now = Date.now();
     const sessions = HELPERS.map((id): Session => createSessionFixture({
         id, serverId: 'home', manager: { sessionId: 'lead' }, active: true, activeAt: now, latestTurnStatus: 'failed', latestTurnStatusObservedAt: now, latestTurnId: turn,
@@ -55,7 +55,7 @@ function readWork(turn: string) {
         sessionId: 'lead', managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(), describeAgentStatus: entry => entry.status, describeProgress: () => '',
         reportSessions: sessions.map(session => ({
             sessionId: session.id, createdAt: now, managerSessionId: 'lead', title: session.id, agentId: 'claude', facts: [], atMs: now, stalled: false, archived: false,
-            statusFacts: readSessionWorkStatusFacts(session, now), failureIssue: issue(turn),
+            statusFacts: readSessionWorkStatusFacts(session, now), failureIssue: signedOut ? { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: now, code: 'provider_endpoint_auth_required', agentId: 'claude' } as const : issue(turn),
         })),
         agentEntries: runs.map(id => ({ id, kind: 'execution_run', status: 'failed', title: id, metaDetail: null, startedAtMs: now, endedAtMs: now, provenance: 'local', detailState: 'loaded',
             parentId: null, runId: id, sidechainId: null, subagentId: id, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION })),
@@ -104,6 +104,17 @@ it('shows those that failed for one cause as one card, chooses them together and
 
     await screen.update(view(readWork('turn-3'), true));
     expect(text()).toContain(t('sessionWork.failedTogether.title', { count: 3 }));
+    await screen.unmount();
+}, 180_000);
+
+it('lets those that a missing sign-in stopped go on from the card that needs the person', async () => {
+    const { projection, rows } = readWork('turn-1', true);
+    const screen = await renderScreen(<WorkStopsProvider sessionId="lead" binding={binding} rows={rows}><SessionWorkBoard projection={projection} layout="stacked" onOpenItem={vi.fn()} /></WorkStopsProvider>);
+    const card = screen.findHostByTestId('session-work-waiting-together')!;
+    expect(screen.getTextContent(screen.findHostByTestId('session-work-board:column:needs_you')!)).toContain(screen.getTextContent(card));
+    expect(screen.getTextContent(card)).toContain(t('sessionWork.waitingTogether.pieces', { count: 2, behind: 0 }));
+    await pressTestInstanceAsync(screen.findByTestId('session-work-failed-together-retry')!);
+    expect(boundary.sent.mock.calls.map(([, input]) => input.sessionId)).toEqual(HELPERS);
     await screen.unmount();
 }, 180_000);
 
