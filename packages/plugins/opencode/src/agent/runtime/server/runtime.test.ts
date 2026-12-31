@@ -7,10 +7,10 @@ import {
   createAgentSessionRuntimeHarness,
   type AgentSessionRuntimeHarness,
 } from '@happier-dev/plugin-sdk/testing';
-import type { AgentRuntimeContext, AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeContext, AgentSessionModelsSource, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentSessionRuntimeEventSchema, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AgentExecutionRunEventSchema, type AgentExecutionRunConversationEventV1, type AgentExecutionRunEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
+import type { ManagedServiceRequest, ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 import type { ConnectedAccountBindingSummary, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { isAsyncSubAgentLaunchToolResult } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
@@ -28,6 +28,7 @@ import { mapOpenCodeRuntimeEvent } from './openCodeRuntimeEvents.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
 import { createOpenCodeServerClient, type OpenCodeServerClient } from './openCodeServerClient.js';
+import { createOpenCodeServerTransport } from './transport.js';
 import recordedNativeHistory from './opencode119.httpHistory.fixture.json';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
 import { normalizeOpenCodeV2Messages } from './openCodeV2Wire.js';
@@ -1520,38 +1521,76 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionCreate).not.toHaveBeenCalled();
   });
 
-  it('forks through the selected turn when the checkpoint identifies its incoming user message', async () => {
-    const client = createClientFixture();
-    client.setMessages([
-      { info: { id: 'msg-user-selected', role: 'user' }, parts: [] },
-      { info: { id: 'msg-answer-kept', role: 'assistant' }, parts: [] },
-      { info: { id: 'msg-user-excluded', role: 'user' }, parts: [] },
-    ]);
-    const runtime = createOpenCodeServerRuntime({
-      ctx: createContextFixture().ctx,
-      directory: '/repo',
-      happierSessionId: 'happy-child',
-      baseUrl: 'http://127.0.0.1:49196',
-      client,
-      mcpRegistration: readyMcpRegistration,
-      mcpProjection: emptyMcpProjection,
-    });
-
-    await expect(runtime.openSession({
-      kind: 'fork',
-      source: {
-        providerSessionId: 'ses-parent',
-        providerCheckpoint: {
-          kind: 'opencode_incoming_message_id',
-          messageId: 'msg-user-selected',
-        },
-      },
-    })).resolves.toBe('ses-forked');
-
-    expect(client.sessionFork).toHaveBeenCalledWith({
-      sessionId: 'ses-parent',
-      messageId: 'msg-user-excluded',
-    });
+  it('forks through a selected paged V2 turn and sends only to its child before and after reopening', async () => {
+    const requests: ManagedServiceRequest[] = [];
+    let promptCount = 0;
+    // Only the managed vendor HTTP boundary is substituted. Pagination, synthetic-message
+    // filtering, native fork projection, Session send and resume identity are production code.
+    const handle = managedServiceHandle({ baseUrl: 'http://native.invalid', request: async request => {
+      requests.push(request);
+      const path = new URL(request.pathAndQuery, 'http://native.invalid').pathname;
+      const json = (data: unknown, cursor?: unknown) => ({
+        ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'application/json' },
+        body: new Response(JSON.stringify({ data, ...(cursor ? { cursor } : {}) })).body,
+      });
+      if (path === '/api/event') return {
+        ok: true, status: 200, statusText: 'OK', headers: { 'content-type': 'text/event-stream' },
+        body: new ReadableStream<Uint8Array>({ start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"type":"server.connected","data":{}}\n\n'));
+          request.signal?.addEventListener('abort', () => controller.close(), { once: true });
+        } }),
+      };
+      if (request.pathAndQuery === '/api/session/ses-parent/message?order=asc') return json([
+        { id: 'msg-user-selected', type: 'user', text: 'Keep this turn' },
+        { id: 'msg-synthetic', type: 'synthetic', text: 'Internal continuation' },
+      ], { next: ' next/page ' });
+      if (request.pathAndQuery === '/api/session/ses-parent/message?cursor=+next%2Fpage+') return json([
+        { id: 'msg-answer-kept', type: 'assistant', finish: 'stop',
+          content: [{ id: 'answer-part', type: 'text', text: 'Keep this answer' }] },
+        { id: 'msg-user-excluded', type: 'user', text: 'Exclude this turn' },
+      ], {});
+      if (path === '/api/session/ses-parent/fork') return json({ id: 'ses-forked' });
+      if (path === '/api/session/ses-forked') return json({ id: 'ses-forked' });
+      if (path === '/api/session/ses-forked/prompt') return json({ id: `msg-child-input-${++promptCount}` });
+      if (path === '/api/plugin') return json([{ id: 'models-dev' }]);
+      if (path === '/api/session/active') return json({});
+      return json([], {});
+    } });
+    const client = createOpenCodeServerClient({ dialect: 'v2', directory: '/repo',
+      transport: createOpenCodeServerTransport({ managedService: handle }) });
+    const ctx = createContextFixture().ctx;
+    const open = async (reopening: boolean) => {
+      const request: AgentSessionOpenRequest = reopening
+        ? { kind: 'resume', sessionId: 'happy-child', cwd: '/repo', providerSessionId: 'ses-forked' }
+        : { kind: 'fork', sessionId: 'happy-child', cwd: '/repo', source: { providerSessionId: 'ses-parent',
+          providerCheckpoint: { kind: 'opencode_incoming_message_id', messageId: 'msg-user-selected' } } };
+      const operations = createOpenCodeServerRuntime({ ctx, directory: '/repo',
+        happierSessionId: 'happy-child', baseUrl: 'http://native.invalid', client, dialect: 'v2',
+        mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+      await operations.openSession(request);
+      return createOpenCodeSessionRuntime({ operations, request,
+        disposeOperations: () => operations.resetOrDisposeRuntime(),
+        runtimeCapabilities: { sessionCapabilities: {}, tools: { delivery: 'native_mcp', support: 'supported' } },
+      });
+    };
+    for (const reopening of [false, true]) {
+      const runtime = await open(reopening);
+      try {
+        await expect(runtime.send({ inputIds: [reopening ? 'reopened-input' : 'child-input'],
+          input: { text: reopening ? 'Continue the reopened child' : 'Continue the new child' },
+          delivery: { kind: 'newTurn', turnId: reopening ? 'reopened-turn' : 'child-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+      } finally { await runtime.dispose(); }
+    }
+    const forks = requests.filter(request => request.pathAndQuery === '/api/session/ses-parent/fork');
+    expect(forks).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(forks[0]?.body))).toEqual({ before: 'msg-user-excluded' });
+    expect(requests.filter(request => request.method === 'POST' && request.pathAndQuery.endsWith('/prompt'))
+      .map(request => ({ path: request.pathAndQuery, text: JSON.parse(new TextDecoder().decode(request.body)).text }))).toEqual([
+        { path: '/api/session/ses-forked/prompt', text: 'Continue the new child' },
+        { path: '/api/session/ses-forked/prompt', text: 'Continue the reopened child' },
+      ]);
+    expect(requests.some(request => request.method === 'POST' && request.pathAndQuery === '/api/session')).toBe(false);
   });
 
   it('forks the whole conversation when the selected turn is its last one', async () => {
