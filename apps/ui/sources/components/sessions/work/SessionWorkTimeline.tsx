@@ -77,6 +77,11 @@ function describeEvent(event: Exclude<Extract<TimelineItem, { kind: 'event' }>['
             return { title: readNames(sender === '' ? t('sessionWork.timeline.withheld', { name: recipient })
                 : t('sessionWork.timeline.wrote', { sender: marked(sender), recipient })) };
         }
+        case 'notice': {
+            const names = { name: marked(nameOf(event.branchKey)), recipient: marked(nameOf(event.recipientKey)) };
+            return { title: readNames(event.about === 'quiet' ? t('sessionWork.timeline.heardQuiet', names)
+                : event.about === 'stopped' ? t('sessionWork.timeline.heardStopped', names) : t('sessionWork.timeline.heardNoResult', names)) };
+        }
         case 'agent_changed': {
             const model = event.modelId === null ? null
                 : findKnownModelName({ agentId: event.agentId, agentTargetKey: event.agentId, modelId: event.modelId, serverId: null }) ?? event.modelId;
@@ -266,7 +271,7 @@ export const SessionWorkTimelineContent = React.memo(function SessionWorkTimelin
         }
     }, [formatTime, itemByKey, lead, nameMembers, nameOf, onlyMine, opened, theme]);
     const readPress = React.useCallback((item: TimelineItem) => {
-        if (item.kind === 'event' && item.event.kind === 'exchange') {
+        if (item.kind === 'event' && (item.event.kind === 'exchange' || item.event.kind === 'notice')) {
             const locator = item.event.open;
             return locator ? () => onOpenMessage(locator) : undefined;
         }

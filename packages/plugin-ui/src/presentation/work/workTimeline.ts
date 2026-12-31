@@ -24,6 +24,8 @@ type HappierWorkTimelinePoint = Readonly<{ key: string; atMs: number | null }>;
 export type HappierWorkTimelineEvent<TOpen> = HappierWorkTimelinePoint & (
     | Readonly<{ kind: 'agent_changed'; branchKey: string; agentId: string; modelId: string | null }>
     | Readonly<{ kind: 'exchange'; senderKey: string; recipientKey: string; open: TOpen | null }>
+    /** What the recipient was told about a line, not by whoever has it: nothing crosses from there. */
+    | Readonly<{ kind: 'notice'; branchKey: string; recipientKey: string; about: 'quiet' | 'stopped' | 'no_result'; open: TOpen | null }>
     | Readonly<{ kind: 'person_step'; branchKey: string; step: 'input' | 'approval' | 'answer' | 'pause' | 'resume' | 'handover' }>
     /** Where a line stood still, and where it was seen going on. */
     | Readonly<{ kind: 'interruption'; branchKey: string; cause: 'stopped' | 'limit' | 'computer' | 'failed' }>

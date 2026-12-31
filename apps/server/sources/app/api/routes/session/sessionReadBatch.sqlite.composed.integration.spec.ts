@@ -6,10 +6,12 @@ import { SessionReadBatchResponseV1Schema, SessionWorkTimelinePageV1Schema } fro
 import { deriveSessionFollowOriginalOccurrenceKeyV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { buildHappierWorkTimeline } from '@happier-dev/plugin-ui/presentation';
+import { deriveAgentActivityEntries, NO_SESSION_AGENT_ACTIVITY_ATTENTION, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1,
     projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 import { db } from '@/storage/db';
+import { SqliteDriverAdapterFactory } from '@/storage/sqliteDriverAdapter';
 import { auth } from '@/app/auth/auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -32,14 +34,177 @@ import { createSessionReadObservation, reconcileSessionSnapshotMembership } from
 import { readSessionWorkTimelineHistory } from '../../../../../../ui/sources/sync/domains/session/listing/workTimelineHistory';
 import { projectSessionWorkTimeline } from '../../../../../../ui/sources/components/sessions/work/workTimelineProducer';
 import { projectWork } from '../../../../../../ui/sources/components/sessions/work/workProjection';
+import { deriveExecutionRunSubagents } from '../../../../../../ui/sources/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 
 describe('Session batch observation → held UI read → list omission (SQLite)', () => {
     let harness: LightSqliteHarness;
+    let measure: { calls: number; rows: number } | undefined;
+    const connect = SqliteDriverAdapterFactory.prototype.connect;
     beforeAll(async () => {
+        vi.spyOn(SqliteDriverAdapterFactory.prototype, 'connect').mockImplementation(async function (this: SqliteDriverAdapterFactory) {
+            const adapter = await connect.call(this);
+            const startTransaction = adapter.startTransaction.bind(adapter);
+            adapter.startTransaction = async (...args) => {
+                const transaction = await startTransaction(...args);
+                const queryRaw = transaction.queryRaw.bind(transaction);
+                transaction.queryRaw = async query => {
+                    const result = await queryRaw(query);
+                    if (measure) {
+                        measure.calls++;
+                        measure.rows += result.rows.length;
+                    }
+                    return result;
+                };
+                return transaction;
+            };
+            return adapter;
+        });
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-session-batch-membership-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
     }, 120_000);
-    afterAll(async () => { await harness?.close(); });
+    afterAll(async () => {
+        await harness?.close();
+        vi.restoreAllMocks();
+    });
+
+    it.each(['plain', 'e2ee'] as const)('distinguishes Happier notices from helper messages on a %s Timeline', async mode => {
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: {
+            encryptionMode: mode,
+            ...(mode === 'e2ee' ? createSignedAccountContentBinding(keys.publicKey) : {}),
+        } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' };
+        const lead = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: mode, metadata: '{}' } });
+        const helper = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: mode, metadata: '{}', originSessionId: lead.id,
+        } });
+        await db.sessionTurn.create({ data: { sessionId: helper.id, turnId: 'stopped', status: 'cancelled',
+            startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+        const kinds = ['helper_quiet', 'failed_or_stopped', 'message'] as const;
+        const messages = await Promise.all(kinds.map(async (kind, seq) => {
+            const followDeliveryV1 = SessionFollowInputV1Schema.parse({
+                v: 1, delivery: 'wake', event: { kind }, original: { sourceSessionId: helper.id,
+                    ...(kind === 'failed_or_stopped' ? { sourceTurn: { id: 'stopped', status: 'cancelled' } }
+                        : { sourceMessage: { localId: kind, seq: seq + 1 } }),
+                },
+            });
+            return db.sessionMessage.create({ data: { sessionId: lead.id, seq: seq + 1, messageRole: 'user',
+                content: mode === 'e2ee' ? { t: 'encrypted', c: 'opaque-timeline-fixture' }
+                    : { t: 'plain', v: { role: 'user', text: 'opaque-timeline-fixture' } },
+                acceptedFollowOriginalKey: deriveSessionFollowOriginalOccurrenceKeyV1(followDeliveryV1.original),
+                inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', followDeliveryV1 },
+            } });
+        }));
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            const requests: string[] = [];
+            const readTransport = createCapturedServerReadTransport({ serverId: `composed-${owner.id}`, credentials: { token }, prepared: {
+                endpointUrl: 'https://work-timeline.test', generation: 1,
+                request: async (path, _init, _options, consume) => {
+                    requests.push(path);
+                    const response = await app.inject({ method: 'GET', url: path, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.body).not.toContain('opaque-timeline-fixture');
+                    return consume(new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } }));
+                },
+            } });
+            expect(await readSessionWorkTimelineHistory({ sessionId: lead.id, active: false, readTransport })).toBeNull();
+            expect(requests).toEqual([]);
+            const history = await readSessionWorkTimelineHistory({ sessionId: lead.id, active: true, readTransport });
+            if (history?.kind !== 'ready') throw new Error(JSON.stringify(history));
+            const work = projectWork({ sessionId: lead.id, reportSessions: [], agentEntries: [], workflowHeadlineRuns: [], managedRuns: [],
+                ownTriggerRunIds: new Set(), describeAgentStatus: () => '', describeProgress: () => '' });
+            const timeline = projectSessionWorkTimeline({ active: true, history, projection: work,
+                lead: { key: `session:${lead.id}`, title: 'Lead', agentId: null, startedAtMs: null } })!;
+            const exchangeFor = (index: number) => history.pages.flatMap(({ exchanges }) => exchanges)
+                .find(exchange => exchange.kind === 'delivered' && exchange.recipient.messageId === messages[index]?.id);
+            const eventFor = (index: number) => timeline.events.find(event => event.key.endsWith(`:${messages[index]?.id}`));
+            expect(exchangeFor(2)).toMatchObject({ senderSessionId: helper.id, returned: false });
+            expect(eventFor(2)).toMatchObject({ kind: 'exchange', senderKey: `session:${helper.id}` });
+            expect.soft(exchangeFor(0)).toMatchObject({ notice: 'helper_quiet' });
+            expect.soft(exchangeFor(1)).toMatchObject({ notice: 'failed_or_stopped' });
+            expect.soft(eventFor(0)).toMatchObject({ kind: 'notice', branchKey: `session:${helper.id}`, about: 'quiet' });
+            expect(eventFor(1)).toMatchObject({ kind: 'notice', branchKey: `session:${helper.id}`, about: 'stopped' });
+        }, { authentication: 'real' });
+    });
+
+    it('uses the readable attempt agent for a Background Run in each lead Timeline', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            for (const agentId of ['claude', 'codex'] as const) {
+                const lead = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+                const readTransport = createCapturedServerReadTransport({ serverId: `composed-${owner.id}`, credentials: { token }, prepared: {
+                    endpointUrl: 'https://work-timeline.test', generation: 1,
+                    request: async (path, _init, _options, consume) => {
+                        const response = await app.inject({ method: 'GET', url: path, headers: { authorization: `Bearer ${token}` } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return consume(new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } }));
+                    },
+                } });
+                const history = await readSessionWorkTimelineHistory({ sessionId: lead.id, active: true, readTransport });
+                if (history?.kind !== 'ready') throw new Error(JSON.stringify(history));
+                const runId = `attempt-${agentId}`;
+                const local = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: [
+                    { runId, status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, backendTarget: { kind: 'builtInAgent', agentId },
+                        launchOrigin: { kind: 'session', sessionId: lead.id }, intent: 'delegate', runClass: 'bounded' },
+                    { runId: `unknown-${agentId}`, status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+                        launchOrigin: { kind: 'session', sessionId: lead.id }, intent: 'delegate', runClass: 'bounded' },
+                ] }).map(subagent => toLocalAgentActivityEntry({ subagent, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION }));
+                const { entries } = deriveAgentActivityEntries({ headline: null, local });
+                const work = projectWork({ sessionId: lead.id, reportSessions: [], agentEntries: entries, workflowHeadlineRuns: [], managedRuns: [],
+                    ownTriggerRunIds: new Set(), describeAgentStatus: () => '', describeProgress: () => '' });
+                const timeline = projectSessionWorkTimeline({ active: true, history, projection: work,
+                    lead: { key: `session:${lead.id}`, title: 'Lead', agentId: null, startedAtMs: null } })!;
+                expect(timeline.branches.find(branch => branch.key === `agent:execution_run:unknown-${agentId}`)).toMatchObject({
+                    agentId: null, end: { kind: 'ended', atMs: 2 },
+                });
+                expect.soft(timeline.branches.find(branch => branch.key === `agent:execution_run:${runId}`)).toMatchObject({
+                    agentId, starterKey: `session:${lead.id}`, end: { kind: 'ended', atMs: 2 },
+                });
+            }
+        }, { authentication: 'real' });
+    });
+
+    it('measures SQL calls and rows across two Timeline pages at three crew sizes', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(registerSessionReadBatchRoute, async app => {
+            for (const helpers of [2, 20, 475]) {
+                const leadId = `timeline-cost-${helpers}-0000`;
+                const helperIds = Array.from({ length: helpers }, (_, index) =>
+                    `timeline-cost-${helpers}-${String(index + 1).padStart(4, '0')}`);
+                const row = { accountId: owner.id, metadata: '{}', encryptionMode: 'plain' as const };
+                await db.session.create({ data: { ...row, id: leadId, tag: leadId } });
+                for (let begin = 0; begin < helpers; begin += 100) {
+                    const chunk = helperIds.slice(begin, begin + 100);
+                    await db.session.createMany({ data: chunk.map(id => ({ ...row, id, tag: id, originSessionId: leadId })) });
+                    await db.sessionMessage.createMany({ data: chunk.map(sessionId => {
+                        const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+                            event: { kind: 'message' }, original: { sourceSessionId: leadId, sourceMessage: { localId: sessionId, seq: 1 } } });
+                        return { sessionId, seq: 1, messageRole: 'user', content: { t: 'plain', v: { role: 'user', text: 'fixture' } },
+                            acceptedFollowOriginalKey: deriveSessionFollowOriginalOccurrenceKeyV1(followDeliveryV1.original),
+                            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', followDeliveryV1 },
+                        };
+                    }) });
+                }
+                let after: string | null = null;
+                for (const page of [1, 2]) {
+                    const count = { calls: 0, rows: 0 };
+                    measure = count;
+                    const response = await app.inject({ method: 'GET', headers: { 'x-test-user-id': owner.id },
+                        url: `/v2/sessions/${leadId}/work-timeline?limit=2${after ? `&after=${encodeURIComponent(after)}` : ''}` })
+                        .finally(() => { measure = undefined; });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const result = SessionWorkTimelinePageV1Schema.parse(response.json());
+                    expect(result.members.map(member => member.sessionId)).toEqual(page === 1 ? [leadId, helperIds[0]]
+                        : helperIds.slice(1, 3));
+                    after = result.nextCursor;
+                    expect(count.calls).toBeGreaterThan(0);
+                    console.info('timeline-sql', JSON.stringify({ helpers, page, ...count }));
+                }
+            }
+        });
+    });
 
     it('reopens the historical Work Timeline through two authenticated Home pages', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

@@ -132,6 +132,7 @@ function toLocalOnlyEntry(entry: AgentActivityLocalEntry): AgentActivityEntry {
         // invisible to every count.
         parentId: null,
         runId: entry.runId,
+        ...(entry.backendId ? { backendId: entry.backendId } : {}),
         sidechainId: entry.sidechainId,
         subagentId: entry.subagentId ?? entry.id,
         ...(entry.crewRowId ? { crewRowId: entry.crewRowId } : {}),
@@ -162,6 +163,7 @@ function toMergedEntry(
         detailState: 'loaded',
         parentId: headline.parentId,
         runId: local.runId ?? headline.runId,
+        ...(local.backendId ? { backendId: local.backendId } : {}),
         sidechainId: local.sidechainId ?? headline.sidechainId,
         subagentId: local.subagentId ?? local.id,
         ...(local.crewRowId ? { crewRowId: local.crewRowId } : {}),

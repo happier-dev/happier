@@ -111,9 +111,11 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         const arrivals = incoming.flatMap(message => {
             const follow = readStoredSessionInputAdmissionReceipt(message.inputAdmissionReceipt)?.followDeliveryV1;
             // That a person wrote to a helper isn't something the helper told: `personInputs` says it.
-            if (!follow || ('event' in follow && follow.event.kind === 'person_wrote') || isRunFollowOriginalV1(follow.original)
+            const kind = follow && 'event' in follow ? follow.event.kind : undefined;
+            if (!follow || kind === 'person_wrote' || isRunFollowOriginalV1(follow.original)
                 || deriveSessionFollowOriginalOccurrenceKeyV1(follow.original) !== message.acceptedFollowOriginalKey) return [];
-            return [{ message, original: follow.original }];
+            const notice = kind === 'helper_quiet' || kind === 'failed_or_stopped' ? kind : undefined;
+            return [{ message, original: follow.original, notice }];
         });
         const returns = [...replies.values()].flatMap(message => {
             const progress = SessionMessageReplyProgressV1Schema.safeParse(message.replyProgress);
@@ -145,12 +147,13 @@ export async function readSessionWorkTimeline(input: TimelineInput) {
         });
         const exchangesByRecipient = new Map<string, SessionWorkTimelinePageV1['exchanges']>();
         const observed = new Set<string>();
-        for (const { message, original } of arrivals.sort((left, right) =>
+        for (const { message, original, notice } of arrivals.sort((left, right) =>
             left.message.createdAt.getTime() - right.message.createdAt.getTime() || left.message.seq - right.message.seq)) {
             const sourceId = original.sourceSessionId;
             const exchange: SessionWorkTimelinePageV1['exchanges'][number] = {
                 kind: 'delivered', senderSessionId: sourceId, recipient: messageLocator(message),
                 observedAt: message.createdAt.getTime(), returned: false,
+                ...(notice ? { notice } : {}),
             };
             const source = access.rows.get(sourceId);
             if (source && allowed(sourceId)) {

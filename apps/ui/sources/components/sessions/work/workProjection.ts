@@ -719,7 +719,7 @@ export function projectWork(input: WorkProjectionInput, previous?: WorkProjectio
             kind: entry.kind === 'execution_run' ? 'background_run' : 'agent',
             title: entry.title,
             ...timeline,
-            agentId: null,
+            agentId: entry.backendId ?? null,
             facts: entry.metaDetail ? [entry.metaDetail] : [],
             ...(entry.metaDetail ? { doing: entry.metaDetail } : {}),
             outcomeAtMs: entry.endedAtMs,

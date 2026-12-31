@@ -11,11 +11,13 @@ import { readSessionTurnHaltCause } from '../presentation/sessionRuntimeIssuePre
 import type { SessionWorkTimelineHistory } from '@/sync/domains/session/listing/workTimelineHistory';
 import type { WorkItem, WorkProjection } from './workProjection';
 
+type Delivered = Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>;
+
 function toBranch(item: WorkItem): HappierWorkTimelineBranch {
     return {
         key: item.key,
         title: item.title,
-        agentId: null,
+        agentId: item.kind === 'background_run' ? item.agentId : null,
         starterKey: item.timelineStarterKey ?? null,
         startedAtMs: item.timelineStartedAtMs ?? null,
         end: item.timelineEndedAtMs === undefined
@@ -44,7 +46,8 @@ export function projectSessionWorkTimeline(input: Readonly<{
     }
 
     const sessionWork = new Map([...projection.sessions, ...projection.archivedSessions].map(item => [item.key, item]));
-    const returned = new Map<string, Extract<SessionWorkTimelinePageV1['exchanges'][number], { kind: 'delivered' }>>();
+    const returned = new Map<string, Delivered>();
+    const notices: Delivered[] = [];
     const events: HappierWorkTimelineEvent<SessionWorkTimelineLocatorV1>[] = [];
     const firstTurnAtBySession = new Map<string, number>();
     for (const member of history.pages.flatMap(page => page.members)) {
@@ -57,6 +60,10 @@ export function projectSessionWorkTimeline(input: Readonly<{
             if (exchange.kind === 'withheld') {
                 events.push({ kind: 'exchange', key: `withheld:${pageIndex}:${index}`, atMs: null,
                     senderKey: '', recipientKey: sessionKey(exchange.sessionId), open: null });
+                continue;
+            }
+            if (exchange.notice) {
+                notices.push(exchange);
                 continue;
             }
             if (exchange.returned && (returned.get(exchange.senderSessionId)?.observedAt ?? -Infinity) < exchange.observedAt) {
@@ -113,6 +120,14 @@ export function projectSessionWorkTimeline(input: Readonly<{
             end: reply ? { kind: 'returned', atMs: reply.observedAt, recipientKey: sessionKey(reply.recipient.sessionId) }
                 : member.endedAt !== null ? { kind: 'ended', atMs: member.endedAt } : { kind: 'ongoing' },
         });
+    }
+    for (const { notice, observedAt, recipient, senderSessionId } of notices) {
+        const branchKey = sessionKey(senderSessionId);
+        // The notice covers both; what its line stood still for before it was sent says which.
+        const halt = events.flatMap(event => event.kind === 'interruption' && event.branchKey === branchKey && event.atMs !== null && event.atMs <= observedAt ? [event] : [])
+            .sort((a, b) => b.atMs! - a.atMs!)[0];
+        events.push({ kind: 'notice', key: `notice:${recipient.messageId}`, atMs: observedAt, branchKey, recipientKey: sessionKey(recipient.sessionId), open: recipient,
+            about: notice === 'helper_quiet' ? 'quiet' : halt?.cause === 'stopped' ? 'stopped' : 'no_result' });
     }
     // Turns, exchanges and births say nothing of a Session that was put under this lead and never worked. It is still one of the helpers.
     const told = new Set([lead.key, ...branches.map(({ key }) => key)]);

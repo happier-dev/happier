@@ -496,7 +496,7 @@ function Band<TOpen>(props: Readonly<{
     }
     case 'event': {
       const { event } = item;
-      if (event.kind === 'agent_changed') return null;
+      if (event.kind === 'agent_changed' || event.kind === 'notice') return null;
       if (event.kind === 'others') return null;
       if (event.kind !== 'exchange') {
         const track = at(event.branchKey);

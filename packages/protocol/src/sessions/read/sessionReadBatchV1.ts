@@ -143,6 +143,9 @@ export function sessionWorkTimelinePathV1(sessionId: string): string {
 
 export type SessionWorkTimelineLocatorV1 = { sessionId: string; messageId: string; seq: number };
 
+const SESSION_WORK_TIMELINE_NOTICES = ['helper_quiet', 'failed_or_stopped'] as const;
+export type SessionWorkTimelineNoticeV1 = typeof SESSION_WORK_TIMELINE_NOTICES[number];
+
 /** A published turn's failure category and time. Only recognized cause codes are exposed. */
 type SessionWorkTimelineRuntimeIssueV1 = {
   source: SessionRuntimeIssueSourceV1;
@@ -170,6 +173,8 @@ export type SessionWorkTimelinePageV1 = {
   }[];
   exchanges: ({ kind: 'withheld'; sessionId: string } | {
     kind: 'delivered'; senderSessionId: string; recipient: SessionWorkTimelineLocatorV1; observedAt: number; returned: boolean;
+    /** A Happier notice about the source Session, whose identity is the subject of the exchange. */
+    notice?: SessionWorkTimelineNoticeV1;
   })[];
   personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
 };
@@ -211,6 +216,7 @@ export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelineP
         recipient: locator,
         observedAt: timestamp,
         returned: z.boolean(),
+        notice: z.optional(z.enum(SESSION_WORK_TIMELINE_NOTICES)),
       }),
     ])),
     personInputs: z.array(z.strictObject({ locator, at: timestamp })),

@@ -57,6 +57,34 @@ describe('the Timeline of a Session’s work', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('says what the lead was told about a helper without a word of the helper, beside what a helper told it', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
+        const names = ['Page', 'Codes', 'Email', 'Checkout'];
+        const projection = projectWork({
+            sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],
+            reportSessions: names.map(sessionId => ({ sessionId, managerSessionId: 'lead', title: sessionId, agentId: null, facts: [], stalled: false, archived: false,
+                statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true }), 100) })),
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const delivered = (senderSessionId: string, messageId: string, observedAt: number, notice?: 'helper_quiet' | 'failed_or_stopped') =>
+            ({ kind: 'delivered' as const, senderSessionId, recipient: { sessionId: 'lead', messageId, seq: observedAt }, observedAt, returned: false, ...(notice ? { notice } : {}) });
+        const stopped: Turn = { turnId: 'one', agentId: 'claude', initiator: null, status: 'cancelled', startedAt: 6, endedAt: 20 };
+        const history: SessionWorkTimelineHistory = { kind: 'ready', pages: [{ nextCursor: null, personInputs: [],
+            exchanges: [delivered('Page', 'quiet', 10, 'helper_quiet'), delivered('Codes', 'stop', 30, 'failed_or_stopped'),
+                delivered('Email', 'fail', 40, 'failed_or_stopped'), delivered('Checkout', 'words', 50)],
+            members: ['lead', ...names].map((sessionId, at) => ({ sessionId, starterSessionId: at ? 'lead' : null, startedAt: at, endedAt: null, turns: sessionId === 'Codes' ? [stopped] : [], models: [] })) }] };
+        const screen = await renderScreen(<SessionWorkTimelineContent serverId="home" onRetry={() => {}} live size="page" projection={projection}
+            lead={{ key: 'session:lead', title: 'Gift vouchers', agentId: 'claude', startedAtMs: 0 }} onOpenItem={() => {}} history={history} />);
+        await React.act(async () => screen.findHostByTestId('session-work-timeline-scope')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1000, height: 600 } } }));
+        const said = (key: string) => screen.findByTestId(`session-work-timeline-row:event:${key}`)?.props.accessibilityLabel;
+        expect(said('notice:quiet')).toContain('sessionWork.timeline.heardQuiet');
+        expect(said('notice:stop')).toContain('sessionWork.timeline.heardStopped');
+        expect(said('notice:fail')).toContain('sessionWork.timeline.heardNoResult');
+        expect(said('exchange:words')).toContain('sessionWork.timeline.wrote');
+        await screen.unmount();
+    }, 180_000);
+
     it('says of a stopped agent that it was stopped, not that it finished', async () => {
         const { projectWork } = await import('./workProjection');
         const { SessionWorkTimelineContent } = await import('./SessionWorkTimeline');
