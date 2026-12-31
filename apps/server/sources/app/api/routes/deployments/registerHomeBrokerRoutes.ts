@@ -23,6 +23,7 @@ import {
     HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
     HOME_BROKER_WITHDRAW_ENTRY_PATH_V1,
     BrokerEntryEnrollmentV1Schema,
+    BrokerScopedEntryWithSignerV1Schema,
     BrokerEntryWithdrawalV1Schema,
     BrokerScopedOwnerV1Schema,
     type BrokerScopedAddressV1,
@@ -212,7 +213,8 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         homePath: HOME_BROKER_ENTRIES_PATH_V1,
         privatePath: BROKER_ENTRIES_PATH_V1,
         body: BrokerEntryEnrollmentV1Schema,
-        answer: z.union([BrokerEntrySuccessV1Schema, BrokerOAuthPendingAnswerV1Schema, BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
+        answer: z.union([BrokerEntrySuccessV1Schema, BrokerScopedEntryWithSignerV1Schema, BrokerOAuthPendingAnswerV1Schema,
+            BrokerOAuthSealedStartAnswerV1Schema, BrokerOAuthSealedCompletionAnswerV1Schema]),
         accountId: body => 'entry' in body && 'accountId' in body.entry ? body.entry.accountId : undefined,
         admit: async (body, request) => {
             const failure = 'read' in body ? await admitScopedBrokerOwner(body.read, request)

@@ -26,10 +26,9 @@ function hasOnlyUninstallBodyKeys(body: Readonly<Record<string, unknown>>): bool
  * `providerInstallationId` seam.
  *
  * The body is already size-capped by `readWebhookRawBodyV1` at
- * `PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1`, so `JSON.parse` here is bounded by
- * that same limit. Callers must invoke this only after the HMAC verifier has
- * accepted the exact raw bytes (see `ingest.ts`); the returned id is never
- * trusted for routing or effects before verification.
+ * `PLUGIN_WEBHOOK_MAX_RAW_BODY_BYTES_V1` at ingress, so parsing is bounded.
+ * An unverified id can only look up a candidate for the Broker to match
+ * against the signed body. Routing and effects require verified evidence.
  *
  * Precision closes at `Number.MAX_SAFE_INTEGER`: bounded `JSON.parse` cannot
  * preserve larger decimal identities, so those fail closed as

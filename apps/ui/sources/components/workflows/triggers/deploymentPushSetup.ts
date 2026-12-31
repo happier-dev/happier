@@ -1,3 +1,9 @@
+import { GITHUB_HOME_APP_INSTALL_PATH_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { GithubHomeAppInstallResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { homeAppRefusal, postToHome } from '@/components/plugins/homeChannelApps/homeAppApproval';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import type { PluginEventTriggerInput } from './sessionTriggerForm';
 import {
   GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1,
   readGithubRepositoryIdFromEventSourceV1,
@@ -15,14 +21,40 @@ import { t } from '@/text';
 export type DeploymentPushSetupConfig = Readonly<{
   environment: DeploymentEnvironmentRefV1;
   targetLinkId: string;
-  project: WorkflowProjectTargetV1;
-  /** Repository and GitLab instance inputs already known from the Environment's Source. */
-  repository?: string;
-  provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }>;
-}>;
+}> & (
+  Readonly<{ hosted: true; repository: string; repositoryId: string }>
+  | Readonly<{ hosted?: false; project: WorkflowProjectTargetV1; repository?: string;
+      provider?: Readonly<{ kind: 'gitlab'; baseUrl: string }> }>
+);
+
+export async function readHostedDeploymentPushSource(
+    repository: string, repositoryId: string, accountLifetime: ServerAccountScopeLifetime,
+): Promise<PluginEventTriggerInput> {
+  const result = GithubHomeAppInstallResultV1Schema.parse(await postToHome(accountLifetime,
+    GITHUB_HOME_APP_INSTALL_PATH_V1, { repository }));
+  const connected = 'connected' in result ? result.connected : undefined;
+  if (!connected?.targetMaterialization) throw homeAppRefusal('github_app_not_installed');
+  return {
+    kind: 'pluginEvent', enabled: true, sourceContractVersion: 1,
+    sourceInstanceId: `${connected.sourceInstanceId}:repository:${repositoryId}`,
+    sourceConfig: { repositoryId },
+    displayLabel: repository, filter: null, maximumObservationAgeMs: null,
+    eventRef: { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 },
+    observationTransport: {
+      kind: 'durablePush', webhookEndpointId: connected.webhookEndpointId,
+      endpointMaterializationRef: connected.targetMaterialization,
+      webhookRoutingSourceInstanceId: connected.sourceInstanceId,
+    },
+  };
+}
+
+export function saveDeploymentPushTrigger(config: DeploymentPushSetupConfig, trigger: AutomationTriggerDefinitionInput,
+    approval: 'automatic' | 'ask' | undefined, branch: string, options?: Parameters<typeof addWorkflowTrigger>[1]) {
+  return addWorkflowTrigger(buildDeploymentPushRequest(config, trigger, approval, branch), options);
+}
 
 /** Use the existing Event setup for the Environment's forge. */
-export function buildDeploymentPushEventSeed(config: DeploymentPushSetupConfig): PluginEventAutomationSetupSeed {
+export function buildDeploymentPushEventSeed(config: Exclude<DeploymentPushSetupConfig, { hosted: true }>): PluginEventAutomationSetupSeed {
   const heading = { title: t('workflows.examples.deployOnPush.title'), description: t('projects.deployments.pushSetupDescription') };
   const setupInput: NonNullable<PluginEventAutomationSetupSeed['setupInput']> = config.repository ? { repository: config.repository } : {};
   if (config.provider?.kind === 'gitlab') {
@@ -74,12 +106,12 @@ export function buildDeploymentPushRequest(
   return {
     ...(managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId }),
     target: { kind: 'inline' as const, definition: starter.definition },
-    project: config.project,
+    ...(config.hosted ? {} : { project: config.project }),
     executionTarget: { kind: 'detached_run' as const },
     trigger,
     inputs: { serverId: config.environment.serverId, environmentId: config.environment.environmentId,
       targetLinkId: config.targetLinkId },
-    deployment: buildDeploymentPushFilter(branch ?? ''),
+    deployment: { ...buildDeploymentPushFilter(branch ?? ''), ...(config.hosted ? { brokerManaged: true as const } : {}) },
     deploymentEnvironment: { serverId: config.environment.serverId, projectSourceId: config.environment.projectSourceId,
       environmentId: config.environment.environmentId },
     ...(actionApproval === undefined ? {} : { actionApproval }),

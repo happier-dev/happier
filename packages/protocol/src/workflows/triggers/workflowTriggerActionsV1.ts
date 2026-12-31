@@ -1,3 +1,4 @@
+import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import { WORKFLOW_REPOSITORY_SOURCE_REFUSAL_CODES_V1 } from '../workflowDefinitionRefV1.js';
 import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/machineReachabilityV1.js';
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
@@ -441,12 +442,20 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
         message: 'Choose the Environment used by this trigger' });
     }
   }
+  const hostedPush = value.deployment?.brokerManaged === true;
+  if (hostedPush && (!environment || value.project !== undefined || value.target?.kind !== 'inline'
+    || value.executionTarget?.kind !== 'detached_run' || value.managedGithubRepositoryId !== undefined
+    || value.armingCustody !== undefined || value.cloudGrowth !== undefined
+    || value.trigger.kind !== 'pluginEvent' || !('observationTransport' in value.trigger)
+    || value.trigger.observationTransport.kind !== 'durablePush' || readManagedGithubRepositoryEventV1(value.trigger.eventRef) !== 'push')) {
+    ctx.addIssue({ code: 'custom', path: ['deployment'], message: 'Choose a hosted Environment and its installed GitHub App' });
+  }
   const usesInvocationPlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && value.trigger.kind === 'action' && !('consentFor' in value.trigger)
     && value.actionApproval !== 'automatic' && value.deployment === undefined && value.deploymentPreview === undefined;
   const usesSourcePlacement = (value.workflow !== undefined || value.target?.kind === 'workflow')
     && isAccountSessionLifecycleTriggerV1(value.trigger) && value.deployment === undefined && value.deploymentPreview === undefined;
-  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !usesSourcePlacement && !learningTarget
+  if (value.project === undefined && value.lifetimeSession === undefined && !usesInvocationPlacement && !usesSourcePlacement && !learningTarget && !hostedPush
     && readWorkflowTriggerSubjectProjectV1(value.trigger) === undefined) {
     ctx.addIssue({ code: 'custom', path: ['project'], message: 'Choose an execution project or Session lifetime' });
   }

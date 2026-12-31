@@ -1,6 +1,7 @@
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { StoredPrivateWebhookBindingV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { StoredPrivateWebhookBindingV1Schema, StoredSharedGitHubWebhookBindingV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
+    type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -277,10 +278,16 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1['kind'];
     credentialVersionId?: string;
     privateCredential?: StoredPrivateWebhookReferenceV1;
+    sharedGithubVerifier?: SharedGitHubWebhookVerifierReferenceV1;
     now: Date;
 }>): Readonly<{ current: boolean }> | null {
     const { endpoint, credentialVersionId, privateCredential } = params;
     const { privateBrokerCredential, currentCredential, previousCredential } = endpoint.route;
+    if (params.sharedGithubVerifier) {
+        const shared = StoredSharedGitHubWebhookBindingV1Schema.safeParse(privateBrokerCredential).data;
+        return shared && createCanonicalJsonSigningInput(shared.reference) === createCanonicalJsonSigningInput(params.sharedGithubVerifier)
+            ? { current: true } : null;
+    }
     if (privateBrokerCredential !== null) {
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
         const pin = privateCredential && ('endpoint' in privateCredential ? privateCredential.endpoint : privateCredential);
@@ -358,6 +365,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
     privateCredential?: StoredPrivateWebhookReferenceV1;
+    sharedGithubVerifier?: SharedGitHubWebhookVerifierReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
     /** The rule this delivery's pairing code earns its sender; stored with the delivery or not at all. */

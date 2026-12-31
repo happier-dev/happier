@@ -145,6 +145,8 @@ export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject(
         kind: z.literal('event'),
         requester: BrokerPressV1Schema.shape.requester,
         verifierEntryDigest: BrokerPressV1Schema.shape.inputDigest,
+        /** The verified installation of the pinned Home-owned GitHub App. */
+        githubInstallationId: z.optional(z.string().check(z.regex(/^[1-9][0-9]*$/u))),
         endpoint: BrokerWebhookVerifierEndpointV1Schema,
         events: z.array(z.string().check(z.minLength(1))).check(z.minLength(1), z.refine(events =>
             events.every((event, index) => index === 0 || events[index - 1]! < event))),
@@ -159,7 +161,8 @@ export const BrokerEventPermissionV1Schema = lazyZodSchema(() => z.strictObject(
     && (permission.endsAt === undefined ? permission.subject.trigger !== undefined : permission.startsAt < permission.endsAt)
     && permission.permissionId !== permission.replaces?.permissionId
     && permission.withdrawalPublicKey !== permission.receiptPublicKey), z.refine(({ entries, subject }) =>
-    entries.some(entry => entry.entryDigest === subject.verifierEntryDigest))));
+    entries.some(entry => entry.entryDigest === subject.verifierEntryDigest) === (subject.githubInstallationId === undefined)
+    && (subject.githubInstallationId === undefined || subject.trigger !== undefined))));
 export type BrokerEventPermissionV1 = z.output<typeof BrokerEventPermissionV1Schema>;
 export type BrokerStandingPermissionV1 = BrokerPermissionV1 | BrokerEventPermissionV1;
 

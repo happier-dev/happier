@@ -19,7 +19,7 @@ import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, resolveProjectSourceAudiencesInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { admitHostedIngressEventInTx } from '@/app/plans/accountPlanEntitlement';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
@@ -29,7 +29,7 @@ import { queuedScopedWorkflowRunsPublicationWhere } from '@/app/workflows/workfl
 import { storageSql } from '@/storage/storageSql';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
-import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
+import { deploymentIntentDigest, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
@@ -57,8 +57,9 @@ import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
+import type { BrokerHostedPushAdmissionV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { DeploymentHostedStopIntentV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { admitHostedDeploymentInTx, readHostedDeploymentReceipt, readHostedProviderDeploymentId, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
+import { admitHostedDeploymentInTx, createRefusedBrokerHostedDeploymentInTx, readHostedDeploymentReceipt, readHostedProviderDeploymentId, type HostedDeploymentOutcome, type HostedDeploymentReceipt } from './deploymentHostedOperation';
 import { projectDeploymentReviewedCandidateV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
 import { readFailedDeploymentRolloutForRecoveryInTx, type DeploymentRolloutRecoveryAdmission } from './deploymentPreparationAuthorization';
 import { DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -351,6 +352,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
     reviewedChild?: DeploymentReviewedChildAdmission,
     includeVisitorVersionCandidates = false,
+    admittedBrokerPush?: BrokerHostedPushAdmissionV1,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
@@ -371,7 +373,11 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             || (executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
                 && executionBinding.environmentId === input.environmentId
                 && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation);
-        if (press) {
+        if (admittedBrokerPush) {
+            if (operation !== 'deploy' || brokerEffect || brokerJob || executionBinding || 'contentArtifactId' in input) {
+                return deploymentFailure('deployment_conflict');
+            }
+        } else if (press) {
             if (executionBinding || !canAdmitHostedDeployment(owner, actorAccountId, authentication)
                 || press.requester.accountId !== actorAccountId || press.requester.sessionId !== null) {
                 return { ok: false as const, error: 'broker_signer_unavailable' as const, errorCode: 'broker_signer_unavailable' as const };
@@ -408,7 +414,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             if (brokerEffect) return deploymentFailure('deployment_conflict');
             if (!admittedHostedCaller) return deploymentFailure('deployment_access_denied');
         }
-    } else if (hostedCredential || brokerEffect || brokerJob) {
+    } else if (hostedCredential || brokerEffect || brokerJob || admittedBrokerPush) {
         return deploymentFailure('unsupported_action');
     }
     const prepared = 'contentArtifactId' in input ? input : null;
@@ -416,7 +422,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const authoredIntentDigest = prepared ? undefined : brokerEffect
         ? deploymentIntentDigest({ ...input, brokerEffect: { ...brokerEffect.request, issuedAt: undefined, expiresAt: undefined } })
         : deploymentIntentDigest(input);
-    const requestKey = press?.operationId ?? brokerEffect?.request.operationId ?? input.requestKey ?? randomUUID();
+    const requestKey = admittedBrokerPush?.operationId ?? press?.operationId ?? brokerEffect?.request.operationId ?? input.requestKey ?? randomUUID();
     const actionOperationId = input.actionOperationId ?? requestKey;
     const removeEnvironment = operation === 'teardown' && 'removeEnvironment' in input && input.removeEnvironment === true;
     if (removeEnvironment && !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
@@ -465,7 +471,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         // Artifact identity pins the prepared intent. Its head versions may have
         // advanced through this same receipt's signed stage writer.
         const hostedReceipt = readHostedDeploymentReceipt(repeated.acceptedHostedOperation);
-        if (repeated.operation !== operation || repeated.targetLinkId !== input.targetLinkId
+        if (repeated.operation !== operation || (!admittedBrokerPush && repeated.targetLinkId !== input.targetLinkId)
             || removeEnvironment !== DeploymentTeardownDispositionV1Schema.safeParse(repeated.teardownProof).success
             || (operation !== 'teardown' && (repeated.actionOperationId !== actionOperationId || repeated.requestedByAccountId !== actorAccountId))
             || (operation === 'deploy' && repeated.approvalProfileId !== approvalProfileId)
@@ -473,6 +479,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             || hostedReceipt?.authoredIntentDigest !== authoredIntentDigest || repeated.rollbackOfDeploymentId !== rollbackOfDeploymentId
             || repeated.restoreBackupId !== restoreBackupId
             || repeated.promotedFromDeploymentId !== promotedFromDeploymentId
+            || hostedReceipt?.brokerPush?.operationId !== admittedBrokerPush?.operationId
             || !isDeepStrictEqual(hostedReceipt?.credential, hostedCredential)) {
             return deploymentFailure('deployment_conflict');
         }
@@ -500,7 +507,9 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     if (reviewed && await tx.deployment.findFirst({ where: { contentArtifactId: reviewed.contentArtifactId }, select: { id: true } })) {
         return deploymentFailure('deployment_conflict');
     }
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: input.environmentId },
+    const targetLinkId = admittedBrokerPush ? loaded.row.runtimeTargetLinkId : input.targetLinkId;
+    if (!targetLinkId) return deploymentFailure('deployment_conflict');
+    const link = await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId },
         include: { machines: { orderBy: { position: 'asc' } } } });
     // Retired associations still identify the exact retained native resources.
     if (!link || (prepared && link.revision !== prepared.expectedTargetLinkRevision)
@@ -521,7 +530,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         href: buildDeploymentEnvironmentHrefV1({ serverId: input.serverId, projectSourceId: loaded.row.projectSourceId,
             environmentId: input.environmentId, deploymentId: busy.id }) };
     if ((prepared && !pendingInput && loaded.row.revision !== prepared.expectedRevision)
-        || (operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== input.targetLinkId)) return deploymentFailure('deployment_conflict');
+        || (operation !== 'teardown' && loaded.row.runtimeTargetLinkId !== targetLinkId)) return deploymentFailure('deployment_conflict');
     if (requiresBuilder && !buildMachineId) return deploymentFailure('deployment_conflict');
     const teardownMachines = 'machines' in input && input.machines ? input.machines : link.machines.map(member => member.machineId);
     const selectiveTeardown = operation === 'teardown' && isOwnServerDeploymentTarget(link)
@@ -547,10 +556,19 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         }
         rollbackSource = source;
     }
-    const hostedAdmission = hosted && 'hostedCredential' in input && input.hostedCredential
+    let hostedAdmission = hosted && 'hostedCredential' in input && input.hostedCredential
         ? await admitHostedDeploymentInTx(tx, actorAccountId, { ...input, actionOperationId, hostedCredential: input.hostedCredential },
-            loaded, link, rollbackSource, authentication, authoredIntentDigest, brokerJob ?? brokerEffect) : null;
-    if (hostedAdmission && !hostedAdmission.ok) return hostedAdmission;
+            loaded, link, rollbackSource, authentication, authoredIntentDigest, brokerJob ?? brokerEffect, admittedBrokerPush) : null;
+    let hostedAdmissionRefused = false;
+    if (hostedAdmission && !hostedAdmission.ok) {
+        if (!admittedBrokerPush || !('hostedCredential' in input) || !input.hostedCredential) return hostedAdmission;
+        const refused = await createRefusedBrokerHostedDeploymentInTx(tx, actorAccountId,
+            { ...input, actionOperationId, hostedCredential: input.hostedCredential }, loaded, link, admittedBrokerPush,
+            hostedAdmission, authoredIntentDigest);
+        if (!refused) return hostedAdmission;
+        hostedAdmission = refused;
+        hostedAdmissionRefused = true;
+    }
     const admittedMachines = await admitDeploymentMachinesInTx(tx, loaded.admission.owner, [
         ...(loaded.row.controllerMachineId ? [{ machineId: loaded.row.controllerMachineId,
             role: 'controller' as const, installationId: accepted?.controller.installationId }] : []),
@@ -645,9 +663,12 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const builder = buildMachineId ? admittedMachines.placements.get(buildMachineId) : undefined;
     const acceptedExecution = accepted ? createDeploymentAcceptedExecution({ controller: accepted.controller,
         ...(builder ? { builder } : {}) }) : null;
+    const brokerOperationId = admittedBrokerPush?.operationId ?? press?.operationId ?? brokerEffect?.request.operationId;
+    const refusedAt = hostedAdmissionRefused ? await readTransactionDatabaseTime(tx) : null;
     const row = await tx.deployment.create({ data: {
-        ...(press ? { id: press.operationId } : brokerEffect ? { id: brokerEffect.request.operationId } : {}),
-        environmentId: loaded.row.id, targetLinkId: link.id, operation, state: 'queued', requestKey,
+        ...(brokerOperationId ? { id: brokerOperationId } : {}),
+        environmentId: loaded.row.id, targetLinkId: link.id, operation, state: hostedAdmissionRefused ? 'failed' : 'queued', requestKey,
+        ...(refusedAt ? { requestedAt: refusedAt, settledAt: refusedAt } : {}),
         requestedByAccountId: actorAccountId, actionOperationId,
         ...(acceptedExecution ? deploymentAcceptedExecutionColumns(acceptedExecution) : {}),
         ...(hostedAdmission ? { acceptedHostedOperation: hostedAdmission.receipt } : {}),
@@ -662,7 +683,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         predecessorDeploymentId: link.activeDeploymentId, rollbackOfDeploymentId, restoreBackupId,
         ...(promotedFromDeploymentId ? { promotedFromDeploymentId } : {}), ...content,
     } });
-    if (hostedAdmission) {
+    if (hostedAdmission && !hostedAdmissionRefused) {
         afterTx(tx, () => publishHomeWorkerWake('deployment', formatHostedDeploymentWakeHint('enqueue', row.environmentId, row.id)));
     }
     await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
@@ -672,6 +693,28 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     return includeVisitorVersionCandidates && acceptedExecution && operation !== 'teardown'
         ? { ...result, visitorVersionCandidates: await readDeploymentVisitorVersionCandidatesInTx(tx, loaded.row.id) }
         : result;
+}
+
+/** An authenticated Broker ingress hands its admitted operation to the existing Environment receipt owner. */
+export async function recordAdmittedBrokerHostedPush(input: BrokerHostedPushAdmissionV1, homeId: string) {
+    try {
+        const recorded = await inTx(async tx => {
+            if (!await isServerFeatureEnabledForHome('deployments', { tx })) return deploymentFailure('deployment_unavailable');
+            return createDeploymentInTx(tx, input.accountId, {
+                serverId: homeId,
+                environmentId: input.environmentId,
+                targetLinkId: input.targetLinkId,
+                branch: input.branch,
+                commitSha: input.commitSha,
+                hostedCredential: input.credential,
+                whenBusy: 'supersede',
+            }, 'deploy', { authenticationAuthority: 'account_automation' }, undefined, undefined, undefined, false,
+            input);
+        }, { isolationLevel: deploymentWriteIsolationLevel(true) });
+        return recorded.ok ? recorded : { ...recorded, retryable: recorded.error === 'deployment_in_progress' || recorded.error === 'deployment_unavailable' };
+    } catch {
+        return { ...deploymentFailure('deployment_unavailable'), retryable: true };
+    }
 }
 
 function readDeploymentTransitionRowInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string }>) {
@@ -1098,19 +1141,45 @@ export type HostedDeploymentExecution = Readonly<{
 
 export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string }>) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
-    const row = await readDeploymentTransitionRowInTx(tx, input);
+    if (await tx.deployment.findFirst({ where: { environmentId: input.environmentId, state: 'running' }, select: { id: true } })) return null;
+
+    const inputRow = await readDeploymentTransitionRowInTx(tx, input);
+    const inputReceipt = inputRow ? readHostedDeploymentReceipt(inputRow.acceptedHostedOperation) : null;
+    const pushRows = inputReceipt?.brokerPush ? (await tx.deployment.findMany({
+        where: { environmentId: input.environmentId, state: 'queued', requestedByAccountId: { not: null }, cancelRequestedAt: null },
+        select: { id: true, acceptedHostedOperation: true },
+    })).flatMap(row => {
+        const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
+        // Admission advances the locked Environment revision for every receipt.
+        return receipt?.brokerPush ? [{ id: row.id, admittedAtRevision: receipt.operation.operands.expectedRevision }] : [];
+    }).sort((left, right) => right.admittedAtRevision - left.admittedAtRevision) : [];
+    const selectedId = pushRows[0]?.id ?? input.deploymentId;
+    const row = selectedId === input.deploymentId ? inputRow
+        : await readDeploymentTransitionRowInTx(tx, { ...input, deploymentId: selectedId });
     if (!row || !row.requestedByAccountId || row.state !== 'queued' || row.cancelRequestedAt) return null;
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
     if (!receipt || receipt.outcome || row.acceptedControllerMachineId
         || receipt.operation.role !== row.operation || receipt.operation.operands.environmentId !== row.environmentId
         || receipt.operation.operands.actionOperationId !== row.actionOperationId
-        || receipt.operation.operands.targetLinkId !== row.targetLinkId) return null;
+        || receipt.operation.operands.targetLinkId !== row.targetLinkId
+        || (receipt.brokerPush && receipt.brokerPush.operationId !== row.id)) return null;
     const result = await transitionAdmittedDeploymentInTx(tx, row.requestedByAccountId, row, {
-        kind: 'stage', state: 'running', ...input, serverId: receipt.operation.operands.serverId,
+        kind: 'stage', state: 'running', ...input, deploymentId: row.id, serverId: receipt.operation.operands.serverId,
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
     }, { acceptedExecution: null, isController: true });
     if (!result.ok) return null;
-    return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, 'running', receipt);
+    const claimedReceipt = receipt.brokerPush
+        ? { ...receipt, operation: { ...receipt.operation, operands: {
+            ...receipt.operation.operands, expectedTargetLinkRevision: row.targetLink.revision,
+        } } }
+        : receipt;
+    if (pushRows.length > 1) {
+        await tx.deployment.updateMany({
+            where: { id: { in: pushRows.slice(1).map(push => push.id) }, environmentId: input.environmentId, state: 'queued' },
+            data: { state: DEPLOYMENT_SKIPPED_STATE_V1, settledAt: await readTransactionDatabaseTime(tx), revision: { increment: 1 } },
+        });
+    }
+    return authorizeHostedExecution({ ...row, requestedByAccountId: row.requestedByAccountId }, result.deploymentRevision, 'running', claimedReceipt);
 }
 
 function authorizeHostedExecution(row: Pick<DeploymentTransitionRow, 'id' | 'environmentId' | 'actionOperationId'>
@@ -1327,7 +1396,7 @@ export async function recoverStaleHostedDeploymentInTx(tx: Tx,
     // A provider write may already have taken effect. Restore the Environment's
     // ability to admit a new operation without resubmitting this one.
     await settleAdmittedHostedDeploymentInTx(tx, row.requestedByAccountId, row, receipt,
-        { error: receipt.brokerEffect || receipt.brokerJob ? 'broker_operation_outcome_uncertain' : 'provider_outcome_unknown' }, 'outcome_unknown');
+        { error: receipt.brokerEffect || receipt.brokerJob || receipt.brokerPush ? 'broker_operation_outcome_uncertain' : 'provider_outcome_unknown' }, 'outcome_unknown');
 }
 
 async function settleAdmittedHostedDeploymentInTx(tx: Tx, requesterAccountId: string, row: DeploymentTransitionRow,

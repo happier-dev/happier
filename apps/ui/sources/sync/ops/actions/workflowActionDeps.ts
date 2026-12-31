@@ -816,7 +816,25 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
         reconcileWebhookPermissions: async (change, signal) => {
             const binding = bindUiBrokerAccount(account, signal);
-            if (binding.kind === 'bound') await reconcileInstalledBrokerWebhookPermissions(binding.broker, change);
+            if (binding.kind !== 'bound') {
+                if ([change.previous, change.next].some(row => row?.executionRecipe?.v === 2
+                    && row.executionRecipe.placement === 'hosted_deploy_on_push' && row.enabled)) {
+                    throw createActionExecuteFailureError({
+                        ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable',
+                    });
+                }
+                return;
+            }
+            await reconcileInstalledBrokerWebhookPermissions(binding.broker, change, async input => {
+                if (!change.caller) throw createActionExecuteFailureError({
+                    ok: false, errorCode: 'present_user_required', error: 'present_user_required',
+                });
+                const { createUiDeploymentActionDeps } = await import('@/sync/api/deployments/deploymentActions');
+                const result = await createUiDeploymentActionDeps(account).readPushBrokerTarget(binding.broker, input,
+                    { ...change.caller, signal });
+                if (!result.ok) throw createActionExecuteFailureError(result);
+                return result;
+            });
         },
         preparePrivateGscSchedule: async (draft, signal) => {
             const { prepareHostedSearchConsoleSchedule } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');

@@ -1,3 +1,4 @@
+import type { BrokerHostedPushAdmissionV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { projectHostedDeploymentOperationV1, projectHostedDeploymentSourceIntentV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
@@ -32,6 +33,7 @@ const hostedReceipt = z.strictObject({
     target: hostedDeploymentTargetKeyV1,
     operation: hostedDeploymentOperationV1,
     brokerJob: z.optional(BrokerJobV1Schema),
+    brokerPush: z.optional(z.strictObject({ operationId: DeploymentIdentifierV1Schema })),
     brokerCancelJob: z.optional(BrokerJobV1Schema),
     credential: DeploymentHostedCredentialPinV1Schema,
     brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
@@ -59,8 +61,8 @@ export function readHostedProviderDeploymentId(receipt: HostedDeploymentReceipt)
 export function readHostedDeploymentReceipt(value: unknown): HostedDeploymentReceipt | null {
     const result = hostedReceipt.safeParse(value);
     if (!result.success) return null;
-    const { brokerEffect, brokerJob } = result.data;
-    return [brokerEffect, brokerJob].filter(Boolean).length <= 1 ? result.data : null;
+    const { brokerEffect, brokerJob, brokerPush } = result.data;
+    return [brokerEffect, brokerJob, brokerPush].filter(Boolean).length <= 1 ? result.data : null;
 }
 
 type HostedTarget = Readonly<{
@@ -137,6 +139,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     loaded: AdmittedDeploymentEnvironment, link: HostedTarget & RetainedDeploymentArtifactContentReferenceV1 & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
     prior: HostedRollbackSource | null, authentication: DeploymentAuthentication, authoredIntentDigest?: string,
     brokerAuthority?: SignedPrivateBrokerEffectV1 | BrokerJobV1,
+    brokerPush?: BrokerHostedPushAdmissionV1,
 ) {
     const brokerEffect = brokerAuthority && 'request' in brokerAuthority ? brokerAuthority : undefined;
     const request = brokerEffect?.request;
@@ -167,6 +170,20 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
             || request.providerProjectId !== claim.providerIdentity?.providerResourceId
             || !isDeepStrictEqual(request.providerEnvironment, claim.providerEnvironment)
             || !sameScmHostingRepositoryIdentity(request.repository, claim.repositoryAccess?.repository)) {
+            return deploymentFailure('deployment_conflict');
+        }
+    } else if (brokerPush) {
+        const signedPrincipal = brokerPush.claim.credentialPrincipal;
+        const signedHostedCredential = signedPrincipal.target.kind === 'hosted' ? signedPrincipal.target.hostedCredential : null;
+        if (!requiresPrivateBrokerDeploymentCustodyV1(link.pluginId, link.targetKind)
+            || principal.target.kind !== 'hosted' || signedHostedCredential === null
+            || principal.target.hostedCredential.resourceId !== signedHostedCredential.resourceId
+            || principal.target.hostedCredential.resourceRevision !== signedHostedCredential.resourceRevision
+            || brokerPush.claim.providerIdentity?.providerAccountId !== claim.providerIdentity?.providerAccountId
+            || brokerPush.claim.providerIdentity?.providerResourceId !== claim.providerIdentity?.providerResourceId
+            || !isDeepStrictEqual(brokerPush.claim.providerEnvironment, claim.providerEnvironment)
+            || !sameScmHostingRepositoryIdentity(brokerPush.claim.repositoryAccess?.repository, claim.repositoryAccess?.repository)
+            || brokerPush.source.id !== source.id) {
             return deploymentFailure('deployment_conflict');
         }
     } else {
@@ -239,9 +256,44 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     } else {
         operation = projectHostedDeploymentOperationV1({ ...operationInput, role: 'deploy', sourceIntent: reviewed.sourceIntent });
     }
-    const admitted = hostedReceipt.safeParse({ target, operation, credential, brokerEffect, brokerJob, authoredIntentDigest });
+    const admitted = hostedReceipt.safeParse({ target, operation, credential, brokerEffect, brokerJob,
+        ...(brokerPush ? { brokerPush: { operationId: brokerPush.operationId } } : {}), authoredIntentDigest });
     if (!admitted.success) return deploymentFailure('deployment_invalid');
     if (brokerJob && !isDeepStrictEqual(brokerJob.input,
         projectNativeJsonValueForTransport({ target, ...admitted.data.operation }))) return deploymentFailure('deployment_conflict');
     return { ok: true as const, receipt: admitted.data, authoredContent };
+}
+
+/** Preserve an admitted Broker push refusal in the Environment's ordinary deployment history. */
+export async function createRefusedBrokerHostedDeploymentInTx(tx: Tx, requesterAccountId: string,
+    input: HostedRequest, loaded: AdmittedDeploymentEnvironment,
+    link: HostedTarget & RetainedDeploymentArtifactContentReferenceV1 & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
+    brokerPush: BrokerHostedPushAdmissionV1, failure: Readonly<{ error: string }>, authoredIntentDigest?: string,
+) {
+    const targetState = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link);
+    if (!targetState.ok) return null;
+    const { claim, principal, target } = targetState;
+    if (principal.target.kind !== 'hosted') return null;
+    const source = loaded.admission.source;
+    const sourceIntent = projectHostedDeploymentSourceIntentV1({
+        source: { id: source.id, revision: source.revision, defaultBranch: source.repository?.repository.defaultBranch ?? undefined },
+        target, preparedBranch: claim.preparedNative?.gitBranch, branch: input.branch, commitSha: input.commitSha,
+    });
+    const operation = projectHostedDeploymentOperationV1({
+        serverId: input.serverId, environmentId: input.environmentId, environmentRevision: loaded.row.revision,
+        actionOperationId: input.actionOperationId, targetLinkId: link.id, targetLinkRevision: link.revision,
+        claim: { ...claim, credentialPrincipal: principal }, role: 'deploy', sourceIntent,
+    });
+    const observedAtMs = (await readTransactionDatabaseTime(tx)).getTime();
+    const authoredContent = {
+        sourceMethod: 'gitIntegration' as const, sourceIntent,
+        machines: [], images: [], machineResults: [], steps: [],
+        platform: { ...claim, targetLinkRevision: link.revision,
+            observation: { v: 1 as const, state: 'failed' as const, observedAtMs } },
+    };
+    const receipt = hostedReceipt.safeParse({ target, operation, credential: input.hostedCredential,
+        brokerPush: { operationId: brokerPush.operationId }, authoredIntentDigest,
+        outcome: { error: failure.error },
+    });
+    return receipt.success ? { ok: true as const, receipt: receipt.data, authoredContent } : null;
 }

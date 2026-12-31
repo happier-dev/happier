@@ -361,7 +361,8 @@ async function retargetWorkflowTriggerWebhook(
 
 export async function addWorkflowTrigger(request: z.input<typeof WorkflowTriggerAddRequestV1Schema>, options: CallOptions = {}): Promise<WorkflowTriggerWriteResult> {
     const input = WorkflowTriggerAddRequestV1Schema.parse(request);
-    const writeOptions = await retargetWorkflowTriggerWebhook(input.trigger, options);
+    const writeOptions = 'deployment' in input && input.deployment?.brokerManaged ? options
+        : await retargetWorkflowTriggerWebhook(input.trigger, options);
     return writeTrigger('workflow.trigger.add', input, {
         project: 'project' in input ? input.project : undefined,
         enabled: input.trigger.enabled !== false,

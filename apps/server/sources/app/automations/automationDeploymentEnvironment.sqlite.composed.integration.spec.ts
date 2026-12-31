@@ -30,6 +30,10 @@ import { deleteDeploymentEnvironmentInTx } from '@/app/deployments/deploymentDis
 import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploymentControllerService';
 import { createAutomation, createAutomationTrigger, deleteAutomation, getAutomation, updateAutomation, reconcileAutomationDefinition, runAutomationNow } from '@/app/automations/automationCrudService';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
+import { admitAutomationDeploymentAssignmentsInTx } from '@/app/automations/automationDeploymentEnvironment';
+import { AutomationRunAdmissionCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { VERCEL_DEPLOYMENT_TARGET_KEY_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -542,6 +546,67 @@ describe('Environment-owned Automation controller assignment', () => {
             expect(home).not.toHaveProperty('placement');
         });
 
+    });
+
+    it('places a hosted Deploy on push without a controller and leaves deployment to the hosted executor', async () => {
+        const f = await seedSavedChecksEnvironment(serverId, undefined, undefined, true);
+        const [pluginId, targetKind] = VERCEL_DEPLOYMENT_TARGET_KEY_V1.split('/');
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: f.reference.environmentId, role: 'runtime', sourceKind: 'plugin', pluginId,
+            targetKind: targetKind!, contributionLocalId: 'runtime', state: 'configured', contentHeaderVersion: 1, contentBodyVersion: 1,
+        } });
+        await db.deploymentEnvironment.update({ where: { id: f.reference.environmentId }, data: { runtimeTargetLinkId: link.id } });
+
+        const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'deploy-on-push');
+        if (!starter) throw new Error('Deploy on push starter unavailable');
+        const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+        const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(crypto.randomUUID());
+        const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
+        const definition = {
+            v: 2, templateVersion: 1, placement: 'hosted_deploy_on_push', deploymentEnvironment: f.reference,
+            workflow: { t: 'plain', v: {
+                executionTarget: { kind: 'detached_run' }, inlineDefinition: starter.definition,
+                inputs: { serverId, environmentId: f.reference.environmentId, targetLinkId: link.id },
+                deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
+            } },
+            triggerEvidence: null,
+        } as const;
+        const saved = await db.automation.create({ data: {
+            accountId: f.owner.id, name: 'Hosted Deploy on push', templateVersion: 1,
+            templateCiphertext: JSON.stringify(definition), deploymentEnvironmentId: f.reference.environmentId,
+            triggers: { create: { id: triggerId, revision: 1, kind: 'pluginEvent', observationTransport: 'durablePush',
+                eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceContractVersion: 1,
+                sourceSelectorId, definitionEnvelope: '{}', webhookEndpointId: 'repository-webhook',
+                observationStartsAt: new Date(), } },
+        } });
+        const admit = (assignments: readonly { machineId: string }[] = []) => inTx(tx => admitAutomationDeploymentAssignmentsInTx(tx, {
+            accountId: f.owner.id, automationId: saved.id, assignments,
+        }));
+        await expect(admit()).resolves.toBe(true);
+        await expect(admit([{ machineId: f.controller.id }])).rejects.toBeInstanceOf(AutomationValidationError);
+
+        const now = new Date();
+        await expect(inTx(tx => admitAutomationRunTx({ tx, accountId: f.owner.id, automationId: saved.id, now,
+            runTargetMachineId: f.controller.id,
+            cause: AutomationRunAdmissionCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+                occurrenceKey: Buffer.alloc(32, 1).toString('base64url'), occurredAt: now.getTime(),
+                evidence: { eventRef, sourceSelectorId } }),
+        }))).resolves.toMatchObject({ kind: 'ineligible', reason: 'target_unavailable' });
+        expect(await db.automationRun.count({ where: { automationId: saved.id } })).toBe(0);
+
+        await db.automation.update({ where: { id: saved.id }, data: {
+            templateCiphertext: JSON.stringify({ ...definition, workflow: { t: 'plain', v: {
+                ...definition.workflow.v, actionAsks: [triggerId],
+            } } }),
+        } });
+        await expect(admit()).rejects.toThrow('approval_required');
+
+        await db.automation.update({ where: { id: saved.id }, data: {
+            templateCiphertext: JSON.stringify({ ...definition, placement: undefined, workflow: { t: 'plain', v: {
+                ...definition.workflow.v, workspace: { directory: '/workspace/app' },
+            } } }),
+        } });
+        await expect(admit()).rejects.toBeInstanceOf(AutomationValidationError);
     });
 
     it('disables the dedicated Deploy on push after deleting its Environment', async () => {

@@ -3,6 +3,7 @@ import { plainInstalledBrokerSignerKey } from '../../../../../ui/sources/sync/op
 import { writeDeviceLocalStorageString } from '../../../../../ui/sources/auth/storage/deviceLocalStorage';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import {
+    BROKER_PERMISSIONS_PATH_V1,
     BROKER_WITHDRAW_PERMISSION_PATH_V1,
     BrokerEventPermissionV1Schema,
     BrokerEventWorkflowTriggerV1Schema,
@@ -13,6 +14,7 @@ import {
     createBrokerPermissionSigningInputV1,
     createBrokerPermissionWithdrawalSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { GITHUB_APP_BROKER_MODE_V1, GITHUB_APP_BROKER_SERVICE_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
@@ -23,6 +25,7 @@ import {
     BROKER_WITHDRAW_ENTRY_PATH_V1,
     HOME_BROKER_ENTRIES_PATH_V1,
     createBrokerEntrySealContextV1,
+    computeBrokerEntryDigestV1,
     computeBrokerSealedSecretDigestV1,
     createBrokerEntrySigningInputV1,
     createBrokerWithdrawalSealContextV1,
@@ -31,6 +34,7 @@ import {
 import {
     BrokerWebhookEventResultV1Schema,
     BrokerWebhookEventSubmissionV1Schema,
+    PRIVATE_WEBHOOK_VERIFICATION_PATH_V1,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { completeHomeWebhookEventEnrollment } from './privateWebhookCredential';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
@@ -130,9 +134,11 @@ describe("Broker webhook delivery through the App and Home", () => {
     });
 
     it.each([
-        { name: 'accepts a signed push once after admission succeeds and ignores withdrawn or unmatched pushes', mixedPermissions: false },
-        { name: 'accepts a signed push and returns the later workflow trigger after a deployment entry is refused', mixedPermissions: true },
-    ])('$name', async ({ mixedPermissions }) => {
+        { name: 'accepts a signed push once after admission succeeds and ignores withdrawn or unmatched pushes', variant: 'single' },
+        { name: 'accepts a signed push and returns the later workflow trigger after a deployment entry is refused', variant: 'withdrawn' },
+        { name: 'admits another deployment before returning a store failure and only invokes the missing deployment on retry', variant: 'transient' },
+        { name: 'returns healthy shared GitHub admissions with a retry response and ignores a withdrawn sibling key', variant: 'shared' },
+    ])('$name', async ({ variant }) => {
         const { account, route, endpoint } = await seedCurrentTarget();
         const origin = 'https://private-broker.test';
         const submitToken = randomBytes(32).toString('base64url');
@@ -189,27 +195,56 @@ describe("Broker webhook delivery through the App and Home", () => {
             const sign = async (input: Uint8Array) => encodeBase64(await signAccountMlDsa65(input, signer, randomBytes), 'base64url');
             const homeSubmit = (url: string, payload: object) => home.inject({ method: 'POST', url, payload,
                 headers: { 'x-test-user-id': account.id } });
-            const installed = await enrollInstalledBrokerWebhookVerifier(await createWebhookEnrollmentAccount(home, scope, key, signer), {
+            const brokerPost = (url: string, payload: object) => broker.app.inject({ method: 'POST', url, payload,
+                headers: { authorization: `Bearer ${submitToken}` } });
+            const writeBrokerEntry = async (header: Parameters<typeof createBrokerEntrySealContextV1>[0], value: Parameters<typeof sealBrokerEntrySecret>[2]) => {
+                const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId), value);
+                const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+                const written = await brokerPost(BROKER_ENTRIES_PATH_V1, { entry,
+                    signature: await sign(createBrokerEntrySigningInputV1(entry)), sealedSecret });
+                expect(written.statusCode, written.body).toBe(201);
+                return { entryDigest: computeBrokerEntryDigestV1(entry) };
+            };
+            const { accountId: _accountId, ...permissionScope } = scope;
+            const installationId = '456';
+            const installed = variant === 'shared' ? await (async () => {
+                const signingSecret = randomBytes(32).toString('base64url');
+                const verifier = await writeBrokerEntry({ ...permissionScope, entryId: randomUUID(), entryVersion: 1,
+                    owner: { kind: 'home' }, ownerSigningPublicKey, authenticationModeId: GITHUB_APP_BROKER_MODE_V1,
+                    ref: { service: GITHUB_APP_BROKER_SERVICE_V1, accountId: randomUUID() },
+                    destination: 'https://github.com', settings: { githubAppId: '123' },
+                }, { credentialValues: { webhookSecret: signingSecret }, configurationValues: {} });
+                return { ...verifier, signingSecret };
+            })() : await enrollInstalledBrokerWebhookVerifier(await createWebhookEnrollmentAccount(home, scope, key, signer), {
                 routeId: route.id, webhookEndpointId: endpoint.id, revision: endpoint.revision,
                 contribution: { pluginId: endpoint.pluginId, localId: endpoint.webhookContributionId }, kind: 'github_hmac_sha256_v1',
             });
             const verifier = { entryDigest: installed.entryDigest };
             const { signingSecret: secret } = installed;
+            const enrollCredential = async (resourceId: string) => {
+                const header = { ...scope, entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret',
+                    ref: { savedSecret: resourceId, revision: 1 }, destination: null, ownerSigningPublicKey, settings: {} };
+                return { header, entry: await writeBrokerEntry(header, providerToken) };
+            };
             const resourceId = randomUUID();
-            const credentialHeader = { ...scope, entryId: randomUUID(), entryVersion: 1, authenticationModeId: 'savedSecret',
-                ref: { savedSecret: resourceId, revision: 1 }, destination: null, ownerSigningPublicKey, settings: {} };
-            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(credentialHeader, key.keyId), providerToken);
-            const credentialEntry = { ...credentialHeader, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
-            const credentialResponse = await broker.app.inject({ method: 'POST', url: BROKER_ENTRIES_PATH_V1,
-                headers: { authorization: `Bearer ${submitToken}` },
-                payload: { entry: credentialEntry, signature: await sign(createBrokerEntrySigningInputV1(credentialEntry)), sealedSecret } });
-            expect(credentialResponse.statusCode, credentialResponse.body).toBe(201);
-            const credential = { entryDigest: credentialResponse.json<{ entryDigest: string }>().entryDigest };
-            const receiptSeed = randomBytes(32);
+            const { header: credentialHeader, entry: credential } = await enrollCredential(resourceId);
+            const withdrawCredential = async () => {
+                const issuedAt = Date.now();
+                const entryWithdrawalScope = { ...scope, entryId: credentialHeader.entryId, entryVersion: credentialHeader.entryVersion,
+                    entryDigest: credential.entryDigest, savedSecret: credentialHeader.ref, issuedAt, expiresAt: issuedAt + 60_000 };
+                const answerKey = await sealBrokerEntrySecret(key, createBrokerWithdrawalSealContextV1(entryWithdrawalScope, key.keyId),
+                    encodeBase64(randomBytes(32), 'base64url'));
+                const request = { ...entryWithdrawalScope, answerKey };
+                const withdrawn = await brokerPost(BROKER_WITHDRAW_ENTRY_PATH_V1, {
+                    request, signature: await sign(createBrokerWithdrawalSigningInputV1(request)),
+                });
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            };
             const now = Date.now();
             const target = {
                 target: 'happier.deploy.vercel/vercel', environmentId: randomUUID(), environmentRevision: 1,
-                targetLinkId: randomUUID(), targetLinkRevision: 1, source: { id: randomUUID(), revision: 1 },
+                targetLinkId: randomUUID(), targetLinkRevision: 1,
+                source: { id: randomUUID(), revision: 1 },
                 repositoryId: '123', claim: {
                     sourceMethod: 'gitIntegration', credentialPrincipal: {
                         kind: 'account', accountId: account.id,
@@ -222,23 +257,30 @@ describe("Broker webhook delivery through the App and Home", () => {
                     preparedNative: { projectName: 'backend', gitSource: { type: 'github', repoId: '123' }, gitBranch: 'main' },
                 },
             };
-            const { accountId: _accountId, ...permissionScope } = scope;
-            const header = { ...permissionScope, permissionId: randomUUID(), ownerAccountId: account.id,
-                subject: { kind: 'event' as const, requester: { accountId: account.id, sessionId: null }, verifierEntryDigest: verifier.entryDigest,
-                    endpoint: endpointPin, events: ['push'], filter: { ref: 'refs/heads/main' } },
-                entries: [verifier, credential].sort((a,b) => a.entryDigest < b.entryDigest ? -1 : 1),
-                actions: [{ actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, rule: { kind: 'event' as const,
-                    targetDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, target) } }],
-                issuedAt: now, startsAt: now, endsAt: now + 60_000, withdrawalPublicKey: ownerSigningPublicKey,
-                receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+            const enrollDeployment = async (deploymentTarget: typeof target, pin = credential) => {
+                const receiptSeed = randomBytes(32);
+                const header = { ...permissionScope, permissionId: randomUUID(), ownerAccountId: account.id,
+                    subject: { kind: 'event' as const, requester: { accountId: account.id, sessionId: null }, verifierEntryDigest: verifier.entryDigest,
+                        endpoint: endpointPin, events: ['push'], filter: { ref: 'refs/heads/main' },
+                        ...(variant === 'shared' ? { githubInstallationId: installationId,
+                            trigger: { automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 1 } } : {}) },
+                    entries: variant === 'shared' ? [pin] : [verifier, pin].sort((a, b) => a.entryDigest < b.entryDigest ? -1 : 1),
+                    actions: [{ actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, rule: { kind: 'event' as const,
+                        targetDigest: computeActionInputApprovalDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, deploymentTarget) } }],
+                    issuedAt: now, startsAt: now, endsAt: now + 60_000, withdrawalPublicKey: ownerSigningPublicKey,
+                    receiptPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(receiptSeed), 'base64url'),
+                };
+                const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, key.keyId),
+                    { receiptSeed: encodeBase64(receiptSeed, 'base64url'), target: deploymentTarget });
+                const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
+                BrokerEventPermissionV1Schema.parse(permission);
+                const payload = { permission, signature: await sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate };
+                const armed = variant === 'shared' ? await brokerPost(BROKER_PERMISSIONS_PATH_V1, payload)
+                    : await homeSubmit(HOME_BROKER_PERMISSIONS_PATH_V1, payload);
+                expect(armed.statusCode, armed.body).toBe(201);
+                return { header, permission, armed };
             };
-            const sealedDelegate = await sealBrokerEntrySecret(key, createBrokerPermissionDelegateContextV1(header, key.keyId),
-                { receiptSeed: encodeBase64(receiptSeed, 'base64url'), target });
-            const permission = { ...header, sealedDelegateDigest: computeBrokerPermissionDelegateDigestV1(sealedDelegate) };
-            const armed = await homeSubmit(HOME_BROKER_PERMISSIONS_PATH_V1, {
-                permission, signature: await sign(createBrokerPermissionSigningInputV1(permission)), sealedDelegate,
-            });
-            expect(armed.statusCode, armed.body).toBe(201);
+            const { header, permission, armed } = await enrollDeployment(target);
             const send = (payload: object, deliveryId = randomUUID(), event = 'issues') => {
                 const body = JSON.stringify(payload);
                 return home.inject({ method: 'POST', url: `/v1/plugins/webhooks/${route.opaqueRouteId}`, payload: body,
@@ -246,9 +288,18 @@ describe("Broker webhook delivery through the App and Home", () => {
                         'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } });
             };
             const push = { repository: { id: 123, full_name: 'example/backend' }, ref: 'refs/heads/main', before: 'a'.repeat(40), after: sha };
-            if (mixedPermissions) {
+            if (variant === 'withdrawn') {
+                const automation = await db.automation.create({ data: {
+                    accountId: account.id, enabled: true, name: 'Push workflow', templateCiphertext: '{}',
+                } });
+                const savedTrigger = await db.automationTrigger.create({ data: {
+                    automationId: automation.id, enabled: true, kind: 'pluginEvent',
+                    eventPluginId: endpoint.pluginId, eventLocalId: endpoint.webhookContributionId,
+                    sourceSelectorId: 'source-selector', sourceContractVersion: 1, observationTransport: 'checkpointedPull',
+                    definitionEnvelope: '{}',
+                } });
                 const trigger = BrokerEventWorkflowTriggerV1Schema.parse({
-                    automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 1,
+                    automationId: automation.id, triggerId: savedTrigger.id, triggerRevision: savedTrigger.revision,
                 });
                 const workflowReceiptSeed = randomBytes(32);
                 const workflowHeader = { ...header, permissionId: randomUUID(), subject: { ...header.subject, trigger },
@@ -276,17 +327,7 @@ describe("Broker webhook delivery through the App and Home", () => {
                 }, { status: 201, body: { ok: true, ...workflowRef } });
                 expect(published.status).toBe(201);
 
-                const issuedAt = Date.now();
-                const entryWithdrawalScope = { ...scope, entryId: credentialHeader.entryId, entryVersion: credentialHeader.entryVersion,
-                    entryDigest: credential.entryDigest, savedSecret: credentialHeader.ref, issuedAt, expiresAt: issuedAt + 60_000 };
-                const answerKey = await sealBrokerEntrySecret(key, createBrokerWithdrawalSealContextV1(entryWithdrawalScope, key.keyId),
-                    encodeBase64(randomBytes(32), 'base64url'));
-                const entryWithdrawal = { ...entryWithdrawalScope, answerKey };
-                const withdrawnEntry = await broker.app.inject({ method: 'POST', url: BROKER_WITHDRAW_ENTRY_PATH_V1,
-                    headers: { authorization: `Bearer ${submitToken}` }, payload: {
-                        request: entryWithdrawal, signature: await sign(createBrokerWithdrawalSigningInputV1(entryWithdrawal)),
-                    } });
-                expect(withdrawnEntry.statusCode, withdrawnEntry.body).toBe(200);
+                await withdrawCredential();
 
                 relay.mockClear();
                 const mixed = await send(push, randomUUID(), 'push');
@@ -303,15 +344,18 @@ describe("Broker webhook delivery through the App and Home", () => {
                 return;
             }
 
-            const body = JSON.stringify(push);
-            const verificationOnly = await broker.app.inject({
-                method: 'POST', url: '/v1/private/webhooks/verify', headers: { authorization: `Bearer ${submitToken}` },
-                payload: { ...scope, endpoint: endpointPin, verifierEntryDigest: verifier.entryDigest,
-                    rawBodyBase64: Buffer.from(body).toString('base64'),
-                    headers: { 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } },
-            });
-            expect(verificationOnly.statusCode, verificationOnly.body).toBe(200);
-            expect(fetchProvider).not.toHaveBeenCalled();
+            const evidence = (payload: object) => {
+                const body = JSON.stringify(payload);
+                return { rawBodyBase64: Buffer.from(body).toString('base64'),
+                    headers: { 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(body).digest('hex')}` } };
+            };
+            if (variant !== 'shared') {
+                const verificationOnly = await brokerPost(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...scope, endpoint: endpointPin, verifierEntryDigest: verifier.entryDigest, ...evidence(push),
+                });
+                expect(verificationOnly.statusCode, verificationOnly.body).toBe(200);
+                expect(fetchProvider).not.toHaveBeenCalled();
+            }
             // Fail the real Broker insert once. Postgres sequences advance even when the insert rolls back.
             await storage.database.exec(`
                 CREATE SEQUENCE push_admission_attempt;
@@ -326,6 +370,64 @@ describe("Broker webhook delivery through the App and Home", () => {
                 CREATE TRIGGER reject_first_push_admission BEFORE INSERT ON broker_operation
                     FOR EACH ROW EXECUTE FUNCTION reject_first_push_admission();
             `);
+            if (variant === 'shared') {
+                const secondResourceId = randomUUID();
+                const { entry } = await enrollCredential(secondResourceId);
+                const secondTarget = { ...target, environmentId: randomUUID(), targetLinkId: randomUUID(),
+                    claim: { ...target.claim, credentialPrincipal: { ...target.claim.credentialPrincipal,
+                        target: { kind: 'hosted', hostedCredential: { resourceId: secondResourceId, resourceRevision: 1 } } } } };
+                const second = await enrollDeployment(secondTarget, entry);
+                const permissions = [armed, second.armed].map(response => response.json<{ permissionId: string; permissionDigest: string }>())
+                    .map(({ permissionId, permissionDigest }) => ({ permissionId, permissionDigest }));
+                const verifyShared = (commit: string) => brokerPost(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...permissionScope, operator: 'github', entryDigest: verifier.entryDigest,
+                    event: { accountId: account.id, endpoint: endpointPin, eventPermissions: permissions },
+                    ...evidence({ ...push, after: commit, installation: { id: Number(installationId) } }),
+                });
+                const partial = await verifyShared(sha);
+                expect(partial.statusCode, partial.body).toBe(503);
+                const partialAdmissions = BrokerWebhookEventResultV1Schema.parse(partial.json()).hostedPush ?? [];
+                expect(partialAdmissions).toEqual([expect.objectContaining({ environmentId: secondTarget.environmentId })]);
+                const retry = await verifyShared(sha);
+                expect(retry.statusCode, retry.body).toBe(200);
+                const retriedAdmissions = BrokerWebhookEventResultV1Schema.parse(retry.json()).hostedPush;
+                expect(retriedAdmissions).toEqual([
+                    expect.objectContaining({ environmentId: target.environmentId }),
+                    ...partialAdmissions,
+                ]);
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(2);
+
+                await withdrawCredential();
+                const nextPush = await verifyShared('c'.repeat(40));
+                expect(nextPush.statusCode, nextPush.body).toBe(200);
+                expect(BrokerWebhookEventResultV1Schema.parse(nextPush.json()).hostedPush).toEqual([
+                    expect.objectContaining({ environmentId: secondTarget.environmentId }),
+                ]);
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(3);
+                expect(fetchProvider).not.toHaveBeenCalled();
+                return;
+            }
+            if (variant === 'transient') {
+                await enrollDeployment({ ...target, environmentId: randomUUID(), targetLinkId: randomUUID() });
+                canComplete.resolve();
+                const deliveryId = randomUUID();
+                const transient = await send(push, deliveryId, 'push');
+                expect(transient.statusCode, transient.body).toBe(503);
+                expect((await storage.database.query('SELECT operation_id FROM broker_operation')).rows).toHaveLength(1);
+                const retry = await send(push, deliveryId, 'push');
+                expect(retry.statusCode, retry.body).toBe(202);
+                expect((await send(push, deliveryId, 'push')).statusCode).toBe(202);
+                await vi.waitFor(async () => {
+                    const { rows } = await storage.database.query('SELECT result FROM broker_operation');
+                    expect(rows).toEqual([
+                        { result: expect.objectContaining({ ok: true }) },
+                        { result: expect.objectContaining({ ok: true }) },
+                    ]);
+                });
+                expect(fetchProvider.mock.calls.filter(([url, init]) =>
+                    new URL(String(url)).pathname === '/v13/deployments' && init?.method === 'POST')).toHaveLength(2);
+                return;
+            }
             const deliveryId = randomUUID();
             const refused = await send(push, deliveryId, 'push');
             expect(fetchProvider).not.toHaveBeenCalled();

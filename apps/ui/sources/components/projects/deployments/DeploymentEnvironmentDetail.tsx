@@ -2330,10 +2330,10 @@ export const DeploymentEnvironmentDetail = React.memo(
               {/* Once something serves, they are a titled section of their own beside the Environment's other agent work. */}
               {arrival.agentActions === 'secondary' ? environmentAgentActions : null}
               {/* Triggers (with push setup) and Deploy from CI close the Overview (dEnvOv KEEP lede). */}
-              {triggerSubject ? (
+              {triggerSubject || hosted && runtime?.source.kind === 'plugin' && detail.hostedBrokerEntry ? (
                 <View ref={automationsReveal.hostRef} collapsable={false}>
-                <SubjectTriggersSection subject={triggerSubject} contextSubjects={backupContext}
-                  automations={triggerAutomations}
+                <SubjectTriggersSection subject={triggerSubject ?? { kind: 'environment', serverId: props.serverId, environmentId: props.environmentId }}
+                  contextSubjects={backupContext} automations={triggerSubject ? triggerAutomations : undefined}
                   subjectName={props.environmentTitle?.(props.environmentId) ?? detail.content.name}
                   deploymentEnvironment={triggerDeploymentEnvironment}
                   canManageEnvironment={detail.environment.capabilities.manage}
@@ -2352,6 +2352,16 @@ export const DeploymentEnvironmentDetail = React.memo(
                       ? { repository: sourceRepository.repository.nameWithOwner } : {}),
                     ...(sourceRepository?.provider.kind === 'gitlab'
                       ? { provider: { kind: 'gitlab', baseUrl: sourceRepository.provider.baseUrl } } : {}),
+                  } : hosted && detail.hostedBrokerEntry && detail.environment.capabilities.manage
+                    && detail.environment.owner.kind === 'account' && detail.environment.owner.accountId === props.accountId
+                    && detail.content.definition.kind === 'repository' && runtime?.source.kind === 'plugin'
+                    && sourceRepository?.provider.kind === 'github' && runtimeContent?.preparedNative?.gitSource?.type === 'github' ? {
+                    hosted: true,
+                    environment: { serverId: detail.environment.serverId, projectSourceId: detail.environment.projectSourceId,
+                      environmentId: detail.environment.id },
+                    targetLinkId: runtime.id,
+                    repository: sourceRepository.repository.nameWithOwner,
+                    repositoryId: runtimeContent.preparedNative.gitSource.repoId,
                   } : undefined} />
                 </View>
               ) : null}

@@ -4,6 +4,13 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import type { Account } from "@prisma/client";
 
+import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
+import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
+import { automationListItemSelect } from "./automationPersistenceSelect";
+import { projectAutomationPullRequestWatches } from "./automationPullRequestWatch";
+import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx,
+    type AutomationMutationPublicationEntry } from "./automationSharedWorkflowSummaries";
+
 import type { AutomationListItem } from "./automationTypes";
 
 /**
@@ -145,4 +152,79 @@ export async function applyAutomationEnabledTransitionTx(params: Readonly<{
                     ? { subjectKind: null, subjectKey: null } : {}) },
         });
     }
+}
+
+type WebhookPermissionTrigger = Readonly<{
+    accountId: string;
+    endpointId: string;
+    automationId: string;
+    triggerId: string;
+}>;
+
+/** Switch off the Event triggers whose signed webhook permissions are being withdrawn. */
+export async function disableWebhookPermissionTriggersInTx(tx: Tx, bindings: readonly WebhookPermissionTrigger[]): Promise<void> {
+    if (bindings.length === 0) return;
+    const automationIds = [...new Set(bindings.map(binding => binding.automationId))];
+    const accountIds = [...new Set(bindings.map(binding => binding.accountId))].sort();
+    const triggerIds = [...new Set(bindings.map(binding => binding.triggerId))];
+    await acquireWorkflowPublicationLocksInTx(tx, {
+        accountId: accountIds[0]!, additionalAccountIds: accountIds.slice(1), automationIds, triggerIds,
+    }, { intent: "content" });
+    const permitted = new Set(bindings.map(({ accountId, endpointId, automationId, triggerId }) =>
+        JSON.stringify([accountId, endpointId, automationId, triggerId])));
+    const disabledIds: string[] = [];
+    const now = new Date();
+    type Publication = Pick<AutomationMutationPublicationEntry, 'previous' | 'current'>;
+    const updates: Array<Publication & { id: string; accountId: string; environmentId: string | null;
+        enabled: boolean; shared: boolean }> = [];
+    for (const ids of portableQueryChunks({ values: automationIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.automation.findMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            select: automationListItemSelect,
+        });
+        type Row = typeof rows[number];
+        for (const row of rows) {
+            const previous = projectAutomationPullRequestWatches<Row['triggers'][number], Row>(row);
+            const triggers = previous.triggers.map(trigger => {
+                if (!trigger.enabled || trigger.kind !== 'pluginEvent' || !trigger.webhookEndpointId
+                    || !permitted.has(JSON.stringify([row.accountId, trigger.webhookEndpointId, row.id, trigger.id]))) return trigger;
+                disabledIds.push(trigger.id);
+                return { ...trigger, enabled: false, updatedAt: now };
+            });
+            if (triggers.every((trigger, index) => trigger === previous.triggers[index])) continue;
+            updates.push({
+                id: row.id, accountId: row.accountId, environmentId: row.deploymentEnvironmentId, enabled: row.enabled,
+                shared: row.workflowDefinitionId !== null,
+                previous, current: { ...previous, triggers },
+            });
+        }
+    }
+    if (!disabledIds.length) return;
+    // The trigger content is still the person's definition, sealed to its existing revision.
+    // The route transition removes the signed permission. Re-enabling supplies a new one.
+    for (const ids of portableQueryChunks({ values: disabledIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        await tx.automationTrigger.updateMany({
+            where: { id: { in: [...ids] }, deletedAt: null, enabled: true },
+            data: { enabled: false, nextRunAt: null, updatedAt: now },
+        });
+    }
+    await incrementAutomationEventCatalogRevisionsTx(tx, updates.filter(row => row.enabled).map(row => row.accountId));
+    await markSharedWorkflowTriggerSummariesChangedInTx(tx, updates.filter(row => row.shared).map(row => row.id));
+
+    const groups = new Map<string | null, typeof updates>();
+    for (const row of updates) {
+        const group = groups.get(row.environmentId);
+        if (group) group.push(row);
+        else groups.set(row.environmentId, [row]);
+    }
+    const publications: AutomationMutationPublicationEntry[] = [];
+    for (const [environmentId, rows] of groups) {
+        rows.sort((a, b) => a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+        const recipients = new Map(rows.map(row => [row.id, [row.accountId]]));
+        const cursors = await markAccountProjectionChanges(tx, 'automation', recipients, { deploymentSavedCheckEnvironmentId: environmentId });
+        for (const [index, { previous, current }] of rows.entries()) {
+            publications.push({ previous, current, ownerCursor: cursors[index]! });
+        }
+    }
+    await publishAutomationMutationsBatchInTx(tx, publications);
 }

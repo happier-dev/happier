@@ -4,10 +4,12 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createHash, randomUUID } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, BrokerWebhookEventResultV1Schema, PrivateWebhookVerificationV1Schema,
-    BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+    BrokerWebhookVerificationResultV1Schema, PrivateWebhookVerificationResultV1Schema,
+    type BrokerHostedPushAdmissionV1, type SharedGitHubWebhookVerifierReferenceV1, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { submitPrivateBrokerRequest, submitPrivateBrokerRequestWithStatus } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { PluginWebhookDeliveryContentV1Schema, PluginWebhookSelectedHeaderV1Schema } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 
+import { readGitHubAppRegistrationRuntime } from "@/app/integrations/github/githubManagedAppLifecycle";
 import { readAccountSealRecipientInTx, type AccountSealRecipient } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { inReadSnapshot } from "@/storage/inTx";
@@ -18,11 +20,13 @@ import { admitPluginWebhookDeliveryV1 } from "./deliveryStore";
 import { createPluginWebhookDeliveryIdentityDigestV1 } from "./deliveryIdentity";
 import { releaseVerifiedPluginWebhookInstallationV1 } from "./endpointStore";
 import { extractVerifiedGitHubInstallationIdV1 } from "./githubInstallationRouting";
+import { readHomeGithubAppConfiguration } from "./homeGithubApp";
 import { requiresPrivateSlackWebhookVerification, resolveHomeSlackInstallationRoute } from "./homeSlackWebhookInstallation";
 import { publishHostedTelegramStatusNotice } from "./hostedTelegramStatusNotice";
 import { PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1 } from "./policy";
 import {
     findActivePluginWebhookRouteV1,
+    readEnabledSharedGitHubEndpointPermissionsV1,
     resolveActivePluginWebhookEndpointV1,
     type ActivePluginWebhookEndpointV1,
     type ActivePluginWebhookRouteV1,
@@ -68,6 +72,7 @@ export type PluginWebhookIngestDependenciesV1 = Readonly<{
         verifierKind: PluginWebhookVerifierV1['kind'];
         credentialVersionId?: string;
         privateCredential?: StoredPrivateWebhookReferenceV1;
+        sharedGithubVerifier?: SharedGitHubWebhookVerifierReferenceV1;
         providerDeliveryId?: string;
         sep3415ReplayCursor?: string;
         deliveryIdentityDigest: string;
@@ -129,7 +134,11 @@ export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     providerDeliveryId: string;
     credentialVersionId?: string;
     privateCredential?: StoredPrivateWebhookReferenceV1;
+    sharedGithubVerifier?: SharedGitHubWebhookVerifierReferenceV1;
+    resolvedEndpoint?: ActivePluginWebhookEndpointV1 | null;
     brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[];
+    brokerHostedPush?: readonly BrokerHostedPushAdmissionV1[];
+    brokerRetryRequired?: true;
     installation?: VerifiedBodyInstallationV1;
     providerParentInstallationId?: string;
     sender?: VerifiedPluginWebhookSenderV1;
@@ -200,6 +209,51 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
         return { kind: 'rejected', statusCode: 503, code: 'unavailable' };
     }
     const privateSlack = route.verifierKind === 'slack_events_hmac_v1' && requiresPrivateSlackWebhookVerification(env);
+    const sharedGithub = route.sharedGithub;
+    if (!sharedGithub && route.verifierKind === "github_hmac_sha256_v1" && route.routingKind === "providerInstallation") {
+        const configuredApp = readHomeGithubAppConfiguration(env);
+        if (configuredApp?.opaqueRouteId === params.opaqueRouteId) {
+            const app = await readGitHubAppRegistrationRuntime(configuredApp.registrationId);
+            if (app.status !== "resolved" || app.runtime.registration.owner.kind !== "home" || app.runtime.secrets.broker) {
+                return { kind: "rejected", statusCode: 503, code: "unavailable" };
+            }
+        }
+    }
+    if (sharedGithub) {
+        const signal = params.signal ?? AbortSignal.timeout(PLUGIN_WEBHOOK_INGRESS_DEADLINE_MS_V1);
+        let finalized = false;
+        return { kind: "ready", verifier: { route, update() {}, async verify(rawBody) {
+            if (finalized) return null;
+            finalized = true;
+            // The unsigned installation is a lookup hint. No result or effect
+            // escapes before the Broker verifies the body and its installation.
+            const installation = dependencies.parseInstallationId(rawBody);
+            const endpoint = installation && !installation.uninstall ? await dependencies.resolveEndpoint({
+                routeId: route.routeId, routingKind: route.routingKind, providerInstallationId: installation.installationId,
+            }) : null;
+            const eventPermissions = endpoint ? await readEnabledSharedGitHubEndpointPermissionsV1(sharedGithub, endpoint) : undefined;
+            const request = {
+                ...sharedGithub.reference, rawBodyBase64: encodeBase64(rawBody, "base64"),
+                headers: readPluginWebhookSignatureHeadersV1(signed, params.headers),
+            };
+            const eventResponse = endpoint && eventPermissions && eventPermissions.length > 0
+                ? await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...request, event: { accountId: endpoint.accountId, eventPermissions, endpoint: {
+                        routeId: route.routeId, endpointId: endpoint.endpointId, endpointRevision: endpoint.revision,
+                    } },
+                }, BrokerWebhookEventResultV1Schema, signal, env) : undefined;
+            const event = eventResponse?.body;
+            const response = event ?? (await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1,
+                request, BrokerWebhookVerificationResultV1Schema, signal, env)).body;
+            if (!response.ok) return response.errorCode === 'webhook_signature_refused'
+                ? null : { kind: "rejected", statusCode: 503, code: "unavailable" };
+            return { route, providerDeliveryId: response.occurrenceId, sharedGithubVerifier: sharedGithub.reference,
+                resolvedEndpoint: endpoint, ...(installation ? { installation } : {}),
+                ...(event?.ok && event.workflowTriggers.length > 0 ? { brokerWorkflowTriggers: event.workflowTriggers } : {}),
+                ...(event?.ok && event.hostedPush ? { brokerHostedPush: event.hostedPush } : {}),
+                ...(eventResponse?.status === 503 ? { brokerRetryRequired: true } : {}) };
+        } } };
+    }
     if (privateSlack && (route.routingKind !== 'providerInstallation'
         || env.HAPPIER_ALWAYS_ON_SLACK_WEBHOOK_ROUTE_ID?.trim() !== params.opaqueRouteId)) {
         return { kind: "rejected", statusCode: 503, code: "unavailable" };
@@ -334,12 +388,13 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     }
     let providerDeliveryId = params.verification.providerDeliveryId;
     let sep3415ReplayCursor: string | undefined;
-    let brokerWorkflowTriggers: readonly BrokerEventWorkflowTriggerV1[] | undefined;
+    let brokerWorkflowTriggers = params.verification.sharedGithubVerifier ? params.verification.brokerWorkflowTriggers : undefined;
     const credentialVersionId = params.verification.credentialVersionId;
 
     const installation = requiresProviderInstallationIdV1(route.routingKind)
         ? (route.verifierKind === "github_hmac_sha256_v1"
-            ? dependencies.parseInstallationId(params.rawBody)
+            ? params.verification.sharedGithubVerifier
+                ? params.verification.installation ?? null : dependencies.parseInstallationId(params.rawBody)
             : params.verification.installation ?? null)
         : undefined;
     if (installation === null) {
@@ -359,12 +414,12 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         return { kind: "receiptAccepted" };
     }
     const { providerParentInstallationId } = params.verification;
-    const endpoint = await dependencies.resolveEndpoint({
+    const endpoint = params.verification.resolvedEndpoint === undefined ? await dependencies.resolveEndpoint({
         routeId: route.routeId,
         routingKind: route.routingKind,
         ...(providerInstallationId ? { providerInstallationId } : {}),
         ...(providerParentInstallationId === undefined ? {} : { providerParentInstallationId }),
-    });
+    }) : params.verification.resolvedEndpoint;
     const afterEndpoint = unavailableIfAborted();
     if (afterEndpoint) return afterEndpoint;
     if (!endpoint) return { kind: "rejected", statusCode: 404, code: "not_found" };
@@ -440,8 +495,9 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         const selectedEventHeader = eventHeader?.success ? eventHeader.data : undefined;
         const eventType = selectedEventHeader?.value;
         // Stored delivery metadata carries an opaque credential version. Protected admission uses the exact Broker binding below.
-        const storedCredentialVersionId = params.verification.privateCredential
-            ? createHash("sha256").update(createCanonicalJsonSigningInput(params.verification.privateCredential)).digest("base64url")
+        const brokerVerifier = params.verification.privateCredential ?? params.verification.sharedGithubVerifier;
+        const storedCredentialVersionId = brokerVerifier
+            ? createHash("sha256").update(createCanonicalJsonSigningInput(brokerVerifier)).digest("base64url")
             : credentialVersionId;
         const content = PluginWebhookDeliveryContentV1Schema.parse({
             v: 1,
@@ -477,6 +533,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
             verifierKind: route.verifierKind,
             ...(credentialVersionId ? { credentialVersionId } : {}),
             ...(params.verification.privateCredential ? { privateCredential: params.verification.privateCredential } : {}),
+            ...(params.verification.sharedGithubVerifier ? { sharedGithubVerifier: params.verification.sharedGithubVerifier } : {}),
             providerDeliveryId,
             ...(sep3415ReplayCursor === undefined ? {} : { sep3415ReplayCursor }),
             deliveryIdentityDigest: createPluginWebhookDeliveryIdentityDigestV1({
@@ -504,6 +561,20 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
         const afterAdmission = unavailableIfAborted();
         if (afterAdmission) return afterAdmission;
         if (admitted.kind === "admitted" || admitted.kind === "duplicate") {
+            const hostedPush = params.verification.brokerHostedPush;
+            const broker = params.verification.sharedGithubVerifier;
+            let retry = params.verification.brokerRetryRequired === true;
+            if (hostedPush && broker) {
+                if (hostedPush.some(push => push.accountId !== endpoint.accountId)) {
+                    return { kind: "rejected", statusCode: 401, code: "unauthorized" };
+                }
+                const { recordAdmittedBrokerHostedPush } = await import('@/app/deployments/deploymentService');
+                for (const push of hostedPush) {
+                    const recorded = await recordAdmittedBrokerHostedPush(push, broker.homeId);
+                    if (!recorded.ok && recorded.retryable) retry = true;
+                }
+            }
+            if (retry) return { kind: "rejected", statusCode: 503, code: "unavailable" };
             const chatId = params.verification.telegramStatusNoticeChatId;
             const notice = admitted.kind === "admitted" && admitted.hostedStatusNotice && chatId
                 ? publishHostedTelegramStatusNotice(admitted.hostedStatusNotice, chatId, {

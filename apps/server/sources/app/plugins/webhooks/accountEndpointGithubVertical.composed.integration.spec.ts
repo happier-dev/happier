@@ -2026,6 +2026,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         const env: NodeJS.ProcessEnv = {
             HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
             HAPPIER_PUBLIC_SERVER_URL: PUBLIC_SERVER_URL, HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: "https://broker.example.test",
         };
         const github = await startGithubHomeApp(app, env, opaqueRouteId, secret);
         github.account = { type: "User", id: 25, login: "fixture-admin" };

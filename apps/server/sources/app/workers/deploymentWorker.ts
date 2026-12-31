@@ -79,7 +79,8 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     const proof = job.receipt.brokerEffect;
-    const brokerAuthority = job.receipt.brokerJob ?? proof;
+    const { brokerPush } = job.receipt;
+    const brokerAuthority = job.receipt.brokerJob ?? proof ?? brokerPush;
     if (!brokerAuthority && (readDeploymentCredentialCustody() === 'broker'
         || isPrivateBrokerCredentialResourceId(job.receipt.credential.resourceId))) {
         outcome = { error: 'broker_operation_unavailable' };
@@ -120,7 +121,10 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
         }
     } else {
         const effectSignal = AbortSignal.any([signal, deadline]);
-        const run = 'press' in brokerAuthority
+        const run = brokerPush
+            ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, { kind: 'deployment.push', operationId: brokerPush.operationId },
+                brokerDeploymentEffectResultV1, effectSignal)
+            : 'press' in brokerAuthority
             ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, brokerAuthority, brokerDeploymentEffectResultV1, effectSignal)
             : 'request' in brokerAuthority
                 ? await submitPrivateBrokerOperation(brokerAuthority, PrivateBrokerEffectResultV1Schema, effectSignal)
@@ -190,13 +194,18 @@ async function runClaimedObservation(
     executionTimeoutMs: number,
 ): Promise<'pending-at-existing-deadline' | void> {
     const observeSignal = AbortSignal.any([signal, AbortSignal.timeout(executionTimeoutMs)]);
-    const { brokerJob: generalJob, brokerCancelJob } = claimed.execution.receipt;
+    const { brokerJob: generalJob, brokerCancelJob, brokerPush } = claimed.execution.receipt;
     const cancelJob = claimed.cancel ? brokerCancelJob : undefined;
-    if (generalJob || claimed.brokerRequest) {
+    if (generalJob || claimed.brokerRequest || brokerPush) {
         const path = claimed.cancel
             ? DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
             : DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1;
-        const observed = cancelJob
+        const observed = brokerPush
+            ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, {
+                kind: 'deployment.push', operationId: brokerPush.operationId,
+                ...(claimed.cancel ? { cancel: true } : { observe: true }),
+            }, brokerDeploymentEffectResultV1, observeSignal)
+            : cancelJob
             ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, { job: cancelJob, original: generalJob }, brokerDeploymentEffectResultV1, observeSignal)
             : generalJob ? await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, generalJob, brokerDeploymentEffectResultV1, observeSignal,
                 process.env, new URLSearchParams({ observe: '1' }))

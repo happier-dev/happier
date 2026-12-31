@@ -499,7 +499,8 @@ function AccountTriggerPopover(props: Readonly<{
         ? { serverId: deploymentServerId, environmentId: deploymentEnvironmentId } : null;
     const [branch, setBranch] = React.useState(deploymentTrigger?.branch ?? '');
     const [actionApproval, setActionApproval] = React.useState<'automatic' | 'ask' | undefined>();
-    const savedActionApproval = set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
+    const hostedPush = deploymentTrigger?.brokerManaged === true;
+    const savedActionApproval = hostedPush || set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) ? 'automatic' : 'ask';
     const managed = set.target && readManagedMachineTriggerAction(set.target);
     // Ending a computer on a schedule uses no AI.
     const limitsSpending = !managed && canLimitScheduleSpending(set);
@@ -574,7 +575,8 @@ function AccountTriggerPopover(props: Readonly<{
             sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
-            hostComplete={project !== null}
+            hostComplete={hostedPush || project !== null}
+            fixedEventSource={hostedPush}
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
                 return <>
@@ -593,7 +595,7 @@ function AccountTriggerPopover(props: Readonly<{
                     subtitle={searchConsole.property}
                     testID="workflows-column-trigger-search-console-broker"
                     onPress={authorizeSearchConsole} /> : null}
-                {set.deploymentEnvironment && set.executionPlacement !== 'cloud'
+                {hostedPush ? null : set.deploymentEnvironment && set.executionPlacement !== 'cloud'
                     ? controllerField
                     : <TriggerRunsOnRow testID="workflows-column-trigger-runs-on" target={project}
                         executionPlacement={set.executionPlacement}
@@ -615,7 +617,7 @@ function AccountTriggerPopover(props: Readonly<{
                     : undefined,
             }}
             afterRows={deploymentTrigger ? when => <DeploymentPushTriggerFields branch={branch} onBranchChange={setBranch}
-                approval={actionApproval ?? savedActionApproval} onApprovalChange={setActionApproval}
+                approval={actionApproval ?? savedActionApproval} automaticOnly={hostedPush} onApprovalChange={setActionApproval}
                 environment={deploymentEnvironment}
                 source={when.kind === 'pluginEvent' ? when.value : undefined}
                 confirmedWebhookEndpointId={confirmedWebhookEndpointId} /> : set.observationOnly ? controllerField
@@ -624,7 +626,7 @@ function AccountTriggerPopover(props: Readonly<{
                     usageSource={triggerId !== null && savedLimit && savedTrigger?.kind === 'schedule' && savedTrigger.schedule.kind !== 'once'
                         ? { automationId: set.automationId, triggerId, accountLifetime: props.accountLifetime, savedLimit }
                         : undefined} /> : undefined}
-            onRunNow={!needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
+            onRunNow={!hostedPush && !needsReview && triggerId === null ? async () => { await runNow.runNow(set.automationId, 'newSession'); } : undefined}
             onToggleEnabled={props.onToggleEnabled}
             subtitle={props.subtitle}
             onSaveAsWorkflow={needsReview ? undefined : props.onSaveAsWorkflow}
@@ -632,6 +634,13 @@ function AccountTriggerPopover(props: Readonly<{
                 // A save whose webhook was refused is already stored: go on from what it wrote.
                 const base = receipt.refused?.set ?? set;
                 const expectedRevision = base.revision;
+                if (hostedPush && deploymentTrigger && triggerId !== null) {
+                    receipt.finish(await updateWorkflowTrigger({
+                        automationId: set.automationId, triggerId, expectedRevision,
+                        patch: { deployment: buildDeploymentPushFilter(branch, deploymentTrigger) },
+                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
+                    return;
+                }
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
                     const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision,

@@ -13,7 +13,7 @@ import { createManagedGitHubUserOAuthProvider, parseManagedGitHubUserProfile } f
 import { exchangeOAuthCodeForProfile } from "@/app/oauth/exchangeOAuthCodeForProfile";
 import { generatePkceVerifier, pkceChallengeS256 } from "@/app/oauth/pkce";
 import { findBoundProviderInstallationV1, findConnectedProviderInstallationV1 } from "@/app/plugins/webhooks/endpointStore";
-import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithubApp";
+import { readHomeGithubAppConfiguration, readSharedGitHubWebhookVerifierReferenceV1 } from "@/app/plugins/webhooks/homeGithubApp";
 import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { issueSharedInstallationAuthorizationV1 } from "@/app/plugins/webhooks/sharedInstallationAuthorization";
 import { db } from "@/storage/db";
@@ -44,11 +44,14 @@ async function readGithubInstallationConfig(env: NodeJS.ProcessEnv, starting: bo
     const canSignIn = secrets.broker ? secrets.broker.secretHealth.clientSecretConfigured : !!secrets.clientSecret;
     const { githubHost, githubAppId, githubClientId, githubAppSlug } = registration;
     if (registration.owner.kind !== "home" || !githubAppSlug || !canSignIn || !access) return null;
+    const sharedGithub = readSharedGitHubWebhookVerifierReferenceV1(secrets);
+    if (secrets.broker && !sharedGithub) return null;
     const resolve = async (tx: Tx) => {
         if (!isManagedGitHubHostApprovedByHome(await readHomeGovernancePolicyInTx(tx), githubHost)) return null;
         const route = await resolveSignedSharedWebhookRouteInTxV1(tx, {
             opaqueRouteId, verifierKind: githubSharedWebhook.verifierKind, contribution: githubSharedWebhook,
-            ...(starting && webhookSecret ? { initialSecret: webhookSecret } : {}),
+            ...(sharedGithub ? { sharedGithub, ...(!starting ? { readOnly: true } : {}) }
+                : starting && webhookSecret ? { initialSecret: webhookSecret } : {}),
         });
         const network = await resolveManagedIdentityNetworkPolicyInTx(tx, { env, timeoutSeconds: 30 });
         return route && { routeId: route.id, networkPolicy: network.policy };
@@ -107,11 +110,25 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
         identity: ({ registrationId, githubClientId, routeId }) => ({ registrationId, githubClientId, routeId }),
         async alreadyConnected({ config, accountId, ask }) {
             const found = await readGitHubRepositoryInstallation({ ...appRequest(config), repository: ask.repository });
-            if (found.status !== "installed") return null;
-            const connected = await findConnectedProviderInstallationV1(db, githubSharedWebhook, String(found.githubInstallationId), accountId);
-            return connected
-                ? { connected: { webhookEndpointId: connected.id, sourceInstanceId: connected.sourceInstanceId } } satisfies z.infer<typeof GithubHomeAppInstallResultV1Schema>
-                : null;
+            const installationId = found.status === "installed" ? String(found.githubInstallationId) : null;
+            const connected = installationId && await findConnectedProviderInstallationV1(db, githubSharedWebhook, installationId, accountId);
+            if (connected && installationId) {
+                const { id: webhookEndpointId, sourceInstanceId, targetMachineId, targetMaterializationId } = connected;
+                const base = { webhookEndpointId, sourceInstanceId };
+                if (ask.targetMaterialization) return { body: { connected: base } satisfies z.infer<typeof GithubHomeAppInstallResultV1Schema> };
+                if (targetMachineId && targetMaterializationId) {
+                    return { body: { connected: {
+                        ...base, installationId,
+                        targetMaterialization: {
+                            pluginId: githubSharedWebhook.pluginId, machineId: targetMachineId, materializationId: targetMaterializationId,
+                        },
+                    } } satisfies z.infer<typeof GithubHomeAppInstallResultV1Schema> };
+                }
+            }
+            if (ask.targetMaterialization) return null;
+            return found.status === "unavailable"
+                ? { status: 503, body: { error: "github_administrator_evidence_unavailable" } }
+                : { status: 409, body: { error: "github_app_not_installed" } };
         },
         async visit({ config, redirectUri, state }) {
             const provider = userProvider(config, redirectUri);
@@ -126,6 +143,7 @@ export function registerGithubSharedInstallationOAuthRoutes(app: Fastify, option
             };
         },
         async finish({ config, redirectUri, accountId, ask, carry: carried, code, brokerAttempt, signal, expiresAt, log }) {
+            if (!ask.targetMaterialization) return { error: "installation_conflict" };
             const carry = carrySchema.safeParse(carried);
             const person = carry.success ? await readPerson(config, redirectUri, carry.data, code, brokerAttempt, signal).catch((error: unknown) => {
                 // Only what kind of failure: the exchange handles the person's code and token.

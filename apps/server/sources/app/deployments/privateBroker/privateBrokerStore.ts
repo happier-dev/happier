@@ -203,11 +203,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
     }
     async function consumeJobEntries(
         digests: readonly string[], operationId: string, digest: string,
-        { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, exactEntry = false, cloudStart }: {
+        { database = pool, initialResult, permissionResourceId, allowWithdrawn = false, standingRental = false, exactEntry = false, cloudStart,
+            recordReplacedCredentialRefusal = false }: {
             database?: Pool | PoolClient;
             initialResult?: object;
             permissionResourceId?: string;
             allowWithdrawn?: boolean;
+            recordReplacedCredentialRefusal?: boolean;
             standingRental?: boolean;
             exactEntry?: boolean;
             cloudStart?: BrokerCloudStart;
@@ -229,7 +231,9 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             SELECT $2, resource_id, revision, $3, $4::jsonb, $7::jsonb FROM pinned
             WHERE (SELECT COUNT(*) FROM pinned) = cardinality($1::text[])
                 AND ($6::boolean OR NOT EXISTS (
-                    SELECT 1 FROM pinned WHERE withdrawn OR envelope IS NULL OR credential_failure IS NOT NULL
+                    SELECT 1 FROM pinned
+                    WHERE (withdrawn OR envelope IS NULL OR credential_failure IS NOT NULL)
+                        AND NOT ($8::boolean AND credential_failure IS NOT DISTINCT FROM 'broker_credential_replaced')
                 ))
             ORDER BY pinned_digest COLLATE "C" LIMIT 1
             ON CONFLICT (operation_id) DO NOTHING RETURNING operation_id
@@ -237,6 +241,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             oauth_completed, credential_failure, EXISTS (SELECT 1 FROM consumed) AS consumed FROM pinned
             WHERE EXISTS (SELECT 1 FROM consumed) OR credential_failure IS NOT NULL ORDER BY pinned_digest COLLATE "C"`, [
             digests, operationId, digest, initialResult ?? null, permissionResourceId ?? null, allowWithdrawn, cloudStart ?? null,
+            recordReplacedCredentialRefusal,
         ]);
         if (rows[0]?.consumed) return rows;
         const failure = rows.find(row => row.credential_failure)?.credential_failure;
@@ -298,12 +303,13 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             return (await admitEntry(pool, header, insert)) ?? false;
         },
         checkScopedReplacement: (header: BrokerScopedEntryHeaderV1) => admitScopedReplacement(pool, header),
-        async readScopedEntryDigest(scope: BrokerScopedEntryWithdrawalV1): Promise<string | undefined> {
-            const { rows: [entry] } = await pool.query<{ entry_digest: string }>(`SELECT live.entry_digest ${resolvedBrokerEntry()}
+        async readScopedEntry(scope: BrokerScopedEntryWithdrawalV1) {
+            const { rows: [entry] } = await pool.query<{ entry_digest: string; signing_public_key: string }>(
+                `SELECT live.entry_digest, live.signing_public_key ${resolvedBrokerEntry()}
                 WHERE pin.entry_digest = $1 AND live.scope->>'homeId' = $2 AND live.scope->>'brokerId' = $3
                     AND live.scope->'owner' = $4::jsonb AND NOT live.withdrawn AND live.envelope IS NOT NULL`,
             [scope.entryDigest, scope.homeId, scope.brokerId, scope.owner]);
-            return entry?.entry_digest;
+            return entry && { entryDigest: entry.entry_digest, signingPublicKey: entry.signing_public_key };
         },
         async replaceScopedEntry(header: BrokerScopedEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string, signature: string) {
             return inBrokerTransaction(pool, async client => {

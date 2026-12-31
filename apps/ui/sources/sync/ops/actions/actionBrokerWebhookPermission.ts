@@ -1,4 +1,6 @@
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { WorkflowWebhookPermissionChange } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerPermissionEnrollmentSuccessV1Schema } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -6,7 +8,7 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readSep3415ManagedWebhookSourceV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
-import { withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from './actionAccountAutomationArming';
+import { withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority, type SelectedBrokerEntry } from './actionAccountAutomationArming';
 import {
     prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal, verifyInstalledBrokerPermissionWithdrawal,
 } from './actionBrokerSchedulePermission';
@@ -17,7 +19,11 @@ type BrokerAccount = Readonly<{
     post: (path: string, value: unknown) => Promise<unknown>;
 }>;
 
-function fail(code: 'broker_signer_unavailable' | 'broker_operation_outcome_uncertain'): never {
+type ReadDeploymentTarget = (input: Readonly<{
+    serverId: string; environmentId: string; repositoryId: string;
+}>) => Promise<Readonly<{ entry: SelectedBrokerEntry; target: JsonValue }>>;
+
+function fail(code: 'broker_signer_unavailable' | 'broker_operation_outcome_uncertain' | 'broker_operation_unavailable'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });
 }
 
@@ -29,7 +35,8 @@ function webhookTriggers(row: WorkflowWebhookPermissionChange['previous']) {
 }
 
 export async function reconcileInstalledBrokerWebhookPermissions(
-    account: BrokerAccount, { previous, next, openEvent, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
+    account: BrokerAccount, { previous, next, openEvent, openDeployment, onWithdrawalFailure, webhookEndpointId: onlyEndpoint }: WorkflowWebhookPermissionChange,
+    readDeploymentTarget?: ReadDeploymentTarget,
 ) {
     const automationId = next?.id ?? previous?.id;
     if (!automationId) return;
@@ -46,7 +53,14 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         });
         const endpoint = PluginWebhookEndpointReadResultV1Schema.parse(response);
         const verifier = endpoint.brokerVerifier;
-        if (!verifier?.current) continue;
+        const deployment = next?.executionRecipe?.v === 2 && next.executionRecipe.placement === 'hosted_deploy_on_push' ? await openDeployment?.(next) : undefined;
+        if (!verifier?.current || (deployment && !verifier.githubInstallationId)) {
+            if (after.some(({ trigger, enabled, webhookEndpointId: id }) => enabled && id === webhookEndpointId
+                && deployment?.deploymentTriggers?.some(row => row.triggerId === trigger.id && row.brokerManaged))) {
+                fail('broker_operation_unavailable');
+            }
+            continue;
+        }
         const { entryDigest, signedEntry, eventPermissions = [] } = verifier.current;
         const authority = await account.authority();
         const { brokerId } = account.pin;
@@ -54,22 +68,45 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         const active = after.filter(item => item.webhookEndpointId === webhookEndpointId && item.enabled);
         for (const { trigger } of active) {
             const prior = ownPermissions.find(ref => ref.trigger?.triggerId === trigger.id);
-            if (prior?.trigger?.triggerRevision === trigger.revision) continue;
             if (!next) continue;
-            const definition = await openEvent(next, trigger.id);
-            const source = readSep3415ManagedWebhookSourceV1(trigger.eventRef, definition.sourceConfig);
-            if (!source) continue;
-            if (!signedEntry) fail('broker_signer_unavailable');
-            const target = { automationId, triggerId: trigger.id, triggerRevision: trigger.revision };
-            const prepared = await prepareInstalledBrokerPermission(authority, {
-                ...account.pin, entries: [{ entryDigest, signedEntry }],
-                ...(prior ? { replaces: { permissionId: prior.permissionId, permissionDigest: prior.permissionDigest } } : {}),
-                actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
-                event: { endpoint: { routeId: verifier.routeId, endpointId: webhookEndpointId,
-                    endpointRevision: endpoint.revision }, verifierEntryDigest: entryDigest,
-                    events: [source.eventName], filter: {}, trigger: target },
-                target,
-            });
+            const deploymentTrigger = deployment?.deploymentTriggers?.find(row => row.triggerId === trigger.id && row.brokerManaged);
+            if (prior?.trigger?.triggerRevision === trigger.revision
+                && (!verifier.githubInstallationId || prior.trigger.automationTemplateVersion === next.templateVersion)
+                && deploymentTrigger === undefined) continue;
+            const target = { automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
+                ...(verifier.githubInstallationId ? { automationTemplateVersion: next.templateVersion } : {}) };
+            const event = { endpoint: { routeId: verifier.routeId, endpointId: webhookEndpointId,
+                endpointRevision: endpoint.revision }, verifierEntryDigest: entryDigest, trigger: target };
+            const replaces = prior ? { replaces: { permissionId: prior.permissionId, permissionDigest: prior.permissionDigest } } : {};
+            const input = await (async () => {
+                if (verifier.githubInstallationId) {
+                    if (!deploymentTrigger || !deployment) return null;
+                    const definition = await openEvent(next, trigger.id);
+                    const sourceConfig = definition.sourceConfig;
+                    const repositoryId = sourceConfig && typeof sourceConfig === 'object' && !Array.isArray(sourceConfig)
+                        && 'repositoryId' in sourceConfig && typeof sourceConfig.repositoryId === 'string'
+                        ? sourceConfig.repositoryId : undefined;
+                    const { serverId, environmentId } = deployment.inputs ?? {};
+                    if (!readDeploymentTarget || !repositoryId || typeof serverId !== 'string'
+                        || typeof environmentId !== 'string') fail('broker_operation_unavailable');
+                    if (deploymentTrigger.paths?.length) fail('broker_operation_unavailable');
+                    const destination = await readDeploymentTarget({ serverId, environmentId, repositoryId });
+                    const branch = deploymentTrigger.branch;
+                    const filter: Record<string, JsonValue> = branch ? { ref: branch.startsWith('refs/') ? branch : 'refs/heads/' + branch } : {};
+                    return { ...account.pin, ...replaces, entries: [destination.entry],
+                        actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+                        event: { ...event, githubInstallationId: verifier.githubInstallationId, events: ['push'], filter },
+                        target: destination.target };
+                }
+                const definition = await openEvent(next, trigger.id);
+                const source = readSep3415ManagedWebhookSourceV1(trigger.eventRef, definition.sourceConfig);
+                if (!source) return null;
+                if (!signedEntry) fail('broker_signer_unavailable');
+                return { ...account.pin, ...replaces, entries: [{ entryDigest, signedEntry }],
+                    actionId: WORKFLOW_RUN_START_ACTION_ID_V1, event: { ...event, events: [source.eventName], filter: {} }, target };
+            })();
+            if (!input) continue;
+            const prepared = await prepareInstalledBrokerPermission(authority, input);
             if (!prepared) fail('broker_signer_unavailable');
             // The Broker may have consumed the predecessor before the Home published the successor.
             // Reuse the signed enrollment so the Broker can acknowledge the same decision.
@@ -88,15 +125,20 @@ export async function reconcileInstalledBrokerWebhookPermissions(
         }
         for (const ref of ownPermissions) {
             if (active.some(item => item.trigger.id === ref.trigger?.triggerId)) continue;
-            if (!signedEntry || !ref.receiptPublicKey) fail('broker_signer_unavailable');
-            const scope = { v: 1 as const, homeId: signedEntry.entry.homeId, brokerId,
-                ownerAccountId: authority.accountId, permissionId: ref.permissionId, permissionDigest: ref.permissionDigest };
-            const withdrawal = await withInstalledBrokerJobSigningSeed(authority, false,
-                (_home, seed) => signInstalledBrokerPermissionWithdrawal(scope, encodeBase64(seed, 'base64url')));
-            if (!withdrawal) fail('broker_signer_unavailable');
-            const receipt = await account.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, { ...withdrawal, webhookEndpointId });
-            if (!await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey: ref.receiptPublicKey }, receipt)) {
-                fail('broker_operation_outcome_uncertain');
+            try {
+                if (!ref.receiptPublicKey) fail('broker_signer_unavailable');
+                const scope = { v: 1 as const, homeId: authority.homeId, brokerId,
+                    ownerAccountId: authority.accountId, permissionId: ref.permissionId, permissionDigest: ref.permissionDigest };
+                const withdrawal = await withInstalledBrokerJobSigningSeed(authority, false,
+                    (_home, seed) => signInstalledBrokerPermissionWithdrawal(scope, encodeBase64(seed, 'base64url')));
+                if (!withdrawal) fail('broker_signer_unavailable');
+                const receipt = await account.post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, { ...withdrawal, webhookEndpointId });
+                if (!await verifyInstalledBrokerPermissionWithdrawal({ ...scope, receiptPublicKey: ref.receiptPublicKey }, receipt)) {
+                    fail('broker_operation_outcome_uncertain');
+                }
+            } catch (cause) {
+                if (!onWithdrawalFailure) throw cause;
+                onWithdrawalFailure(cause);
             }
         }
     }

@@ -27,6 +27,11 @@ import {
     DeploymentTargetHostedOptionsResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { brokerDigestSchemaV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
+import { BrokerHostedPushAdmissionV1Schema, type BrokerHostedPushJobV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
@@ -56,6 +61,15 @@ const pushDeploymentTarget = z.strictObject({
     repositoryId: DeploymentIdentifierV1Schema, claim: DeploymentTargetLinkProviderContentV1Schema,
 });
 
+const hostedPushEffectOutcome = z.union([brokerDeploymentEffectResultV1, ActionExecuteFailureSchema]);
+const retainedHostedPushEffect = z.strictObject({
+    kind: z.literal('hostedDeploymentPush'),
+    admission: BrokerHostedPushAdmissionV1Schema,
+    effect: brokerDeploymentEffectInputV1,
+    entryDigest: brokerDigestSchemaV1,
+    outcome: z.optional(hostedPushEffectOutcome),
+});
+
 const pushEventFacts = z.object({
     repository: z.object({ repositoryId: z.string(), nameWithOwner: z.string() }),
     ref: z.string(), after: ScmCommitOidSchema,
@@ -64,8 +78,11 @@ const pushEventFacts = z.object({
 export function supportsPrivatePushDeployment(permission: BrokerEventPermissionV1, target: unknown): boolean {
     const { subject, ownerAccountId, actions: [{ actionId }] } = permission;
     if (actionId !== brokerDeploymentEffectAction.deploy || subject.events.length !== 1 || subject.events[0] !== 'push'
-        || subject.trigger || typeof subject.filter.ref !== 'string' || !subject.filter.ref.startsWith('refs/heads/')
-        || Object.keys(subject.filter).length !== 1) return false;
+        || (subject.trigger !== undefined && subject.githubInstallationId === undefined)) return false;
+    const branch = subject.filter.ref;
+    const filterSize = Object.keys(subject.filter).length;
+    if (!(filterSize === 1 && typeof branch === 'string' && branch.startsWith('refs/heads/'))
+        && !(filterSize === 0 && subject.githubInstallationId !== undefined)) return false;
     const input = pushDeploymentTarget.safeParse(target);
     const claim = input.data?.claim;
     return claim?.sourceMethod === 'gitIntegration' && claim.repositoryAccess?.status === 'ready'
@@ -109,7 +126,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
 
     const activeWebhookEffects = new Set<Promise<unknown>>();
     const drainWebhookEffects = () => Promise.allSettled(activeWebhookEffects);
-    return { press, unwrapStop, dispatchWebhook, drainWebhookEffects, supportsWebhookEvent: supportsPrivatePushDeployment };
+    return { press, unwrapStop, dispatchWebhook, runHostedPush, drainWebhookEffects, supportsWebhookEvent: supportsPrivatePushDeployment };
 
     async function dispatchWebhook(
         reference: Parameters<typeof admitPrivateBrokerWebhookEvent>[1],
@@ -131,9 +148,12 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         const { ref: branchRef, after: commitSha, repository } = facts.data;
         const branch = branchRef.startsWith('refs/heads/') && ScmBranchSourceRefSchema.safeParse(branchRef.slice('refs/heads/'.length));
         const principal = claim.credentialPrincipal;
+        const repositoryAccess = claim.repositoryAccess;
         if (!branch || !branch.success || /^0+$/u.test(commitSha) || repository.repositoryId !== repositoryId
-            || claim.repositoryAccess?.status !== 'ready' || claim.repositoryAccess.repository.kind !== 'github'
-            || claim.repositoryAccess.repository.repository !== repository.nameWithOwner
+            || repositoryAccess?.status !== 'ready' || repositoryAccess.repository.kind !== 'github'
+            || !sameScmHostingRepositoryIdentity(repositoryAccess.repository, normalizeScmHostingRepositoryIdentity({
+                ...repositoryAccess.repository, repository: repository.nameWithOwner,
+            }))
             || principal.kind !== 'account' || principal.target.kind !== 'hosted') return;
         const { operationId, digest, digests, permissionResourceId } = authority;
         const credential = principal.target.hostedCredential;
@@ -146,6 +166,24 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
             }),
         });
         if (!effect.success || !await platformTargetSupportsRole(effect.data.target, 'deploy')) return;
+        // The Home-owned shared App records a receipt before forwarding its admitted work.
+        if (subject.githubInstallationId !== undefined) {
+            const [entryDigest] = digests;
+            const { targetLinkId, environmentId, claim } = target.data;
+            if (digests.length !== 1 || !entryDigest) return;
+            const admission = { operationId, accountId: reference.accountId, environmentId, targetLinkId, claim,
+                source: { id: source.id }, branch: branch.data, commitSha, credential };
+            const initialResult = { kind: 'hostedDeploymentPush', admission, effect: effect.data, entryDigest } as const;
+            // A push still signed for a replaced key gets a failed receipt. Execution
+            // checks the exact signed key before opening it.
+            const consumed = await store.consumeJobEntries(digests, operationId, digest, {
+                permissionResourceId, initialResult, recordReplacedCredentialRefusal: true,
+            });
+            if (Array.isArray(consumed)) return admission;
+            const previous = await store.readOutcome(operationId);
+            if (previous?.digest === digest) return retainedHostedPushEffect.safeParse(previous.result).data?.admission;
+            return;
+        }
         const admitted = Promise.withResolvers<void>();
         let admissionFailure: ReturnType<typeof brokerUnavailable> | undefined;
         const finished = runConsumedPrivateBrokerOperation({
@@ -167,6 +205,49 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
         // The consume is durable by the time ingress acknowledges. Settlement stays with the Broker.
         await Promise.race([admitted.promise, finished]);
         return admissionFailure;
+    }
+
+    async function runHostedPush(job: BrokerHostedPushJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'], signal: AbortSignal) {
+        const { operationId } = job;
+        const homeId = settings.authenticatedHome(request);
+        const row = homeId && await store.readOutcome(operationId);
+        const retained = row && retainedHostedPushEffect.safeParse(row.result).data;
+        if (!retained || !row || retained.effect.operands.serverId !== homeId) {
+            return reply.code(403).send(brokerUnavailable());
+        }
+        const { effect, entryDigest, outcome } = retained;
+        if (job.observe || job.cancel) {
+            const providerDeploymentId = outcome?.ok && outcome.result.providerDeploymentId;
+            if (!providerDeploymentId || !outcome?.ok || !isPrivateBrokerEffectPendingV1(outcome.result.state)) {
+                return reply.code(403).send(brokerUnavailable());
+            }
+            const [entry] = await store.readEntries([entryDigest]);
+            if (!entry || entry.withdrawn) return reply.code(403).send(brokerFailure('broker_credential_withdrawn'));
+            const role = job.cancel && await platformTargetSupportsRole(effect.target, 'cancel') ? 'cancel' : 'observe';
+            const result = await runLifecycle({ effect, operationId, providerDeploymentId }, entry, role, createRequestAbortSignal(reply), fetchProvider);
+            return reply.code(result.ok ? 200 : 409).send(result);
+        }
+        if (outcome) return reply.code(outcome.ok ? 200 : 409).send(outcome);
+        const result = await runConsumedPrivateBrokerOperation({
+            store, operationId, digest: row.digest, signal, success: brokerDeploymentEffectResultV1,
+            consume: () => store.claimAdmittedOperation(operationId, row.digest, retained),
+            readOutcome: async () => {
+                const previous = await store.readOutcome(operationId);
+                const replay = retainedHostedPushEffect.safeParse(previous?.result).data?.outcome;
+                return previous && { ...previous, result: replay ?? null };
+            },
+            settle: settled => store.settle(operationId, { ...retained, outcome: settled }),
+            run: async () => {
+                const [entry] = await store.readEntries([entryDigest]);
+                const { credential } = retained.admission;
+                if (!entry || entry.withdrawn || !matchesSavedSecretPin(entry, credential.resourceId)
+                    || !('savedSecret' in entry.scope.ref) || entry.scope.ref.revision !== credential.resourceRevision) {
+                    return brokerFailure(entry?.credential_failure ?? 'broker_credential_withdrawn');
+                }
+                return runEffect(effect, entry, operationId, signal, fetchProvider);
+            },
+        });
+        return reply.code(result.ok ? 200 : 409).send(result);
     }
 
     async function deploy(job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch']) {
@@ -278,7 +359,7 @@ export function createPrivateDeploymentPress(store: Awaited<ReturnType<typeof co
     }
 
     async function runLifecycle(
-        accepted: Extract<Awaited<ReturnType<typeof readAcceptedEffect>>, { ok: true }>,
+        accepted: Pick<Extract<Awaited<ReturnType<typeof readAcceptedEffect>>, { ok: true }>, 'effect' | 'operationId' | 'providerDeploymentId'>,
         entry: BrokerEntryRow, role: 'observe' | 'cancel', signal: AbortSignal, fetchProvider: OutboundIdentityFetch['fetch'],
     ) {
         const { effect, operationId, providerDeploymentId } = accepted;

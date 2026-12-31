@@ -3,7 +3,15 @@ import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/c
 import { isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import {
+    AutomationStoredWorkflowDefinitionV2ReadSchema,
+    parseAutomationObservationOnlyDefinitionV1,
+    parseAutomationStoredWorkflowDefinitionRecipeV2,
+    type AutomationStoredWorkflowDefinitionRecipeV2,
+} from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -299,30 +307,86 @@ export function isEnvironmentControllerBoundEvent(input: Parameters<typeof isEnv
     return !isSavedEnvironmentHealthStatusEvent(input) && !isEnvironmentDeploymentSuccessWatcher(input);
 }
 
-/** Cloud crawl runs on Home. Schedule-only definitions use the author's ordinary Workflow Machine admission. */
+type EnvironmentAutomationPlacement =
+    | Readonly<{ kind: 'cloud' | 'machine' }>
+    | Readonly<{ kind: 'observation' | 'controller' }>
+    | Readonly<{ kind: 'hosted'; recipe: AutomationStoredWorkflowDefinitionRecipeV2 }>;
+
+type EnvironmentTriggerPlacement = Readonly<{
+    id: string;
+    kind: string;
+    observationTransport: string | null;
+}> & EnvironmentEventIdentity;
+
+const environmentTriggerPlacementSelect = {
+    id: true, kind: true, observationTransport: true, eventPluginId: true, eventLocalId: true, sourceContractVersion: true,
+} as const;
+
+/** A hosted deployment uses its Environment's runtime target. Schedules use ordinary Workflow Machine admission. */
 export function resolveEnvironmentAutomationPlacement(automation: Readonly<{
     templateCiphertext: string;
     cloudJobKind: string | null;
     deploymentPreviewRole?: string | null;
     triggers: readonly Readonly<{ kind: string }>[];
-}>): 'cloud' | 'observation' | 'machine' | 'controller' {
-    if (automation.cloudJobKind === 'seo_crawl') return 'cloud';
-    if (parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) return 'observation';
-    return automation.deploymentPreviewRole == null
+}>): EnvironmentAutomationPlacement {
+    if (automation.cloudJobKind === 'seo_crawl') return { kind: 'cloud' };
+    if (parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) return { kind: 'observation' };
+    const recipe = parseAutomationStoredWorkflowDefinitionRecipeV2(automation.templateCiphertext);
+    if (recipe.kind === 'available' && recipe.recipe.placement === 'hosted_deploy_on_push') {
+        return { kind: 'hosted', recipe: recipe.recipe };
+    }
+    return { kind: automation.deploymentPreviewRole == null
         && automation.triggers.length > 0
         && automation.triggers.every(trigger => trigger.kind === 'schedule')
-        ? 'machine' : 'controller';
+        ? 'machine' : 'controller' };
 }
 
 type AdmittedEnvironmentController = Readonly<{
     owner: DeploymentSourceAdmission['owner'];
     controllerMachineId: string | null;
+    buildMachineId: string | null;
+    runtimeTargetLinkId: string | null;
+    id: string;
+    serverId: string;
 }>;
 
-async function assertEnvironmentControllerPlacementInTx(tx: Tx, admitted: AdmittedEnvironmentController,
-    placement: 'observation' | 'controller', assignments: readonly Readonly<{ machineId: string }>[],
+async function assertEnvironmentPlacementInTx(tx: Tx, admitted: AdmittedEnvironmentController,
+    placement: EnvironmentAutomationPlacement,
+    assignments: readonly Readonly<{ machineId: string }>[], triggers: readonly EnvironmentTriggerPlacement[],
 ) {
-    if (placement === 'observation' ? assignments.length !== 0 : assignments.length !== 1
+    if (placement.kind === 'hosted') {
+        const [trigger] = triggers;
+        if (assignments.length !== 0 || admitted.controllerMachineId || admitted.buildMachineId
+            || !admitted.runtimeTargetLinkId || triggers.length !== 1 || trigger?.kind !== 'pluginEvent'
+            || trigger.observationTransport !== 'durablePush' || !trigger.eventPluginId || !trigger.eventLocalId
+            || readManagedGithubRepositoryEventV1({ pluginId: trigger.eventPluginId, localId: trigger.eventLocalId }) !== 'push') {
+            throw new AutomationValidationError('Hosted Deploy on push requires an unassigned GitHub push and a hosted runtime target');
+        }
+        const target = await tx.deploymentTargetLink.findFirst({
+            where: { id: admitted.runtimeTargetLinkId, environmentId: admitted.id, role: 'runtime', sourceKind: 'plugin',
+                machineId: null, deletedAt: null, detachedAt: null, machines: { none: {} } },
+            select: { pluginId: true, targetKind: true },
+        });
+        if (!target || !requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind)) {
+            throw new AutomationValidationError('Hosted Deploy on push runtime target is unavailable');
+        }
+        if (placement.recipe.workflow.t === 'plain') {
+            const workflow = AutomationStoredWorkflowDefinitionV2ReadSchema.parse(placement.recipe.workflow.v);
+            if (workflow.actionAsks?.length) throw new AutomationValidationError('approval_required');
+            const [filter] = workflow.deploymentTriggers ?? [];
+            const [block] = workflow.inlineDefinition?.blocks ?? [];
+            // The signed push permit pins the current link. Saved recipe inputs can predate a relink.
+            if (workflow.executionTarget?.kind !== 'detached_run'
+                || workflow.deploymentTriggers?.length !== 1 || filter?.triggerId !== trigger.id || !filter.brokerManaged
+                || workflow.inputs?.serverId !== admitted.serverId || workflow.inputs?.environmentId !== admitted.id
+                || workflow.inlineDefinition?.blocks.length !== 1 || block?.kind !== 'action'
+                || block.actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1) {
+                throw new AutomationValidationError('Hosted Deploy on push requires its saved deployment Workflow');
+            }
+        }
+        return;
+    }
+    if (placement.kind === 'observation' ? assignments.length !== 0 : assignments.length !== 1
         || assignments[0]?.machineId !== admitted.controllerMachineId) {
         throw new AutomationValidationError('Change the Environment controller to move this Automation, or duplicate the Workflow to add the trigger separately');
     }
@@ -336,10 +400,13 @@ async function assertEnvironmentControllerPlacementInTx(tx: Tx, admitted: Admitt
 export async function assertEnvironmentTriggerPlacementChangeInTx(tx: Tx, admitted: AdmittedEnvironmentController | null,
     automation: Parameters<typeof resolveEnvironmentAutomationPlacement>[0] & Readonly<{
         assignments: readonly Readonly<{ machineId: string }>[];
+        triggers: readonly EnvironmentTriggerPlacement[];
     }>,
 ) {
-    if (!admitted || resolveEnvironmentAutomationPlacement(automation) !== 'controller') return;
-    await assertEnvironmentControllerPlacementInTx(tx, admitted, 'controller', automation.assignments);
+    if (!admitted) return;
+    const placement = resolveEnvironmentAutomationPlacement(automation);
+    if (placement.kind !== 'controller' && placement.kind !== 'hosted') return;
+    await assertEnvironmentPlacementInTx(tx, admitted, placement, automation.assignments, automation.triggers);
 }
 
 /** Existing V3 authoring admits one Source-managed Environment; later edits retain that relationship. */
@@ -383,7 +450,7 @@ export async function admitAutomationDeploymentEnvironmentInTx(tx: Tx, input: Re
     return {
         reference: { serverId, projectSourceId: loaded.row.projectSourceId, environmentId: loaded.row.id,
             ...(previewRole ? { previewRole } : {}) },
-        controller: { owner: loaded.admission.owner, controllerMachineId: loaded.row.controllerMachineId },
+        controller: { ...loaded.row, serverId, owner: loaded.admission.owner },
     };
 }
 
@@ -454,11 +521,12 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     actorAccountId?: string;
     authentication?: DeploymentAuthentication;
     automationId: string;
+    templateCiphertext?: string;
     assignments: readonly Readonly<{ machineId: string; enabled?: boolean }>[];
 }>): Promise<boolean> {
     const automation = await tx.automation.findUnique({ where: { id: input.automationId },
         select: { deploymentEnvironmentId: true, deploymentPreviewRole: true, templateCiphertext: true, cloudJobKind: true,
-            triggers: { where: { deletedAt: null }, select: { kind: true } } } });
+            triggers: { where: { deletedAt: null }, select: environmentTriggerPlacementSelect } } });
     if (!automation?.deploymentEnvironmentId) return false;
     const serverId = await readCurrentServerIdentityId(process.env, tx);
     if (!serverId) throw new AutomationValidationError('Automation Environment is unavailable');
@@ -467,14 +535,15 @@ export async function admitAutomationDeploymentAssignmentsInTx(tx: Tx, input: Re
     if (!loaded.ok || loaded.row.deletedAt || !loaded.admission.canManage) {
         throw new AutomationValidationError('Automation Environment management is unavailable');
     }
-    const placement = resolveEnvironmentAutomationPlacement(automation);
-    if (placement === 'machine') return false;
-    if (placement === 'cloud') {
+    const placement = resolveEnvironmentAutomationPlacement({ ...automation,
+        templateCiphertext: input.templateCiphertext ?? automation.templateCiphertext });
+    if (placement.kind === 'machine') return false;
+    if (placement.kind === 'cloud') {
         if (input.assignments.length !== 0) throw new AutomationValidationError('Cloud Automations cannot have Machine assignments');
         return true;
     }
-    await assertEnvironmentControllerPlacementInTx(tx, {
-        owner: loaded.admission.owner, controllerMachineId: loaded.row.controllerMachineId,
-    }, placement, input.assignments);
+    await assertEnvironmentPlacementInTx(tx, {
+        ...loaded.row, serverId, owner: loaded.admission.owner,
+    }, placement, input.assignments, automation.triggers);
     return true;
 }

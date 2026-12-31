@@ -15,6 +15,7 @@ import { readDeploymentReceiptInTx } from '@/app/deployments/deploymentReadServi
 import { readHostedProviderPendingPage, readHostedRecoveryCandidates, readNextHostedProviderObservationAt,
     readNextHostedRecoveryStartAfter, requestCancelDeploymentInTx } from '@/app/deployments/deploymentService';
 import { readHostedDeploymentReceipt } from '@/app/deployments/deploymentHostedOperation';
+import { recordAdmittedBrokerHostedPush } from '@/app/deployments/deploymentService';
 import { readPlainDeploymentReceiptContentInTx } from '@/app/deployments/deploymentStoredContent';
 import { createBrokerTestAccount } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -144,6 +145,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 buildIntent: (operationId?: string, expectedTargetLinkRevision?: number) => Promise<Record<string, unknown>>;
                 deployRaw: (operationId?: string, expectedTargetLinkRevision?: number) => Promise<{ statusCode: number; body: string; json: <T = unknown>() => T }>;
                 deploy: (operationId?: string, expectedTargetLinkRevision?: number) => Promise<string>;
+                push: (operationId: string, commitSha: string) => Promise<Awaited<ReturnType<typeof recordAdmittedBrokerHostedPush>>>;
             }>>;
         }>) => Promise<void>,
     ) {
@@ -192,6 +194,19 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                 const env = DeploymentEnvironmentCreateResultV1Schema.parse(envRes.json());
                 if (!env.ok) throw new Error(env.error);
                 const path = `/v1/deployments/environments/${env.environmentId}`;
+                const claim = {
+                    credentialPrincipal: {
+                        kind: 'account' as const,
+                        accountId: account.id,
+                        purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' as const },
+                        target: { kind: 'hosted' as const, hostedCredential },
+                    },
+                    providerIdentity: { providerAccountId: 'team_exact', providerResourceId: `prj_${name}`, providerEnvironment: 'production' as const },
+                    providerEnvironment,
+                    repositoryAccess: { status: 'ready' as const, repository: gitRepository },
+                    preparedNative: { projectName: name, gitSource: { type: 'github' as const, repoId: '123' } },
+                    sourceMethod: 'gitIntegration' as const,
+                };
                 const linked = await post(`${path}/targets`, {
                     serverId,
                     environmentId: env.environmentId,
@@ -202,22 +217,7 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     targetKind: 'vercel',
                     machines: [],
                     source: { kind: 'plugin', contribution: { pluginId, localId: 'runtime' } },
-                    hostedProvider: {
-                        t: 'plain',
-                        v: {
-                            credentialPrincipal: {
-                                kind: 'account',
-                                accountId: account.id,
-                                purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
-                                target: { kind: 'hosted', hostedCredential },
-                            },
-                            providerIdentity: { providerAccountId: 'team_exact', providerResourceId: `prj_${name}`, providerEnvironment: 'production' },
-                            providerEnvironment,
-                            repositoryAccess: { status: 'ready', repository: gitRepository },
-                            preparedNative: { projectName: name, gitSource: { type: 'github', repoId: '123' } },
-                            sourceMethod: 'gitIntegration',
-                        },
-                    },
+                    hostedProvider: { t: 'plain', v: claim },
                 });
                 expect(linked.statusCode, linked.body).toBe(200);
                 const { targetLinkId, targetLinkRevision } = linked.json<{ targetLinkId: string; targetLinkRevision: number }>();
@@ -260,8 +260,19 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
                     expect(submitted.statusCode, submitted.body).toBe(200);
                     return submitted.json<{ deploymentId: string }>().deploymentId;
                 };
+                const push = async (operationId: string, commitSha: string) => recordAdmittedBrokerHostedPush({
+                    operationId,
+                    accountId: account.id,
+                    environmentId: env.environmentId,
+                    targetLinkId,
+                    claim,
+                    source: { id: createdSource.id },
+                    branch: 'main',
+                    commitSha,
+                    credential: hostedCredential,
+                }, serverId);
 
-                return { environmentId: env.environmentId, targetLinkId, path, buildIntent, deployRaw, deploy };
+                return { environmentId: env.environmentId, targetLinkId, path, buildIntent, deployRaw, deploy, push };
             }
 
             await verify({ accountId: account.id, bearer, createHostedEnv });
@@ -492,64 +503,86 @@ describe('deploymentWorker concurrent Environments and keyed wake coalescing', (
         });
     });
 
-    it('enforces same-Environment serialization through Home admission and executes the next operation in strict order after settlement', async () => {
+    it.each([
+        { name: 'one queued push', admitThird: false },
+        { name: 'two queued pushes', admitThird: true },
+    ])('deploys the last admitted commit after the running push settles with $name', async ({ admitThird }) => {
         await withHostedEnvironments(async ({ createHostedEnv }) => {
             const envA = await createHostedEnv('env-same');
             const firstStarted = deferred();
             const releaseFirst = deferred();
             const events: string[] = [];
 
-            const dep1Id = '00000001-0000-4000-8000-000000000001';
-            const dep2Id = '00000002-0000-4000-8000-000000000002';
+            const admittedId = (prefix: string) => prefix + randomUUID().slice(prefix.length);
+            const dep1Id = admittedId('00000001');
+            const dep2Id = admittedId('00000003');
+            const dep3Id = admittedId('00000002');
+            const newestId = admitThird ? dep3Id : dep2Id;
+            const dep4Id = randomUUID();
 
             const brokerTransport = vi.fn<typeof fetch>(async (_url, init) => {
-                const parsed = JSON.parse(String(init?.body ?? '{}')) as { request: { environmentId: string; operationId: string } };
-                events.push(`start:${parsed.request.operationId}`);
-                if (parsed.request.operationId === dep1Id) {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    operationId?: string;
+                    request?: { operationId: string };
+                };
+                const operationId = parsed.operationId ?? parsed.request?.operationId;
+                if (!operationId) throw new Error('Missing operation id in deployment broker request');
+                events.push(`start:${operationId}`);
+                if (operationId === dep1Id) {
                     firstStarted.resolve();
                     await releaseFirst.promise;
                 }
-                events.push(`finish:${parsed.request.operationId}`);
+                events.push(`finish:${operationId}`);
                 return Response.json({
                     ok: true,
-                    environmentId: parsed.request.environmentId,
-                    result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${parsed.request.operationId}`, observedAtMs: Date.now() },
+                    ...(parsed.request ? { environmentId: envA.environmentId } : {}),
+                    result: { v: 1, state: 'succeeded', providerDeploymentId: `dpl_${operationId}`, observedAtMs: Date.now() },
                 });
             });
             vi.stubGlobal('fetch', brokerTransport);
 
             const worker = startDeploymentWorker({ concurrency: 4 });
             try {
-                // Home admission (createDeploymentInTx) is the canonical cross-replica serializing owner for an Environment.
-                await envA.deploy(dep1Id);
+                const first = await envA.push(dep1Id, 'a'.repeat(40));
+                expect(first).toMatchObject({ ok: true });
                 await firstStarted.promise;
 
-                // A concurrent deploy admission for the SAME Environment while dep1 is running must be refused as busy.
-                const contested = await envA.deployRaw(dep2Id);
-                expect(contested.statusCode).toBe(409);
-                expect(contested.json()).toMatchObject({
-                    ok: false,
-                    error: 'deployment_in_progress',
-                    deploymentId: dep1Id,
-                });
+                const second = await envA.push(dep2Id, 'b'.repeat(40));
+                expect(second).toMatchObject({ ok: true });
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: dep2Id } })).resolves.toMatchObject({ state: 'queued' });
+                if (admitThird) {
+                    const third = await envA.push(dep3Id, 'c'.repeat(40));
+                    expect(third).toMatchObject({ ok: true });
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: dep3Id } }))
+                        .resolves.toMatchObject({ state: 'queued' });
+                }
                 expect(brokerTransport).toHaveBeenCalledTimes(1);
 
                 releaseFirst.resolve();
-                await worker.settled();
-                await expect(db.deployment.findUniqueOrThrow({ where: { id: dep1Id } })).resolves.toMatchObject({ state: 'succeeded' });
-
-                // Once dep1 settles, the next operation on the same Environment admits and executes cleanly in order.
-                const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: envA.targetLinkId } });
-                await envA.deploy(dep2Id, currentLink.revision);
-                await worker.settled();
-
+                await vi.waitFor(async () => {
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: dep1Id } }))
+                        .resolves.toMatchObject({ state: 'succeeded' });
+                    await expect(db.deployment.findUniqueOrThrow({ where: { id: newestId } }))
+                        .resolves.toMatchObject({ state: 'succeeded' });
+                    if (admitThird) {
+                        await expect(db.deployment.findUniqueOrThrow({ where: { id: dep2Id } }))
+                            .resolves.toMatchObject({ state: 'skipped' });
+                    }
+                });
                 expect(events).toEqual([
-                    `start:${dep1Id}`,
-                    `finish:${dep1Id}`,
-                    `start:${dep2Id}`,
-                    `finish:${dep2Id}`,
+                    `start:${dep1Id}`, `finish:${dep1Id}`,
+                    `start:${newestId}`, `finish:${newestId}`,
                 ]);
-                await expect(db.deployment.findUniqueOrThrow({ where: { id: dep2Id } })).resolves.toMatchObject({ state: 'succeeded' });
+
+                const currentLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: envA.targetLinkId } });
+                expect(currentLink.activeDeploymentId).toBe(newestId);
+                await envA.deploy(dep4Id, currentLink.revision);
+                await worker.settled();
+                expect(events).toEqual([
+                    `start:${dep1Id}`, `finish:${dep1Id}`, `start:${newestId}`, `finish:${newestId}`,
+                    `start:${dep4Id}`, `finish:${dep4Id}`,
+                ]);
+                await expect(db.deployment.findUniqueOrThrow({ where: { id: dep4Id } })).resolves.toMatchObject({ state: 'succeeded' });
             } finally {
                 releaseFirst.resolve();
                 await worker.stop();

@@ -1091,7 +1091,8 @@ Environment managers can use a peer schedule's menu to turn it off or remove
 that schedule from the exact Environment. Other triggers and existing opt-ins
 keep their settings. The schedule's author can still open and edit its Workflow.
 
-For a repository Environment with a linked runtime target, the same section
+For a repository Environment with a linked runtime target and a controller,
+the same section
 offers **Deploy on push or merge**. Configure the repository event and optional
 branch filter, then save. The default is **Automatic**, Production included;
 you can choose **Ask** for that trigger. When your Agent sets one up, Happier asks you
@@ -1102,6 +1103,14 @@ branch, inputs or Project, or switch it off and on again. That holds for an
 Agent's change you approve, too. When an Agent changes what
 it runs with (inputs, Project or branch) or switches it on again without asking you, the
 deployments it starts ask until you choose **Automatic** again.
+
+A hosted Vercel Environment can deploy automatically while your computer is
+off. It needs a Vercel key held by the Broker and a repository connected through
+your Home's GitHub App. In the Environment's **Triggers** section, choose
+**Deploy on push or merge** and save **Automatic**. You can limit it to a branch. Happier
+deploys the commit from the signed push and shows the result in the
+Environment's deployment history. Turn the trigger off to stop future pushes
+from deploying.
 
 ## What can trigger one
 
@@ -1515,8 +1524,8 @@ For Linear, create a webhook in Linear for Issue and Comment events using the
 endpoint URL and signing secret shown by Happier during Event setup. Happier
 verifies each delivery and the configured actor allow list before admitting it.
 
-For **Deploy on push or merge**, Happier can register a repository webhook
-when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account
+For **Deploy on push or merge** on an Environment with a controller, Happier
+can register a repository webhook when GitHub can reach the Home over HTTPS. The selected GitHub Connected Account
 needs permission to write Webhooks on that repository. Reconnect it with that
 permission if setup asks you to. **Waiting for verified delivery** means the
 hook is registered and Happier is waiting for a signed delivery. **Webhook**

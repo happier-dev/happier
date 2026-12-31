@@ -221,6 +221,8 @@ type TriggerPopoverBaseProps = Readonly<{
     /** A new trigger's starting prompt, for a Then that starts on Send a prompt. */
     initialPrompt?: string;
     initialEventSeed?: PluginEventAutomationSetupSeed;
+    /** The Environment supplies its existing GitHub App source. */
+    fixedEventSource?: boolean;
     /** Whether opening with `initialEventSeed` jumps straight into the pushed Event editor. Defaults to `Boolean(initialEventSeed)`. */
     autoOpenEventEditor?: boolean;
     initialEventEditSeed?: PluginEventAutomationEditSeed;
@@ -910,7 +912,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {!props.manual && isSessionLifecycleWhen(when) ? <Item
                                 title={t('automations.form.trigger.eventFilter')} accessoryLayout="stacked" showChevron={false}
                                 rightElement={<SessionLifecycleFilterFields when={when} onChange={setWhen} />} /> : null}
-                            {!props.manual && when.kind === 'pluginEvent' ? <TriggerPluginEventRows
+                            {!props.manual && !props.fixedEventSource && when.kind === 'pluginEvent' ? <TriggerPluginEventRows
                                 testID={props.testID} when={when} onChange={setWhen} machineId={props.machineId ?? null}
                                 serverId={props.serverId ?? null} eventEdit={props.eventEdit} activityEvent={props.activityEvent} initialEventSeed={props.initialEventSeed}
                                 accountLifetime={props.accountLifetime}

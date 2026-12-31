@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import type { createPrivateDeploymentPress } from './privateDeploymentJobs';
+import { BrokerHostedPushJobV1Schema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import type { BrokerSocialMediaSource } from '@happier-dev/plugins-social/scheduled-posts';
 import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
@@ -172,7 +173,7 @@ type BrokerJobSettings = Readonly<{
     analyticsHomeId?: string;
     databaseEnv?: NodeJS.ProcessEnv;
     hostedContributions: readonly HostedBrokerContribution[];
-    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
+    webhook?: Pick<ReturnType<typeof createPrivateDeploymentPress>, 'dispatchWebhook' | 'runHostedPush' | 'supportsWebhookEvent' | 'drainWebhookEffects'>;
     slackWebhook?: Readonly<{ opaqueRouteId: string; signingSecret: string }>;
     runBuiltInPress?: (job: BrokerJobV1, request: FastifyRequest, reply: FastifyReply, fetchProvider: OutboundIdentityFetch['fetch'],
         readCredential: MaterializeBrokerPersonalSessionCredential) => Promise<unknown> | undefined;
@@ -324,8 +325,10 @@ export function registerPrivateBrokerJobRoutes(
         if ('read' in parsed.data) {
             reply.header('Cache-Control', 'no-store');
             if (!matchesHome(parsed.data.read, request)) return reply.code(403).send(brokerUnavailable());
-            const entryDigest = await store.readScopedEntryDigest(parsed.data.read);
-            return entryDigest ? { ok: true, entryDigest } : reply.code(409).send(withdrawn());
+            const entry = await store.readScopedEntry(parsed.data.read);
+            if (!entry) return reply.code(409).send(withdrawn());
+            return { ok: true, entryDigest: entry.entryDigest,
+                ...(parsed.data.includeSigner ? { signingPublicKey: entry.signingPublicKey } : {}) };
         }
         if ('pin' in parsed.data) {
             const { pin, signature } = parsed.data;
@@ -489,6 +492,10 @@ export function registerPrivateBrokerJobRoutes(
     });
 
     app.post(BROKER_JOBS_PATH_V1, async (request, reply) => {
+        const hostedPush = BrokerHostedPushJobV1Schema.safeParse(request.body);
+        if (hostedPush.success && settings.webhook) {
+            return settings.webhook.runHostedPush(hostedPush.data, request, reply, outbound.fetch, closing.signal);
+        }
         const dataViewSchedulePress = BrokerDataViewDeliverySchedulePressJobV1Schema.safeParse(request.body);
         if (dataViewSchedulePress.success) return executeDataViewDeliverySchedulePress(dataViewSchedulePress.data, request, reply);
         if (request.body && typeof request.body === 'object' && 'delivery' in request.body) {

@@ -1,3 +1,5 @@
+import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { applyEnvironmentSecretBindingsPatchV1, captureDeploymentBindingSavedSecretRevisionsV1, keepsAuthoredDeploymentVariableBindingV1, type DeploymentBindingsPatchInputV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
@@ -323,6 +325,11 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
     'deploymentAction' | 'deploymentTargetCheck' | 'deploymentSuggestionTargets' | 'deploymentSuggestionForges' | 'resolveEnvironmentApprovalScope' | 'prepareDeploymentEnvironmentCreate'
     | 'deploymentPrepare' | 'deploymentTemplateInstantiate' | 'prepareDeploymentTemplateInstantiation' | 'deploymentMoveToRepository'
     | 'deploymentBrokerCredential' | 'deploymentReadArtifactHeaders'> & Readonly<{
+        readPushBrokerTarget(broker: Extract<ReturnType<typeof resolveUiDeploymentBrokerCustody>, { kind: 'bound' }>['broker'],
+            input: Readonly<{ serverId: string; environmentId: string; repositoryId: string }>,
+            context: ActionExecutorContext): Promise<Readonly<{
+                ok: true; entry: SelectedBrokerEntry; target: ReturnType<typeof projectNativeJsonValueForTransport>;
+            }> | ActionExecuteFailure>;
         readEnvironmentCreateController(input: AuthoredEnvironmentCreateInput, context: ActionExecutorContext):
             ReturnType<typeof resolveDeploymentPreviewExecutionMachineIdV1>;
         /** The Machine that runs this Action for the Environment: its controller, or the backup Machine for a backup setup. */
@@ -652,6 +659,8 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
     type CurrentEnvironment = Extract<ReturnType<typeof DeploymentEnvironmentGetResultV1Schema.parse>, { ok: true }>;
     type VariablesCustody = Exclude<ReturnType<typeof resolveUiDeploymentBrokerCustody>, { kind: 'unbound' }>;
 
+    type VariablesBroker = Extract<VariablesCustody, { kind: 'bound' }>['broker'];
+
     function canSignHostedVariables(context: ActionExecutorContext): boolean {
         const caller = readInitiatingActionCallerV1(context.actionCaller);
         return readInstalledBrokerClient() !== null && account.credentialAuthorityKind === 'account'
@@ -666,7 +675,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return { ok: true as const, custody };
     }
 
-    async function readHostedVariableTarget(link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext) {
+    async function readHostedCredentialTarget(link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext) {
         if (link.source.kind !== 'plugin' || !hasDeploymentArtifactContentV1(link)) return failure('unsupported_action');
         const opened = readDeploymentTargetLinkArtifactV1(link, await account.readArtifactContent(link.contentArtifactId, { signal: context.signal }));
         if (!opened.ok) return failure(opened.error);
@@ -684,11 +693,23 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         return { ok: true as const, claim, pin, target: `${pluginId}/${link.targetKind}`, targetLocalId: localId };
     }
 
+    async function verifyHostedBrokerTargetClaim(broker: VariablesBroker, environmentId: string, targetLinkId: string,
+        { claim, target, targetLocalId }: Extract<Awaited<ReturnType<typeof readHostedCredentialTarget>>, { ok: true }>) {
+        const authority = await broker.authority();
+        if (!authority.encryptionMode) return failure('broker_signer_unavailable');
+        const verified = await verifyInstalledDeploymentTargetClaim(authority, {
+            environmentId, targetLinkId, target, targetLocalId, provider: claim,
+        }, claim.targetClaim);
+        if (verified === null) return failure('broker_signer_unavailable');
+        if (!verified) return createDeploymentSecretsSavedForRefusalV1('target');
+        return { ok: true as const, authority, mode: authority.encryptionMode };
+    }
+
     async function prepareHostedVariablesTarget(custody: VariablesCustody, current: CurrentEnvironment,
         link: CurrentEnvironment['targetLinks'][number], context: ActionExecutorContext, serverId: string) {
-        const selection = await readHostedVariableTarget(link, context);
+        const selection = await readHostedCredentialTarget(link, context);
         if (!selection.ok) return selection;
-        const { claim, target, targetLocalId, pin } = selection;
+        const { claim, target, pin } = selection;
         const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal);
         if (custody.kind === 'none') {
             return held.kind === 'broker' ? failure('unsupported_action') : { ok: true as const, brokerTarget: null };
@@ -698,20 +719,54 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (held.kind === 'home' && !custody.cloud) return { ok: true as const, brokerTarget: null };
         if (held.kind !== 'broker' || (!custody.cloud && !canSignHostedVariables(context))) return failure('broker_signer_unavailable');
         const { broker } = custody;
-        const authority = await broker.authority();
-        if (!authority.encryptionMode) return failure('broker_signer_unavailable');
-        const verified = await verifyInstalledDeploymentTargetClaim(authority, {
-            environmentId: environment.id, targetLinkId: link.id, target, targetLocalId, provider: claim,
-        }, claim.targetClaim);
-        if (verified === null) return failure('broker_signer_unavailable');
-        if (!verified) return createDeploymentSecretsSavedForRefusalV1('target');
+        const proof = await verifyHostedBrokerTargetClaim(broker, environment.id, link.id, selection);
+        if (!proof.ok) return proof;
         const operands = {
             ...projectHostedDeploymentRoleAddressV1({ serverId, environmentId: environment.id, environmentRevision: environment.revision,
                 targetLinkId: link.id, targetLinkRevision: link.revision, claim }),
             owned: claim.ownedVariables ?? [],
         };
-        return { ok: true as const, brokerTarget: { pin: broker.pin, authority, mode: authority.encryptionMode, credential: held.entry,
+        return { ok: true as const, brokerTarget: { pin: broker.pin, authority: proof.authority, mode: proof.mode, credential: held.entry,
             input: { target, operands, credentialEntryDigest: held.entry.entryDigest } } };
+    }
+
+    async function readPushBrokerTarget(broker: VariablesBroker,
+        { serverId, environmentId, repositoryId }: Readonly<{
+            serverId: string; environmentId: string; repositoryId: string;
+        }>, context: ActionExecutorContext) {
+        const read = await storage(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, { serverId, environmentId }, context);
+        if (isDeploymentActionFailure(read)) return read;
+        const current = DeploymentEnvironmentGetResultV1Schema.parse(read);
+        if (!current.ok) return failure(current.error);
+        // The person is authoring a new permission for this Environment. Its active link
+        // supplies the destination only after we verify that person's signed claim.
+        const link = current.targetLinks.find(link => link.id === current.environment.runtimeTargetLinkId);
+        if (!link?.contentArtifactId) return failure('target_mismatch');
+        const { environment } = current;
+        if (environment.owner.kind !== 'account' || environment.owner.accountId !== account.accountId) return failure('deployment_access_denied');
+        const selection = await readHostedCredentialTarget(link, context);
+        if (!selection.ok) return selection;
+        const proof = await verifyHostedBrokerTargetClaim(broker, environment.id, link.id, selection);
+        if (!proof.ok) return proof;
+        const { claim, target, pin } = selection;
+        const held = await readHostedDeploymentSavedSecretCustody(account, pin, context.signal);
+        if (held.kind !== 'broker') return failure('broker_signer_unavailable');
+        const repoAccess = claim.repositoryAccess;
+        const gitSource = claim.preparedNative?.gitSource;
+        if (repoAccess?.status !== 'ready' || repoAccess.repository.kind !== 'github'
+            || gitSource?.type !== 'github' || gitSource.repoId !== repositoryId) return failure('source_unavailable');
+        const source = await createProjectSourceActionDeps(account).projectSourcesRead({
+            serverId, sourceId: current.environment.projectSourceId,
+        }, context);
+        if (!source.ok) return 'errorCode' in source ? source : failure(source.error);
+        if (!sameScmHostingRepositoryIdentity(readProjectSourceRepositoryIdentityV1(source.source.repository),
+            normalizeScmHostingRepositoryIdentity(repoAccess.repository)))
+            return failure('source_unavailable');
+        return { ok: true as const, entry: held.entry, target: projectNativeJsonValueForTransport({
+            target, environmentId, environmentRevision: current.environment.revision, targetLinkId: link.id,
+            targetLinkRevision: link.revision,
+            source: { id: source.source.id, revision: source.source.revision }, repositoryId, claim,
+        }) };
     }
 
     async function readHostedVariables(input: ReturnType<typeof DeploymentObservationGetInputV1Schema.parse>,
@@ -933,7 +988,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
         if (read.kind !== 'available') throw Object.assign(new Error(read.code), { code: read.code });
         return read.declarations;
     };
-    return { readEnvironmentController, readEnvironmentCreateController,
+    return { readEnvironmentController, readEnvironmentCreateController, readPushBrokerTarget,
         deploymentReadArtifactHeaders: async (artifactIds, { signal }) => {
             const results = await account.readArtifactHeaders(artifactIds, { signal });
             return results.map(result => {

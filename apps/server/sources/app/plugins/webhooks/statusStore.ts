@@ -165,6 +165,7 @@ export async function readPluginWebhookAccountStatusV1(
                 webhookContributionId: true,
                 sourceInstanceId: true,
                 routingKind: true,
+                providerInstallationId: true,
                 enabled: true,
                 revokedAt: true,
                 releasedAt: true,
@@ -331,9 +332,11 @@ export async function readPluginWebhookAccountStatusV1(
             const installed = privateBinding.data;
             const ordinaryPrivate = installed?.active && 'endpoint' in installed.reference ? installed.reference : null;
             const legacyPrivate = installed?.active && 'resourceRevision' in installed.reference ? installed.reference : null;
-            const brokerVerifier = input.includeBrokerVerifier && row.routingKind === 'accountEndpoint'
-                ? projectBrokerWebhookVerifier(row.route, row.providerRepositoryHookId) : undefined;
-            const privateCredential = ordinaryPrivate ? undefined : legacyPrivate
+            const brokerVerifier = input.includeBrokerVerifier
+                ? projectBrokerWebhookVerifier(row.route, row.providerRepositoryHookId,
+                    row.routingKind === 'providerInstallation' ? { endpointId: row.id, installationId: row.providerInstallationId } : undefined)
+                : undefined;
+            const privateCredential = ordinaryPrivate || row.routingKind !== 'accountEndpoint' ? undefined : legacyPrivate
                 ? { status: 'enrolled' as const, resourceRevision: legacyPrivate.resourceRevision }
                 : canEnroll && (privateBinding.success || row.route.privateBrokerCredential === null)
                     ? { status: 'available' as const, ...(privateBinding.success ? { reEnrollment: true as const } : {}) }

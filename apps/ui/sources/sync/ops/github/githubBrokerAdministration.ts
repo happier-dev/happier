@@ -22,7 +22,7 @@ import { prepareInstalledScopedBrokerOAuthEntry, type InstalledBrokerJobAuthorit
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { bindUiBrokerAccount, connectedAccountBrokerFailure, inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import {
-    enrollScopedBrokerEntry, grantScopedBrokerPermission, type BoundBroker,
+    enrollScopedBrokerEntry, grantScopedBrokerPermission, readOwnedScopedBrokerReplacementDigest, type BoundBroker,
 } from '@/sync/ops/connectedAccounts/scopedBrokerEnrollment';
 
 type LocalGitHubAppSecrets = Extract<ManagedGitHubAppCreateInputV1['secrets'], { privateKey: string }>;
@@ -90,17 +90,19 @@ export async function connectGitHubAppBroker(input: Readonly<{
             return connectedAccountBrokerFailure('github_app_mismatch');
         }
         const authority = await broker.authority();
+        const replaces = previous && await readOwnedScopedBrokerReplacementDigest(broker, authority, owner, previous.entryDigest);
         const { signedEntry, entryDigest } = await enrollScopedBrokerEntry(broker, authority, {
             entry: {
                 owner, ref: registrationRef(registrationId), authenticationModeId: GITHUB_APP_BROKER_MODE_V1,
                 destination: githubHost, settings: createGitHubAppBrokerSettingsV1(githubAppId, homeOrigin),
+                ...(replaces ? { replaces } : {}),
             },
             secret: {
                 credentialValues: { privateKey, ...(clientSecret ? { clientSecret } : {}), ...(webhookSecret ? { webhookSecret } : {}) },
                 configurationValues: { githubHost, githubAppId, githubClientId, ...(githubAppSlug ? { githubAppSlug } : {}) },
             },
         });
-        return await permitGitHubApp(broker, authority, signedEntry.entry, entryDigest);
+        return replaces && previous ? previous : await permitGitHubApp(broker, authority, signedEntry.entry, entryDigest);
     } finally {
         account.dispose();
     }

@@ -153,6 +153,10 @@ export const BrokerScopedEntryWithdrawalV1Schema = lazyZodSchema(() =>
 export type BrokerScopedEntryWithdrawalV1 = z.output<typeof BrokerScopedEntryWithdrawalV1Schema>;
 export const BrokerScopedEntryReadV1Schema = lazyZodSchema(() => z.strictObject({
     read: BrokerScopedEntryWithdrawalV1Schema,
+    includeSigner: z.optional(z.literal(true)),
+}));
+export const BrokerScopedEntryWithSignerV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), entryDigest: digest, signingPublicKey: z.string().check(base64url),
 }));
 export const BrokerEntryEnrollmentV1Schema = lazyZodSchema(() => z.union([
     BrokerEntrySubmissionV1Schema, BrokerScopedEntrySubmissionV1Schema, BrokerScopedEntryReadV1Schema, z.strictObject({

@@ -72,6 +72,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 const NO_STARTERS: readonly SubjectTriggerStarter[] = [];
+const HOSTED_PUSH_STARTERS = ['deployOnPush'] as const;
 
 /** One sentence per kind: what starts from this resource (05 S5). A legacy page offers starters when it has none. */
 function describeAutomationsSection(kind: SubjectTriggersSectionProps['subject']['kind'], empty: boolean): string {
@@ -259,8 +260,8 @@ export const SubjectTriggersSectionContent = React.memo(
     const { status } = read;
     const legacy = 'serverId' in props.subject || props.subject.kind === 'action' ? null : props.subject;
     const actionId = props.subject.kind === 'action' ? props.subject.actionId : null;
-    const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : NO_STARTERS;
-    const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : NO_STARTERS;
+    const starters = legacy ? SUBJECT_TRIGGER_STARTERS[legacy.kind] : props.pushSetup?.hosted ? HOSTED_PUSH_STARTERS : NO_STARTERS;
+    const persistentStarters = legacy ? SUBJECT_TRIGGER_PERSISTENT_STARTERS[legacy.kind] : starters;
     const addAnchor = React.useRef<View>(null);
     const attachAddAnchor = React.useCallback((node: View | null) => { addAnchor.current = node; }, []);
     const [opening, setOpeningState] = React.useState<Opening | null>(null);

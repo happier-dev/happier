@@ -185,6 +185,7 @@ type WorkflowTriggerWrittenRow = AutomationDefinitionDetail & Readonly<{
   /** Custody saved by the Account host during this write. */
   savedArmedWorkflow?: ArmedWorkflowVersionsV1;
   brokerPermissionWithdrawal?: BrokerPermissionWithdrawal;
+  webhookPermissionWithdrawalFailure?: Readonly<{ cause: unknown }>;
 }>;
 
 export type WorkflowTriggerAutomationOperations = Readonly<{
@@ -2024,11 +2025,14 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
     const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
     const { brokerPermissionWithdrawal } = row;
-    const receipt = withManagedWebhookRemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
+    let receipt = withManagedWebhookRemovalWarning({ ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
       ...(brokerPermissionWithdrawal ? { brokerPermissionWithdrawal } : {}),
       ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
       ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) },
       row.managedGithubRepositoryHookRemovalError);
+    if (row.webhookPermissionWithdrawalFailure) {
+      receipt = withPostWriteFailure(receipt, row.webhookPermissionWithdrawalFailure.cause, 'workflow.trigger.broker_withdrawal');
+    }
     let eventRead: ReturnType<typeof eventDefinition> | undefined;
     const readEvent = includeEventDefinition && triggerId
       ? { triggerId, read: () => (eventRead ??= eventDefinition(row, triggerId)) } : undefined;
@@ -2741,6 +2745,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const subjectProject = !scope && !input.lifetimeSession && !input.project
         ? readWorkflowTriggerSubjectProjectV1(input.trigger) : undefined;
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
+      const hostedPush = input.deployment?.brokerManaged === true;
+      if (hostedPush) {
+        if (input.actionApproval === 'ask') refuse('approval_required');
+        if (scope || !caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_ADD_ACTION_ID, input, caller)) {
+          refuse('present_user_required');
+        }
+      }
       const selectedSession = await readPickedRepeatSession(target, scope,
         input.repeatResult === true && input.trigger.kind === 'schedule', caller);
       if (scope && selectedSession) scope = { ...scope, selectedSession };
@@ -2886,7 +2897,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
         input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined, undefined, undefined, true, readRunActionStep, isSchedule);
       const automationId = deps.newId('automation');
-      await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
+      if (!hostedPush) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target, triggerId, enabled: input.trigger.enabled,
         triggerKind: input.trigger.kind,
         mode: input.actionApproval, initialDeployment: input.trigger.kind === 'pluginEvent' && input.deployment !== undefined,
         fixedReadReview: { lifetimeSessionId: scope?.sessionId }, parent, caller });
@@ -2921,7 +2932,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         assignments: savedGrowth ? [] : projectAssignments(targetProject), triggers: [{ triggerId, trigger: input.trigger,
           ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
-            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined, sourcePlacement);
+            ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, context, caller, deploymentEnvironment, input.armingCustody === undefined ? fixedTargets : undefined, hostedPush ? 'hosted_deploy_on_push' : sourcePlacement);
       return writeResult(row, triggerId, false, prepared, caller);
     },
     update: async (input: WorkflowTriggerUpdateRequestV1, caller?: Caller, options?: Readonly<{
@@ -3002,6 +3013,15 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const nextSpendingLimit = trigger !== undefined && !nextTriggerSupportsLimit ? null : spendingLimit;
       const limitChanged = nextSpendingLimit !== undefined && previousTrigger !== undefined
         && !sameWorkSpendingLimitV1(current.context.spendingLimits?.[previousTrigger.id] ?? null, nextSpendingLimit);
+      const hostedPush = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'hosted_deploy_on_push';
+      if (hostedPush) {
+        if (actionApproval === 'ask') refuse('approval_required');
+        if (trigger !== undefined || nextTarget !== undefined || nextProject !== undefined || 'inputs' in contextPatch
+          || registrationRepository !== undefined || input.armingCustody !== undefined
+          || (deployment !== undefined && deployment?.brokerManaged !== true)) refuse('invalid_input');
+        if ((enabled === true || deployment !== undefined) && (!caller
+          || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) refuse('present_user_required');
+      } else if (deployment?.brokerManaged) refuse('invalid_input');
       assertHostedWorkflowSiteInput(
         cloudGrowth?.jobKind === 'workflow_template' ? cloudGrowth.siteId : row.hostedWorkflowSiteId,
         'inputs' in contextPatch ? contextPatch.inputs : current.context.inputs,
@@ -3274,7 +3294,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         'inputs' in contextPatch || nextTarget !== undefined || trigger !== undefined || enabled === true, undefined,
         row.triggers.every(item => (item.id === input.triggerId ? trigger ?? item : item).kind === 'schedule'));
       const parent = { actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input: approvalInput(reviewedInput ?? input) } as const;
-      if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
+      if (!hostedPush && input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
         triggerKind: trigger?.kind ?? previousTrigger?.kind,
         triggerId: input.triggerId, enabled: setEnabled && (enabled ?? row.triggers.find(item => item.id === input.triggerId)?.enabled ?? false),
         initialDeployment: deployment != null && !current.context.deploymentTriggers?.some(item => item.triggerId === input.triggerId)

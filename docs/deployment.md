@@ -1506,6 +1506,15 @@ linked by its setup. Environment managers can create these rules from the
 Environment's Triggers section. People with deploy access can also use Deploy
 from CI.
 
+For a hosted Vercel Environment with a Broker-held key, the repository must
+be connected through the Home's shared GitHub App. The Environment has no
+controller. The Broker verifies signed push deliveries and matches the owner's
+standing permission for the installation and repository. Home records the
+admitted commit through the existing hosted Deployment receipt. Its existing
+worker asks the Broker to execute that operation and records the result on the
+receipt. Repeated deliveries for the same commit reuse the admission. Turning
+the trigger off withdraws the permission for subsequent pushes.
+
 Agents can read options using `deployments.environments.update` with
 `mode: "preview"`, `previewWatcher: "options"` and the proposed enabled
 `patch.previewTemplate`. Include the chosen `previewWatcher.options[].value`

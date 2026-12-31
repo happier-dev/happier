@@ -39,7 +39,7 @@ import { openPrivateBrokerDataViewDeliveryOperand } from './privateBrokerDataVie
 import { admitBrokerAccount } from './privateBrokerAccountStore';
 import { openBrokerEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
-import { readPrivateWebhookVerifierEntry } from './privateWebhookBroker';
+import { readPrivateWebhookVerifierEntry, readSharedGitHubWebhookVerifierEntry } from './privateWebhookBroker';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, BrokerTeamComputePermissionRequestV1Schema } from './privateBrokerTeamStartPermissionWire';
 import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
@@ -636,13 +636,18 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         }
         let receiptSeed;
         if (isBrokerEventPermissionV1(permission)) {
-            const credential = await readPrivateWebhookVerifierEntry(store, readVerifierReference(permission));
+            const reference = readVerifierReference(permission);
+            const sharedInstallation = permission.subject.githubInstallationId !== undefined;
+            const credential = sharedInstallation
+                ? await readSharedGitHubWebhookVerifierEntry(store, { homeId, brokerId, entryDigest: reference.verifierEntryDigest })
+                : await readPrivateWebhookVerifierEntry(store, reference);
             const opened = await openEventTarget(permission, sealedDelegate, settings);
             const ref = credential?.row.scope.ref;
             const sep3415 = ref && 'service' in ref && ref.service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                 && ref.service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
-            if (!opened || !(sep3415 ? supportsWorkflowEvent(permission, opened.target)
-                : credential?.verifier.projectEvent && settings.supportsEvent?.(permission, opened.target))) {
+            const supported = opened && sep3415 && supportsWorkflowEvent(permission, opened.target);
+            const deployment = opened && !sep3415 && credential?.verifier.projectEvent && settings.supportsEvent?.(permission, opened.target);
+            if (!credential || !opened || (!supported && !deployment)) {
                 return reply.code(403).send(brokerUnavailable());
             }
             receiptSeed = await readPinnedBrokerReceiptSeed(opened.receiptSeed, permission.receiptPublicKey);
@@ -924,10 +929,15 @@ export async function admitPrivateBrokerWebhookEvent(
     if (!isBrokerEventPermissionV1(permission)) return;
     const pinned = readVerifierReference(permission);
     if (pinned.endpoint.routeId !== reference.endpoint.routeId || pinned.endpoint.endpointId !== reference.endpoint.endpointId) return;
-    const entries = await store.readEntries([pinned.verifierEntryDigest, reference.verifierEntryDigest]);
-    if (entries.length === 0 || entries.some(entry => entry.withdrawn || entry.entry_digest !== entries[0]!.entry_digest)
-        || (pinned.verifierEntryDigest !== reference.verifierEntryDigest && entries.length !== 2)) return;
     const { issuedAt, startsAt, endsAt, subject, actions: [{ actionId }] } = permission;
+    if (subject.githubInstallationId !== undefined) {
+        if (pinned.verifierEntryDigest !== reference.verifierEntryDigest
+            || event.facts.githubInstallationId !== subject.githubInstallationId) return;
+    } else {
+        const entries = await store.readEntries([pinned.verifierEntryDigest, reference.verifierEntryDigest]);
+        if (entries.length === 0 || entries.some(entry => entry.withdrawn || entry.entry_digest !== entries[0]!.entry_digest)
+            || (pinned.verifierEntryDigest !== reference.verifierEntryDigest && entries.length !== 2)) return;
+    }
     if (!isAfterBrokerRestore(issuedAt, settings.restoredAt) || now < startsAt || (endsAt !== undefined && now >= endsAt)
         || (evidence.signedAt !== undefined && evidence.signedAt < issuedAt)
         || !subject.events.includes(event.kind)

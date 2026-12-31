@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { expect, it, vi } from 'vitest';
 
@@ -33,12 +33,16 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { preparePluginWebhookSignatureVerifierV1 } from '@/app/plugins/webhooks/ingest';
+import { resolveSignedSharedWebhookRouteInTxV1 } from '@/app/plugins/webhooks/routeStore';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { readGitHubScopedApp } from './githubAppHomeClient';
 import { renderGitHubAppManifestSubmissionPage } from './githubManagedAppManifest';
+import { createGitHubAppRegistration, updateGitHubAppRegistration } from './githubManagedAppLifecycle';
 
 const requireBrowserTests = createRequire(new URL('../../../../../../packages/tests/package.json', import.meta.url));
 
@@ -59,11 +63,21 @@ it.each([
     const githubCallback = resolveBrokerOAuthCallbackV1(callbackUrl, githubHost)!.href;
     const apiOrigin = kind === 'team' ? githubHost : 'https://api.github.com';
     const submissionToken = randomBytes(32).toString('base64url');
+    const registrationId = 'registration-one';
+    const opaqueRouteId = randomUUID();
+    const homeSecret = 'github-fixture-home-secret';
+    const serviceSecret = 'github-fixture-service-secret';
+    const renewedSecret = 'github-fixture-renewed-secret';
     const storage = await createLightSqliteHarness({
         initAuth: true, initEncrypt: true, tempDirPrefix: 'scoped-github-app-',
         env: {
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: origin,
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submissionToken,
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.github-fixture.example',
+            ...(kind === 'home' ? {
+                HAPPIER_ALWAYS_ON_GITHUB_APP_REGISTRATION_ID: registrationId,
+                HAPPIER_ALWAYS_ON_GITHUB_WEBHOOK_ROUTE_ID: opaqueRouteId,
+            } : {}),
         },
     });
     const homeId = await readCurrentServerIdentityId();
@@ -97,7 +111,7 @@ it.each([
             if (path === '/app-manifests/fixture-code/conversions') {
                 expect(init?.method).toBe('POST');
                 return Response.json({ id: 70, slug: 'fixture-app', client_id: 'fixture-client', client_secret: clientSecret,
-                    pem: privateKey, webhook_secret: null, owner: { id: 90, login: 'Acme' } });
+                    pem: privateKey, webhook_secret: kind === 'home' ? serviceSecret : null, owner: { id: 90, login: 'Acme' } });
             }
             const authorization = new Headers(init?.headers).get('authorization');
             if (path === '/app') {
@@ -150,16 +164,16 @@ it.each([
             Buffer.from(await signAccountMlDsa65(value, seed, randomBytes)).toString('base64url');
         const header = {
             v: 1, brokerId, homeId, owner, entryId: randomUUID(), entryVersion: 1,
-            ref: { service: { pluginId, localId: 'managed-app' }, accountId: 'registration-one' },
+            ref: { service: { pluginId, localId: 'managed-app' }, accountId: registrationId },
             authenticationModeId: usesManifest ? 'githubAppManifest' : 'githubApp', destination: githubHost,
             settings: { signIn: createGitHubAppBrokerSignInSettingsV1('https://home.github-fixture.example'),
                 ...(usesManifest ? { appName: 'Fixture App', publicServerUrl: 'https://home.github-fixture.example',
                     githubOwner: { kind: 'organization', login: 'Acme' } } : { githubAppId: '70' }) },
             ownerSigningPublicKey: Buffer.from(await deriveAccountMlDsa65PublicKey(signer)).toString('base64url'),
         } satisfies BrokerScopedEntryHeaderV1;
-        const prepareEnrollment = async (target: BrokerScopedEntryHeaderV1, githubHost: string, githubAppId = '70') => {
+        const prepareEnrollment = async (target: BrokerScopedEntryHeaderV1, githubHost: string, githubAppId = '70', webhookSecret?: string) => {
             const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(target, key.keyId), {
-                credentialValues: { privateKey, clientSecret },
+                credentialValues: { privateKey, clientSecret, ...(webhookSecret ? { webhookSecret } : {}) },
                 configurationValues: { githubHost, githubAppId, githubClientId: 'fixture-client', githubAppSlug: 'fixture-app' },
             });
             const entry = { ...target, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
@@ -302,10 +316,57 @@ it.each([
                 permissionDigest: computeBrokerPermissionDigestV1(scopedPermission) };
         };
         const reference = await permit(entryDigest);
+        if (kind === 'home') {
+            const actor = { actorAccountId: accountId, owner };
+            const created = await createGitHubAppRegistration({
+                ...actor, registrationId, input: { githubHost, githubAppId: 70n, githubClientId: 'fixture-client',
+                    secrets: { v: 1, privateKey, clientSecret, webhookSecret: homeSecret } },
+            });
+            if (created.status !== 'created') throw new Error(created.status);
+            await inTx(tx => resolveSignedSharedWebhookRouteInTxV1(tx, {
+                opaqueRouteId, contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
+                verifierKind: 'github_hmac_sha256_v1', initialSecret: homeSecret,
+            }));
+
+            const deliver = async (secret: string) => {
+                const rawBody = Buffer.from(JSON.stringify({ installation: { id: 80 } }));
+                const providerDeliveryId = randomUUID();
+                const prepared = await preparePluginWebhookSignatureVerifierV1({
+                    opaqueRouteId, headers: {
+                        'x-github-delivery': providerDeliveryId, 'x-github-event': 'push',
+                        'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(rawBody).digest('hex'),
+                    },
+                });
+                if (prepared.kind !== 'ready') return prepared;
+                prepared.verifier.update(rawBody);
+                return prepared.verifier.verify(rawBody);
+            };
+            expect.soft(await deliver(homeSecret)).toHaveProperty('credentialVersionId');
+
+            const move = await updateGitHubAppRegistration({
+                ...actor, registrationId, expectedRevision: created.registration.revision, patch: { secrets: { broker: reference } },
+            });
+            if (move.status !== 'updated') throw new Error(move.status);
+            expect.soft(await deliver(serviceSecret)).toMatchObject({ sharedGithubVerifier: { entryDigest } });
+            expect.soft(await deliver(homeSecret)).toBeNull();
+
+            const replaced = await post(HOME_BROKER_ENTRIES_PATH_V1, await prepareEnrollment({
+                ...header, entryId: randomUUID(), replaces: entryDigest, authenticationModeId: 'githubApp',
+                settings: { signIn: header.settings.signIn, githubAppId: '70' },
+            }, githubHost, '70', renewedSecret));
+            expect(replaced.statusCode, replaced.body).toBe(201);
+            expect(replaced.json().entryDigest).not.toBe(entryDigest);
+            const saved = await updateGitHubAppRegistration({
+                ...actor, registrationId, expectedRevision: move.registration.revision, patch: { secrets: { broker: reference } },
+            });
+            expect(saved.status).toBe('updated');
+            expect.soft(await deliver(renewedSecret)).toMatchObject({ sharedGithubVerifier: { entryDigest } });
+            expect.soft(await deliver(serviceSecret)).toBeNull();
+        }
         const app = await readGitHubScopedApp(reference, 'describe', {});
         expect(app).toEqual({ registrationId: 'registration-one', githubHost, githubAppId: '70', githubClientId: 'fixture-client',
             githubAppSlug: 'fixture-app', githubOwnerId: '90', githubOwnerLogin: 'Acme',
-            clientSecretConfigured: true, webhookSecretConfigured: false });
+            clientSecretConfigured: true, webhookSecretConfigured: kind === 'home' });
         const evidence = await readGitHubScopedApp(reference, 'verifyInstallation', { githubInstallationId: '80' });
         expect(evidence).toMatchObject({ ok: true, evidence: {
             githubAppId: '70', githubInstallationId: '80', githubOrganizationId: '90', githubOrganizationLogin: 'Acme',

@@ -29,7 +29,7 @@ export async function admitHostedDeploymentReceiptReadInTx(tx: Tx, accountId: st
     if ((input.targetLinkId !== undefined && input.targetLinkId !== row.targetLinkId)
         || (input.revision !== undefined && input.revision !== row.revision)) return deploymentFailure('deployment_conflict');
     const receipt = readHostedDeploymentReceipt(row.acceptedHostedOperation);
-    if (!receipt || receipt.brokerJob || receipt.brokerEffect) {
+    if (!receipt || receipt.brokerJob || receipt.brokerEffect || receipt.brokerPush) {
         return deploymentFailure('unsupported_action');
     }
     if (role === 'observe' && (!receipt.outcome || !('error' in receipt.outcome))) return deploymentFailure('unsupported_action');

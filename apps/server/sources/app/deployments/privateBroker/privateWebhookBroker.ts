@@ -1,7 +1,11 @@
 import { z } from 'zod/mini';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { GITHUB_APP_BROKER_SERVICE_V1 } from '@happier-dev/protocol/identity/githubApps';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { GITHUB_MANAGED_APP_BROKER_MODES } from '@/app/integrations/github/githubScopedAppActionIds';
+import { extractVerifiedGitHubInstallationIdV1 } from '@/app/plugins/webhooks/githubInstallationRouting';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { openPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
@@ -12,14 +16,15 @@ import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V
     BrokerWebhookEventSubmissionV1Schema,
     OperatorSlackWebhookVerificationV1Schema, PrivateWebhookVerificationV1Schema, createPrivateWebhookSigningInputV1, SignedPrivateWebhookCredentialV1Schema,
     BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerificationV1Schema, BrokerWebhookVerifierSettingsV1Schema,
-    type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
+    SharedGitHubWebhookVerificationV1Schema, type SharedGitHubWebhookVerifierReferenceV1,
+    type BrokerHostedPushAdmissionV1, type BrokerWebhookVerifierReferenceV1, type PrivateWebhookBrokerPin,
 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 
 import { readPluginWebhookSignedVerifierV1, verifyPluginWebhookEvidenceV1, type VerifiedPluginWebhookEventV1 } from '@/app/plugins/webhooks/verifiers/catalog';
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1, SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { parseSep3415WebhookPayload } from '@/app/plugins/webhooks/sep3415WebhookPayload';
 import type { BrokerEventWorkflowTriggerV1, BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import { brokerEntrySecret, openBrokerStoredEntrySecret, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
 import type { connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, verifyBrokerRequest } from './runPrivateBrokerOperation';
 
@@ -42,9 +47,48 @@ export async function readPrivateWebhookVerifierEntry(store: Pick<Store, 'readEn
     return verifier?.evidence.kind === 'signed' ? { row, verifier } : null;
 }
 
+export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'readEntries'>,
+    reference: Pick<SharedGitHubWebhookVerifierReferenceV1, 'homeId' | 'brokerId' | 'entryDigest'>) {
+    const [row] = await store.readEntries([reference.entryDigest]);
+    if (!row || row.withdrawn || !('owner' in row.scope) || row.scope.owner.kind !== 'home'
+        || row.scope.homeId !== reference.homeId || row.scope.brokerId !== reference.brokerId
+        || buildQualifiedPluginContributionKey(row.scope.ref.service) !== buildQualifiedPluginContributionKey(GITHUB_APP_BROKER_SERVICE_V1)
+        || !GITHUB_MANAGED_APP_BROKER_MODES[GITHUB_APP_BROKER_SERVICE_V1.localId].some(mode => mode === row.scope.authenticationModeId)) {
+        return null;
+    }
+    const verifier = readPluginWebhookSignedVerifierV1('github_hmac_sha256_v1');
+    return verifier && { row, verifier };
+}
+
 type SignedEvidence = NonNullable<ReturnType<typeof verifyPluginWebhookEvidenceV1>>;
 type EventDispatch = (reference: BrokerWebhookVerifierReferenceV1, permission: BrokerPermissionRefV1,
-    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) => Promise<BrokerEventWorkflowTriggerV1 | ActionExecuteFailure | void>;
+    event: VerifiedPluginWebhookEventV1, evidence: SignedEvidence, now: number) =>
+        Promise<BrokerEventWorkflowTriggerV1 | BrokerHostedPushAdmissionV1 | ActionExecuteFailure | void>;
+
+async function dispatchBrokerWebhookEvent(
+    reply: FastifyReply, dispatch: EventDispatch | undefined, reference: BrokerWebhookVerifierReferenceV1,
+    permissions: readonly BrokerPermissionRefV1[], event: VerifiedPluginWebhookEventV1 | null | undefined,
+    evidence: SignedEvidence, now: number,
+) {
+    if (!dispatch) return reply.code(503).send(brokerUnavailable());
+    const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
+    const hostedPush: BrokerHostedPushAdmissionV1[] = [];
+    let retry: ActionExecuteFailure | undefined;
+    if (event) {
+        for (const permission of permissions) {
+            const outcome = await dispatch(reference, permission, event, evidence, now).catch(brokerUncertain);
+            if (!outcome) continue;
+            if ('ok' in outcome) retry ??= outcome;
+            else if ('operationId' in outcome) hostedPush.push(outcome);
+            else workflowTriggers.push(outcome);
+        }
+    }
+    // A Home workflow delivery seals the complete trigger list. On retry it must still be able to publish that list.
+    // Shared GitHub admissions are independently recorded by operation ID and can be returned on a partial failure.
+    if (retry && hostedPush.length === 0) return reply.code(503).send(retry);
+    const result = { ok: true, ...evidence, workflowTriggers, ...(hostedPush.length > 0 ? { hostedPush } : {}) };
+    return retry ? reply.code(503).send(result) : result;
+}
 
 export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaited<ReturnType<typeof connectPrivateBrokerStore>>,
     settings: BrokerEntryKeyring & Readonly<{ brokerId: string;
@@ -90,8 +134,9 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
         const eventSubmission = BrokerWebhookEventSubmissionV1Schema.safeParse(request.body).data;
         const signed = eventSubmission ?? BrokerWebhookVerificationV1Schema.safeParse(request.body).data;
         const operator = signed ? undefined : OperatorSlackWebhookVerificationV1Schema.safeParse(request.body).data;
-        const pilot = signed || operator ? undefined : PrivateWebhookVerificationV1Schema.safeParse(request.body).data;
-        const input = signed ?? operator ?? pilot;
+        const sharedGithub = signed || operator ? undefined : SharedGitHubWebhookVerificationV1Schema.safeParse(request.body).data;
+        const pilot = signed || operator || sharedGithub ? undefined : PrivateWebhookVerificationV1Schema.safeParse(request.body).data;
+        const input = signed ?? operator ?? sharedGithub ?? pilot;
         if (!input) return reply.code(400).send(brokerUnavailable());
         const homeId = settings.authenticatedHome(request);
         if (!homeId || ('homeId' in input && (input.brokerId !== settings.brokerId || input.homeId !== homeId))) {
@@ -104,6 +149,26 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
         }
         const refused = () => reply.code(403).send(brokerFailure('webhook_signature_refused'));
         const now = new Date();
+        if ('operator' in input && input.operator === 'github') {
+            const credential = await readSharedGitHubWebhookVerifierEntry(store, input).catch(() => undefined);
+            if (credential === undefined) return reply.code(503).send(brokerUncertain());
+            if (!credential) return refused();
+            const { row, verifier } = credential;
+            const secret = await openBrokerStoredEntrySecret(settings, row.scope, row.envelope, brokerEntrySecret);
+            const key = secret?.credentialValues.webhookSecret;
+            const evidence = key && verifyPluginWebhookEvidenceV1(verifier, key, rawBody, { headers: input.headers, now });
+            if (!evidence) return refused();
+            if (!input.event) return { ok: true, ...evidence };
+            const { accountId, endpoint, eventPermissions } = input.event;
+            const reference: BrokerWebhookVerifierReferenceV1 = {
+                v: input.v, accountId, homeId, brokerId: input.brokerId, endpoint, verifierEntryDigest: input.entryDigest,
+            };
+            const installation = extractVerifiedGitHubInstallationIdV1(rawBody);
+            const event = verifier.projectEvent?.(rawBody, evidence.occurrenceId, now.getTime());
+            const projected = installation.ok && !installation.uninstall && event
+                ? { ...event, facts: { ...event.facts, githubInstallationId: installation.installationId } } : null;
+            return dispatchBrokerWebhookEvent(reply, settings.dispatchEvent, reference, eventPermissions, projected, evidence, now.getTime());
+        }
         if ('operator' in input) {
             const config = settings.slackWebhook;
             if (!config || config.opaqueRouteId !== input.opaqueRouteId) return reply.code(503).send(brokerUnavailable());
@@ -118,8 +183,6 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
             const { evidence, verifier, service } = credential;
             // An ordinary verification request ends here, before any permission lookup or write.
             if (!eventSubmission) return { ok: true, ...evidence };
-            const dispatch = settings.dispatchEvent;
-            if (!dispatch) return reply.code(503).send(brokerUnavailable());
             const { rawBodyBase64: _body, headers: _headers, eventPermissions, ...reference } = eventSubmission;
             const isSep3415 = service.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                 && service.localId === SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1;
@@ -127,15 +190,7 @@ export function registerPrivateWebhookBroker(app: FastifyInstance, store: Awaite
             const event = isSep3415
                 ? parsedEvent?.kind === 'event' ? { kind: parsedEvent.event.name, facts: { data: parsedEvent.event.data } } : null
                 : verifier.projectEvent?.(rawBody, evidence.occurrenceId, now.getTime());
-            const workflowTriggers: BrokerEventWorkflowTriggerV1[] = [];
-            if (event) {
-                for (const permission of eventPermissions) {
-                    const outcome = await dispatch(reference, permission, event, evidence, now.getTime());
-                    if (outcome && 'ok' in outcome) return reply.code(503).send(outcome);
-                    if (outcome) workflowTriggers.push(outcome);
-                }
-            }
-            return { ok: true, ...evidence, workflowTriggers };
+            return dispatchBrokerWebhookEvent(reply, settings.dispatchEvent, reference, eventPermissions, event, evidence, now.getTime());
         }
         // Older enrollments keep their existing pin and envelope until the App re-enrolls them.
         const { rawBodyBase64: _body, signature, provider, routeId, endpointId, endpointRevision, resourceRevision, ...scope } = input;

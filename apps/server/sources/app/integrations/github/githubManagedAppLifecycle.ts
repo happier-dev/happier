@@ -23,7 +23,7 @@ import type { TeamIdentityErrorCodeV1 } from "@happier-dev/protocol/teams";
 import { resolveManagedIdentityNetworkPolicyInTx } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import { readHomeConfigEnvInTx } from "@/app/home/settings/homeSettings";
-import { readHomeGithubAppConfiguration } from "@/app/plugins/webhooks/homeGithubApp";
+import { readHomeGithubAppConfiguration, readSharedGitHubWebhookVerifierReferenceV1 } from "@/app/plugins/webhooks/homeGithubApp";
 import { resolveSignedSharedWebhookRouteInTxV1 } from "@/app/plugins/webhooks/routeStore";
 import { withdrawHomeBrokerCredential } from "@/app/deployments/privateBroker/submitPrivateBrokerOperation";
 import { db } from "@/storage/db";
@@ -650,6 +650,8 @@ export type UpdateHomeGitHubAppRegistrationResult =
     | Readonly<{ status: "not_found" | GitHubAppManagementRefusal | "github_enterprise_origin_not_approved" | "github_app_mismatch" }>
     | Readonly<{ status: "revision_conflict"; registration: GitHubAppRegistrationView }>;
 
+class GitHubAppWebhookBindingUnavailable extends Error {}
+
 export async function updateGitHubAppRegistration(params: GitHubAppManagementAuthorizationInput & Readonly<{
     registrationId: string;
     expectedRevision: number;
@@ -756,15 +758,22 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
         const latestSecrets = updated.count === 0 ? decryptRegistrationSecrets(latest) : nextSecrets;
         if (updated.count === 1) {
             await recheckAdmission();
-            if (params.owner.kind === "home" && replacement?.webhookSecret) {
-                const configuredApp = readHomeGithubAppConfiguration(await readHomeConfigEnvInTx(tx));
+            if (params.owner.kind === "home" && (brokered || replacement?.webhookSecret)) {
+                const configuredApp = readHomeGithubAppConfiguration(await readHomeConfigEnvInTx(tx, params.env));
                 if (configuredApp?.registrationId === params.registrationId) {
-                    await resolveSignedSharedWebhookRouteInTxV1(tx, {
+                    const sharedGithub = readSharedGitHubWebhookVerifierReferenceV1(nextSecrets);
+                    const replacesSharedGithub = freshReference ? readSharedGitHubWebhookVerifierReferenceV1(currentSecrets) : undefined;
+                    if (brokered && !sharedGithub) {
+                        throw new GitHubAppWebhookBindingUnavailable();
+                    }
+                    const route = await resolveSignedSharedWebhookRouteInTxV1(tx, {
                         opaqueRouteId: configuredApp.opaqueRouteId,
                         contribution: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1,
                         verifierKind: "github_hmac_sha256_v1",
-                        configuredSecret: replacement.webhookSecret,
+                        ...(sharedGithub ? { sharedGithub } : { configuredSecret: replacement?.webhookSecret ?? undefined }),
+                        ...(replacesSharedGithub ? { replacesSharedGithub } : {}),
                     });
+                    if (brokered && !route) throw new GitHubAppWebhookBindingUnavailable();
                 }
             }
             await publishGitHubAppOwnerChangedInTx(tx, params.owner, params.registrationId, {
@@ -779,7 +788,12 @@ export async function updateGitHubAppRegistration(params: GitHubAppManagementAut
             ? { status: "revision_conflict", registration: projectRegistration(latest, latestSecrets) }
             : { status: "updated", registration: projectRegistration(latest, latestSecrets),
                 ...(freshReference ? { previousBrokerReference: previousReference } : {}) };
-    }, { isolationLevel: "Serializable" /* App configuration participates in current Home host policy and provider/directory admission. */ });
+    }, { isolationLevel: "Serializable" /* App configuration participates in current Home host policy and provider/directory admission. */ }).catch((error: unknown) => {
+        if (error instanceof GitHubAppWebhookBindingUnavailable) {
+            return { status: "broker_operation_unavailable", previousBrokerReference: undefined } as const;
+        }
+        throw error;
+    });
     const { previousBrokerReference, ...outcome } = result;
     if (previousBrokerReference) {
         await withdrawHomeBrokerCredential(previousBrokerReference, new AbortController().signal);

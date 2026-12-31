@@ -49,8 +49,9 @@ type HomeAppInstallation<Config extends Readonly<{ publicUrl: string }>, Ask> = 
     readConfig: (env: NodeJS.ProcessEnv, starting: boolean) => Promise<Config | null>;
     /** The values that name the app: an approval only counts for the app it was started with. */
     identity: (config: Config) => Readonly<Record<string, string>>;
-    /** Answers a start that needs no approval. */
-    alreadyConnected?: (input: Readonly<{ config: Config; accountId: string; ask: Ask }>) => Promise<object | null>;
+    /** Answers a start that needs no approval, including a lookup that cannot start one. */
+    alreadyConnected?: (input: Readonly<{ config: Config; accountId: string; ask: Ask }>) =>
+        Promise<Readonly<{ body: object; status?: 409 | 503 }> | null>;
     visit: (input: Readonly<{ config: Config; redirectUri: string; state: string; ask: Ask }>) => ProviderVisit | Promise<ProviderVisit>;
     finish: (input: Readonly<{
         config: Config; redirectUri: string; accountId: string; ask: Ask; carry: unknown; code: string | undefined;
@@ -117,7 +118,7 @@ export function registerHomeAppInstallationRoutes<Config extends Readonly<{ publ
         if (!current) return reply.code(404).send({ error: "route_unavailable" });
         const { config, redirectUri } = current;
         const connected = await installation.alreadyConnected?.({ config, accountId, ask });
-        if (connected) return reply.send(connected);
+        if (connected) return reply.code(connected.status ?? 200).send(connected.body);
         try {
             const authorizeUrl = await startVisit({ accountId, app: current.app, ask },
                 new Date(Date.now() + resolveOauthStateAttemptTtlMsFromEnv(homeEnv)), createRequestAbortSignal(reply),

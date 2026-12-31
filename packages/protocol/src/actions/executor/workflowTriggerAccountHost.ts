@@ -172,9 +172,13 @@ function bindSavedHealthTransitionHome<T extends AutomationTriggerDefinition>(tr
 }
 
 export type WorkflowWebhookPermissionChange = Readonly<{
-  previous: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'triggers'> | null;
+  previous: Pick<AutomationDefinitionListItem, 'id' | 'enabled' | 'triggers'>
+    & Partial<Pick<AutomationDefinitionDetail, 'executionRecipe'>> | null;
   next: AutomationDefinitionDetail | null;
   webhookEndpointId?: string;
+  caller?: Parameters<WorkflowTriggerAutomationOperations['create']>[3];
+  onWithdrawalFailure?: (cause: unknown) => void;
+  openDeployment?: (row: AutomationDefinitionDetail) => Promise<AutomationStoredWorkflowDefinitionV2 | undefined>;
   openEvent: (row: AutomationDefinitionDetail, triggerId: string) =>
     Promise<ReturnType<typeof readAccountStoredPluginEventTriggerV1>['definition']>;
 }>;
@@ -416,9 +420,14 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   const storedEvent = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => readAccountStoredPluginEventTriggerV1(row, triggerId, current, history));
   const reconcileWebhookPermissions = (previous: WorkflowWebhookPermissionChange['previous'], next: AutomationDefinitionDetail | null,
-    signal?: AbortSignal, webhookEndpointId?: string) =>
-    params.reconcileWebhookPermissions?.({ previous, next, webhookEndpointId, openEvent: async (row, triggerId) =>
-      (await storedEvent(row, triggerId, await resolveReadEncryption())).definition }, signal);
+    signal?: AbortSignal, webhookEndpointId?: string, caller?: WorkflowWebhookPermissionChange['caller'],
+    onWithdrawalFailure?: WorkflowWebhookPermissionChange['onWithdrawalFailure']) =>
+    params.reconcileWebhookPermissions?.({
+      previous, next, webhookEndpointId, caller, onWithdrawalFailure,
+      openEvent: async (row, triggerId) => (await storedEvent(row, triggerId, await resolveReadEncryption())).definition,
+      openDeployment: async row => row.deploymentEnvironment && row.executionRecipe?.v === 2
+        ? (await openWorkflowDefinition(row.executionRecipe)).context : undefined,
+    }, signal);
   const storedAccountAction = (row: AutomationDefinitionDetail, triggerId: string, current: AvailableAutomationAccountEncryptionV1) =>
     openRetained(current, history => readAccountStoredActionTriggerV1(row, triggerId, current, history));
   const workflowContent = async (workflowId: string) => {
@@ -1276,12 +1285,12 @@ if (trigger.kind === 'sessionLifecycle') {
         }
         if (existing && (existing.enabled || requested?.enabled === false)) {
           if (!existing.enabled || !savedHealthCheck || !environment) {
-            await reconcileWebhookPermissions(null, existing, signal);
+            await reconcileWebhookPermissions(null, existing, signal, undefined, caller);
             return existing;
           }
           const scopes = requesterScopes(existing);
           const committed = await commitRequesterScopes(scopes, scopes, async () => existing, undefined, signal);
-          await reconcileWebhookPermissions(null, committed, signal);
+          await reconcileWebhookPermissions(null, committed, signal, undefined, caller);
           return committed;
         }
         if (existing) {
@@ -1295,7 +1304,7 @@ if (trigger.kind === 'sessionLifecycle') {
               })),
             }, existing, false, armedWorkflow), existing, undefined, signal, caller), beforeWrite, signal, { ...existing, recipe: existing.executionRecipe,
             templateVersion: existing.templateVersion + 1, triggers: existing.triggers.map(definition => ({ id: definition.id, enabled: definition.enabled, definition })) });
-          await reconcileWebhookPermissions(existing, committed, signal);
+          await reconcileWebhookPermissions(existing, committed, signal, undefined, caller);
           return materializePrivateDetail(committed);
         }
         const nextTriggers = triggers.map(({ triggerId, trigger }) => ({ id: triggerId, enabled: trigger.enabled, definition: trigger }));
@@ -1333,7 +1342,7 @@ if (trigger.kind === 'sessionLifecycle') {
         }, beforeWrite, signal, { recipe: input.executionRecipe, triggers: nextTriggers, templateVersion: input.executionRecipe?.templateVersion ?? 1,
           workflowDefinitionId: input.workflowDefinitionId ?? null, scopeSessionId: input.scopeSessionId ?? null,
           fixedMachineId: fixedMachine(input.assignments ?? []) });
-        await reconcileWebhookPermissions(null, committed, signal);
+        await reconcileWebhookPermissions(null, committed, signal, undefined, caller);
         return materializePrivateDetail(committed);
       },
       reconcile: async (automationId, request, row, beforeWrite, signal, caller, preserveExistingCustody) => {
@@ -1487,10 +1496,13 @@ if (trigger.kind === 'sessionLifecycle') {
           templateVersion: input.executionRecipe?.templateVersion ?? row.templateVersion + 1,
           workflowDefinitionId: input.workflowDefinitionId === undefined ? row.workflowDefinitionId : input.workflowDefinitionId,
           scopeSessionId, fixedMachineId, conversationScope }, preserveExistingCustody);
-        await reconcileWebhookPermissions(row, committed, signal);
+        let webhookPermissionWithdrawalFailure: { cause: unknown } | undefined;
+        await reconcileWebhookPermissions(row, committed, signal, undefined, caller, cause => {
+          webhookPermissionWithdrawalFailure ??= { cause };
+        });
         const detail = await materializePrivateDetail(committed);
         const { brokerPermissionWithdrawal } = committed;
-        return brokerPermissionWithdrawal ? { ...detail, brokerPermissionWithdrawal } : detail;
+        return { ...detail, brokerPermissionWithdrawal, webhookPermissionWithdrawalFailure };
       },
       delete: async (automationId, current, signal) => {
         if (!params.workflowRequesterCustody && !params.reconcileWebhookPermissions) return params.automations.delete(automationId, current, signal);

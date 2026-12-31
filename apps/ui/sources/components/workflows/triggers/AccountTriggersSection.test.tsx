@@ -3271,7 +3271,8 @@ describe('Account Workflow Library and settings', () => {
         expect(screen.findByProps({ accessibilityLabel: 'workflows.triggers.then.message', value: 'The machine needs attention' })).toBeTruthy();
     });
 
-    it.each(['ask', 'automatic'] as const)('reopens saved push consent as Automatic and saves %s with its edited branch and retained trigger identity', async choice => {
+    it.each(['ask', 'automatic', 'hosted'] as const)('reopens saved push consent and saves the %s trigger with its retained identity', async choice => {
+        const hosted = choice === 'hosted';
         const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
         const { buildDeploymentPushRequest } = await import('./deploymentPushSetup');
         const { DeploymentPushTriggerFields } = await import('./DeploymentPushTriggerFields');
@@ -3291,16 +3292,34 @@ describe('Account Workflow Library and settings', () => {
         // Persisted HTTP data is a genuine boundary. This is the exact person-proof shape
         // produced by workflowTriggerActions.test.ts's Automatic save contract.
         const savedContext = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...savedContext,
-            deploymentTriggers: [{ triggerId, branch: 'main', paths: ['apps/web/**'] }],
-            actionApprovals: [{ triggerId, operation: {
-                parent: { actionId: 'workflow.trigger.add', input: { ...request, actionApproval: 'automatic' } },
-                approvedBy: { accountId: 'account-a' }, steps: [{ actionId: 'deployments.deploy',
-                    input: { serverId, environmentId: 'staging', targetLinkId: 'runtime', whenBusy: 'supersede' },
-                    binding: { kind: 'deployment_sha' } }],
-            } }] });
-        rows = [AutomationDefinitionDetailSchema.parse({ ...saved, executionRecipe: { ...recipe,
-            workflow: { t: 'plain', v: context } } })];
+        const { workspace: _workspace, ...hostedContext } = savedContext;
+        const context = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...(hosted ? hostedContext : savedContext),
+            deploymentTriggers: [{ triggerId, branch: 'main', ...(hosted ? { brokerManaged: true } : { paths: ['apps/web/**'] }) }],
+            ...(hosted ? {} : {
+                actionApprovals: [{ triggerId, operation: {
+                    parent: { actionId: 'workflow.trigger.add', input: { ...request, actionApproval: 'automatic' } },
+                    approvedBy: { accountId: 'account-a' }, steps: [{ actionId: 'deployments.deploy',
+                        input: { serverId, environmentId: 'staging', targetLinkId: 'runtime', whenBusy: 'supersede' },
+                        binding: { kind: 'deployment_sha' } }],
+                } }]
+            }),
+        });
+        const hostedSource = hosted ? createWorkflowAutomationTriggerDetailFixture(saved.id, {
+            triggerId,
+            trigger: { ...push, sourceConfig: { repositoryId: '123' }, observationTransport: {
+                kind: 'durablePush', webhookEndpointId: `wh_ep_${'A'.repeat(22)}`,
+                endpointMaterializationRef: { machineId: project.machineId, pluginId: push.eventRef.pluginId, materializationId: 'github' },
+                webhookRoutingSourceInstanceId: push.sourceInstanceId,
+            } },
+        }, saved.triggers[0]!.revision) : undefined;
+        rows = [AutomationDefinitionDetailSchema.parse({
+            ...saved,
+            ...(hostedSource ? { assignments: [], triggers: [hostedSource] } : {}),
+            executionRecipe: {
+                ...recipe, ...(hosted ? { placement: 'hosted_deploy_on_push' } : {}),
+                workflow: { t: 'plain', v: context },
+            },
+        })];
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
         const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
@@ -3322,11 +3341,18 @@ describe('Account Workflow Library and settings', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent())
             .toContain('deployApproval.automaticNamedDescription(name=Production)'));
         expect(screen.findByTestId('deployment-push-branch')?.props.value).toBe('main');
-        await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
+        if (!hosted) await act(async () => screen.changeTextByTestId('deployment-push-branch', ' release '));
         if (choice === 'ask') await screen.pressByTestIdAsync('deployment-push-approval:ask');
-        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(choice);
+        expect(screen.findByType(DeploymentPushTriggerFields).props.approval).toBe(hosted ? 'automatic' : choice);
         await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
         await waitForHomeGovernance(() => expect(writes()).toHaveLength(1));
+        if (hosted) {
+            expect(writtenContext(writes()[0]!)).toMatchObject({
+                deploymentTriggers: [{ triggerId, branch: 'main', brokerManaged: true }],
+            });
+            expect(rows[0]?.triggers.map(trigger => trigger.id)).toEqual([triggerId]);
+            return;
+        }
         if (choice === 'ask') expect(writtenContext(writes()[0]!)).not.toHaveProperty('actionApprovals');
         else expect(writtenContext(writes()[0]!)).toMatchObject({ actionApprovals: [{ triggerId, operation: {
             parent: { actionId: 'workflow.trigger.update' }, steps: [{ actionId: 'deployments.deploy',

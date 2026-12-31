@@ -104,6 +104,7 @@ export function parseAutomationObservationOnlyDefinitionV1(serialized: unknown):
 export const AutomationDeploymentTriggerFilterV1Schema = lazyZodSchema(() => z.strictObject({
   branch: z.optional(z.string().check(z.minLength(1))),
   paths: z.optional(z.array(z.string().check(z.minLength(1)))),
+  brokerManaged: z.optional(z.literal(true)),
 }));
 export const AutomationDeploymentTriggerV1Schema = lazyZodSchema(() => z.strictObject({
   triggerId: AutomationTriggerIdSchema,
@@ -211,8 +212,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
     workflow: AutomationStoredContentEnvelopeV1Schema,
-    /** Account triggers that take their Machine from an Action invocation or the source Session. */
-    placement: z.optional(z.enum(['action_invocation', 'source_session'])),
+    /** Account triggers whose execution does not come from a saved Workflow Machine. */
+    placement: z.optional(z.enum(['action_invocation', 'source_session', 'hosted_deploy_on_push'])),
     managedTarget: z.optional(z.nullable(AutomationManagedTargetV1Schema)),
     /** Content-free managed preset placement for unattended/scheduled sandbox acquisition. */
     presetTarget: z.optional(z.strictObject({
@@ -245,6 +246,11 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     if (value.selectedSessionId && (value.placement || value.reportOnly || value.presetTarget || value.poolTarget
       || value.deploymentEnvironment || value.privateProvisionArm || value.managedTarget)) {
       context.addIssue({ code: 'custom', path: ['selectedSessionId'], message: 'A picked Session supplies the execution placement' });
+    }
+    if (value.placement === 'hosted_deploy_on_push'
+      && (!value.deploymentEnvironment || value.deploymentEnvironment.previewRole
+        || value.presetTarget || value.poolTarget || value.privateProvisionArm || value.managedTarget)) {
+      context.addIssue({ code: 'custom', path: ['placement'], message: 'A hosted Deploy on push requires its Environment' });
     }
     if (value.workflow.t === 'plain') {
       const definition = definitionSchema.safeParse(value.workflow.v);

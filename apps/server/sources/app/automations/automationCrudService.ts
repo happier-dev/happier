@@ -108,7 +108,7 @@ import {
 import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } from "./automationAssignmentService";
 import { readStoredSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { isAutomationPlacementCustodyAllowed } from "./automationScopedTrigger";
-import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
+import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx, resolveEnvironmentAutomationPlacement } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { ensureAutomationScheduleCursorsTx, readBrokerSignedIntervalStart, readScheduleComputerHolds, resolveSchedulePauseThrough, resolveScheduledRunDueAt, startSignedIntervalInTx, updateAutomationSchedulePauseTx } from "./automationRunQueueService";
@@ -169,6 +169,8 @@ import { readAutomationRunCauseChainTx } from "./automationTriggerCauseChain";
 import { portableQueryChunks as automationPortableQueryChunks } from "@/storage/portableQueryChunks";
 import { updateRowsFromValuesInTx, type RowValueUpdate } from "@/storage/updateRowsFromValues";
 import { parseStoredSessionTurnFacts } from "@/app/session/turns/parseSessionTurnState";
+import { readBrokerGithubPushWebhookEndpointInTx } from "@/app/plugins/webhooks/endpointStore";
+import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { checkCurrentPluginWebhookEndpointCorrespondenceTxV1 } from "@/app/plugins/webhooks/endpointCorrespondence";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
@@ -518,6 +520,7 @@ function resolveTriggerDefinitionScheduleDbFields(
 }
 
 type AutomationPluginEventWriteInput = AutomationPluginEventDefinitionTriggerInput;
+type HostedPushTransport = Extract<AutomationPluginEventWriteInput['observationTransport'], { kind: 'durablePush' }>;
 type AutomationPlainPluginEventWriteInput = Exclude<
     AutomationPluginEventWriteInput,
     AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean }
@@ -656,6 +659,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
     allowSharedEnvironmentWatcher: boolean;
+    hostedPushTransport?: HostedPushTransport;
 }>): Promise<NormalizedAutomationPluginEventWrite> {
     const accountCurrentness = params.accountCurrentness
         ?? await fetchAutomationAccountCurrentnessWitnessTx(
@@ -664,6 +668,16 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
         );
     if (!accountCurrentness || accountCurrentness.mode !== "plain") {
         throw new AutomationStoredContentReadError("modeMismatch");
+    }
+    if (params.hostedPushTransport) {
+        return {
+            eventRef: params.input.eventRef,
+            sourceContractVersion: params.input.sourceContractVersion,
+            definition: createAutomationPluginEventTriggerDefinitionV1(params.input),
+            observationTransport: 'durablePush',
+            webhookEndpointId: params.hostedPushTransport.webhookEndpointId,
+            webhookRoutingSourceInstanceId: params.hostedPushTransport.webhookRoutingSourceInstanceId,
+        };
     }
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
@@ -801,6 +815,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean };
     allowSharedEnvironmentWatcher: boolean;
+    hostedPushTransport?: HostedPushTransport;
     now: Date;
 }>): Promise<Readonly<{
     sourceSelectorId: string;
@@ -843,6 +858,19 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
         throw new AutomationStoredContentReadError("contentInvalid");
     }
 
+    if (params.hostedPushTransport) {
+        return {
+            sourceSelectorId: params.input.sourceSelectorId,
+            sourceContractVersion: params.input.sourceContractVersion,
+            subjectKind: params.input.subjectKind ?? null,
+            subjectKey: params.input.subjectKey ?? null,
+            ...automationPluginEventTransportColumns({
+                observationTransport: 'durablePush',
+                webhookEndpointId: params.hostedPushTransport.webhookEndpointId,
+            }, params.now),
+            definitionEnvelope,
+        };
+    }
     const { transport, watcher, materialization, machine } = await admitAutomationEventWatcherTx(params);
     const contribution = await resolveCurrentAutomationEventContributionTx({
         tx: params.tx,
@@ -956,7 +984,8 @@ async function resolveAutomationDurablePushServerIdentityId(
 }
 
 function automationPluginEventTransportColumns(
-    event: NormalizedAutomationPluginEventWrite,
+    event: Pick<Extract<NormalizedAutomationPluginEventWrite, { observationTransport: 'durablePush' }>, 'observationTransport' | 'webhookEndpointId'>
+        | Extract<NormalizedAutomationPluginEventWrite, { observationTransport: 'checkpointedPull' | 'socket' }>,
     now: Date,
     retainedObservationStartsAt: Date | null = null,
 ): Readonly<{
@@ -4776,9 +4805,24 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     if (isHomeViewCheckReachedEventV1(params.input.eventRef)) {
         throw new AutomationValidationError("A Home check trigger requires its saved source");
     }
-    const observationEnvironment = parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment;
+    const placement = resolveEnvironmentAutomationPlacement({ templateCiphertext: params.automation.templateCiphertext,
+        cloudJobKind: null, triggers: [] });
+    const observationEnvironment = placement.kind === 'observation'
+        ? parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment : undefined;
+    let hostedPushTransport: HostedPushTransport | undefined;
     let allowSharedEnvironmentWatcher = false;
-    if (observationEnvironment) {
+    if (placement.kind === 'hosted') {
+        const transport = params.input.observationTransport;
+        if (transport.kind !== 'durablePush' || readManagedGithubRepositoryEventV1(params.input.eventRef) !== 'push') {
+            throw new AutomationValidationError('github_app_not_installed');
+        }
+        const endpoint = await readBrokerGithubPushWebhookEndpointInTx(params.tx, {
+            accountId: params.accountId, webhookEndpointId: transport.webhookEndpointId,
+            sourceInstanceId: transport.webhookRoutingSourceInstanceId,
+        });
+        if (!endpoint) throw new AutomationValidationError('github_app_not_installed');
+        hostedPushTransport = transport;
+    } else if (observationEnvironment) {
         const transport = params.input.observationTransport;
         if (transport.kind !== 'checkpointedPull') {
             throw new AutomationValidationError('Environment Event sources require checkpointed observation');
@@ -4810,6 +4854,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             accountCurrentness: params.accountCurrentness,
             input: params.input,
             allowSharedEnvironmentWatcher,
+            hostedPushTransport,
             now: params.now,
         });
         return {
@@ -4833,6 +4878,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         accountCurrentness: params.accountCurrentness,
         input: params.input,
         allowSharedEnvironmentWatcher,
+        hostedPushTransport,
     });
     const previousDefinition = params.existing?.kind === "pluginEvent" && !isHomeMonitorTrigger(params.existing)
         ? readPlainAutomationPluginEventDefinition(params.automation, params.existing)
@@ -5248,6 +5294,13 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
                 throw new AutomationValidationError(WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1);
             }
         }
+    }
+    if (recipe.kind === 'available' && recipe.recipe.placement === 'hosted_deploy_on_push') {
+        if (params.targetType !== null || params.workflowDefinitionId !== null || params.scopeSessionId !== null
+            || params.cloudTarget || params.consentOnly) {
+            throw new AutomationValidationError('Hosted Deploy on push requires an inline Account Workflow');
+        }
+        return;
     }
     if (params.cloudTarget) {
         if (params.targetType !== null || params.scopeSessionId !== null || params.assignments.length !== 0 || params.consentOnly) {
@@ -6388,11 +6441,15 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             await advanceAutomationTriggerSetRevisionTx(tx, existing, observationBoundaryNow, changedTrigger);
         }
 
-        const assignmentChange = params.input.assignments && !cleanupOnly
+        const assignments = params.input.assignments ?? (existing.deploymentEnvironmentId
+            && (effectiveTemplateCiphertext !== existing.templateCiphertext || (!existing.enabled && effectiveEnabled))
+            && resolveEnvironmentAutomationPlacement({ ...existing, templateCiphertext: effectiveTemplateCiphertext }).kind === 'hosted'
+            ? existing.assignments : undefined);
+        const assignmentChange = assignments && !cleanupOnly
             ? await replaceAutomationAssignmentsTx({ tx, accountId: params.accountId,
                 authentication: params.authentication, automationId: existing.id,
                 templateCiphertext: effectiveTemplateCiphertext,
-                assignments: params.input.assignments })
+                assignments })
             : null;
         if (Object.keys(automationUpdate).length === 0 && !scheduleChanged && !assignmentChange?.changed) return existing;
 

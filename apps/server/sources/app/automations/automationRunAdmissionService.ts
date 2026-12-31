@@ -422,6 +422,37 @@ type AutomationAdmissionTrigger = Prisma.AutomationTriggerGetPayload<{
     select: typeof automationAdmissionTriggerSelect;
 }>;
 
+export type AutomationTriggerAdmissionRef = Readonly<{
+    accountId: string;
+    automationId: string;
+    triggerId: string;
+}>;
+
+export async function readEnabledAutomationTriggerRefsInTx(
+    tx: Tx,
+    refs: readonly AutomationTriggerAdmissionRef[],
+): Promise<ReadonlySet<string>> {
+    if (refs.length === 0) return new Set();
+    const refKeys = new Set(refs.map(ref => `${ref.accountId}:${ref.automationId}:${ref.triggerId}`));
+    const rows = await tx.automationTrigger.findMany({
+        where: {
+            id: { in: [...new Set(refs.map(ref => ref.triggerId))] },
+            deletedAt: null,
+            automation: { deletedAt: null },
+        },
+        select: {
+            id: true,
+            automationId: true,
+            enabled: true,
+            automation: { select: { accountId: true, enabled: true } },
+        },
+    });
+    return new Set(rows.flatMap(row => {
+        const key = `${row.automation.accountId}:${row.automationId}:${row.id}`;
+        return row.automation.enabled && row.enabled && refKeys.has(key) ? [key] : [];
+    }));
+}
+
 function watchDeadlineId(request: AutomationRunAdmissionRequest, cause: AutomationRunCause): string | undefined {
     if (cause.kind === "conversation" && cause.triggerId && request.scopedConversationTrigger) {
         return automationPullRequestWatchDeadlineId(cause.triggerId);
@@ -1616,11 +1647,26 @@ export async function admitAutomationRunsTx(params: Readonly<{
         automation.id,
         parseAutomationTemplateOnce(automation.templateCiphertext),
     ] as const));
+    const hostedDeployOnPush = new Map<string, boolean>();
     const workflowRecipes = new Map(automations.flatMap((automation) => {
         const parsed = parsedTemplatesById.get(automation.id);
-        return parsed?.kind === "workflow" ? [[automation.id, parsed.recipe] as const] : [];
+        if (parsed?.kind !== 'workflow') return [];
+        if (parsed.recipe.placement === 'hosted_deploy_on_push') {
+            hostedDeployOnPush.set(automation.id, automation.enabled);
+            return [];
+        }
+        return [[automation.id, parsed.recipe] as const];
     }));
-    const manualWorkflowIds = [...new Set(eligibleAdmissions.flatMap(({ request, cause }) => {
+    const workflowRunAdmissions = eligibleAdmissions.filter(({ request, position }) => {
+        const enabled = hostedDeployOnPush.get(request.automationId);
+        if (enabled === undefined) return true;
+        // The signed Broker deployment admission owns this push. It must not also create a Workflow Run.
+        results[position] = { kind: 'ineligible', reason: !enabled ? 'automationDisabled'
+            : request.checkTriggerId !== undefined ? 'check_now_unsupported' : 'target_unavailable' };
+        return false;
+    });
+    if (workflowRunAdmissions.length === 0) return results;
+    const manualWorkflowIds = [...new Set(workflowRunAdmissions.flatMap(({ request, cause }) => {
         const workflow = workflowRecipes.get(request.automationId)?.workflow;
         if (cause.kind !== "manual" || !workflow) return [];
         const inline = workflow.t === "plain"
@@ -1645,7 +1691,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         manualScheduleZones.set(automationId, previous === undefined || previous === zone ? zone : null);
     }
     const scopedAutomations = new Set(automations.flatMap(row => row.scopeSessionId ? [row.id] : []));
-    const placedAdmissions = eligibleAdmissions.map(({ request, cause, position }) => {
+    const placedAdmissions = workflowRunAdmissions.map(({ request, cause, position }) => {
         const recipe = workflowRecipes.get(request.automationId);
         const placement = recipe?.placement;
         const selectedSessionId = cause.kind === "trigger" && cause.triggerKind === "schedule" && scopedAutomations.has(request.automationId)

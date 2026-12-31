@@ -236,15 +236,16 @@ export const PluginWebhookDiscordBrokerInstallationV1Schema = lazyZodSchema(() =
     installerUserId: z.string(),
 }));
 
-/** Asking for this Home's own GitHub App on one repository, whose events one computer then receives. */
+/** Without a receiving materialization, only look up this Account's existing connection. */
 export const GithubHomeAppInstallInputV1Schema = lazyZodSchema(() => z.strictObject({
   repository: z.string().check(z.regex(/^[^/\s]+\/[^/\s]+$/u)),
-  targetMaterialization: PluginMachineMaterializationRefV1Schema,
+  targetMaterialization: z.optional(PluginMachineMaterializationRefV1Schema),
 }));
 /** The repository already reaches this Account through the app, or where the person approves it. */
 export const GithubHomeAppInstallResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ connected: z.strictObject({
     webhookEndpointId: PluginWebhookEndpointIdV1Schema, sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
+    installationId: z.optional(z.string()), targetMaterialization: z.optional(PluginMachineMaterializationRefV1Schema),
   }) }),
   z.strictObject({ authorizeUrl: z.string() }),
 ]));
@@ -399,6 +400,7 @@ export const PluginWebhookHeartbeatReceiptEphemeralV1Schema = lazyZodSchema(() =
 const BrokerWebhookVerifierConfigurationV1Schema = lazyZodSchema(() => z.strictObject({
   routeId: DeploymentIdentifierV1Schema,
   kind: PluginWebhookSignedVerifierKindV1Schema,
+  githubInstallationId: z.optional(DeploymentIdentifierV1Schema),
   current: z.optional(z.strictObject({
     entryDigest: brokerDigestSchemaV1,
     signedEntry: z.optional(SignedBrokerEntryV1Schema),
