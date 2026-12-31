@@ -4329,7 +4329,7 @@ export class ApiSessionClient extends EventEmitter {
             ...(options?.signal ? { signal: options.signal } : {}) });
     }
 
-    async readCommittedCloudReplySequence(localId: string, signal = this.socketAckAbortController.signal): Promise<number | undefined> {
+    async readCommittedCloudReplySequence(localId: string, signal: AbortSignal = this.socketAckAbortController.signal): Promise<number | undefined> {
         const lookup = await this.readCommittedTranscriptMessageByLocalId(localId, { signal });
         if (lookup.type !== 'found') return undefined;
         const { message } = lookup;
