@@ -241,6 +241,7 @@ describe('requester credential disclosure at the human Action front door', () =>
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'legacy', secret },
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
                 ownerMetadata: row.ownerMetadata.v, randomBytes: getRandomBytes }) };
+        harness.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session } });
         harness.answer(serverId, 'POST /v2/sessions/read-batch', { select: body => ({ body: { results: [{ sessionId,
             detail: { status: 200, body: { session } },
             ...((body as { includeTurns?: boolean }).includeTurns !== false
