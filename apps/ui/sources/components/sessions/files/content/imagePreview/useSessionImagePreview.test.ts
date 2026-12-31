@@ -8,7 +8,7 @@ import { useSessionImagePreview } from './useSessionImagePreview';
 const sessionReadFile = vi.hoisted(() => vi.fn());
 const downloadDaemonSessionFileToDestination = vi.hoisted(() => vi.fn());
 const createObjectURL = vi.hoisted(() => vi.fn(() => 'blob:happier-preview-1'));
-const revokeObjectURL = vi.hoisted(() => vi.fn());
+const revokeObjectURL = vi.hoisted(() => vi.fn<(url: string) => void>());
 const socket = vi.hoisted(() => ({ lastConnectedAt: 1 }));
 const originalPlatformOS = Platform.OS;
 
@@ -27,7 +27,7 @@ vi.mock('@/sync/domains/state/storage', () => ({
         if (key === 'filesImagePreviewMaxBytes') return 3 * 1024 * 1024;
         return null;
     },
-    useSocketStatus: () => ({ lastConnectedAt: socket.lastConnectedAt }),
+    useSocketLastConnectedAt: () => socket.lastConnectedAt,
 }));
 
 vi.mock('@/text', async () => {
@@ -52,7 +52,7 @@ async function completeDownload(params: DownloadMockParams) {
     return { ok: true, name: 'photo.jpg', sizeBytes: 3 };
 }
 
-async function renderPhotoPreview(filePath: string, sizeBytes = 3) {
+async function renderPhotoPreview(filePath: string, sizeBytes: number | null = 3) {
     Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
     vi.stubGlobal('URL', { createObjectURL, revokeObjectURL });
     return await renderHook(() => useSessionImagePreview({
@@ -186,6 +186,54 @@ describe('useSessionImagePreview', () => {
         socket.lastConnectedAt = 2;
         const nextConnection = await renderPhotoPreview('remounted.jpg');
         await vi.waitFor(() => expect(nextConnection.getCurrent().status).toBe('loaded'));
+    });
+
+    it.each(['succeeds', 'fails'] as const)('keeps a picture loaded in one view when a second view\'s retry %s later', async (outcome) => {
+        const filePath = `shared-${outcome}.jpg`;
+        downloadDaemonSessionFileToDestination.mockResolvedValueOnce(CUT_OFF);
+        const thumbnail = await renderPhotoPreview(filePath);
+        await vi.waitFor(() => expect(thumbnail.getCurrent().status).toBe('error'));
+        const fullScreen = await renderPhotoPreview(filePath);
+        expect(fullScreen.getCurrent().status).toBe('error');
+
+        const firstRetry = createDeferred<void>();
+        const secondRetry = createDeferred<void>();
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+            await firstRetry.promise;
+            return await completeDownload(params);
+        });
+        downloadDaemonSessionFileToDestination.mockImplementationOnce(async (params: DownloadMockParams) => {
+            await secondRetry.promise;
+            return outcome === 'succeeds' ? await completeDownload(params) : CUT_OFF;
+        });
+        socket.lastConnectedAt = 2;
+        await thumbnail.rerender();
+        await fullScreen.rerender();
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(3);
+
+        createObjectURL.mockReturnValueOnce('blob:first');
+        firstRetry.resolve();
+        await vi.waitFor(() => expect(thumbnail.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:first' }));
+        if (outcome === 'succeeds') createObjectURL.mockReturnValueOnce('blob:second');
+        secondRetry.resolve();
+        await vi.waitFor(() => expect(fullScreen.getCurrent()).toMatchObject({ status: 'loaded', uri: 'blob:first' }));
+        expect(revokeObjectURL.mock.calls).toEqual(outcome === 'succeeds' ? [['blob:second']] : []);
+    });
+
+    it('does not ask again for a picture that turned out to be over the size limit', async () => {
+        downloadDaemonSessionFileToDestination.mockImplementation(async (params: DownloadMockParams) => {
+            const admitted = await params.onInit?.({ name: 'huge.jpg', sizeBytes: 4 * 1024 * 1024 });
+            return admitted?.success === false ? { ok: false, error: admitted.error } : await completeDownload(params);
+        });
+        const hook = await renderPhotoPreview('unknown-size.jpg', null);
+        await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
+
+        socket.lastConnectedAt = 2;
+        await hook.rerender();
+        await hook.unmount();
+        const remounted = await renderPhotoPreview('unknown-size.jpg', null);
+        expect(remounted.getCurrent().status).toBe('error');
+        expect(downloadDaemonSessionFileToDestination).toHaveBeenCalledTimes(1);
     });
 
     it('does not download a picture over the size limit after a reconnect', async () => {

@@ -2,8 +2,11 @@ import * as React from 'react';
 
 import { getImageMimeTypeFromPath } from '@/scm/utils/filePresentation';
 import { t } from '@/text';
-import { useSetting, useSocketStatus } from '@/sync/domains/state/storage';
-import { createSessionFilePreviewSource } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
+import { useSetting, useSocketLastConnectedAt } from '@/sync/domains/state/storage';
+import {
+    createSessionFilePreviewSource,
+    SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR,
+} from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 
 import { ImagePreviewCache, type ImagePreviewCacheKey, type ImagePreviewCacheValue } from './imagePreviewCache';
 
@@ -31,7 +34,8 @@ function readCachedPreview(
     connectedAt: number | null,
 ): ImagePreviewCacheValue | null {
     const cached = imagePreviewCache.get(key);
-    return cached?.status === 'error' && cached.connectedAt !== connectedAt ? null : cached;
+    if (cached?.status !== 'error' || cached.failedOnConnection === undefined) return cached;
+    return cached.failedOnConnection === connectedAt ? cached : null;
 }
 
 function runCleanup(cleanup: (() => void | Promise<void>) | null | undefined): void {
@@ -61,7 +65,7 @@ export function useSessionImagePreview(input: Readonly<{
 
     const mime = React.useMemo(() => resolveImageMimeType({ filePath, mimeType: input.mimeType }), [filePath, input.mimeType]);
     const canCache = Boolean(cacheKey);
-    const connectedAt = useSocketStatus().lastConnectedAt;
+    const connectedAt = useSocketLastConnectedAt();
     const connectedAtRef = React.useRef(connectedAt);
     connectedAtRef.current = connectedAt;
 
@@ -103,8 +107,8 @@ export function useSessionImagePreview(input: Readonly<{
         }
         return { status: 'loading', uri: null, error: null };
     });
-    // The connection the shown failure was read on. Undefined when reading again cannot help.
-    const failedReadConnectedAtRef = React.useRef<number | null | undefined>(undefined);
+    // The connection the shown failure happened on. Undefined when reading again cannot help.
+    const failedOnConnectionRef = React.useRef<number | null | undefined>(undefined);
     const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
     const handledRetryCountRef = React.useRef(retryCount);
     const transientCleanupRef = React.useRef<(() => void | Promise<void>) | null>(null);
@@ -118,7 +122,7 @@ export function useSessionImagePreview(input: Readonly<{
     React.useEffect(() => {
         const isRetry = handledRetryCountRef.current !== retryCount;
         handledRetryCountRef.current = retryCount;
-        failedReadConnectedAtRef.current = undefined;
+        failedOnConnectionRef.current = undefined;
 
         if (!enabled || !mime) {
             clearTransientPreview();
@@ -135,7 +139,7 @@ export function useSessionImagePreview(input: Readonly<{
             if (canCache) {
                 imagePreviewCache.set(
                     { sessionId, signature: cacheKey!, filePath },
-                    { status: 'error', error: errorMessage, connectedAt: connectedAtRef.current },
+                    { status: 'error', error: errorMessage },
                 );
             }
             clearTransientPreview();
@@ -152,7 +156,7 @@ export function useSessionImagePreview(input: Readonly<{
             }
             if (cached?.status === 'error') {
                 clearTransientPreview();
-                failedReadConnectedAtRef.current = cached.connectedAt;
+                failedOnConnectionRef.current = cached.failedOnConnection;
                 setState({ status: 'error', uri: null, error: cached.error });
                 return;
             }
@@ -160,19 +164,30 @@ export function useSessionImagePreview(input: Readonly<{
 
         let cancelled = false;
         const readConnectedAt = connectedAtRef.current;
+        // Another view of the same picture may have loaded it meanwhile. Replacing its entry would
+        // delete the file that view is showing.
+        const showPictureLoadedElsewhere = (): boolean => {
+            const cached = canCache ? imagePreviewCache.get({ sessionId, signature: cacheKey!, filePath }) : null;
+            if (cached?.status !== 'loaded') return false;
+            setState({ status: 'loaded', uri: cached.uri, svgXml: cached.svgXml ?? null, error: null });
+            return true;
+        };
         const reportFailure = (error: string) => {
-            if (readConnectedAt !== connectedAtRef.current) {
+            if (showPictureLoadedElsewhere()) return;
+            const canReadAgain = error !== SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR;
+            if (canReadAgain && readConnectedAt !== connectedAtRef.current) {
                 // Cut off by a connection that has been replaced since: not a failure to show, read it again.
                 retry();
                 return;
             }
+            const failedOnConnection = canReadAgain ? readConnectedAt : undefined;
             if (canCache) {
                 imagePreviewCache.set(
                     { sessionId, signature: cacheKey!, filePath },
-                    { status: 'error', error, connectedAt: readConnectedAt },
+                    { status: 'error', error, failedOnConnection },
                 );
             }
-            failedReadConnectedAtRef.current = readConnectedAt;
+            failedOnConnectionRef.current = failedOnConnection;
             setState({ status: 'error', uri: null, error });
         };
         clearTransientPreview();
@@ -194,7 +209,7 @@ export function useSessionImagePreview(input: Readonly<{
                 }
 
                 const source = res.source;
-                if (cancelled) {
+                if (cancelled || showPictureLoadedElsewhere()) {
                     runCleanup(source.cleanup);
                     return;
                 }
@@ -227,9 +242,9 @@ export function useSessionImagePreview(input: Readonly<{
 
     // A dropped connection cuts off whatever was being read. Read it once more on each newer connection.
     React.useEffect(() => {
-        const failedReadConnectedAt = failedReadConnectedAtRef.current;
-        if (state.status !== 'error' || failedReadConnectedAt === undefined) return;
-        if (failedReadConnectedAt !== connectedAt) retry();
+        const failedOnConnection = failedOnConnectionRef.current;
+        if (state.status !== 'error' || failedOnConnection === undefined) return;
+        if (failedOnConnection !== connectedAt) retry();
     }, [connectedAt, state]);
 
     React.useEffect(() => () => {

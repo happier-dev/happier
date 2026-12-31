@@ -12,8 +12,9 @@ export type ImagePreviewCacheValue =
         cacheSizeBytes?: number | null;
         cleanup?: (() => void | Promise<void>) | null;
     }>
-    // `connectedAt` is the connection the failed read was made on; a newer connection may read it again.
-    | Readonly<{ status: 'error'; error: string; connectedAt: number | null }>;
+    // `failedOnConnection` is the connection a read failed on: a newer one may read it again.
+    // It is absent when reading again cannot help.
+    | Readonly<{ status: 'error'; error: string; failedOnConnection?: number | null }>;
 
 export type ImagePreviewCacheEntry = Readonly<{
     value: ImagePreviewCacheValue;

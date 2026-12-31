@@ -8,7 +8,7 @@ import { createNativeCacheFileSink } from '@/sync/runtime/files/nativeCacheFileS
 import { resolveWebFileBufferMaxBytes } from '@/sync/runtime/files/webFileBufferBudget';
 
 const PREVIEW_CACHE_DIRECTORY_NAME = 'happier-previews';
-const PREVIEW_SIZE_LIMIT_ERROR = 'File exceeds preview size limit';
+export const SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR = 'File exceeds preview size limit';
 
 export type SessionFilePreviewSource = Readonly<{
     uri: string;
@@ -186,7 +186,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
             writeBytes: async (bytes) => {
                 downloadedBytes += bytes.byteLength;
                 if (maxBytes !== null && downloadedBytes > maxBytes) {
-                    throw new Error(PREVIEW_SIZE_LIMIT_ERROR);
+                    throw new Error(SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR);
                 }
                 await destination.writeBytes(bytes);
             },
@@ -195,7 +195,7 @@ export async function createSessionFilePreviewSource(input: Readonly<{
         },
         onInit: async (init) => {
             if (maxBytes !== null && init.sizeBytes > maxBytes) {
-                return { success: false, error: PREVIEW_SIZE_LIMIT_ERROR };
+                return { success: false, error: SESSION_FILE_PREVIEW_SIZE_LIMIT_ERROR };
             }
         },
         signal: input.signal ?? null,

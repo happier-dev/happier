@@ -2271,6 +2271,11 @@ export function useSocketStatus() {
   );
 }
 
+/** When the current socket connection was made. Changes once per connection, so it also identifies one. */
+export function useSocketLastConnectedAt(): number | null {
+  return getStorage()((state) => state.socketLastConnectedAt);
+}
+
 export function useEndpointConnectivity() {
   return getStorage()(
     useShallow((state) => ({
