@@ -184,7 +184,7 @@ function createReviewActionSpecs(): readonly [
     inputSchema: ReviewTryItComparisonStartV1Schema, outputSchema: ReviewTryItComparisonLinkV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
-    id: REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1, executionPlacement: 'account', requiredAuthority: 'account_automation',
+    id: REVIEW_TRY_IT_COMPARE_GET_ACTION_ID_V1, returnsContent: 'none', executionPlacement: 'account', requiredAuthority: 'account_automation',
     approval: { result: 'required' }, title: 'Read Review comparison', safety: 'safe', sideEffectClass: 'read',
     description: 'Read the tester’s paired before and after moments.',
     requesterAccountContentDemandForInput: () => true,
