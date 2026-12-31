@@ -352,7 +352,8 @@ describe('execution-run RPC Action settings provider', () => {
         ...(attachedCallerRunId ? { attachedCallerRunId } : {}) },
       admittedRestrictedSessionRunStart: { accountId: 'guest', sessionId: 'sess_1',
         targetKey: buildBackendTargetKeyV2(helper), agentStartAdmission: { workDepth: 1 } },
-      ...('requester' in row ? { actionRequestAttributionV1: { requester: { serverId: 'home', accountId: row.requester } } } : {}),
+      ...('requester' in row ? { actionRequestAttributionV1: { requestRef: 'turn-2',
+        requester: { serverId: 'home', accountId: row.requester }, persona: { serverId: 'home', sessionId: 'sess_1' }, origin: null } } : {}),
     });
     if (expected) {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { runId: 'helper-run' } });
