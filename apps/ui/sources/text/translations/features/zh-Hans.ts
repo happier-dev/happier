@@ -17779,6 +17779,7 @@ const runPageTranslations = { 'zh-Hans': {
             checking: '正在检查这里可以运行哪些智能体',
             unavailableTitle: '此会话中无法启动智能体',
             unavailableReason: '它的机器目前不提供审查、计划或委派任务。',
+            ownerOnly: '只有此会话的所有者可以在这里启动。',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "zh-Hans">;
 

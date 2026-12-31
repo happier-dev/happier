@@ -84,6 +84,31 @@ describe('overload recovery countdown', () => {
         expect(checkNow).toHaveBeenCalledExactlyOnceWith('check_now');
     });
 
+    it.each(['waiting', 'cancelled'] as const)('offers a check only while a wait runs, also when the Agent can always be asked (%s)', async status => {
+        const now = Date.now();
+        const resetAtMs = now + 60 * 60_000;
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', agentId: 'claude', occurredAt: now,
+            usageLimit: { v: 1, recoverability: 'wait', quotaScope: 'account', resetAtMs, retryAfterMs: null },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed', nowMs: now,
+            recoveryState: SessionUsageLimitRecoveryV1Schema.parse({
+                v: 1, status, issueFingerprint: buildUsageLimitIssueFingerprint(issue), runtimeAuthRecoveryAttemptId: 'wait',
+                armedAtMs: now, resetAtMs, nextCheckAtMs: status === 'waiting' ? resetAtMs : null, attemptCount: 0, maxAttempts: 0,
+                lastProbeError: null, selectedAuth: { kind: 'native' },
+            }),
+            checkNowSupported: true, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+        if (!presentation) throw new Error('Expected the usage limit card');
+        const { secondaryActions, ...banner } = presentation.banner;
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner {...banner} runtimeIssue={issue}
+            waiting={presentation.waiting} onActionPress={vi.fn()}
+            secondaryActions={secondaryActions.map(action => ({ ...action, key: action.kind, onPress: vi.fn() }))} />);
+        expect(screen.findByTestId('session-usageLimit-recovery-checkNow') !== null).toBe(status === 'waiting');
+        expect(screen.findByTestId(`session-usageLimit-recovery-${status === 'waiting' ? 'cancel' : 'enable'}`)).not.toBeNull();
+    });
+
     it('says the OpenAI API key has spent its credit when Codex reports a billing refusal', async () => {
         const { createCodexAppServerTurnFailure, readCodexAppServerFailureCause } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure');
         const { CODEX_OPENAI_API_KEY_SERVICE_ID } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys');

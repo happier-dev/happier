@@ -17898,6 +17898,7 @@ const runPageTranslations = { it: {
             checking: 'Verifica degli agenti disponibili qui',
             unavailableTitle: 'Gli agenti non possono partire in questa sessione',
             unavailableReason: 'La sua macchina al momento non offre revisioni, piani o attività delegate.',
+            ownerOnly: 'Solo il proprietario di questa sessione può avviarlo qui.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "it">;
 

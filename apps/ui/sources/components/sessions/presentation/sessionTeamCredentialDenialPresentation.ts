@@ -18,6 +18,8 @@ export type SessionTeamCredentialDenialPresentation = Readonly<{
     resourceId: string | null;
     title: string;
     body?: string;
+    /** The refusal in one line, for a place that shows no second text: the title, and its reason where the title isn't one. */
+    line: string;
     actionLabel: string;
 }>;
 
@@ -73,14 +75,17 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
         usageLimit?.remaining === undefined ? null : t('teams.credentials.limits.remaining', { remaining: usageLimit.remaining }),
         usageLimit === null ? null : formatLimitResetUtc(usageLimit.resetsAtUtc),
     ].filter((part): part is string => Boolean(part));
+    const title = reconnect?.title ?? shareTitle ?? t(reason === 'broker_unavailable'
+        ? 'teams.credentials.sessionBrokerUnreachableTitle'
+        : 'teams.credentials.sessionDeniedTitle');
+    const body = details.join(' · ');
     return {
         kind: 'team-credential-denied',
         action: 'choose-model',
         resourceId,
-        title: reconnect?.title ?? shareTitle ?? t(reason === 'broker_unavailable'
-            ? 'teams.credentials.sessionBrokerUnreachableTitle'
-            : 'teams.credentials.sessionDeniedTitle'),
-        ...(details.length > 0 ? { body: details.join(' · ') } : {}),
+        title,
+        ...(body ? { body } : {}),
+        line: shareTitle || !body ? title : `${title} · ${body}`,
         actionLabel: t('session.providerBinding.chooseModelAction'),
     };
 }

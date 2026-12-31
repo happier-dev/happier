@@ -1117,7 +1117,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewerNeeded = options.targetRequirement !== null ? chooseWho : null;
     const unavailableReason = (!usesSessionSelection && (exactSettings === null || !profileCatalogReady))
         || (props.sessionId !== null && !session) ? t('common.loading')
-        : !canSendMessages || sharedSession && !usesSessionSelection ? t('errors.permissionDenied')
+        : sharedSession && intent ? t('runPage.launcher.ownerOnly')
+        : !canSendMessages ? t('errors.permissionDenied')
         : canLaunchExecutionRuns !== true ? blockedReason ?? t('runPage.launcher.unavailableReason')
         : usesSessionSelection ? null
         : reviewerNeeded ?? reviewStartBlock

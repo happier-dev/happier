@@ -17931,6 +17931,7 @@ const runPageTranslations = { ru: {
             checking: 'Проверяем, какие агенты могут работать здесь',
             unavailableTitle: 'В этой сессии нельзя запустить агентов',
             unavailableReason: 'Её машина сейчас не предлагает ревью, планы или поручения.',
+            ownerOnly: 'Запустить это здесь может только владелец этой сессии.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "ru">;
 

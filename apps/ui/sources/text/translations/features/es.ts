@@ -17789,6 +17789,7 @@ const runPageTranslations = { es: {
             checking: 'Comprobando qué agentes pueden ejecutarse aquí',
             unavailableTitle: 'Los agentes no pueden empezar en esta sesión',
             unavailableReason: 'Su máquina no ofrece ahora revisiones, planes ni tareas delegadas.',
+            ownerOnly: 'Solo el propietario de esta sesión puede iniciar esto aquí.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "es">;
 

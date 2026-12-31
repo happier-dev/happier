@@ -17839,6 +17839,7 @@ const runPageTranslations = { ja: {
             checking: 'ここで動かせるエージェントを確認しています',
             unavailableTitle: 'このセッションではエージェントを開始できません',
             unavailableReason: 'このマシンは現在、レビュー・プラン・委任タスクを提供していません。',
+            ownerOnly: 'ここで開始できるのは、このセッションの所有者だけです。',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "ja">;
 

@@ -279,6 +279,37 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('reads why a shared credential refused the turn on a phone, not only what to press', async () => {
+    const { presentSessionTeamCredentialDenial } = await import('@/components/sessions/presentation/sessionTeamCredentialDenialPresentation');
+    const { resolveSessionViewConnectionStatus } = await import('@/components/sessions/shell/view/resolveSessionViewConnectionStatus');
+    const denial = presentSessionTeamCredentialDenial({ resolveResourceDisplayName: () => 'Acme OpenAI', issue: {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'team_credential', source: 'team_credential', occurredAt: 1,
+      sanitizedPreview: 'Refused', teamCredential: { v: 1, resourceId: 'resource-acme', reasonCode: 'reasoning_effort_not_allowed' },
+    } })!;
+    const status = resolveSessionViewConnectionStatus({
+      connectedServicesRestartState: null, restartingText: '', switchFailedText: '', inactiveStatusText: null, sessionStatusResuming: false,
+      sessionStatusState: 'failed', sessionStatusText: 'Error', sessionStatusColor: '#b00', sessionStatusDotColor: '#b00', sessionStatusPulsing: false,
+      providerBinding: { text: denial.line, wrapText: true, wrapAction: true, statesFailure: true, action: denial.action, color: '#b60' },
+    })!;
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: 358 }}>
+          <SessionInstrumentStrip connectionStatus={{ ...status, action: { label: denial.actionLabel, onPress: () => {} } }} />
+        </View>,
+      );
+    });
+    expect(host.textContent).toContain(denial.body);
+    const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [denial.line, denial.actionLabel], settle: (replay) => act(replay) });
+    const sentence = layout.rect('agent-input-connection-status-text');
+    expect(sentence.clipped).not.toBe(true);
+    // The strip's own reading width beside a short action; a longer one goes below.
+    expect(sentence.right - sentence.left).toBeGreaterThanOrEqual(200);
+    expect(layout.rect('agent-input-connection-recovery').right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
+  });
+
   it('gives a refused start its own row when the draft actions would press it into a narrow column', async () => {
     const refusal = 'DB_PASSWORD is linked to a vault, which can’t be read on this computer. Save the value itself in Secrets, or start on another computer of your own.';
     host = document.createElement('div');

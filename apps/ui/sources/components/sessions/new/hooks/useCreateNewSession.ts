@@ -403,7 +403,7 @@ type ProfileLaunchFailure = Readonly<{
     }>;
 }>;
 
-type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' }>;
+type NewSessionActionFailureLine = AgentSessionStartBlockLine & Readonly<{ refusalSource: 'pool' | 'start' | 'worktreeName' | 'model' }>;
 
 type NewSessionLaunchFailure = Readonly<{ scopeKey: string }> & (
     | Readonly<{ kind: 'preparation'; cause: 'target_changed' }>
@@ -563,6 +563,8 @@ function buildLaunchErrorScopeKey(
         ...(kind === 'botStart' ? [params.botDraftConfigurationKey] : []),
         // A start refused for the worktree the person named says nothing about another one.
         ...(kind === 'start' && checkout && !checkout.automatic ? [checkout.displayName, checkout.baseRef, checkout.branchMode] : []),
+        // Nor does one refused for the model, or for having none, about the one chosen since.
+        ...(kind === 'start' && modelRef ? [sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef))] : []),
         ...(kind === 'provider' ? [modelRef
             ? sessionModelSelectionKey(sessionModelPickerValueFromRef(modelRef)) : params.modelMode] : []),
     ]);
@@ -4512,13 +4514,15 @@ export function useCreateNewSession(params: Readonly<{
         const details = showStartFailureDetails ? { label: t('approvals.technicalDetails'), testID: 'new-session-start-failure-details',
             onPress: showStartFailureDetails } : undefined;
         const uncertain = code !== null && isActionOutcomeUnknownErrorCodeV1(code);
-        const retry = retryable && !uncertain
+        const causeCode = failure.failureCause && 'errorCode' in failure.failureCause ? failure.failureCause.errorCode : null;
+        // The same start asks the same question again: only a model answers it, and the screen leads there.
+        const needsModel = [code, causeCode].includes('team_credential_model_selection_required');
+        const retry = retryable && !uncertain && !needsModel
             ? { label: t('common.retry'), testID: 'new-session-start-failure-retry', onPress: retryProviderLaunch } : undefined;
         const recovery = failure.recovery ? { ...failure.recovery, testID: 'new-session-start-failure-open-session' } : undefined;
         const action = poolRecovery?.action ?? recovery ?? retry;
-        const nameTaken = failure.failureCause && 'errorCode' in failure.failureCause
-            && failure.failureCause.errorCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
-        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : 'start',
+        const nameTaken = causeCode === SCM_OPERATION_ERROR_CODES.CONFLICTING_WORKTREE;
+        return { refusalSource: poolRecovery ? 'pool' : nameTaken ? 'worktreeName' : needsModel ? 'model' : 'start',
             text: uncertain ? t('toolView.pending.unknownDescription') : failure.reason ?? t('newSession.failedToStart'), wrapText: true,
             action: action ?? details,
             secondaryAction: poolRecovery?.secondaryAction ?? (action ? details : undefined) };

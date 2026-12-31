@@ -338,6 +338,17 @@ describe('resolveSessionViewConnectionStatus', () => {
             });
         });
 
+        it('says why the turn failed when the shared credential refused it, never only that it failed', () => {
+            const refusal = { text: 'A shared credential refused this request · Tokens · 0 remaining', wrapText: true, wrapAction: true,
+                statesFailure: true, action: 'choose-model', color: 'attention-color' } as const;
+            const expected = { text: refusal.text, wrapText: true, wrapAction: true, providerBindingAction: 'choose-model' };
+            expect(resolveSessionViewConnectionStatus({ ...baseInput, providerBinding: refusal })).toMatchObject(expected);
+            const failed = { ...baseInput, sessionStatusState: 'failed', sessionStatusText: 'Error', sessionUnservable: true, providerBinding: refusal } as const;
+            expect(resolveSessionViewConnectionStatus(failed)).toMatchObject(expected);
+            expect(resolveSessionViewConnectionStatus({ ...failed, pendingQueue: { line: null, countText: '1 queued' } })?.text)
+                .toBe(`${refusal.text} · 1 queued`);
+        });
+
         it.each(['permission_required', 'action_required'] as const)(
             'keeps a request visible alongside binding recovery (%s)',
             (state) => {

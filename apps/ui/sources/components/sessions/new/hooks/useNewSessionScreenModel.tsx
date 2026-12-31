@@ -5949,6 +5949,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 } : actionStartFailureLine.action,
             };
         }
+        if (actionStartFailureLine?.refusalSource === 'model') return {
+            ...actionStartFailureLine,
+            action: { label: t('session.providerBinding.chooseModelAction'), testID: 'new-session-start-failure-choose-model', onPress: openRequiredModelPicker },
+            secondaryAction: actionStartFailureLine.action,
+        };
         if (!failedProgram || !profileLaunchFailure) return actionStartFailureLine;
         const programVariable = ownsFailedPreset
             ? failedPreset?.environmentVariables.filter(variable => variable.name === failedProgram.envKey).pop() : undefined;
@@ -5962,7 +5967,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : { action: failedProgram.details }),
         };
     }, [actionStartFailureLine, checkoutChipModel, checkoutCreationDraft, commitLinkedCheckout, failedPreset, failedProgram, openProfileEdit,
-        ownsFailedPreset, profileLaunchFailure, selectedMachineId]);
+        openRequiredModelPicker, ownsFailedPreset, profileLaunchFailure, selectedMachineId]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId

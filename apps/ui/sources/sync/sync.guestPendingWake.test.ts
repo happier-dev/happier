@@ -172,7 +172,8 @@ describe('Send now on an inactive shared Session', () => {
                 // The same words and the same way to the Agent's page as a refused Resume.
                 expect(result).toMatchObject({ ok: false });
                 expect(Modal.alert).toHaveBeenCalledExactlyOnceWith(
-                    t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'tester.local' }), t('machineAgents.draftKept'),
+                    t('machineAgents.spawnSignedOut', { agent: 'Claude', machine: 'tester.local' }),
+                    `${t('machineAgents.signInOrSwitchMachine', { agent: 'Claude' })}\n\n${t('machineAgents.draftKept')}`,
                     expect.arrayContaining([expect.objectContaining({ text: t('machineAgents.actionSignIn') })]));
             } else {
                 expect(acceptedOriginal).toBeUndefined();

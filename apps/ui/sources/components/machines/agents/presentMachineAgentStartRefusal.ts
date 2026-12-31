@@ -28,6 +28,11 @@ function machineAgentSetupOwnerCopy(owner: string | null): string {
   return owner ? t('machineAgents.setupOwner', { owner }) : t('machineAgents.setupMachineOwner');
 }
 
+/** What a signed-out Agent needs next: the person signs in, or asks the owner of a shared Machine to. */
+function machineAgentSignInRecovery(agent: string, shared: boolean): string {
+  return shared ? t('machineAgents.sharedSignInRecovery', { agent }) : t('machineAgents.signInOrSwitchMachine', { agent });
+}
+
 function machineAgentCredentialRecovery(
   code: MachineAgentStartRefusalCode,
   failureCause: SessionSpawnLaunchErrorV1['failureCause'],
@@ -77,10 +82,7 @@ export function describeInlineMachineAgentStartRefusal(
   if (requesterRecovery) return requesterRecovery;
   const title = machineAgentStartRefusalTitle(code, names);
   if (code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
-    const recovery = requesterMachine
-      ? t('machineAgents.sharedSignInRecovery', { agent })
-      : t('machineAgents.signInOrSwitchMachine', { agent });
-    return `${title} ${recovery}`;
+    return `${title} ${machineAgentSignInRecovery(agent, requesterMachine !== undefined)}`;
   }
   const installFailure = machineAgentInstallFailure(refusal.installFailureCode);
   if (installFailure) return `${title} ${installFailure}`;
@@ -135,7 +137,9 @@ export function presentMachineAgentStartRefusal(
   const { setupTarget } = refusal;
   Modal.alert(
     requesterRecovery ?? machineAgentStartRefusalTitle(refusal.code, names),
-    [...(installFailure ? [installFailure] : []), t('machineAgents.draftKept'), ...(needsSetup && refusal.setupOwnerName !== undefined
+    [...(installFailure ? [installFailure] : []),
+      ...(needsSetup || requesterRecovery ? [] : [machineAgentSignInRecovery(refusal.agentTitle, refusal.setupOwnerName !== undefined)]),
+      t('machineAgents.draftKept'), ...(needsSetup && refusal.setupOwnerName !== undefined
       ? [machineAgentSetupOwnerCopy(refusal.setupOwnerName)]
       : [])].join('\n\n'),
     [

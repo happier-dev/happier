@@ -6657,8 +6657,10 @@ export function useSessionComposerController({
             ? findProviderRefusedMessage(discardedMessages, providerLaunchBinding.connectionId)?.id : undefined, [discardedMessages, providerLaunchBinding]);
         const providerBindingLine = React.useMemo<SessionViewProviderBindingLine | null>(() => providerBindingBanner
             ? {
-                text: providerBindingBanner.title,
-                ...(providerBindingBanner.body ? { detail: providerBindingBanner.body } : {}),
+                // A refusal says its reason in the line itself: a phone has no tooltip to read it in.
+                ...(providerBindingBanner.kind === 'team-credential-denied'
+                    ? { text: providerBindingBanner.line, wrapText: true, wrapAction: true, statesFailure: true }
+                    : { text: providerBindingBanner.title, ...(providerBindingBanner.body ? { detail: providerBindingBanner.body } : {}) }),
                 ...('wrapText' in providerBindingBanner ? { wrapText: true } : {}),
                 // Only the connection's own settled state is why a message was refused; a change or an unanswered check isn't.
                 ...(providerRefusedMessageId && (providerBindingBanner.kind === 'disabled' || providerBindingBanner.kind === 'unavailable'

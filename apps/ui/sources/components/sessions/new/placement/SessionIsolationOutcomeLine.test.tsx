@@ -87,9 +87,9 @@ describe('session isolation outcome line', () => {
         expect(link).toBeUndefined();
     });
 
-    it('names the shared Machine owner even when the run is direct', async () => {
+    it('leaves whose Machine it runs on to the status badge above the composer', async () => {
         const { text } = await render({ sharedMachine: { machine: 'devbox', owner: 'Alice' } });
-        expect(text).toContain('machineRequester.runsOn');
+        expect(text).toBe('');
     });
 
     it('explains a worktree and carries the typed reason when the Machine policy is unreadable', async () => {
@@ -296,7 +296,7 @@ describe('session isolation outcome line', () => {
 
         const shared = await render({ remoteWorkspace, sharedMachine: { owner: 'Sam', machine: 'devbox' } });
         expect.soft(shared.text).toContain('newSession.remoteWorkspaceWhere.outcomeCopyOnce');
-        expect.soft(shared.text).toContain('machineRequester.runsOn');
+        expect.soft(shared.text).not.toContain('machineRequester.runsOn');
 
         const original = await render({ snapshot: stored, outcome: proposal, remoteWorkspace: inPlace });
         expect(original.text).toContain('newSession.remoteWorkspaceWhere.agentInWorkspaceOutcome');

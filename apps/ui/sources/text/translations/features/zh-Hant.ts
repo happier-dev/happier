@@ -17800,6 +17800,7 @@ const runPageTranslations = { 'zh-Hant': {
             checking: '正在檢查這裡可以執行哪些智慧代理',
             unavailableTitle: '這個工作階段無法啟動智慧代理',
             unavailableReason: '它的機器目前不提供審查、計畫或委派任務。',
+            ownerOnly: '只有此工作階段的擁有者可以在這裡啟動。',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "zh-Hant">;
 

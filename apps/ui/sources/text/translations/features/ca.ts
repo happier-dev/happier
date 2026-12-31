@@ -17890,6 +17890,7 @@ const runPageTranslations = { ca: {
             checking: 'S’està comprovant quins agents poden funcionar aquí',
             unavailableTitle: 'Els agents no poden començar en aquesta sessió',
             unavailableReason: 'La seva màquina ara no ofereix revisions, plans ni tasques delegades.',
+            ownerOnly: 'Només el propietari d’aquesta sessió pot iniciar això aquí.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "ca">;
 

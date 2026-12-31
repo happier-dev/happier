@@ -17926,6 +17926,7 @@ const runPageTranslations = { fr: {
             checking: 'Vérification des agents disponibles ici',
             unavailableTitle: 'Aucun agent ne peut démarrer dans cette session',
             unavailableReason: 'Sa machine ne propose pas de revues, de plans ni de tâches déléguées pour le moment.',
+            ownerOnly: 'Seul le propriétaire de cette session peut lancer ça ici.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "fr">;
 

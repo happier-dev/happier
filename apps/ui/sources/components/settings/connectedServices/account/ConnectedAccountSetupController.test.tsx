@@ -4820,6 +4820,31 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } }));
     });
 
+    it.each([1440, 390])('offers no Share for an account whose sign-in can never work again (%i px)', async width => {
+        const source = { kind: 'connected_account' as const, serverId: account.home.id, account: { service, accountId: 'account-1' } };
+        const detail = (authenticationModeId: string | null) => <OverlayPortalProvider>
+            <QualifiedAccountDetailView account={source.account} serviceLabel="Acme Work" status="needs_reauth" authenticationModeId={authenticationModeId}
+                presentation={{ primaryLabel: 'Work account', accessibilityLabel: 'Work account' }} shareSource={source} onDisconnect={async () => {}} />
+            <OverlayPortalHost />
+        </OverlayPortalProvider>;
+        const screen = await renderScreen(detail('oauth'), { createNodeMock: () => ({
+            // Host layout/ref measurement is absent from react-test-renderer.
+            offsetTop: 0,
+            offsetHeight: 120,
+            getBoundingClientRect: () => ({ x: 0, y: 60, left: 0, top: 60, width, height: 120, right: width, bottom: 180 }),
+            measureInWindow: (read: (x: number, y: number, width: number, height: number) => void) => read(0, 60, width, 120),
+        }) });
+        await act(async () => invokeTestInstanceHandler(screen.findHostByTestId('qualified-account-detail'), 'onLayout', {
+            nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } },
+        }));
+        await screen.pressByTestIdAsync('qualified-account-detail:more');
+        // Signing in again repairs this one, so it can still be shared.
+        await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:share'), screen.getTextContent()).not.toBeNull());
+        await screen.update(detail(null));
+        expect(screen.findHostByTestId('qualified-account-detail:share')).toBeNull();
+        expect(screen.findHostByTestId('qualified-account-detail:menu:disconnect')).not.toBeNull();
+    });
+
     it('offers the ways that still work for a kept sign-in even when no computer is there to describe the service', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'needs_reauth', authenticationModeId: null, revisionSemantics: 'legacy_unfenced', credentialRevision: null,

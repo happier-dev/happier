@@ -136,6 +136,8 @@ export type RunPageTranslations = Readonly<{
         checking: string;
         unavailableTitle: string;
         unavailableReason: string;
+        /** A colleague in a shared Session: Reviews, plans and tasks start with its owner's sign-ins. */
+        ownerOnly: string;
     }>;
 }>;
 
@@ -270,5 +272,6 @@ export const runPageTranslationsEnglish = { en: {
             checking: 'Checking which agents can run here',
             unavailableTitle: 'Agents can’t start in this session',
             unavailableReason: 'Its machine doesn’t offer reviews, plans or delegated tasks right now.',
+            ownerOnly: 'Only this session’s owner can start this here.',
         },
     } } as const satisfies Pick<Record<string, RunPageTranslations>, "en">;

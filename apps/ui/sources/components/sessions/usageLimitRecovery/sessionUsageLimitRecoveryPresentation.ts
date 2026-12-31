@@ -607,7 +607,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
                     accessibilityLabel: consumeResetCreditLabel,
                     testID: 'session-usageLimit-recovery-consumeResetCredit',
                 }] : []),
-                ...(!lifted && !needsPerson && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
+                // A wait the person ended has nothing left to check; the main action starts it again.
+                ...(!lifted && !needsPerson && checkNowSupported && params.recoveryState?.status !== 'cancelled' && !isSessionUsageLimitRecoveryCheckNowAction(mode)
                     && (!params.guest || waiting) && mayViewerAct(params.guest, 'check_now') ? [{
                     kind: 'check_now' as const,
                     label: checkNowLabel,

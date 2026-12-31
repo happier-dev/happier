@@ -544,7 +544,8 @@ it.each([390, 1440])('gives the page-owned composer the bottom only at %ipx and 
 });
 
 
-it.each([false, true])('restores the originating phone footer only when Send hands off the draft (accepted=%s)', async (accepted) => {
+it.each([false, true, 'needs model'] as const)('restores the originating phone footer only when Send hands off the draft (accepted=%s)', async (outcome) => {
+  const accepted = outcome === true;
   const [{ createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary },
     { createExistingSessionDirectoryPreflightResult, createPlainSessionByIdResponseFixture, createSessionFixture },
     { RPC_METHODS }, { socketRpcCodec },
@@ -598,7 +599,9 @@ it.each([false, true])('restores the originating phone footer only when Send han
               executionTarget: { serverId: account.serverId, machineId: machine.id },
               organizationPlacement: { folderId: null, tagIds: [] },
               initialInput: { status: 'accepted', localId: 'page-owned-input' },
-            } : { type: 'error', code: 'permission_denied', retryable: false });
+            } : outcome === 'needs model' ? { type: 'error', code: 'spawn_failed', retryable: true, launchError: {
+              kind: 'launch_error', code: 'team_credential_model_selection_required', message: 'Choose a Team model before starting this session.',
+            } } : { type: 'error', code: 'permission_denied', retryable: false });
           return { ok: true, result: await socketRpcCodec.encodeResponse(content, result, request.callId) };
         };
       },
@@ -637,6 +640,13 @@ it.each([false, true])('restores the originating phone footer only when Send han
       expect(composer().textContent).toBe(prompt);
       expect(getComputedStyle(bar).display).toBe('none');
       expect(bar.getAttribute('aria-hidden')).toBe('true');
+      // Trying again can't answer "choose a model"; the line leads to the models instead.
+      expect(find('new-session-start-failure-retry')).toBeFalsy();
+      expect(Boolean(find('new-session-start-failure-choose-model'))).toBe(outcome === 'needs model');
+      if (outcome === 'needs model') {
+        await React.act(async () => find('new-session-start-failure-choose-model').click());
+        await vi.waitFor(() => expect(document.querySelector('[data-testid^="model-picker"], [data-testid*="model-picker"]')).toBeTruthy());
+      }
     }
   } finally {
     await page?.close();

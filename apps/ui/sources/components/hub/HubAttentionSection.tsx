@@ -341,6 +341,8 @@ function HubAttentionRow({ item }: Readonly<{ item: AttentionItem }>) {
             // glyph marks are the same size), so it is a leading element, not a wrapped icon.
             leftElement={item.mark}
             showChevron={false}
+            // On a phone the sentence keeps its line; the button goes below it.
+            accessoryLayout="adaptive"
             rightElement={(
                 <RoundButton
                     testID={`settings-overview-attention.${item.key}.action`}

@@ -4081,6 +4081,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         }
         expect(outboundText()).toContain('Keep my draft across access changes');
     });
+    it.each(['view', 'edit'] as const)('says who can start a Review to a colleague who cannot (%s access)', async level => {
+        getStorage().setState((state) => ({ sessions: { session_1: createSessionFixture({
+            ...state.sessions.session_1!, access: createSessionAccessFixture(level),
+        }) } }));
+        let footer: React.ReactNode = null;
+        await mount({ intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() } });
+        const footerScreen = await renderScreen(<>{footer}</>);
+        await vi.waitFor(async () => {
+            await footerScreen.update(<>{footer}</>);
+            expect(collectNodeText(footerScreen.findByTestId('review-start-footer-status')!).join(' ')).toContain(t('runPage.launcher.ownerOnly'));
+        });
+    });
     it('keeps the actual mounted composer and unsent content across Start another', async () => {
         startResults.push(uncertain());
         await mount();

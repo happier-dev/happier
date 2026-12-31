@@ -41,7 +41,6 @@ type SpokenOutcome =
     | { kind: 'refused'; text: string }
     | { kind: 'directOnce'; machine: string }
     | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
-    | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
     | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: RemoteDescription }
     | { kind: 'newMachine'; presetId: string; name?: string }
     | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
@@ -85,7 +84,7 @@ function describeMachineIsolationOutcome(
     machineName: string | null,
     offlineLabel: 'machineDetailPage.offlineBannerTitle' | 'machineDetailPage.isolation.outcome.offline',
 ): SessionIsolationOutcome {
-    const { snapshot, outcome, placementPreset, sharedMachine } = input;
+    const { snapshot, outcome, placementPreset } = input;
     if (placementPreset) return { speaks: true, kind: 'newMachine', ...placementPreset };
     if (!machineName) return QUIET;
     // Send is off: say why before anything about how it would have run.
@@ -106,6 +105,5 @@ function describeMachineIsolationOutcome(
         return { speaks: true, kind: 'directOnce', machine: machineName };
     }
     if (input.worktree && !input.remoteWorkspace) return { speaks: true, kind: 'worktree', worktree: input.worktree };
-    if (sharedMachine) return { speaks: true, kind: 'shared', sharedMachine };
     return QUIET;
 }
