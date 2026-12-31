@@ -35,15 +35,7 @@ export type ResolveHappierRuntimeContextEnvInput = Readonly<{
  * callers that need to clear stale inherited values before applying the
  * authoritative selection.
  */
-export const HAPPIER_RUNTIME_CONTEXT_ENV_KEYS = [
-  'HAPPIER_HOME_DIR',
-  'HAPPIER_ACTIVE_SERVER_ID',
-  'HAPPIER_DAEMON_LIFECYCLE_SCOPE_ID',
-  'HAPPIER_SERVER_URL',
-  'HAPPIER_LOCAL_SERVER_URL',
-  'HAPPIER_PUBLIC_SERVER_URL',
-  'HAPPIER_WEBAPP_URL',
-] as const;
+export { HAPPIER_RUNTIME_CONTEXT_ENV_KEYS } from '@happier-dev/cli-common/runtimeContext';
 
 function nonEmpty(value: string | null | undefined): string | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';

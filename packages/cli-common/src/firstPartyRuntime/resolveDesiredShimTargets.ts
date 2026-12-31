@@ -1,6 +1,8 @@
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { join } from 'node:path';
 
+import { encodeRuntimeContextPrefixArgs, pickRuntimeContextEnv } from '../../runtimeContext.mjs';
+
 import type { FirstPartyComponentId } from './componentCatalog.js';
 import { getFirstPartyComponentCatalogEntry } from './componentCatalog.js';
 import { readDefaultManagedReleaseChannel, shouldPersistDefaultManagedReleaseChannel } from './defaultReleaseChannelState.js';
@@ -18,14 +20,19 @@ export async function resolveDesiredShimTargets(params: Readonly<{
     releaseRing?: PublicReleaseRingId;
     defaultReleaseChannelOverride?: PublicReleaseRingId;
     processEnv?: NodeJS.ProcessEnv;
-    sourceLaunch?: Readonly<{ shimDir: string; command: string; args: readonly string[] }>;
+    /**
+     * A source command for one daemon home. `env` is the environment that daemon runs with: the
+     * command uses its home and Server from any shell, whatever the caller inherited.
+     */
+    sourceLaunch?: Readonly<{ shimDir: string; command: string; args: readonly string[]; env: Readonly<Record<string, string | undefined>> }>;
 }>): Promise<readonly DesiredFirstPartyShimTarget[]> {
     if (params.sourceLaunch) {
-        const { shimDir, command, args } = params.sourceLaunch;
+        const { shimDir, command, args, env } = params.sourceLaunch;
+        const pinnedArgs = [...args, ...encodeRuntimeContextPrefixArgs(pickRuntimeContextEnv(env))];
         return getFirstPartyComponentCatalogEntry(params.componentId).installShims.map(name => ({
             shimPath: join(shimDir, process.platform === 'win32' ? `${name}.cmd` : name),
             binaryPath: command,
-            args,
+            args: pinnedArgs,
         }));
     }
     const paths = resolveInstalledFirstPartyComponentPaths({

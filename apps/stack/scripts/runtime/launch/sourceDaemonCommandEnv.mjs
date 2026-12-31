@@ -5,7 +5,7 @@ import { sourceRuntimeCommandDir, withSourceRuntimeCommandPath } from '@happier-
 export async function sourceDaemonCommandEnv({ env, cliHomeDir, cliLaunchSpec }) {
   if (cliLaunchSpec?.sourceSnapshot !== true) return env;
   await syncInstalledFirstPartyShims({ componentId: 'happier-cli', sourceLaunch: {
-    shimDir: sourceRuntimeCommandDir(cliHomeDir), command: cliLaunchSpec.command, args: cliLaunchSpec.args,
+    shimDir: sourceRuntimeCommandDir(cliHomeDir), command: cliLaunchSpec.command, args: cliLaunchSpec.args, env,
   } });
   return withSourceRuntimeCommandPath({ env, cliHomeDir });
 }

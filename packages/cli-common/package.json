@@ -446,6 +446,11 @@
       "import": "./daemonEnvironment.mjs",
       "default": "./daemonEnvironment.mjs"
     },
+    "./runtimeContext": {
+      "types": "./runtimeContext.d.mts",
+      "import": "./runtimeContext.mjs",
+      "default": "./runtimeContext.mjs"
+    },
     "./tempDirOwnership": {
       "types": "./tempDirOwnership.d.mts",
       "import": "./tempDirOwnership.mjs",
@@ -914,6 +919,8 @@
     "processInstance.mjs",
     "daemonEnvironment.d.mts",
     "daemonEnvironment.mjs",
+    "runtimeContext.d.mts",
+    "runtimeContext.mjs",
     "tempDirOwnership.d.mts",
     "tempDirOwnership.mjs",
     "secureFileSync.d.mts",
