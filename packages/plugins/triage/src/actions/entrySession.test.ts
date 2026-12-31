@@ -1617,6 +1617,77 @@ describe('the Session-start Action a mounted header can actually press', () => {
         controller.dispose();
     });
 
+    it.each([true, false])('sends once for one Task when the reply to an outside Take is lost (confirmed at once: %s)', async confirmed => {
+        const scope = { serverId: 'home', accountId: 'requester' };
+        const rows = new Map<string, AccountJsonKvRow>();
+        let loseReply = true;
+        let loseRead = false;
+        let minted = 0;
+        const port = {
+            read: async (key: string) => {
+                if (loseRead) {
+                    loseRead = false;
+                    throw new Error('read lost');
+                }
+                return rows.get(key) ?? { value: null, version: -1 };
+            },
+            list: async () => [...rows.values()],
+            mutate: async (mutations: readonly Readonly<{ key: string; value: unknown; version: number }>[]) => {
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(rows.get(key)?.version ?? -1).toBe(version);
+                    rows.set(key, { key, value, version: version + 1 });
+                    return { key, version: version + 1 };
+                });
+                if (loseReply) {
+                    loseReply = false;
+                    loseRead = !confirmed;
+                    throw new Error('reply lost');
+                }
+                return { success: true as const, results };
+            },
+        };
+        const { collections } = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker({ spawn: [spawnSuccess()] });
+        const context = await createContext(collections, invoker, async (id, input) => id === 'tasks.internal.create'
+            ? executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent() {}, createId: () => `issue-task-${++minted}` })
+            : (invoker.execute as (id: unknown, input: unknown) => Promise<unknown>)(id, input), true, true);
+        const entryRef = testkitEntryRef({ kindId: 'issue' });
+        const handler = registeredHandler(TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1);
+        const controller = createTriageEntrySessionStartController({
+            executeAction: async (_id, input) => handler(TriageStartEntrySessionInputV1Schema.parse(input), context),
+        } as TriageStartHostV1);
+        const settled = async () => {
+            const { phase } = await controller.waitForSettled();
+            if (phase.kind !== 'settled') throw new Error(JSON.stringify(phase));
+            return phase.result;
+        };
+        const request: TriageEntrySessionStartRequestV1 = {
+            action: { actionId: TRIAGE_DEFAULT_FIX_ACTION_ID_V1, label: 'Fix', enabled: true, appliesTo: ['issue'],
+                profileId: null, workspaceMode: 'reference_only',
+                target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix this.' } },
+            entryRef, display: START_INPUT_BASE.display, sourceInstance: testkitConfiguredInstance().instance,
+            presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Issues' }),
+            settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } },
+            workflowSubject: 'issue',
+        };
+        controller.getSnapshot().start(request);
+        let result = await settled();
+        if (!confirmed) {
+            expect(result).toMatchObject({ type: 'linkPending', outsideTake: { status: 'uncertain' } });
+            expect(invoker.callsFor('session.message.send')).toEqual([]);
+            controller.getSnapshot().start(request);
+            result = await settled();
+        }
+        expect(result).toMatchObject({ type: 'opened', delivery: 'accepted',
+            taskClaim: { version: 0, task: { ownerAccountId: scope.accountId, taskId: 'issue-task-1' } } });
+        expect(invoker.callsFor('session.message.send')).toHaveLength(1);
+        expect(invoker.callsFor('session.spawn_new')).toHaveLength(1);
+        expect([...rows.keys()].sort()).toEqual(['todo.index', 'todo.issue-task-1']);
+        // Nothing is left to press again.
+        expect(controller.getRecovery()?.input.resume).toBeUndefined();
+        controller.dispose();
+    });
+
     it('takes an issue through the composer prerequisite, replays its lost reply and gives back a refused send', async () => {
         const scope = { serverId: 'home', accountId: 'requester' };
         const rows = new Map<string, AccountJsonKvRow>();

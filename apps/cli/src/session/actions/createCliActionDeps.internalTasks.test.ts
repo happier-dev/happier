@@ -393,7 +393,7 @@ it('creates a Task in the admitted PAT Account without using the daemon Account'
   } finally { projection?.dispose(); retire(); }
 });
 
-it('executes public task Actions against released Account rows, rebasing atomic index changes and refusing ambiguous create replay', async () => {
+it('executes public task Actions against released Account rows, rebasing atomic index changes and confirming a create whose reply was lost', async () => {
   unsupportedTaskResourceApi();
   const rows = new Map<string, { value: string; version: number }>([
     ['todo.index', { value: encode({ undoneOrder: ['old'], completedOrder: [] }), version: 1 }],
@@ -407,9 +407,11 @@ it('executes public task Actions against released Account rows, rebasing atomic 
     return rows.has(key) ? { status: 200, data: { key, ...rows.get(key)! } } : { status: 404 };
   });
   let loseCreateResponse = false;
+  let loseCreateRequest = false;
   let concurrentIndexChange = true;
   const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
     const { mutations } = body as { mutations: { key: string; value: string; version: number }[] };
+    if (loseCreateRequest) throw new Error('connection lost before acceptance');
     if (concurrentIndexChange && mutations.some(mutation => mutation.key === 'todo.index')) {
       concurrentIndexChange = false;
       rows.set('todo.index', { value: encode({ undoneOrder: ['concurrent', 'old'], completedOrder: [] }), version: 2 });
@@ -446,9 +448,18 @@ it('executes public task Actions against released Account rows, rebasing atomic 
     .toMatchObject({ ok: true, result: { status: 'applied', todo: { done: true, state: 'completed', notes: 'Retained' } } });
   loseCreateResponse = true;
   const callsBefore = post.mock.calls.length;
-  expect(await executor.execute('tasks.internal.create', { fields: { title: 'Unknown acceptance' } }, context))
-    .toMatchObject({ ok: true, result: { status: 'uncertain' } });
+  const rowsBefore = rows.size;
+  // The re-read finds the Task under this call's own new id, so this write was accepted.
+  expect(await executor.execute('tasks.internal.create', { fields: { title: 'Lost reply' } }, context))
+    .toMatchObject({ ok: true, result: { status: 'applied', todo: { title: 'Lost reply', state: 'unstarted' } } });
   expect(post.mock.calls.length - callsBefore).toBe(1);
+  expect(rows.size - rowsBefore).toBe(1);
+  // An equal Task from an earlier press proves nothing about a write that never arrived.
+  loseCreateRequest = true;
+  expect(await executor.execute('tasks.internal.create', { fields: { title: 'Lost reply' } }, context))
+    .toMatchObject({ ok: true, result: { status: 'uncertain' } });
+  expect(post.mock.calls.length - callsBefore).toBe(2);
+  expect(rows.size - rowsBefore).toBe(1);
 });
 
 it('fails explicit on mode disagreement and refuses cross-Account mutations before HTTP writes', async () => {

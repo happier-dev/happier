@@ -1017,9 +1017,14 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       args.requireCurrent();
       if (!committed) return null;
       if (!created) return replayFromRow(committed);
+      // Every create mints its own id, so a row under it comes from this write.
       const saved = todoFromRow(committed);
-      return saved ? { status: 'applied' as const, scope: args.scope,
-        todo: projectOwned(saved, committed.version), ...claimOwnership(saved) } : null;
+      if (!saved) return null;
+      const ownership = claimOwnership(saved);
+      // A Take is only confirmed while its own claim still stands.
+      if (initialTake && !('claimOwnedByCall' in ownership)) return null;
+      return { status: 'applied' as const, scope: args.scope, todo: projectOwned(saved, committed.version), ...ownership,
+        ...('unknownSpendingLimits' in next ? { unknownSpendingLimits: next.unknownSpendingLimits } : {}) };
     };
     args.requireCurrent();
     writing = true;

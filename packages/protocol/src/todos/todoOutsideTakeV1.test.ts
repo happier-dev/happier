@@ -66,12 +66,38 @@ describe('taking an outside issue', () => {
     expect([...rows.keys()]).toEqual([`todo.${winner}`, 'todo.index']);
   });
 
-  it('leaves a lost write reply uncertain and acknowledges the same claimant on replay', async () => {
+  it.each([
+    { change: 'was released', next: { state: 'unstarted', attemptBinding: undefined } },
+    { change: 'belongs to another press of the same person', next: { takeReceipt: { key: 'another-send', requester: 'account' } } },
+    { change: 'belongs to another Session', next: { attemptBinding: { sessionId: 'other' } } },
+    { change: 'belongs to a Run of the same Session', next: { attemptBinding: { sessionId: 'worker', runId: 'run' } } },
+    { change: 'cannot be read', next: null },
+  ])('leaves a lost Take reply uncertain when the saved claim $change', async ({ next }) => {
+    const { port, rows, writes } = planGraphFixture();
+    let written = false;
+    expect(await start({ ...port,
+      read: async key => {
+        if (written && next === null) throw new Error('read lost');
+        return port.read(key);
+      },
+      mutate: async mutations => {
+        await port.mutate(mutations);
+        written = true;
+        const row = rows.get('todo.worker')!;
+        rows.set(row.key, { ...row, version: row.version + 1, value: { ...row.value as object, ...next } });
+        throw new Error('lost response');
+      },
+    }, 'worker')).toMatchObject({ status: 'uncertain' });
+    expect(writes).toHaveLength(1);
+  });
+
+  it('confirms its own claim after a lost write reply and acknowledges the same claimant on replay', async () => {
     const { port, writes } = planGraphFixture();
     expect(await start({ ...port, mutate: async mutations => {
       await port.mutate(mutations);
       throw new Error('lost response');
-    } }, 'worker')).toMatchObject({ status: 'uncertain' });
+    } }, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
+      todo: { id: 'worker', version: 0, about, attemptBinding: { sessionId: 'worker' } } });
     expect(await start(port, 'worker')).toMatchObject({ status: 'applied', claimOwnedByCall: true,
       todo: { id: 'worker', about, attemptBinding: { sessionId: 'worker' } } });
     const anotherTake = await start(port, 'worker', 'another-send');
