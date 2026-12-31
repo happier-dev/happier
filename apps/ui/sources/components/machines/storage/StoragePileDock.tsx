@@ -35,6 +35,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     readyNote?: string;
     readOnly?: boolean;
     keepAction?: Readonly<{ label: string; onPress: () => void }>;
+    keepOnlySelection?: Readonly<{ count: number; clear: () => void }>;
     /** `card`: the last row of a widget or card instead of floating over the page. */
     placement?: 'page' | 'card';
     /** On the Trash page the page itself says what is in the Trash: the dock keeps only the pile. */
@@ -67,16 +68,18 @@ export const StoragePileDock = React.memo(function StoragePileDock(
   const [lastBatch, setLastBatch] = React.useState<Readonly<{ id: string; entryIds: readonly string[] }> | null>(null);
   if (batch && lastBatch?.id !== batch.batchId) setLastBatch({ id: batch.batchId, entryIds: batch.trashEntryIds ?? [] });
   const refusals = useTrackedRestoreRefusals(cleanup.restoreOutcomes, { scope: lastBatch?.entryIds ?? [], resetKey: lastBatch?.id ?? null });
+  const removalPile = pile.pile ?? props.summary.pile;
   const bar = describeStoragePileBar({
     pile: {
-      ...(pile.pile ?? props.summary.pile),
-      ...(previewFreesBytes === null ? {} : { freesBytes: previewFreesBytes }),
+      ...removalPile,
+      count: removalPile.count + (props.keepOnlySelection?.count ?? 0),
+      ...(removalPile.count > 0 && previewFreesBytes !== null ? { freesBytes: previewFreesBytes } : {}),
     },
     receipt,
     checking,
     applying,
-    measuring: pile.pending && previewFreesBytes === null,
-    estimateChecked: previewFreesBytes !== null,
+    measuring: removalPile.count > 0 && pile.pending && previewFreesBytes === null,
+    estimateChecked: removalPile.count > 0 && previewFreesBytes !== null,
   });
   const { items, set } = pile;
   const review = React.useCallback(() => {
@@ -133,9 +136,11 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       placement={props.placement}
       keepAction={props.keepAction}
       onClear={() => {
-        void set({ clear: true }).then(showStoragePileWriteFailure);
+        props.keepOnlySelection?.clear();
+        if (removalPile.count > 0) void set({ clear: true }).then(showStoragePileWriteFailure);
       }}
-      onReview={review}
+      onReview={removalPile.count > 0 ? review : undefined}
+      reviewCount={removalPile.count}
       recovery={refusals.ids.length > 0 && !props.omitTrashReceipt ? (
         <DockRestoreRecovery
           serverId={props.serverId}

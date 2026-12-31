@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useListMultiSelectionController, useListMultiSelectionStoreSnapshot } from '@happier-dev/plugin-ui/components';
 import { HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
@@ -133,13 +134,34 @@ export function StorageAgentSessionsPage(props: Readonly<{
         onReceiptChanged();
     }, [onReceiptChanged, receipt]);
     const collect = useStorageCollect({ serverId: props.serverId, machineId: props.machineId, readOnly: storage.offline });
-    const removable = (row: LocalHistorySessionRowV1) => sourcesByKey.get(localHistorySourceKey(row.source))?.bulkRemove?.allowed === true;
-    const collectable = rows.flatMap(row => row.item && removable(row) ? [row.item] : []);
-    const ticks = !storage.offline && collectable.some(entry => entry.collectable);
-    // The pile's second way out (lab `lhTable` bulk): the ticked rows of this page that would leave and can be kept longer.
-    const keepable = rows.filter(row => row.leavesAtMs !== null && sourcesByKey.get(localHistorySourceKey(row.source))?.canKeep
-        && collect.items.some(entry => entry.itemId === row.item?.itemId));
+    const dockSummary = storage.status !== 'policy_unavailable' ? storage.summary : null;
+    const canTick = Boolean(dockSummary) && !storage.offline && target.enabled;
+    const sessionRows = React.useMemo(() => rows.map(row => {
+        const source = sourcesByKey.get(localHistorySourceKey(row.source));
+        const removable = source?.bulkRemove?.allowed === true;
+        const canKeep = isLocalHistoryKeptOpenEnded(row)
+            || (source?.canKeep === true && readLocalHistoryLeavesAt(row, source) !== null);
+        const item = removable && row.item?.collectable ? row.item : null;
+        return { row, source, key: localHistoryRowKey(row), item, removable, canKeep,
+            keepOnly: canTick && canKeep && !item && !isInUse(row) };
+    }), [canTick, rows, sourcesByKey]);
+    const collectable = React.useMemo(() => sessionRows.flatMap(entry => entry.item ? [entry.item] : []), [sessionRows]);
+    // The existing checkbox selection holds retention-only ticks in the App. It never gives them a removal ref.
+    const keepOnlyKeys = React.useMemo(() => sessionRows.flatMap(entry => entry.keepOnly ? [entry.key] : []), [sessionRows]);
+    const keepSelection = useListMultiSelectionController({
+        scopeKey: JSON.stringify([props.serverId, viewerAccountId, props.machineId]),
+        visibleOrderedKeys: keepOnlyKeys, enabled: canTick,
+    });
+    const { selectedKeys } = useListMultiSelectionStoreSnapshot(keepSelection);
+    const keepOnlyCount = keepOnlyKeys.filter(key => selectedKeys.has(key)).length;
+    const ticks = canTick && (keepOnlyKeys.length > 0 || collectable.length > 0);
+    const collected = new Set(collect.items.map(entry => entry.itemId));
+    const keepable = sessionRows.flatMap(entry =>
+        entry.canKeep && (entry.keepOnly ? selectedKeys.has(entry.key) : entry.item && collected.has(entry.item.itemId))
+            ? [entry.row] : []);
     const removes = sources.some(row => row.bulkRemove?.allowed);
+    const reviewKeep = (selected: readonly LocalHistorySessionRowV1[]) =>
+        showLocalHistoryKeepSheet({ rows: selected, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory });
     const editQuery = (change: LocalHistoryQuery) => {
         setCursorHistory([]);
         setQuery(current => {
@@ -272,18 +294,16 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     {rows.length || cursorHistory.length || list.value?.nextCursor ? (
                         <ItemGroup header="none">
                             {rows.length > 0 && !layout.compact ? <SessionTableHead ticks={ticks} sort={sort} onSort={next => editQuery({ sort: next })} /> : null}
-                            {rows.map((row, index) => {
-                                const source = sourcesByKey.get(localHistorySourceKey(row.source));
-                                return <AgentSessionRow key={localHistoryRowKey(row)} row={row}
-                                    removable={removable(row)} collect={!ticks ? undefined
-                                        : row.item && removable(row) ? collect.rowProps(row.item, collectable) : null}
+                            {sessionRows.map(({ row, source, key, item, removable, canKeep, keepOnly }, index) => (
+                                <AgentSessionRow key={key} row={row} removable={removable}
+                                    collect={!ticks ? undefined : keepOnly
+                                        ? { state: selectedKeys.has(key) ? 'collected' : 'available', onToggle: () => keepSelection.toggle(key) }
+                                        : item ? collect.rowProps(item, collectable) : null}
                                     namesAgent={sources.some(other => other !== source && other.source.agentId === row.source.agentId)}
                                     source={source} serverId={props.serverId} compact={layout.compact}
                                     disabled={!target.enabled} showDivider={index < rows.length - 1 || Boolean(list.value?.nextCursor || cursorHistory.length)}
-                                    onKeep={isLocalHistoryKeptOpenEnded(row) || (source?.canKeep && readLocalHistoryLeavesAt(row, source) !== null && !(ticks && row.item?.collectable && removable(row))) ? () => showLocalHistoryKeepSheet({
-                                        rows: [row], sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
-                                    }) : undefined} />;
-                            })}
+                                    onKeep={canKeep && !(ticks && (item || keepOnly)) ? () => reviewKeep([row]) : undefined} />
+                            ))}
                             {cursorHistory.length || list.value?.nextCursor ? (
                                 <View style={styles.pageControls}>
                                     <Text style={styles.meta}>{t('machineStorage.localHistory.range', { from: answered.start + 1, to: pageEnd, total: pageEntryCount })}</Text>
@@ -306,12 +326,14 @@ export function StorageAgentSessionsPage(props: Readonly<{
                         <SurfaceStateCard kind={pending ? 'loading' : 'empty'}
                             title={t(pending ? 'machineStorage.localHistory.loading' : filtered ? 'machineStorage.localHistory.noMatches' : 'machineStorage.localHistory.empty')} />
                     </ItemGroup> : null}
-                    {storage.summary && storage.status !== 'policy_unavailable' && (removes || receipt) ? (
+                    {dockSummary && (removes || receipt || keepOnlyCount > 0) ? (
                         <StoragePileDock capacityKey={storage.key} serverId={props.serverId} machineId={props.machineId}
-                            machineName={props.machineName} summary={storage.summary} compact={layout.compact} readOnly={storage.offline}
-                            keepAction={keepable.length ? { label: t('machineStorage.localHistory.keep'), onPress: () => showLocalHistoryKeepSheet({
-                                rows: keepable, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory,
-                            }) } : undefined} />
+                            machineName={props.machineName} summary={dockSummary} compact={layout.compact} readOnly={storage.offline}
+                            keepOnlySelection={keepOnlyCount > 0 ? { count: keepOnlyCount, clear: keepSelection.clear } : undefined}
+                            keepAction={keepable.length ? {
+                                label: t(keepable.every(isLocalHistoryKeptOpenEnded) ? 'keepOrLetGo.letGo' : 'machineStorage.localHistory.keep'),
+                                onPress: () => reviewKeep(keepable),
+                            } : undefined} />
                     ) : null}
                 </>
             )}
@@ -371,6 +393,10 @@ function shortSessionId(id: string): string {
     return id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id;
 }
 
+function isInUse(row: LocalHistorySessionRowV1): boolean {
+    return row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
+}
+
 export function AgentSessionRow(props: Readonly<{
     row: LocalHistorySessionRowV1;
     source: LocalHistorySourceStatus | undefined;
@@ -379,7 +405,8 @@ export function AgentSessionRow(props: Readonly<{
     /** Happier can move this Agent's logs to Trash; a row that stays says why. */
     removable: boolean;
     /** The row's box. Null keeps its place where only other rows on the page have one. */
-    collect?: ReturnType<StorageCollectController['rowProps']> | null;
+    collect?: Pick<ReturnType<StorageCollectController['rowProps']>, 'state' | 'onToggle'>
+        & Partial<Pick<ReturnType<StorageCollectController['rowProps']>, 'onKeyDown'>> | null;
     serverId: string;
     compact: boolean;
     disabled: boolean;
@@ -393,7 +420,7 @@ export function AgentSessionRow(props: Readonly<{
     const activity = formatStorageDay(row.updatedAtMs);
     const size = row.sizeBytes === null ? '–' : formatMachineBytes(row.sizeBytes, 'storage');
     const leaves = describeLocalHistoryStay(row, source, props.removable, props.compact);
-    const inUse = row.item?.verdict === 'forbidden' && row.item.reason.code === 'in_use';
+    const inUse = isInUse(row);
     const onOpenLinked = row.linkedSessionId ? () => {
         router.push(buildScopedSessionRouteHref({ sessionId: row.linkedSessionId!, serverId: props.serverId }));
     } : undefined;
