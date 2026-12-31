@@ -40,6 +40,26 @@ describe('starting an experiment from a place that measured something', () => {
             goodEnough: { kind: 'measure', comparator: 'lt', target: '2', unit: 'seconds' }, mode: 'keep_trying', maxTries: 12 });
     });
 
+    it('compares only versions of the folder it still names, and keeps every version that a start already named', async () => {
+        const versions = ['a', 'b', 'c'].map((letter) => ({ id: letter.repeat(40), name: `Version ${letter}` }));
+        const offeredVersions = { machineId: 'studio', directory: '/shop', today: versions[0]!.id, versions };
+        const place = (directory: string) => ({ target: { machineId: 'studio', directory }, machineName: 'Studio', machines: [] }) as unknown as Props['startPlacement'];
+        const read = async (input: Partial<Props>) => {
+            const screen = await open({ offeredVersions, ...input });
+            await screen.pressByTestIdAsync('experiment-start-options');
+            const way = screen.root.findAll((node) => node.props.testID === 'experiment-start-way' && typeof node.props.onSelect === 'function')[0]!;
+            const result = { ways: way.props.items.map((item: { id: string }) => item.id), picker: screen.root.findAll((node) => node.props.testID === 'experiment-start-add-version').length > 0,
+                shown: versions.filter(({ id }) => screen.findByTestId(`experiment-start-version:${id}`) !== null).length };
+            await screen.unmount();
+            return result;
+        };
+        expect((await read({ startPlacement: place('/shop') })).ways).toContain('compare');
+        expect((await read({ startPlacement: place('/elsewhere') })).ways).not.toContain('compare');
+        // An agent or a report already chose these: all of them stand there, chosen.
+        const named = versions.map(({ id, name }) => ({ revision: id, name }));
+        expect(await read({ startPlacement: place('/shop'), values: { mode: 'compare', versions: named } })).toEqual({ ways: ['keep_trying', 'compare', 'try_one_change'], picker: false, shown: 3 });
+    });
+
     it('ends by the time that was chosen, and does not start once that has passed', async () => {
         const goodEnough = { kind: 'measure', id: 'goal', name: 'Load', measure: 'Load', subject: 'Product page', unit: 'seconds', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' } as const;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 4, 4, 22, 40).getTime());

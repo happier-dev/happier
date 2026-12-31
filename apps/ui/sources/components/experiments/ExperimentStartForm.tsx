@@ -7,7 +7,8 @@ import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { StringListField } from '@/components/ui/forms/StringListField';
-import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import { MultiSelectField } from '@/components/ui/forms/dropdown/MultiSelectField';
+import { renderValueFieldTrigger, ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -86,7 +87,12 @@ export function ExperimentStartForm(props: Readonly<{
     };
     // A time that was agreed on elsewhere stays on offer beside the usual ones.
     const hourChoices = EXPERIMENT_HOURS.some((hours) => hours === draft.hours) ? EXPERIMENT_HOURS : [...EXPERIMENT_HOURS, draft.hours].sort((left, right) => left - right);
-    const ways = WAYS.filter((way) => way !== 'compare' || subject.versions.length > 1);
+    const ways = WAYS.filter((way) => way !== 'compare' || subject.versions.length > 1 || draft.way === 'compare');
+    const { today } = subject;
+    const isChosen = (id: string) => draft.versions.includes(id);
+    // Many on offer are looked through in their own list, and only what was picked stands here.
+    const listed = today === undefined ? subject.versions : draft.versions.flatMap((id) => subject.versions.find((version) => version.id === id) ?? []);
+    const measuredBefore = subject.versions.some((version) => version.invocations !== undefined);
     return (
         <View style={styles.root}>
             {open ? (
@@ -176,14 +182,24 @@ export function ExperimentStartForm(props: Readonly<{
             ) : draft.way === 'compare' ? (
                 <>
                 <FieldItem label={t('experiments.compareTitle')} supportingText={problem === 'versions_missing' ? t('experiments.compareMissing') : t('experiments.compareLine')}>
+                    <View style={styles.group}>
                     <SelectionTiles selectionMode="multiple" selectionMark="check" tileGap="tight" maximumColumns={1}
                         accessibilityLabel={t('experiments.compareTitle')} testIdPrefix="experiment-start-version" value={draft.versions}
-                        options={subject.versions.map((version) => ({ id: version.id, title: version.name }))} onChange={(versions) => onChange({ versions })} />
+                        options={listed.map((version) => ({ id: version.id, title: version.title ?? version.name, subtitle: version.detail }))} onChange={(versions) => onChange({ versions })} />
+                    {today === undefined ? null : (
+                        <MultiSelectField testID="experiment-start-add-version" optionTestIDPrefix="experiment-start-add-version" searchable menuChrome matchTriggerWidth
+                            title={t('experiments.compareTitle')} subtitle={() => t('experiments.compareLine')} emptySubtitle={t('experiments.compareLine')} searchPlaceholder={t('experiments.compareSearch')}
+                            candidates={subject.versions.map((version) => ({ id: version.id, title: version.title ?? version.name, subtitle: version.detail,
+                                ...(measuredBefore ? { category: version.invocations ? t('experiments.compareMeasured') : t('experiments.compareCommits') } : {}) }))}
+                            selectedIds={draft.versions} onCommit={(versions) => onChange({ versions })}
+                            renderTrigger={({ toggle, open }) => renderValueFieldTrigger(theme, { testID: 'experiment-start-add-version', label: t('experiments.compareTitle'), title: t('experiments.compareAdd'), open, onPress: toggle, fieldSpan: 'row' })} />
+                    )}
+                    </View>
                 </FieldItem>
                 {compared.length > 1 ? (
                     <FieldItem label={t('experiments.compareWith')}>
                         <ValueFieldSelect testID="experiment-start-baseline" label={t('experiments.compareWith')} fill selectedId={compared[0]!}
-                            items={subject.versions.filter(({ id }) => compared.includes(id)).map(({ id, name }) => ({ id, title: name }))}
+                            items={subject.versions.filter(({ id }) => compared.includes(id)).map(({ id, name, title, detail }) => ({ id, title: title ?? name, subtitle: detail }))}
                             onSelect={(baselineVersion) => onChange({ baselineVersion })} />
                     </FieldItem>
                 ) : null}
@@ -215,7 +231,10 @@ export function ExperimentStartForm(props: Readonly<{
                     <FieldItem label={t('experiments.wayTitle')}>
                         <ValueFieldSelect testID="experiment-start-way" label={t('experiments.wayTitle')} fill selectedId={draft.way}
                             items={ways.map((id) => ({ id, title: t(`experiments.ways.${id}.title`), subtitle: t(`experiments.ways.${id}.line`) }))}
-                            onSelect={(id) => { const next = ways.find((way) => way === id); if (next) onChange({ way: next }); }} />
+                            onSelect={(id) => {
+                                const next = ways.find((way) => way === id);
+                                if (next) onChange({ way: next, ...(next === 'compare' && today !== undefined && draft.versions.length === 0 ? { versions: [today], baselineVersion: today } : {}) });
+                            }} />
                     </FieldItem>
                     {draft.way === 'keep_trying' ? <>
                         <View style={styles.pair}>

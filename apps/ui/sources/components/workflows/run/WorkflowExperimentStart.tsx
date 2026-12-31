@@ -36,7 +36,7 @@ const OPEN_SUBJECT: ExperimentStartSubject = { heading: null, now: null, version
 export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
-    const { onRun, onCancel, startPlacement, retainedRequest } = props;
+    const { onRun, onCancel, startPlacement, retainedRequest, offeredVersions } = props;
     // Without a Home of its own the start belongs to the one in front, as everywhere in the review.
     const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
     const accountLifetime = props.accountLifetime === undefined ? focusedLifetime : props.accountLifetime;
@@ -62,6 +62,9 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     const [askRefusal, setAskRefusal] = React.useState<string | null>(null);
     const router = useRouter();
     const folder = target && isWorkflowTriggerProject(target) && target.directory.trim() !== '' ? target : null;
+    // They arrive after the window has opened, and count only while it still names the folder they are from.
+    const offered = !retainedRequest && start.subject.versions.length === 0 && folder?.machineId === offeredVersions?.machineId && folder?.directory === offeredVersions?.directory ? offeredVersions : undefined;
+    const subject = React.useMemo((): ExperimentStartSubject => offered ? { ...start.subject, today: offered.today, versions: offered.versions } : start.subject, [offered, start.subject]);
     // The tries fork from the last commit: what is only in the folder is left out, and it is said before the start.
     const { snapshot } = useWorkspaceScmSnapshotController(
         props.serverId && folder && isWorkflowProjectTarget(folder)
@@ -77,7 +80,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         const byVisitors = draft.answerFrom === 'visitors';
         if (!byVisitors && draft.measurement !== null && draft.when === 'schedule') {
             const entry = canSchedule && accountLifetime ? prepareExperimentScheduleEditorEntry({ name: draft.objective.trim(), definition, project: folder,
-                inputs: writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides }, accountLifetime) : null;
+                inputs: writeExperimentStartInputs(subject, draft, original) as StartInputs, roleOverrides: roles.startOverrides }, accountLifetime) : null;
             if (!entry) { setAskRefusal(t('pluginRuntime.actionUnavailable')); return false; }
             onCancel?.();
             router.push(entry as never);
@@ -85,13 +88,13 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         }
         if (byVisitors || draft.measurement !== null) {
             // The review closes this window itself once the Run is accepted.
-            onRun(writeExperimentStartInputs(start.subject, draft, original) as StartInputs, roles.startOverrides);
+            onRun(writeExperimentStartInputs(subject, draft, original) as StartInputs, roles.startOverrides);
             return false;
         }
         if (!accountLifetime?.isCurrent()) return false;
         const outcome = await openOrdinaryNewSessionSeed({
             scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
-            seed: { prompt: describeExperimentRequest(start.subject, draft),
+            seed: { prompt: describeExperimentRequest(subject, draft),
                 ...(target ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: target.machineId,
                     ...(directory === null ? {} : { directory }) } } : {}),
                 // Without a Project the computer makes the folder: an intent, not a path.
@@ -100,10 +103,10 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
         if (outcome.kind === 'opened') onCancel?.();
         else setAskRefusal(t('pluginRuntime.actionUnavailable'));
         return false;
-    }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, start.subject, target, directory]);
+    }, [accountLifetime, canSchedule, definition, folder, onCancel, onRun, original, roles.startOverrides, router, subject, target, directory]);
     return (
         <WorkflowAccountLifetimeProvider value={props.accountLifetime}>
-            <ExperimentStartWindow {...start} canSchedule={canSchedule} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
+            <ExperimentStartWindow subject={subject} draft={start.draft} canSchedule={canSchedule} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
                 agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}

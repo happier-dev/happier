@@ -14,6 +14,8 @@ export type MultiSelectCandidate = Readonly<{
     id: string;
     title: string;
     subtitle?: string;
+    /** The titled menu group this choice sits in. */
+    category?: string;
     /** Shown but not choosable here; its subtitle says why. */
     disabled?: boolean;
 }>;
@@ -38,6 +40,8 @@ export type MultiSelectFieldProps = Readonly<{
     /** Always offer search (a members list the person scans by name), not only for long lists. */
     searchable?: boolean;
     menuChrome?: boolean;
+    /** The menu opens at its trigger's width; by itself only the row trigger's menu does. */
+    matchTriggerWidth?: boolean;
     optionsStatus?: Readonly<{ title: string; loading: boolean }>;
     connectAction?: Readonly<{ label: string; onPress: (anchor?: PopoverAnchor) => void }>;
     /** Controlled open state, for a surface that opens the menu from elsewhere (an empty state). */
@@ -106,6 +110,7 @@ export const MultiSelectField = React.memo(function MultiSelectField(
             testID: `${props.optionTestIDPrefix}:${candidate.id}`,
             title: candidate.title,
             subtitle: candidate.subtitle,
+            ...(candidate.category === undefined ? {} : { category: candidate.category }),
             disabled: candidate.disabled,
             checked,
             multiSelect: true,
@@ -117,6 +122,7 @@ export const MultiSelectField = React.memo(function MultiSelectField(
         selected,
     ]);
 
+    const matchTriggerWidth = props.matchTriggerWidth ?? !props.renderTrigger;
     const disabled = props.disabled || props.candidates.length === 0;
     // A controlled open request (the empty state's action) seeds the draft the same way a trigger press does.
     React.useEffect(() => {
@@ -149,11 +155,11 @@ export const MultiSelectField = React.memo(function MultiSelectField(
             selectedId={null}
             variant="selectable"
             rowKind="item"
-            showCategoryTitles={false}
+            showCategoryTitles={props.candidates.some((candidate) => candidate.category !== undefined)}
             // A section button (Manage members) is narrower than its list; a field row is not.
-            matchTriggerWidth={!props.renderTrigger}
+            matchTriggerWidth={matchTriggerWidth}
             popoverAnchor={triggerAnchor}
-            {...(props.renderTrigger ? { placement: 'bottom' as const, popoverAnchorAlign: 'end' as const, maxWidthCap: 360 } : {})}
+            {...(props.renderTrigger ? { placement: 'bottom' as const, popoverAnchorAlign: 'end' as const, ...(matchTriggerWidth ? {} : { maxWidthCap: 360 }) } : {})}
             search={props.searchable === true || props.candidates.length > SEARCHABLE_CANDIDATE_THRESHOLD}
             searchPlaceholder={props.searchPlaceholder}
             trigger={({ toggle, open: isOpen }) => props.renderTrigger ? props.renderTrigger({

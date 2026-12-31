@@ -208,12 +208,40 @@ function findAddressedAttempt(run: ExperimentRun, revision: string | undefined, 
         && invocation.invocationAttempt === address.invocationAttempt));
 }
 
+function readAttemptName(attempt: ExperimentAttempt, compared: boolean, idea: string | undefined): string | undefined {
+    return idea ?? (compared ? attempt.name : undefined);
+}
+
+/** The rule of the latest try, what it asks for, and which of that is the number that counts. */
+function readRule(run: ExperimentRun) {
+    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
+    const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
+    return { rule, conditions, primary: rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay) };
+}
+
+/** The version an experiment ended with, by its name, its number and the readings that number came from. */
+export function readKeptExperimentVersion(run: ExperimentRun) {
+    if (run.keptVersion.status !== 'kept') return undefined;
+    const { revision } = run.keptVersion;
+    const attempt = findAddressedAttempt(run, revision, run.best);
+    if (!attempt) return undefined;
+    const { primary } = readRule(run);
+    const readings = attempt.readings.filter(({ source }) => source.revision === revision);
+    const measured = readings.flatMap(({ reading }) => reading.kind === 'value' && (!primary || reading.measure === primary.measure) ? [reading] : []);
+    // Without its rule nobody knows which of several numbers counted.
+    const value = new Set(measured.map(({ measure }) => measure)).size === 1 ? middle(readValues(readings, primary)) : null;
+    return {
+        revision,
+        name: readAttemptName(attempt, run.mode === 'compare', read(buildSchema, attempt.build)?.idea),
+        value: value === null ? undefined : createExperimentNumberFormat(primary?.unit ?? measured[0]?.unit).format(value),
+        invocations: attempt.readings.flatMap(({ source }) => source.revision === revision ? [source.invocation] : []),
+    };
+}
+
 /** Words and numbers for the page. Which try is best, and why one wasn't kept, was decided by the experiment's evaluator. */
 export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels, originalCommittedRevision?: string): ExperimentView {
-    const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
+    const { rule, conditions, primary } = readRule(run);
     const compared = run.mode === 'compare';
-    const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
-    const primary = rule?.goodEnough ?? conditions.find((condition) => condition.kind === 'measure' && !condition.mustStay);
     // The evaluator compares the tries of a round on another computer with what the round before kept, as it was measured there.
     const retained = compared ? undefined : run.retainedBaseline;
     const retainedValues = readValues(retained?.readings ?? [], primary);
@@ -302,7 +330,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
             ...(value === null ? [] : [{ label: 'with' as const, value, values: measured }]),
             ...(againValue === null ? [] : [{ label: 'again' as const, value: againValue, values: again }]),
         ];
-        const name = build?.idea ?? (compared ? attempt.name ?? labels.versionName(order, attempt.revision) : labels.tryName(order));
+        const name = readAttemptName(attempt, compared, build?.idea) ?? (compared ? labels.versionName(order, attempt.revision) : labels.tryName(order));
         const fullRevision = ScmCommitOidSchema.safeParse(attempt.revision).data;
         const reviewComparison = fullRevision === undefined ? undefined : ScmRevisionRangeV1Schema.safeParse({
             kind: 'revisionRange', baseOid: admitted?.baseRevision ?? todayRevision, headOid: fullRevision,

@@ -11,6 +11,7 @@ import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
+import type { ExperimentOfferedVersions } from '@/components/experiments/experimentStartDraft';
 import { isUnchangedExperimentStarter } from '@/components/experiments/experimentStarter';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -32,7 +33,10 @@ const LazyWorkflowExperimentStart = retryableLazy(async () => ({
  * Closing (outside press or Escape) cancels only the unsubmitted command. The caller's draft, values and
  * pending Run id are untouched.
  */
-export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent>;
+export type WorkflowRunComposerModalProps = React.ComponentProps<typeof WorkflowRunComposerComponent> & Readonly<{
+    /** Only the start of an experiment compares versions. */
+    offeredVersions?: ExperimentOfferedVersions;
+}>;
 
 function WorkflowRunComposerModal(
     props: WorkflowRunComposerModalProps & CustomModalInjectedProps & Readonly<{
@@ -41,7 +45,7 @@ function WorkflowRunComposerModal(
     }>,
 ): React.ReactElement {
     // The modal owns dismissal (`onRequestClose`); the composer has no Cancel row.
-    const { keyboardContext, accountLifetime, ...composerProps } = props;
+    const { keyboardContext, accountLifetime, offeredVersions: _offeredVersions, ...composerProps } = props;
     return <WorkflowAccountLifetimeProvider value={accountLifetime}><KeyboardShortcutContextBridge snapshot={keyboardContext}>
         {/* The identity lead and form share the card's edge at every width. */}
         <View style={styles.inset}>

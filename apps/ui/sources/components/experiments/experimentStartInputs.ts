@@ -203,7 +203,7 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
     const chosen = listExperimentComparisonVersions(subject, draft).flatMap((id) => {
         const kept = versionsBefore.find((version) => typeof version === 'object' && version !== null && 'revision' in version && version.revision === id);
         const known = subject.versions.find((version) => version.id === id);
-        return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name }] : [];
+        return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name, ...(known.invocations ? { invocations: known.invocations } : {}) }] : [];
     });
     const visitors = draft.answerFrom === 'visitors' ? draft.visitors : undefined;
     return {

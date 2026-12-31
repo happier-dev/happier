@@ -57,6 +57,7 @@ export function useWorkflowStartReview(params: Readonly<{
     waitForStart?: boolean;
     /** Inputs the opening place already knows; the person can still change them. */
     initialValues?: Readonly<Record<string, JsonValue | undefined>>;
+    offeredVersions?: WorkflowRunComposerModalProps['offeredVersions'];
     choosingTests?: boolean;
     testIDPrefix: string;
 }>): React.ReactElement | null {
@@ -119,7 +120,7 @@ export function useWorkflowStartReview(params: Readonly<{
     const reviewedProject = retained?.project ?? runTarget;
     const shownMachineName = useServerScopedMachine(serverId, shownTarget?.machineId ?? null, selectMachineName);
     return useWorkflowRunComposerModal({ open, waitForStart: params.waitForStart, anchorRef: params.anchorRef, props: {
-        inputs: subject.inputs, definition: subject.definition, draftIssue: subject.draftIssue, workflowName: subject.name, choosingTests: params.choosingTests,
+        inputs: subject.inputs, definition: subject.definition, draftIssue: subject.draftIssue, workflowName: subject.name, choosingTests: params.choosingTests, offeredVersions: params.offeredVersions,
         sourceArtifactId: subject.sourceArtifactId, includesUnsavedEdits: retained === null && subject.includesUnsavedEdits,
         agentControl: subject.agentControl,
         optionsConsumer: { kind: 'workflow', workflow: subject.workflow },

@@ -1,6 +1,19 @@
+import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+
 import { readExperimentVisitorProblem, type ExperimentVisitorDraft } from './experimentVisitorDraft';
 
-export type ExperimentVersion = Readonly<{ id: string; name: string }>;
+export type ExperimentVersion = Readonly<{
+    id: string;
+    /** What the Run calls it. */
+    name: string;
+    /** How a list shows it where that differs from its name: what it is, and quieter which one. */
+    title?: string;
+    detail?: string;
+    /** It was measured before, by these readings; the Run may use them again. */
+    invocations?: readonly WorkflowRevisionAddressedReadingV1['source']['invocation'][];
+}>;
+/** Versions a place can offer for comparing once it has read them. They belong to its own folder. */
+export type ExperimentOfferedVersions = Readonly<{ machineId: string; directory: string; today: string; versions: readonly ExperimentVersion[] }>;
 /** Which side of the number is good: "under 2 seconds", "at least 60 of 100". */
 export type ExperimentComparator = 'lt' | 'lte' | 'gte' | 'gt';
 
@@ -18,6 +31,8 @@ export type ExperimentStartSubject = Readonly<{
     most?: number;
     /** Versions that stand ready to be compared, by name. */
     versions: readonly ExperimentVersion[];
+    /** The one that is checked out, among versions that are only offered: it is what the others are compared with, and the person picks those. */
+    today?: string;
     /** The site whose visitors can decide, and why they can’t now. */
     visitors?: Readonly<{ place?: string; away?: ExperimentVisitorsAway }>;
 }>;
