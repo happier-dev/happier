@@ -1140,6 +1140,7 @@ export const fr = {
     scm_change_include: "Inclure une modification",
     scm_change_exclude: "Exclure une modification",
     scm_commit_create: "Créer un commit",
+    scm_commit_createForFiles: "Valider des fichiers dans la branche actuelle",
     scm_commit_resolveOutcome: "Déterminer le résultat du commit",
     scm_commit_backout: "Annuler un commit",
     scm_history_entries: "Consulter l’historique d’un élément",
@@ -1966,6 +1967,9 @@ export const frDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const frApprovalSummaries = {
+    "Commit {files} to {branch}.": "Créer un commit avec {files} dans {branch}.",
+    "This removes {files}.": "Cela supprime {files}.",
+    "Open a pull request for {files} into {branch}.": "Ouvrir une pull request avec {files} vers {branch}.",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "Nettoyer les processus abandonnés. Vous ne pourrez pas les redémarrer d’ici ensuite.",
     "Check the exact backup for recovery into a new private database.": "Vérifier la sauvegarde sélectionnée avant de la restaurer dans une nouvelle base de données privée.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Restaurer et vérifier la sauvegarde dans une nouvelle base de données privée. Les services existants gardent leur base actuelle.",

@@ -1140,6 +1140,7 @@ export const de = {
     scm_change_include: "Änderung einschließen",
     scm_change_exclude: "Änderung ausschließen",
     scm_commit_create: "Commit erstellen",
+    scm_commit_createForFiles: "Dateien in den aktuellen Branch committen",
     scm_commit_resolveOutcome: "Commit-Ergebnis klären",
     scm_commit_backout: "Commit rückgängig machen",
     scm_history_entries: "Eintragsverlauf anzeigen",
@@ -1966,6 +1967,9 @@ export const deDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const deApprovalSummaries = {
+    "Commit {files} to {branch}.": "{files} in {branch} committen.",
+    "This removes {files}.": "Dabei werden gelöscht: {files}.",
+    "Open a pull request for {files} into {branch}.": "Pull Request für {files} nach {branch} öffnen.",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "Zurückgebliebene Prozesse bereinigen. Sie lassen sich danach hier nicht erneut starten.",
     "Check the exact backup for recovery into a new private database.": "Das ausgewählte Backup für die Wiederherstellung in einer neuen privaten Datenbank prüfen.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Das Backup in einer neuen privaten Datenbank wiederherstellen und prüfen. Bestehende Dienste behalten ihre aktuelle Datenbank.",

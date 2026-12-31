@@ -1140,6 +1140,7 @@ export const zhHant = {
     scm_change_include: "納入變更",
     scm_change_exclude: "排除變更",
     scm_commit_create: "建立提交",
+    scm_commit_createForFiles: "將檔案提交到目前的分支",
     scm_commit_resolveOutcome: "確認提交結果",
     scm_commit_backout: "撤銷提交",
     scm_history_entries: "檢視項目歷程記錄",
@@ -1966,6 +1967,9 @@ export const zhHantDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const zhHantApprovalSummaries = {
+    "Commit {files} to {branch}.": "將{files}提交到 {branch}。",
+    "This removes {files}.": "這會刪除{files}。",
+    "Open a pull request for {files} into {branch}.": "為{files}建立合併到 {branch} 的拉取請求。",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "清理殘留處理程序。清理後無法從這裡重新啟動。",
     "Check the exact backup for recovery into a new private database.": "檢查選取的備份能否還原到新的私人資料庫。",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "在新的私人資料庫中還原並驗證備份。現有服務繼續使用目前的資料庫。",

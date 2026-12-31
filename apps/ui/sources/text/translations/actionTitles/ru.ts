@@ -1140,6 +1140,7 @@ export const ru = {
     scm_change_include: "Включить изменение",
     scm_change_exclude: "Исключить изменение",
     scm_commit_create: "Создать коммит",
+    scm_commit_createForFiles: "Закоммитить файлы в текущую ветку",
     scm_commit_resolveOutcome: "Определить результат коммита",
     scm_commit_backout: "Отменить коммит",
     scm_history_entries: "Показать историю элемента",
@@ -1966,6 +1967,9 @@ export const ruDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const ruApprovalSummaries = {
+    "Commit {files} to {branch}.": "Коммит в ветку {branch}: {files}.",
+    "This removes {files}.": "Будет удалено: {files}.",
+    "Open a pull request for {files} into {branch}.": "Открыть пул-реквест в {branch}: {files}.",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "Завершить оставшиеся процессы. После этого запустить их снова отсюда нельзя.",
     "Check the exact backup for recovery into a new private database.": "Проверить выбранную резервную копию перед восстановлением в новой приватной базе данных.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Восстановить и проверить резервную копию в новой приватной базе данных. Существующие службы сохранят текущую базу данных.",

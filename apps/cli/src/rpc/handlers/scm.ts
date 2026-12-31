@@ -1,4 +1,4 @@
-import { ScmRepositoryFilesPullRequestInputV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import { ScmRepositoryFilesCurrentBranchInputV1Schema, ScmRepositoryFilesPullRequestInputV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { readScmRequestGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
 import { ScmRequestBaseSchema, type ScmRequestBase } from '@happier-dev/protocol/scm/requestBase';
 import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
@@ -1108,6 +1108,20 @@ export function registerScmHandlers(
             ...routeBase,
             rpcCompatibility: true,
         }) as ScmPullRequestOpenComposeResponse,
+    );
+
+    scmRpcHandlerManager.registerHandler(
+        RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES,
+        async (input: unknown) => {
+            const parsed = ScmRepositoryFilesCurrentBranchInputV1Schema.safeParse(input);
+            if (!parsed.success) return { success: false, errorCode: SCM_OPERATION_ERROR_CODES.INVALID_REQUEST };
+            return executeScmActionOperation({
+                actionId: RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES,
+                input: parsed.data,
+                ...routeBase,
+                runMutation: runWithStatusSnapshotCacheInvalidation,
+            });
+        },
     );
 
     scmRpcHandlerManager.registerHandler(

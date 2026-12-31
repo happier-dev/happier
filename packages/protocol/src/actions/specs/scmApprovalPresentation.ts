@@ -6,6 +6,9 @@
  */
 import { describeWorkspaceRelativePath } from './filesystemApprovalPresentation.js';
 import { ScmChangeDiscardRequestSchema, type ScmCommitCreateRequest } from '../../scm/index.js';
+import {
+  ScmRepositoryFilesCurrentBranchInputV1Schema, ScmRepositoryFilesPullRequestInputV1Schema,
+} from '../../scm/repositoryFilesPullRequest.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ApprovalPresentationContext } from './definition.js';
 import { joinApprovalSentences, phrase } from './approvalPhrase.js';
@@ -61,6 +64,31 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown, context?
 
 const countFiles = (context: ApprovalPresentationContext | undefined, count: number): string => count === 1
   ? phrase(context, '{count} file', { count }) : phrase(context, '{count} files', { count });
+
+function describeFileRemovals(files: readonly { content: unknown }[], context?: ApprovalPresentationContext): string {
+  const count = files.filter(({ content }) => content === null).length;
+  return phrase(context, 'This removes {files}.', { files: countFiles(context, count) });
+}
+
+export function describeScmCommitFilesApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
+  const { workspace: _workspace, sessionId: _sessionId, ...request } = readRecord(input);
+  const parsed = ScmRepositoryFilesCurrentBranchInputV1Schema.safeParse(request);
+  if (!parsed.success) return null;
+  const { baseBranch, files } = parsed.data;
+  const summary = phrase(context, 'Commit {files} to {branch}.', { files: countFiles(context, files.length), branch: baseBranch });
+  return joinApprovalSentences(context, summary, describeFileRemovals(files, context));
+}
+
+export function describeScmPullRequestFilesApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
+  const parsed = ScmRepositoryFilesPullRequestInputV1Schema.safeParse(input);
+  if (!parsed.success) return null;
+  const { baseBranch, files } = parsed.data;
+  const summary = phrase(context, 'Open a pull request for {files} into {branch}.', {
+    files: countFiles(context, files.length), branch: baseBranch,
+  });
+  return files.some(({ content }) => content === null)
+    ? joinApprovalSentences(context, summary, describeFileRemovals(files, context)) : summary;
+}
 
 /** "a.ts", "a.ts and b.ts", or for many files their number and the first three. */
 function nameFiles(paths: readonly string[], context: ApprovalPresentationContext | undefined): string {

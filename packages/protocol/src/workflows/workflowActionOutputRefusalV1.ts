@@ -9,6 +9,7 @@ import { ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '.
 import { readRecord } from '../inputs/inputRecords.js';
 import { DaemonLocalServiceLauncherStartResponseV1Schema } from '../local/services/launcher/v1.js';
 import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
+import { ScmRepositoryFilesActionFailureV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import {
   ReviewCommentPublicationPlanV1Schema,
   ReviewCommentPublicationResultV1Schema,
@@ -32,6 +33,7 @@ export type WorkflowActionOutputRefusalV1 = Readonly<{
   failureCause?: ActionFailureCauseV1;
   lifecycle?: 'outcome_uncertain' | 'cancelled';
   message?: string;
+  writtenPaths?: readonly string[];
 }>;
 
 /** Every code host's review publication carries the shared plan and returns the shared result; their own schemas identify them. */
@@ -192,9 +194,16 @@ export function readWorkflowActionOutputRefusalV1(
   }
   if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return readUncheckedRestoreRefusal(record, input);
   // Source control Actions answer a failed push, commit or pull request as data; the step did not do its work.
-  if (isScmActionIdV1(actionId) && record.success === false) {
-    return { code: typeof record.errorCode === 'string' && record.errorCode ? record.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
-      ...(typeof record.error === 'string' && record.error ? { message: record.error } : {}) };
+  if (isScmActionIdV1(actionId)) {
+    const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({ actionId, result: output });
+    if (scmFilesFailure.success) {
+      const { errorCode, writtenPaths } = scmFilesFailure.data.result;
+      return { code: errorCode, ...(writtenPaths === undefined ? {} : { writtenPaths }) };
+    }
+    if (record.success === false) {
+      return { code: typeof record.errorCode === 'string' && record.errorCode ? record.errorCode : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        ...(typeof record.error === 'string' && record.error ? { message: record.error } : {}) };
+    }
   }
   const publication = readReviewPublicationRefusal(record, input);
   if (publication) return publication;

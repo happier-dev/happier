@@ -1,5 +1,5 @@
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
 import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -2299,6 +2299,40 @@ describe('workflow coordinator', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
     const rootSource = [...store.records.values()].find((record) => record.blockId === 'root-source');
     expect(selected).toEqual([`conversation:${rootSource?.recordId}`, `workspace:${rootSource?.recordId}`]);
+  });
+
+  it.each([
+    { actionId: SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1, stage: 'commit', errorCode: 'COMMIT_HOOK_FAILED' },
+    { actionId: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, stage: 'pullRequest', errorCode: 'FEATURE_UNSUPPORTED' },
+  ])('stops after $actionId returns a partial result', async ({ actionId, stage, errorCode }) => {
+    const output = { kind: 'partial', stage, errorCode, writtenPaths: ['page.md'] };
+    const workflow = definition([
+      { kind: 'action', id: 'save', actionId, input: {
+        cwd: { kind: 'literal', value: '/repo' }, baseCommit: { kind: 'literal', value: 'a'.repeat(40) },
+        baseBranch: { kind: 'literal', value: 'main' }, title: { kind: 'literal', value: 'Update map' },
+        ...(actionId === SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1
+          ? { branchName: { kind: 'literal' as const, value: 'map' } } : {}),
+        files: { kind: 'literal', value: [{ path: 'page.md', content: 'new page',
+          ...(actionId === SCM_COMMIT_CREATE_FOR_FILES_ACTION_ID_V1 ? { expectedHash: null } : {}) }] },
+      } },
+      step('publish'),
+    ]);
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executeStep = vi.fn<WorkflowStepExecutor>(async () => ({ kind: 'completed', result: 'published' }));
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep,
+      action: {
+        executor: createActionExecutor(createUnavailableActionTransportDeps()),
+        buildContext: async () => ({ surface: 'agent', authority: 'account_automation' }),
+        prepareStep: async () => ({ kind: 'settled', result: { ok: true, result: output } }),
+        observeRun: async () => { throw new Error('SCM does not launch a native Run'); },
+      },
+    });
+    const outcome = await coordinator.run({ runId: 'partial-map-workflow', definition: workflow, inputs: {}, executionTarget, authorization });
+    expect.soft(outcome).toMatchObject({ reason: errorCode });
+    expect.soft(store.list().find(row => row.blockId === 'save')).toMatchObject({
+      lifecycle: 'failed', reason: errorCode, result: { writtenPaths: output.writtenPaths },
+    });
+    expect(executeStep).not.toHaveBeenCalled();
   });
 
   it('uses the acquired Session as the trusted Action caller for a Task claim', async () => {

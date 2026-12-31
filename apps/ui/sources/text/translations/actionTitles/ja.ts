@@ -1140,6 +1140,7 @@ export const ja = {
     scm_change_include: "変更を含める",
     scm_change_exclude: "変更を除外",
     scm_commit_create: "コミットを作成",
+    scm_commit_createForFiles: "ファイルを現在のブランチにコミット",
     scm_commit_resolveOutcome: "コミットの結果を確定",
     scm_commit_backout: "コミットを打ち消す",
     scm_history_entries: "項目の履歴を表示",
@@ -1966,6 +1967,9 @@ export const jaDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const jaApprovalSummaries = {
+    "Commit {files} to {branch}.": "{files}を {branch} にコミットします。",
+    "This removes {files}.": "{files}を削除します。",
+    "Open a pull request for {files} into {branch}.": "{files}を {branch} に取り込むプルリクエストを作成します。",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "残存プロセスを終了します。終了後、ここからもう一度起動することはできません。",
     "Check the exact backup for recovery into a new private database.": "選んだバックアップを新しい非公開データベースに復元できるか確認します。",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "新しい非公開データベースにバックアップを復元し、検証します。既存のサービスは今のデータベースを使い続けます。",

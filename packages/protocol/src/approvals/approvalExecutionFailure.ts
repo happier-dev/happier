@@ -10,6 +10,7 @@ import { readSessionReplyReturnFailureDetailsV1, SessionInputAdmissionResultV1Sc
 import { SessionSendMessageInputSchema } from '../actions/specs/session/messages.js';
 import { SessionInputHandoffResultV1Schema } from '../sessions/messages/sessionInputHandoffV1.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
+import { ScmRepositoryFilesActionFailureV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
 import { WorkflowMachineCommandRunnerOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
@@ -135,6 +136,12 @@ function parseStrictApprovalFailure(input: Readonly<{
         && (args.localId === undefined || args.localId === details.admission.localId)
         ? { ...input.failure, details } : null;
     }
+  }
+  const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({
+    actionId: input.request.actionId, result: input.failure.details,
+  });
+  if (scmFilesFailure.success && scmFilesFailure.data.result.errorCode === input.failure.errorCode) {
+    return { ...input.failure, details: scmFilesFailure.data.result };
   }
   if (input.request.actionId === REVIEW_APPLY_ACTION_ID_V1 && input.failure.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1) {
     const details = ReviewApplyFindingsChangedDetailsV1Schema.safeParse(input.failure.details);
@@ -698,6 +705,13 @@ export function describePluginChangeBusyFailure(pluginId: string, awaitingApprov
  * This is a read projection, not a rewrite of the durable execution receipt.
  */
 function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution' | 'status'>): ActionExecuteFailure | null {
+  const scmFilesFailure = ScmRepositoryFilesActionFailureV1Schema.safeParse({
+    actionId: request.actionId, result: request.execution?.result,
+  });
+  if (scmFilesFailure.success) {
+    const details = scmFilesFailure.data.result;
+    return { ok: false, errorCode: details.errorCode, error: details.errorCode, details };
+  }
   if (request.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
     const result = createStoredReadSchema(SessionInputHandoffResultV1Schema).safeParse(request.execution?.result);
     if (result.success && result.data.kind === 'failed') return result.data.failure;

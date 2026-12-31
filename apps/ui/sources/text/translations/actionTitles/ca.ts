@@ -1140,6 +1140,7 @@ export const ca = {
     scm_change_include: "Inclou un canvi",
     scm_change_exclude: "Exclou un canvi",
     scm_commit_create: "Crea un commit",
+    scm_commit_createForFiles: "Fes un commit dels fitxers a la branca actual",
     scm_commit_resolveOutcome: "Resol el resultat del commit",
     scm_commit_backout: "Reverteix un commit",
     scm_history_entries: "Consulta l'historial de l'entrada",
@@ -1966,6 +1967,9 @@ export const caDescriptions = {
 } satisfies ActionDescriptionTranslation;
 
 export const caApprovalSummaries = {
+    "Commit {files} to {branch}.": "Commit de {files} a {branch}.",
+    "This removes {files}.": "Això elimina {files}.",
+    "Open a pull request for {files} into {branch}.": "Obre una sol·licitud de fusió amb {files} cap a {branch}.",
     "Clean up left-behind processes. This cleanup does not provide Start again.": "Elimina els processos abandonats. Després no es poden tornar a iniciar des d’aquí.",
     "Check the exact backup for recovery into a new private database.": "Comprova la còpia de seguretat seleccionada abans de restaurar-la en una base de dades privada nova.",
     "Restore and verify the backup in a new private database. Existing services keep their current database.": "Restaura i verifica la còpia de seguretat en una base de dades privada nova. Els serveis existents conserven la base de dades actual.",

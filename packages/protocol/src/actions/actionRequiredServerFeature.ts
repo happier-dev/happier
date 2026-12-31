@@ -59,7 +59,7 @@ export function getActionNewWorkFeatureId(
     case 'sessions.external.materialize.start':
       return 'sessions.direct';
     case 'scm.change.include': case 'scm.change.exclude': case 'scm.change.discard':
-    case 'scm.suggestion.apply': case 'scm.commit.create': case 'scm.commit.backout': case 'scm.commit.undoLast':
+    case 'scm.suggestion.apply': case 'scm.commit.create': case 'scm.commit.createForFiles': case 'scm.commit.backout': case 'scm.commit.undoLast':
     case 'scm.branch.create': case 'scm.branch.checkout': case 'scm.branch.merge': case 'scm.branch.rebase':
     case 'scm.branch.operation.continue': case 'scm.branch.operation.skip':
     case 'scm.conflict.acceptSide': case 'scm.conflict.markResolved': case 'scm.worktree.create':

@@ -12,7 +12,11 @@ const englishOptionLabels = {
 
 const en = {
     fieldLabels: actionFieldLabelsEn,
-    approvalSummaries: {} as Readonly<Record<string, ApprovalSummaryTranslation>>,
+    approvalSummaries: {
+        "Commit {files} to {branch}.": "Commit {files} to {branch}.",
+        "This removes {files}.": "This removes {files}.",
+        "Open a pull request for {files} into {branch}.": "Open a pull request for {files} into {branch}.",
+    } as Readonly<Record<string, ApprovalSummaryTranslation>>,
     ...copy({ named: name => `Create a public link for “${name}”?` }, {
         change: ({ name, kind }) => `Change “${name}” (${kind}) for all your work.`,
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,
@@ -1156,6 +1160,7 @@ const en = {
         scm_change_include: "Change include",
         scm_change_exclude: "Change exclude",
         scm_commit_create: "Commit create",
+        scm_commit_createForFiles: "Commit files to the current branch",
         scm_commit_resolveOutcome: "Resolve commit outcome",
         scm_commit_backout: "Commit backout",
         scm_history_entries: "Entry history",

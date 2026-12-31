@@ -535,6 +535,7 @@
   ["scm.change.exclude","use"],
   ["scm.change.discard","use"],
   ["scm.commit.create","use"],
+  ["scm.commit.createForFiles","use"],
   ["scm.commit.backout","use"],
   ["scm.commit.undoLast","use"],
   ["scm.branch.create","use"],

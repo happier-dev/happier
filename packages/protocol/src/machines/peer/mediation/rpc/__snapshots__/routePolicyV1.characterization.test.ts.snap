@@ -8168,6 +8168,22 @@ exports[`preserves every declared method and complete effective policy through d
     "sharedMachineAccess": "use",
   },
   {
+    "actionSpecId": "scm.commit.createForFiles",
+    "method": "scm.commit.createForFiles",
+    "ownerPacket": "PMS-5",
+    "rationale": "Daemon-local or repository mutation remains server-routed.",
+    "requesterExecutionIsolationRequired": true,
+    "routeClass": "server_required",
+    "rpcClassification": "action_spec_bound",
+    "scope": {
+      "accountRequired": true,
+      "machineRequired": true,
+      "serverRequired": true,
+    },
+    "serverRequiredReason": "destructive_or_recovery_mutation",
+    "sharedMachineAccess": "use",
+  },
+  {
     "agentMachineReach": "drive",
     "method": "scm.commit.backout",
     "ownerPacket": "PMS-5",

@@ -209,7 +209,8 @@ async function withRequesterGitIdentity<T extends MachineScmRpcRequest>(method: 
 }
 
 function resolveScmRpcTimeoutMs(method: string): number | undefined {
-    if (method === RPC_METHODS.SCM_DIFF_COMMIT || method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES) {
+    if (method === RPC_METHODS.SCM_DIFF_COMMIT || method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES
+        || method === RPC_METHODS.SCM_COMMIT_CREATE_FOR_FILES) {
         return SCM_LONG_OPERATION_TIMEOUT_MS;
     }
     return undefined;

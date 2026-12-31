@@ -554,6 +554,7 @@ export const RPC_METHODS = {
   SCM_CHANGE_EXCLUDE: 'scm.change.exclude',
   SCM_CHANGE_DISCARD: 'scm.change.discard',
   SCM_COMMIT_CREATE: 'scm.commit.create',
+  SCM_COMMIT_CREATE_FOR_FILES: 'scm.commit.createForFiles',
   SCM_COMMIT_RESOLVE_OUTCOME: 'scm.commit.resolveOutcome',
   SCM_COMMIT_BACKOUT: 'scm.commit.backout',
   SCM_COMMIT_UNDO_LAST: 'scm.commit.undoLast',
