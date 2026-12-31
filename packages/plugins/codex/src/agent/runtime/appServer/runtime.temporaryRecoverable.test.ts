@@ -546,6 +546,7 @@ function createRuntime(overrides: Readonly<{
   observePlan?: Parameters<typeof createCodexAppServerRuntime>[0]['observePlan'];
   host?: CodexAppServerRuntimeHost;
   executionRunId?: string;
+  mcpServers?: Parameters<typeof createCodexAppServerRuntime>[0]['mcpServers'];
 }> = {}) {
   const fixture = createCodexTestContextFixture({
     sessionId: overrides.happierSessionId ?? 'session-1',
@@ -555,6 +556,7 @@ function createRuntime(overrides: Readonly<{
   const ctx = fixture.context;
   const codexHome = overrides.processEnv?.CODEX_HOME;
   return createCodexAppServerRuntime({
+    ...(overrides.mcpServers ? { mcpServers: overrides.mcpServers } : {}),
     host: overrides.host ?? {
       baseProcessEnv: ctx.env.list(),
       ...(codexHome ? {
@@ -2461,7 +2463,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('mirrors successful Happier title tool results back to the Codex native thread name', async () => {
-    const runtime = createRuntime();
+    const runtime = createRuntime({ mcpServers: { happier: { command: 'happier-mcp', args: [] } } });
 
     await runtime.send({ v: 1, text: 'set a title' }, { turnId: 'codex-turn-1' });
     emitNotification('item/started', {
@@ -2470,7 +2472,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       item: {
         id: 'title_1',
         type: 'mcpToolCall',
-        server: 'happier__happier',
+        server: 'happier',
         tool: 'change_title',
         arguments: { title: 'Inspect repository' },
       },
@@ -2527,7 +2529,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
   });
 
   it('does not mirror failed Happier title tool results back to the Codex native thread name', async () => {
-    const runtime = createRuntime();
+    const runtime = createRuntime({ mcpServers: { happier: { command: 'happier-mcp', args: [] } } });
 
     await runtime.send({ v: 1, text: 'try to set a title' }, { turnId: 'codex-turn-1' });
     emitNotification('item/started', {
@@ -2536,7 +2538,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       item: {
         id: 'title_1',
         type: 'mcpToolCall',
-        server: 'happier__happier',
+        server: 'happier',
         tool: 'change_title',
         arguments: { title: 'Rejected title' },
       },
@@ -2556,7 +2558,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
       item: {
         id: 'title_2',
         type: 'mcpToolCall',
-        server: 'happier__happier',
+        server: 'happier',
         tool: 'change_title',
         arguments: { title: 'Failed title' },
       },
