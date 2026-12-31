@@ -1280,6 +1280,8 @@ it.each([
   ['machine_unavailable', 'gone', () => t('session.startFailure.cause.machine_revoked_or_replaced')],
   ['machine_unavailable', 'listed', () => t('errors.daemonUnavailableBody')],
   ['content_unpublished', 'locked', () => t('machine.lockedReason.unpublished')],
+  // The answer to review can't be opened here; the computer itself is fine.
+  ['encryption_material_unavailable', 'listed', () => t('machine.lockedReason.missingKey')],
 ] as const)('says in the computer\'s own words why a new reviewer cannot start there (%s, %s)', async (errorCode, place, words) => {
   await setUpBoundary();
   const { SecondOpinionNotice } = await import('./DiscussionSecondOpinionSheet');
