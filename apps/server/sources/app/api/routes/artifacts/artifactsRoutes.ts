@@ -643,6 +643,8 @@ export function artifactsRoutes(app: Fastify) {
         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
         const captured = await readArtifactBatchForCaller({ actorAccountId: request.userId,
             artifactIds: request.body.artifactIds, projection,
+            ...(projection === 'headers' && request.headers.accept === ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1
+                ? { includeAcceptedVersions: true } : {}),
             includeSharedWithOthers: request.headers['content-type'] === ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
             allowHistoricalContentWithoutCensus: request.headers[headerName] === headerValue,
             ...(request.authAuthority ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });

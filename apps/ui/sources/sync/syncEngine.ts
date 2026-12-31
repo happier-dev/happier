@@ -11988,6 +11988,7 @@ class Sync {
         return this.withArtifactReadAuthority(options?.signal, params => fetchAndApplyArtifactChanges({
             ...params,
             artifactIds: exactIds,
+            includeAcceptedVersions: true,
             hasApprovalBodyDemand: options?.includeApprovalBodies ? this.artifactBodyRetention.isRetained : undefined,
             getCurrentArtifacts: () => storage.getState().artifacts,
             applyArtifacts: storage.getState().applyArtifacts,

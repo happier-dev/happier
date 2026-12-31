@@ -9459,6 +9459,13 @@ existing shape. The list ETag covers each reader's projected acceptance metadata
 The app matches the returned body version from its opened header against this
 list. It does not substitute the current body version.
 
+Selected header reads can request the same acceptance projection with
+`Accept: application/vnd.happier.artifact-revision-acceptance.v1+json`.
+The request body stays the existing `{ artifactIds, projection: "headers" }`
+shape, so an earlier strict Home ignores the Accept value and returns the
+earlier header shape. The App keeps any accepted versions it already has
+when that field is absent.
+
 The exact revision read negotiates the optional `acceptance` through
 `Accept: application/vnd.happier.artifact-revision-acceptance.v1+json`. A null
 value says that the version is unaccepted. An absent value from an earlier Home

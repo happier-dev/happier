@@ -1026,15 +1026,17 @@ async function listArtifactRevisionAcceptancesInTx(tx: Tx, input: ArtifactHistor
 ): Promise<ReadonlyMap<string, ArtifactAcceptedVersionsV1>> {
     if (!bases.size) return new Map();
     const rowsByArtifact = new Map<string, ArtifactAcceptedRevisionRow[]>();
-    const rows = await tx.artifactRevisionAcceptance.findMany({
-        where: { artifactId: { in: [...bases.keys()] } },
-        orderBy: [{ artifactId: 'asc' }, { bodyVersion: 'desc' }],
-        select: { artifactId: true, ...revisionAcceptanceSelect },
-    });
-    for (const row of rows) {
-        const selected = rowsByArtifact.get(row.artifactId) ?? [];
-        selected.push(row);
-        rowsByArtifact.set(row.artifactId, selected);
+    for (const chunk of portableQueryChunks({ values: [...bases.keys()], bindingsPerValue: 1 })) {
+        const rows = await tx.artifactRevisionAcceptance.findMany({
+            where: { artifactId: { in: [...chunk] } },
+            orderBy: [{ artifactId: 'asc' }, { bodyVersion: 'desc' }],
+            select: { artifactId: true, ...revisionAcceptanceSelect },
+        });
+        for (const row of rows) {
+            const selected = rowsByArtifact.get(row.artifactId) ?? [];
+            selected.push(row);
+            rowsByArtifact.set(row.artifactId, selected);
+        }
     }
     return projectArtifactRevisionAcceptancesInTx(tx, input, [...bases].map(([artifactId, basis]) => ({
         artifactId, basis, rows: rowsByArtifact.get(artifactId) ?? [],
@@ -1966,7 +1968,7 @@ export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string,
 /** Capture the same admission and census facts for the whole request in one snapshot. */
 async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactIds: readonly string[]; projection?: 'headers'; authentication?: SessionAccessAuthentication;
-    includeSharedWithOthers?: boolean;
+    includeSharedWithOthers?: boolean; includeAcceptedVersions?: boolean;
 }>, includeContent: boolean) {
     const admittedRows = await readArtifactBatchRowsInTx(tx, input.actorAccountId, input.artifactIds,
         includeContent && input.projection !== 'headers', includeContent, input.authentication);
@@ -1974,6 +1976,7 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     const audienceByArtifact = new Map<string, string[]>();
     const audienceProjectionIds = new Set<string>();
     const ownerAudienceByArtifact = new Map<string, ArtifactOwnerAudienceFacts>();
+    const acceptanceBases = new Map<string, ArtifactHistoryWriterBasis>();
     const plainOwnerRows: typeof admittedRows = [];
     const provenanceRecipientsByArtifact = new Map<string, ReadonlySet<string>>();
     const fullAudienceIds: string[] = [];
@@ -1981,7 +1984,15 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
         const access = resolveArtifactAccessFromFacts(row, input.actorAccountId);
         if (!access) continue;
         accessByArtifact.set(row.id, access);
-        if (input.projection === 'headers') continue;
+        if (input.projection === 'headers') {
+            if (input.includeAcceptedVersions) {
+                const header = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, access);
+                if (header.ok) {
+                    captureArtifactHistoryWriterBasis(row, header.artifact, basis => acceptanceBases.set(row.id, basis), 'acceptance');
+                }
+            }
+            continue;
+        }
         const needsAudienceProjection = artifactKindRequiresSharedAudienceV1(decodeArtifactKindV1(row.kind).kindHint);
         if (needsAudienceProjection) audienceProjectionIds.add(row.id);
         if (access.encryptionMode !== 'e2ee') {
@@ -2011,6 +2022,9 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
         ? await readOpenLinkedPublicationSourcesInTx(tx, input.actorAccountId, admittedRows) : new Map<string, LinkedPublicationSource>();
     const publicLinks = new Map(admittedRows.map(row => [row.id, projectArtifactPublicLinkReadFacts(publications.get(row.id) ?? null,
         row.signedInLink !== null, openLinkedSources.get(row.id))]));
+    const acceptedVersions = input.projection === 'headers' && input.includeAcceptedVersions
+        ? await listArtifactRevisionAcceptancesInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication }, acceptanceBases)
+        : new Map<string, ArtifactAcceptedVersionsV1>();
     const sharedWithOthers = input.includeSharedWithOthers
         ? await readArtifactOwnerAudienceProjectionInTx(tx, input.actorAccountId, admittedRows.flatMap(row => {
             const access = accessByArtifact.get(row.id);
@@ -2019,7 +2033,7 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
             const audience = audienceByArtifact.get(id);
             return audience && !isProjectSourceDirectContentKind(byId.get(id)!.kind) ? [[id, audience] as const] : [];
         }))) : new Map<string, boolean>();
-    return { rows: admittedRows, publicLinks, sharedWithOthers, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts };
+    return { rows: admittedRows, publicLinks, sharedWithOthers, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts, acceptedVersions };
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
@@ -2049,6 +2063,7 @@ function projectArtifactBatchCensus(captured: ArtifactBatchCapture, row: Artifac
 
 type ArtifactBatchSelection = Readonly<{
     actorAccountId: string; artifactIds: readonly string[]; projection?: 'headers';
+    includeAcceptedVersions?: boolean;
     allowHistoricalContentWithoutCensus?: boolean;
 }>;
 
@@ -2079,7 +2094,10 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const audience = captured.audienceProjectionIds.has(row.id)
             ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicLinks.publicAudience)
             : undefined;
-        const artifact = withArtifactOwnerAudienceProjection({ ...content.artifact, ...publicLinks }, captured.sharedWithOthers);
+        const acceptedVersions = captured.acceptedVersions.get(artifactId);
+        const artifact = withArtifactOwnerAudienceProjection({ ...content.artifact, ...publicLinks,
+            ...(acceptedVersions ? { acceptedVersions } : {}),
+        }, captured.sharedWithOthers);
         return { artifactId, read: { ok: true, artifact },
             audience,
             census: input.projection !== 'headers' && header.artifact.encryptionMode === 'e2ee'

@@ -1372,6 +1372,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
     credentials: AuthCredentials;
     serverId?: string;
     artifactIds: readonly string[];
+    includeAcceptedVersions?: true;
     hasApprovalBodyDemand?: (artifactId: string) => boolean;
     request?: ArtifactApiOptions['request'];
     readTransport?: ArtifactApiOptions['readTransport'];
@@ -1392,6 +1393,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
         readTransport: params.readTransport,
         signal: params.signal,
         projection: 'headers',
+        ...(params.includeAcceptedVersions ? { includeAcceptedVersions: true as const } : {}),
     });
     if (!shouldContinue()) return;
     const retryable = reads.find(item => !item.ok && item.retryable);

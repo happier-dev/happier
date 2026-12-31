@@ -4,7 +4,7 @@ import { encodeBase64 } from '../crypto/base64.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { ArtifactAccessActionOutputSchemasV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantRowV1Schema, ArtifactAccessGrantSetInputV1Schema, ArtifactAccessGrantsListResponseV1Schema,
   ArtifactRecipientKeyEnvelopeInputV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema,
-  ArtifactHttpReadV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from './artifactAccessV1.js';
+  ArtifactHttpReadV1Schema, ArtifactHttpHeaderReadV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from './artifactAccessV1.js';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '../storage/artifactStoredContent.js';
 
 describe('Artifact grant mutation contract', () => {
@@ -77,6 +77,10 @@ describe('Artifact selected HTTP read contract', () => {
     const narrow = { projection: 'headers', items: [item] };
     expect(ArtifactReadBatchHttpInputV1Schema.parse({ artifactIds: [artifact.id], projection: 'headers' }))
       .toEqual({ artifactIds: [artifact.id], projection: 'headers' });
+    const acceptedVersions = [{ bodyVersion: 1, acceptedAt: 2 }];
+    expect(ArtifactReadBatchHttpInputV1Schema.safeParse({ artifactIds: [artifact.id], projection: 'headers', includeAcceptedVersions: true }).success).toBe(false);
+    expect(ArtifactHttpReadV1Schema.safeParse({ ...artifact, body: 'opaque-body', acceptedVersions }).success).toBe(false);
+    expect(ArtifactHttpHeaderReadV1Schema.safeParse({ ...artifact, acceptedVersions }).success).toBe(true);
     expect(ArtifactReadBatchInputV1Schema.safeParse({ artifactIds: [artifact.id], projection: 'headers' }).success).toBe(false);
     expect(ArtifactReadHeadersBatchResponseV1Schema.parse(narrow)).toEqual(narrow);
     expect(ArtifactReadBatchResponseV1Schema.safeParse(narrow).success).toBe(false);

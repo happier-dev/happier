@@ -7,6 +7,8 @@ import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 import type { ArtifactOwnerV1 } from './artifactOwnerV1.js';
 import { BotTemplateVersionV1Schema } from '../bots/templates/templateVersionV1.js';
 import { ProjectSourcePublicationPatchV1Schema } from '../projects/sources/projectSourceV1.js';
+import { ArtifactHistoryWriterV1Schema } from './artifactSavedByV1.js';
+import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { AccountEncryptionModeSchema } from '../features/payload/capabilities/encryptionCapabilities.js';
@@ -218,6 +220,22 @@ export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1 = 'application/vnd.h
 /** Request the owner-only audience fact without changing the selected POST path, body or Accept. */
 export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1 = 'application/json; artifact-audience=1';
 
+export const ArtifactRevisionAcceptanceV1Schema = lazyZodSchema(() => z.strictObject({
+  acceptedBy: z.optional(ArtifactHistoryWriterV1Schema),
+  actor: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('person') }),
+    z.strictObject({ kind: z.literal('session'), sessionId: z.optional(z.string().check(z.minLength(1))) }),
+    z.strictObject({ kind: z.literal('workflowRun'), runId: z.optional(z.string().check(z.minLength(1))) }),
+  ])),
+  acceptedAt: z.number().check(z.int(), z.nonnegative()),
+}));
+export type ArtifactRevisionAcceptanceV1 = z.infer<typeof ArtifactRevisionAcceptanceV1Schema>;
+export const ArtifactAcceptedVersionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
+  ...ArtifactRevisionAcceptanceV1Schema.shape,
+})));
+export type ArtifactAcceptedVersionsV1 = z.infer<typeof ArtifactAcceptedVersionsV1Schema>;
+
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
 export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -292,7 +310,10 @@ export const ArtifactReadHeadersBatchInputV1Schema = lazyZodSchema(() => z.stric
   artifactIds: ArtifactReadBatchInputV1Schema.shape.artifactIds,
   projection: z.literal('headers'),
 }));
-export const ArtifactHttpHeaderReadV1Schema = lazyZodSchema(() => z.omit(ArtifactHttpReadV1Schema, { body: true }));
+export const ArtifactHttpHeaderReadV1Schema = lazyZodSchema(() => z.extend(
+  z.omit(ArtifactHttpReadV1Schema, { body: true }),
+  { acceptedVersions: z.optional(ArtifactAcceptedVersionsV1Schema) },
+));
 /** An admitted selected header can remain inventory-visible while its private content is unavailable. */
 export const ArtifactHttpSelectedHeaderV1Schema = lazyZodSchema(() => z.union([
   ArtifactHttpHeaderReadV1Schema,

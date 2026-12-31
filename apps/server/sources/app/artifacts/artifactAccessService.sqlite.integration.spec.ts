@@ -32,6 +32,7 @@ import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, readWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
 import { ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1, ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1, artifactReadWithoutCurrentCensusV1, type ArtifactAccessGrantSetStorageInputV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -1314,6 +1315,87 @@ describe("Artifact document grants (real SQLite)", () => {
             } finally {
                 stopObserving();
             }
+        });
+    });
+
+    it('projects accepted versions in selected headers only when asked and batches the acceptance read', async () => {
+        const owner = await plainAccount();
+        const reader = await plainAccount();
+        const outsider = await plainAccount();
+        const first = await plainArtifact(owner.id);
+        const second = await plainArtifact(owner.id);
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: first.id, accountId: reader.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifactRevisionAcceptance.createMany({ data: [first, second].map(artifact => ({
+            artifactId: artifact.id, bodyVersion: artifact.bodyVersion, acceptedBy: owner.id,
+            actorKind: 'session', actorId: 'private-accepting-session',
+        })) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const headers = { 'x-test-user-id': owner.id, ...protocolHeaders };
+            const acceptanceHeaders = { ...headers, accept: ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 };
+            const acceptedReads = () => app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: acceptanceHeaders,
+                payload: { artifactIds: [first.id, second.id], projection: 'headers' } });
+            let acceptanceQueries = 0;
+            const stopObserving = observeSqliteRequests({ after: async request => {
+                if (request.model === 'ArtifactRevisionAcceptance' && request.action === 'findMany') acceptanceQueries++;
+            } });
+            try {
+                const accepted = await acceptedReads();
+                expect(accepted.statusCode, accepted.body).toBe(200);
+                expect(accepted.json().items.map((item: { artifact?: { acceptedVersions?: unknown[] } }) => item.artifact?.acceptedVersions))
+                    .toEqual([[expect.objectContaining({ bodyVersion: first.bodyVersion })], [expect.objectContaining({ bodyVersion: second.bodyVersion })]]);
+                expect(acceptanceQueries).toBe(1);
+            } finally { stopObserving(); }
+            const legacy = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers,
+                payload: { artifactIds: [first.id], projection: 'headers' } });
+            expect(legacy.statusCode, legacy.body).toBe(200);
+            expect(legacy.json().items[0].artifact).not.toHaveProperty('acceptedVersions');
+            const full = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: acceptanceHeaders,
+                payload: { artifactIds: [first.id] } });
+            expect(full.statusCode, full.body).toBe(200);
+            expect(full.json().items[0].artifact).not.toHaveProperty('acceptedVersions');
+            const viewed = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
+                headers: { ...acceptanceHeaders, 'x-test-user-id': reader.id },
+                payload: { artifactIds: [first.id], projection: 'headers' } });
+            expect(viewed.statusCode, viewed.body).toBe(200);
+            expect(viewed.json().items[0].artifact).toMatchObject({ access: 'view' });
+            expect(viewed.json().items[0].artifact.acceptedVersions).toEqual([
+                { bodyVersion: first.bodyVersion, acceptedAt: expect.any(Number) },
+            ]);
+            const denied = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
+                headers: { 'x-test-user-id': outsider.id, ...protocolHeaders, accept: ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 },
+                payload: { artifactIds: [first.id], projection: 'headers' } });
+            expect(denied.statusCode, denied.body).toBe(200);
+            expect(denied.json().items).toEqual([{ artifactId: first.id, ok: false, error: 'artifact_not_found', status: 404, retryable: false }]);
+        });
+    });
+
+    it('chunks acceptance projection queries at the portable bind boundary', async () => {
+        const owner = await plainAccount();
+        const ids = Array.from({ length: 951 }, (_, index) => `22222222-2222-4222-8222-${String(index).padStart(12, '0')}`);
+        await db.artifact.createMany({ data: ids.map(id => ({
+            id, accountId: owner.id,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'workflow-definition.v1' })),
+            body: new Uint8Array([0xff]),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+            headerVersion: 1, bodyVersion: 1,
+        })) });
+        await db.artifactRevisionAcceptance.createMany({ data: ids.map(artifactId => ({
+            artifactId, bodyVersion: 1, acceptedBy: owner.id, actorKind: 'person',
+        })) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            let acceptanceQueries = 0;
+            const stopObserving = observeSqliteRequests({ after: async request => {
+                if (request.model === 'ArtifactRevisionAcceptance' && request.action === 'findMany') acceptanceQueries++;
+            } });
+            try {
+                const response = await app.inject({ method: 'POST', url: '/v1/artifacts/read',
+                    headers: { 'x-test-user-id': owner.id, ...protocolHeaders, accept: ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 },
+                    payload: { artifactIds: ids, projection: 'headers' } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json().items).toHaveLength(ids.length);
+                expect(acceptanceQueries).toBe(2);
+            } finally { stopObserving(); }
         });
     });
 

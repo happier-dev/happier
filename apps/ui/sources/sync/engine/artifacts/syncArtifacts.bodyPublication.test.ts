@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createStore } from 'zustand/vanilla';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import * as approvalAdmission from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -72,6 +73,44 @@ describe('Artifact body hydration publications', () => {
         expect(requests).toEqual([{ artifactIds: [artifact.id], projection: 'headers' }]);
         expect(store.getState().artifacts[artifact.id]?.title).toBe('Receipt 0');
         expect(store.getState().artifacts[artifact.id]?.body).toBeUndefined();
+    });
+
+    it('requests accepted versions during Account-change header refresh and retains them on the row', async () => {
+        const { store, artifacts, params } = createHarness();
+        const artifact = artifacts[0]!;
+        const acceptedVersions = [{ bodyVersion: artifact.bodyVersion, acceptedAt: 2, actor: { kind: 'person' as const } }];
+        const requests: unknown[] = [];
+        const accepts: (string | null)[] = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadBatchHttpInputV1Schema.parse(JSON.parse(String(init?.body)));
+            requests.push(input);
+            accepts.push(new Headers(init?.headers).get('Accept'));
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact: { ...artifact, acceptedVersions }, recipientCensus: null,
+            }));
+        };
+
+        await fetchAndApplyArtifactChanges({ ...params, request, includeAcceptedVersions: true,
+            artifactIds: [artifact.id], deleteArtifact: store.getState().deleteArtifact });
+
+        expect(requests).toEqual([{ artifactIds: [artifact.id], projection: 'headers' }]);
+        expect(accepts).toEqual([ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1]);
+        expect(store.getState().artifacts[artifact.id]?.acceptedVersions).toEqual(acceptedVersions);
+
+        const olderHome = async (_path: string, init?: RequestInit) => {
+            const input = ArtifactReadHeadersBatchInputV1Schema.parse(JSON.parse(String(init?.body)));
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({
+                artifactId, ok: true, artifact: { ...artifact, headerVersion: 2, seq: 2, updatedAt: 2,
+                    header: encodePlainArtifactStoredContent({ title: 'Updated on older Home', kind: 'approval_request.v1' }) },
+                recipientCensus: null,
+            }));
+        };
+        await fetchAndApplyArtifactChanges({ ...params, request: olderHome, includeAcceptedVersions: true,
+            artifactIds: [artifact.id], deleteArtifact: store.getState().deleteArtifact });
+
+        expect(store.getState().artifacts[artifact.id]).toMatchObject({
+            title: 'Updated on older Home', headerVersion: 2, acceptedVersions,
+        });
     });
 
     it('applies and deletes exact Account-change rows through one batched read', async () => {

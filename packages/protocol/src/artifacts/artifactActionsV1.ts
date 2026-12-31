@@ -10,7 +10,7 @@ import { NonPersonAcceptanceActorV1ProtocolSchema, type NonPersonAcceptanceActor
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
-import { ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactStoredSizeBytesV1Schema } from './artifactAccessV1.js';
+import { ArtifactAcceptedVersionsV1Schema, ArtifactBinaryBodyPresenceV1Schema, ArtifactCallerAccessV1Schema, ArtifactHttpReadV1Schema, ArtifactLockedAvailabilityV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactRevisionAcceptanceV1Schema, ArtifactStoredSizeBytesV1Schema, type ArtifactAcceptedVersionsV1, type ArtifactRevisionAcceptanceV1 } from './artifactAccessV1.js';
 import { ArtifactOwnerV1Schema } from './artifactOwnerV1.js';
 export { ArtifactLockedAvailabilityV1Schema, type ArtifactLockedAvailabilityV1 } from './artifactAccessV1.js';
 import { StoredContentPublicShareAccessLogResponseV1Schema, StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareCreateResponseV1Schema, StoredContentPublicShareV1Schema, StoredContentPublicSharesListResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
@@ -20,7 +20,7 @@ import { ArtifactPublicShareUpdateRequestV1Schema, ArtifactPublicShareUpdateResp
   PublicShareReviewOwnerOpenedCommentsV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { ArtifactBlobReferenceV1Schema, ArtifactBodyV1Schema, ArtifactRevisionProvenanceV1Schema } from './artifactBinaryV1.js';
 import { ReturnedCheckV1Schema } from './artifactReturnedV1.js';
-import { ArtifactHistoryWritersV1Schema, ArtifactHistoryWriterV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
+import { ArtifactHistoryWritersV1Schema, ArtifactBodySavedByV1Schema, type ArtifactBodySavedByV1 } from './artifactSavedByV1.js';
 import { ARTIFACT_ACTION_IDS_V1, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 export { ARTIFACT_ACTION_IDS_V1, ARTIFACT_REVISIONS_ACCEPT_ACTION_ID_V1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from './artifactActionIdsV1.js';
 import { ArtifactSharedFolderV1Schema } from './artifactSharedFolderV1.js';
@@ -385,21 +385,7 @@ export function bindArtifactRevisionAcceptHttpRequestV1(input: unknown, actor: N
   });
 }
 
-export const ArtifactRevisionAcceptanceV1Schema = lazyZodSchema(() => z.strictObject({
-  acceptedBy: z.optional(ArtifactHistoryWriterV1Schema),
-  actor: z.optional(z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('person') }),
-    z.strictObject({ kind: z.literal('session'), sessionId: z.optional(z.string().check(z.minLength(1))) }),
-    z.strictObject({ kind: z.literal('workflowRun'), runId: z.optional(z.string().check(z.minLength(1))) }),
-  ])),
-  acceptedAt: z.number().check(z.int(), z.nonnegative()),
-}));
-export type ArtifactRevisionAcceptanceV1 = z.infer<typeof ArtifactRevisionAcceptanceV1Schema>;
-export const ArtifactAcceptedVersionsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
-  bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
-  ...ArtifactRevisionAcceptanceV1Schema.shape,
-})));
-export type ArtifactAcceptedVersionsV1 = z.infer<typeof ArtifactAcceptedVersionsV1Schema>;
+export { ArtifactRevisionAcceptanceV1Schema, ArtifactAcceptedVersionsV1Schema, type ArtifactRevisionAcceptanceV1, type ArtifactAcceptedVersionsV1 } from './artifactAccessV1.js';
 
 export const ArtifactStoredBodyRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersion: z.number().check(z.int(), z.positive()), body: z.string(), createdAt: z.number().check(z.int(), z.nonnegative()),

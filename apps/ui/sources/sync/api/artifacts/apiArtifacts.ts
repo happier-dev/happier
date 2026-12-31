@@ -248,7 +248,7 @@ export type ArtifactTeamListApiOptions = ArtifactApiOptions & Readonly<{
 type ArtifactSharedFolderListApiOptions = ArtifactApiOptions & Readonly<{ sharedFolderId: string }>;
 
 type ArtifactReadBatchItem = ArtifactReadBatchResponseV1['items'][number] | ArtifactReadHeadersBatchResponseV1['items'][number];
-type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh'>;
+type ArtifactReadBatchOptions = Pick<ArtifactApiOptions, 'request' | 'signal' | 'readTransport' | 'fresh' | 'includeAcceptedVersions'>;
 type PreparedArtifactReadBatch<T> = Readonly<{ release: () => void; read: (artifactIds: readonly string[]) => Promise<T> }>;
 type ArtifactListPage = Readonly<{ items: ArtifactListItem[]; hasUnclassified?: boolean; kindCoverage?: ArtifactKindCoverageV1;
     /** Follows the rows the Home returned, so a skipped row cannot end or repeat the list. */
@@ -399,8 +399,9 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
     opts: ArtifactReadBatchOptions & { projection?: 'headers' } = {}) {
     throwIfAborted(opts.signal);
     const binding = captureArtifactReadBinding(opts);
+    const accept = opts.projection === 'headers' && opts.includeAcceptedVersions ? ARTIFACT_REVISION_ACCEPTANCE_ACCEPT_V1 : undefined;
     const reservation = artifactDetailReads.reserve(JSON.stringify(['artifact-read', opts.projection ?? 'full',
-        binding.key, resolveAuthCredentialsScopeKey(credentials)]),
+        accept, binding.key, resolveAuthCredentialsScopeKey(credentials)]),
         { scope: binding.scope, signal: opts.signal, fresh: opts.fresh });
     return {
         release: reservation.release,
@@ -453,6 +454,7 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
                         const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`,
                             'Content-Type': ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
+                            ...(accept ? { Accept: accept } : {}),
                             ...(opts.projection === 'headers' ? {} : { [headerName]: headerValue }) },
                             body: JSON.stringify({ ...inputShell, artifactIds: ids }), signal: sharedSignal };
                         const page = await binding.read('/v1/artifacts/read', init, consume);
