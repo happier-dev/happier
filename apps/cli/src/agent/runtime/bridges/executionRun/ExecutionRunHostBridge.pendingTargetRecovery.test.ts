@@ -109,7 +109,7 @@ import { registerRunnerTerminationHandlers } from '@/agent/runtime/lifecycle/run
 import { cleanupBackendRunResources } from '@/agent/runtime/cleanupBackendRunResources';
 import { commitRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
-import { ApiSessionClient } from '@/api/session/sessionClient';
+import { ApiSessionClient, type ApiSessionClientOptions } from '@/api/session/sessionClient';
 import { ApiMachineClient } from '@/api/apiMachine';
 import * as installationIdentity from '@/daemon/identity/store';
 import { createPlainSessionFixture, createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -280,6 +280,8 @@ function runState(overrides: Partial<ExecutionRunState> = {}): ExecutionRunState
   };
 }
 
+type PendingSession = NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'];
+
 function createHarness(detached = false, reviewerRole = false, sendAcp: ExecutionRunTranscriptPublisher = async () => {}, sessionId = 'session-1',
   parentSession?: ApiSessionClient,
   onPublicStateUpdated?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['onPublicStateUpdated'],
@@ -308,14 +310,16 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     async (input) => ({ status: 'accepted', localId: input.localId }));
   let observeFirstEnqueuedInput: () => void = () => undefined;
   const firstEnqueuedInput = new Promise<void>(resolve => { observeFirstEnqueuedInput = resolve; });
-  type PendingSession = NonNullable<ConstructorParameters<typeof ExecutionRunHostBridge>[0]['sessionInteractionHost']>['session'];
   const listExecutionRunPendingDeliveryStatuses = vi.fn<NonNullable<PendingSession['listExecutionRunPendingDeliveryStatuses']>>(async () => [
     { localId: 'queued-1', status: 'queued' as const, deliveryStatus: { status: 'queued' as const } },
     { localId: 'blocked-1', status: 'blocked' as const, deliveryStatus: { status: 'blocked' as const, reason: 'session_input_target_unavailable' as const } },
   ]);
   const blockExecutionRunPendingDelivery = vi.fn(async () => true);
-  const repeatUntilHomeAnswers = vi.fn<NonNullable<PendingSession['repeatUntilHomeAnswers']>>(
-    async (_id, exchange) => await exchange());
+  const repeatUntilHomeAnswersImplementation: NonNullable<PendingSession['repeatUntilHomeAnswers']> =
+    async (_id, exchange) => await exchange();
+  const repeatUntilHomeAnswers = vi.fn<NonNullable<PendingSession['repeatUntilHomeAnswers']>>(repeatUntilHomeAnswersImplementation);
+  const runPendingInputWithAdmission: NonNullable<PendingSession['runPendingInputWithAdmission']> =
+    async (signal, operation) => signal.aborted ? undefined : await operation();
   // This online Session boundary acknowledges the publication before the host
   // admits another input; use the same publisher for held-publication scenarios.
   const enqueueAgentMessageCommitted = vi.fn(async (...args: Parameters<ExecutionRunTranscriptPublisher>) => {
@@ -378,7 +382,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
             },
             readHomeConnection: () => 1,
             waitForHomeConnection: async () => {},
-            runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
+            runPendingInputWithAdmission,
             releaseUndeliveredInput: () => {},
             readDurableProviderInputAcceptanceV1: async (localId: string) => acceptedInputs.has(localId) ? 'accepted' as const : 'unknown' as const,
             dispose() {} };
@@ -613,12 +617,13 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const localId = 'explicit-recovery-during-exit';
     const ordinaryLocalId = 'ordinary-input-during-exit';
     let homeExchangeTail = Promise.resolve();
-    harness.repeatUntilHomeAnswers.mockImplementation(async (_id, exchange) => {
+    const repeatUntilHomeAnswers: NonNullable<PendingSession['repeatUntilHomeAnswers']> = async (_id, exchange) => {
       // The Home transport serializes exchanges in the Session's publication order.
       const answer = homeExchangeTail.then(exchange);
       homeExchangeTail = answer.catch(() => {});
       await answer;
-    });
+    };
+    harness.repeatUntilHomeAnswers.mockImplementation(repeatUntilHomeAnswers);
     const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
     const observedInputs: string[][] = [];
     const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
@@ -826,12 +831,12 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         v: 1, instanceId: 'review-quote', attachment: { pluginId: 'happier.review', localId: 'comment' },
         key: 'quote', value: { comment: 'Quoted review detail' }, presentation: { label: 'Review', typeLabel: 'Comment' },
       });
+      const transformSessionInputBeforeCommit: ApiSessionClientOptions['transformSessionInputBeforeCommit'] = withPreparation
+        ? async payload => ({ ...payload, preparedComposerAttachments: [attachment] }) : undefined;
       const session = await home.createSession('', { enqueueImmediately: false, pairedTerminal: true,
         executionRunPending: true, hostReturnedAnswers: true,
         // The plugin prepared the attachment when the person composed the message.
-        transformSessionInputBeforeCommit: withPreparation ? async payload => ({
-          ...payload, preparedComposerAttachments: [attachment],
-        }) : undefined,
+        transformSessionInputBeforeCommit,
       });
       const { sessionId } = session;
       let preparationAttempted = false;
@@ -848,13 +853,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const saving = Promise.withResolvers<void>();
       const saved = Promise.withResolvers<void>();
       const commit = session.client.enqueueAgentMessageCommitted.bind(session.client);
-      const transcript = vi.spyOn(session.client, 'enqueueAgentMessageCommitted').mockImplementation(async (provider, body, options) => {
+      const enqueueAgentMessageCommitted: NonNullable<ApiSessionClient['enqueueAgentMessageCommitted']> = async (provider, body, options) => {
         if (saveDelay && (body.type === 'message' || body.type === 'tool-result') && JSON.stringify(body).includes(initialAnswer)) {
           saving.resolve();
           await saved.promise;
         }
         return await commit(provider, body, options);
-      });
+      };
+      const transcript = vi.spyOn(session.client, 'enqueueAgentMessageCommitted').mockImplementation(enqueueAgentMessageCommitted);
       let targetRun: string | undefined;
       let noticeError: unknown;
       const previousQueue = new Map<string, string>();
@@ -1265,7 +1271,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     const home = new Map<string, ExecutionRunAdmittedPendingInputV1>();
     const open = () => {
       const harness = createHarness();
-      harness.enqueueSessionUserMessageWithDisposition.mockImplementation(async (input) => {
+      const enqueueSessionUserMessageWithDisposition: NonNullable<ApiSessionClient['enqueueSessionUserMessageWithDisposition']> = async input => {
         if (home.has(input.localId)) return { status: 'alreadyAccepted', localId: input.localId };
         const request = input.inputAdmission?.request;
         const startedWork = request?.v === 1 ? request.returnedAnswer?.startedWork : undefined;
@@ -1276,7 +1282,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
           actionRequestAttributionV1: request?.v === 1 ? request.actionRequestAttributionV1 : undefined,
           pendingRequestedAction: input.requestedAction });
         return { status: 'outcomeUnknown', localId: input.localId, code: 'settlement_unavailable' };
-      });
+      };
+      harness.enqueueSessionUserMessageWithDisposition.mockImplementation(enqueueSessionUserMessageWithDisposition);
       harness.listExecutionRunPendingDeliveryStatuses.mockImplementation(async () => [...home.keys()].map(localId => ({
         localId, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: { v: 2, kind: 'recover_execution_run' },
         startedWorkReturnAdmitted: true,
@@ -1322,7 +1329,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       };
     });
     await reconnected.manager.prepareWorkerUpdates('session-1', { signal });
-    const admitted = reconnected.enqueueSessionUserMessageWithDisposition.mock.calls.map(([input]) => input.localId);
+    const admittedCalls: Parameters<NonNullable<ApiSessionClient['enqueueSessionUserMessageWithDisposition']>>[] =
+      reconnected.enqueueSessionUserMessageWithDisposition.mock.calls;
+    const admitted = admittedCalls.map(([input]) => input.localId);
     expect(admitted).toEqual([localId]);
     expect([...home.keys()]).toEqual([localId]);
     reconnected.pendingInputs.push(home.get(localId)!);
@@ -1701,15 +1710,15 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const targetSubscriptions = boundedRecovery || encryptedIdleExit || preparation
         ? vi.spyOn(ApiSessionClient.prototype, 'subscribeExecutionRunPendingTarget') : null;
       const nativeSession = createPlainSessionFixture({ id: sessionId, metadata });
+      const transformSessionInputBeforeCommit: ApiSessionClientOptions['transformSessionInputBeforeCommit'] = authoredRecovery
+        ? async payload => ({ ...payload, preparedComposerAttachments: [reviewAttachment] }) : undefined;
       session = new ApiSessionClient(runtimeCredentials.token, encrypted ? { ...nativeSession,
         encryptionMode: 'e2ee', encryptionKey: legacySecret, encryptionVariant: 'legacy',
       } : nativeSession, {
         ...(authoredRecovery ? {
           workingDirectory: directory,
           // The mounted review contribution owns preparation; Session admission still validates its result.
-          transformSessionInputBeforeCommit: async payload => ({
-            ...payload, preparedComposerAttachments: [reviewAttachment],
-          }),
+          transformSessionInputBeforeCommit,
           getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
             features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }) }),
           startAttachmentRequester: { sessionId, homeServerIdentityId: serverIdentityId,
@@ -1728,7 +1737,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       nativeComposedSession = session;
       // Home publication is a network boundary. Keep the host transcript producer,
       // envelopes, exact-turn metadata and real Pending materializer beneath it.
-      vi.spyOn(session, 'enqueueAgentMessageCommitted').mockImplementation(async (provider, body, options) => {
+      const enqueueAgentMessageCommitted: NonNullable<ApiSessionClient['enqueueAgentMessageCommitted']> = async (provider, body, options) => {
         if (body.type === 'message' && options?.localId) {
           publishedAnswers.set(options.localId, { sidechainId: body.sidechainId, text: body.message });
         }
@@ -1738,7 +1747,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
             : { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider, body, meta: options?.meta }) } });
         notify();
         return { persisted: true, delivered: true };
-      });
+      };
+      vi.spyOn(session, 'enqueueAgentMessageCommitted').mockImplementation(enqueueAgentMessageCommitted);
       const parentPermissionHandler = boundedRecovery
         ? new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Recovery fixture]' }) : undefined;
       const recoveryBindings = boundedRecovery ? vi.spyOn(session, 'bindExecutionRunPendingInput') : null;
@@ -1791,7 +1801,9 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         }
       }
       if (boundedRecovery || encryptedIdleExit || homeRefusal || preparation) {
-        retirePendingTarget = session.subscribeExecutionRunPendingTarget(runId => harness.manager.reconcilePendingExecutionRunTarget(runId));
+        const reconcilePendingTarget: Parameters<ApiSessionClient['subscribeExecutionRunPendingTarget']>[0] =
+          runId => harness.manager.reconcilePendingExecutionRunTarget(runId);
+        retirePendingTarget = session.subscribeExecutionRunPendingTarget(reconcilePendingTarget);
       }
       await sessionContractReady;
       // The Session host opens ordered delivery once it owns the Session.
@@ -3655,11 +3667,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       expect(harness.manager.get('run-1')?.structuredMeta).toEqual(review.structuredMeta);
       return;
     }
-    if (outcome === 'rejected' || outcome === 'outcomeUnknown') harness.enqueueSessionUserMessageWithDisposition.mockImplementation(async ({ localId }) => (
-      SessionInputAdmissionResultV1Schema.parse(outcome === 'rejected'
-        ? { status: 'rejected', code: 'session_input_target_unavailable' }
-        : { status: 'outcomeUnknown', localId, code: 'narrator_transport_failure' })
-    ));
+    if (outcome === 'rejected' || outcome === 'outcomeUnknown') {
+      const enqueueSessionUserMessageWithDisposition: NonNullable<ApiSessionClient['enqueueSessionUserMessageWithDisposition']> = async input => (
+        SessionInputAdmissionResultV1Schema.parse(outcome === 'rejected'
+          ? { status: 'rejected', code: 'session_input_target_unavailable' }
+          : { status: 'outcomeUnknown', localId: input.localId, code: 'narrator_transport_failure' })
+      );
+      harness.enqueueSessionUserMessageWithDisposition.mockImplementation(enqueueSessionUserMessageWithDisposition);
+    }
     harness.runs.set('follow-up', { ...review, runId: 'follow-up', callId: 'follow-up-call', structuredMeta: {
       kind: 'review_follow_up.v1', payload: { parentRunRef: { runId: 'run-1', callId: 'call-1', backendId: narrator }, threadId: 'thread-1',
         findingIds: ['finding-1'], requestMarkdown: 'Clarify', answerMarkdown: 'Latest answer', generatedAtMs: 3,
