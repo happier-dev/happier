@@ -12,6 +12,7 @@ import { withExecutionRunBackendModelOptions } from '@/agent/executionRuns/runti
 export interface SimpleExecutionRunBackendOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  unsetEnv?: readonly string[];
   permissionHandler?: AcpPermissionHandler;
   permissionMode?: PermissionMode;
 }
@@ -32,6 +33,7 @@ export function createSimpleExecutionRunBackendFactory<
     const backendOpts: SimpleExecutionRunBackendOptions = {
       cwd: opts.cwd,
       env: opts.isolation?.env,
+      ...(opts.isolation?.unsetEnv?.length ? { unsetEnv: opts.isolation.unsetEnv } : {}),
       permissionHandler: opts.permissionHandler,
       permissionMode: permissionModeForExecutionRunPolicy(opts.permissionMode),
     };

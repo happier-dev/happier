@@ -11,9 +11,11 @@ import { createConfiguredAcpBackend } from '@/agent/acp/catalog/configured/creat
 import { materializeConfiguredAcpEnvironment } from '@/agent/acp/catalog/configured/materializeConfiguredAcpEnvironment';
 import { resolveConfiguredAcpBackendFromAccountSettings } from '@/agent/acp/catalog/configured/resolveConfiguredAcpBackendFromAccountSettings';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { getExecutionRunBackendDescriptor } from '@/agent/executionRuns/registry/executionRunBackendRegistry';
+import type { ExecutionRunBackendIsolation } from '@/agent/executionRuns/registry/executionRunBackendTypes';
+import { getExecutionRunBackendDescriptor, type ExecutionRunBackendDescriptor } from '@/agent/executionRuns/registry/executionRunBackendRegistry';
 import { resolveCustomHappierToolsContext } from '@/agent/tools/happierTools/customMcp/resolveCustomHappierToolsContext';
 import { resolveBackendIsolationBundle } from '@/runtime/isolation/resolveBackendIsolationBundle';
+import { applyEnvVarOverrides, normalizeEnvVarKeyForPlatform } from '@/runtime/isolation/effectiveProcessEnv';
 import type { BackendIsolationBundle, BackendIsolationRequest, BackendIsolationScope } from '@/runtime/isolation/types';
 import { readCredentials, readSettings } from '@/persistence';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -100,28 +102,14 @@ function createExecutionRunMcpServersResolver(opts: Readonly<{
 
 function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
   cwd: string;
-  backendTarget: BackendTargetRefV1;
+  backendTarget: Extract<BackendTargetRefV1, { kind: 'configuredAcpBackend' }>;
   modelId?: string;
-  permissionMode: string;
-  runId?: string;
-  credentials?: Awaited<ReturnType<typeof readCredentials>> | null;
   accountSettings?: Readonly<Record<string, unknown>> | null;
   resolveMcpServers: (context?: ExecutionRunMcpResolutionContext) => Promise<Record<string, McpServerConfig>>;
-  cleanupMcpMaterial: () => void;
-  interactivePermissionHandler?: AcpPermissionHandler;
+  isolation?: ExecutionRunBackendIsolation;
+  permissionHandler: AcpPermissionHandler;
+  canRequestUserInput?: boolean;
 }>): AgentBackend {
-  const configuredBackendId = opts.backendTarget.kind === 'configuredAcpBackend'
-    ? opts.backendTarget.backendId
-    : '';
-  const runId = normalizeNonEmptyString(opts.runId);
-  const runPermissionScope = opts.interactivePermissionHandler && runId
-    ? createRunScopedExecutionPermissionHandler({ runId, handler: opts.interactivePermissionHandler })
-    : null;
-  const permissionHandler = createExecutionRunPermissionHandler({
-    backendId: configuredBackendId || 'customAcp',
-    permissionMode: opts.permissionMode,
-    interactiveHandler: runPermissionScope?.handler,
-  });
   const handlers = new Set<Parameters<AgentBackend['onMessage']>[0]>();
   const registeredHandlers = new Set<Parameters<AgentBackend['onMessage']>[0]>();
   let resolvedBackendPromise: Promise<AgentBackend> | null = null;
@@ -131,10 +119,7 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
   const resolveBackend = async (): Promise<AgentBackend> => {
     if (resolvedBackendPromise) return await resolvedBackendPromise;
     resolvedBackendPromise = (async () => {
-      if (opts.backendTarget.kind !== 'configuredAcpBackend') {
-        throw new Error(`Unsupported execution-run backend: customAcp`);
-      }
-      const credentials = opts.credentials ?? await readCredentials();
+      const credentials = await readCredentials();
       if (!credentials) {
         throw new Error('Missing credentials for configured ACP execution run');
       }
@@ -158,8 +143,12 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
         cwd: opts.cwd,
         backend: backendDefinition,
         launchEnv,
+        env: opts.isolation?.env,
+        unsetEnv: opts.isolation?.unsetEnv,
         mcpServers: resolvedMcpServers,
-        permissionHandler,
+        permissionHandler: opts.permissionHandler,
+        formElicitation: opts.canRequestUserInput ?? false,
+        cancelTurnOnPermissionDenied: opts.canRequestUserInput ?? false,
       });
       for (const handler of handlers) {
         if (!registeredHandlers.has(handler)) {
@@ -231,16 +220,11 @@ function createLazyConfiguredAcpExecutionRunBackend(opts: Readonly<{
     async waitForResponseComplete(timeoutMs) {
       const backend = await resolveBackend();
       if (typeof backend.waitForResponseComplete !== 'function') return;
-      await backend.waitForResponseComplete(timeoutMs);
+      return await backend.waitForResponseComplete(timeoutMs);
     },
     async dispose() {
-      runPermissionScope?.dispose('Execution run disposed');
       const backend = await resolvedBackendPromise?.catch(() => null);
-      try {
-        await backend?.dispose();
-      } finally {
-        opts.cleanupMcpMaterial();
-      }
+      await backend?.dispose();
     },
   };
 }
@@ -317,21 +301,9 @@ export function createExecutionRunBackend(opts: Readonly<{
         settings: accountSettings,
       });
     }
-    if (backendId === 'customAcp' && opts.backendTarget?.kind === 'configuredAcpBackend') {
-      const runId = normalizeNonEmptyString(opts.runId);
-      return createLazyConfiguredAcpExecutionRunBackend({
-        cwd: opts.cwd,
-        backendTarget: opts.backendTarget,
-        modelId: opts.modelId,
-        permissionMode: opts.permissionMode,
-        ...(runId ? { runId } : {}),
-        credentials: null,
-        accountSettings,
-        resolveMcpServers,
-        cleanupMcpMaterial,
-        interactivePermissionHandler: opts.interactivePermissionHandler,
-      });
-    }
+    const configuredTarget = backendId === 'customAcp' && opts.backendTarget?.kind === 'configuredAcpBackend'
+      ? opts.backendTarget
+      : null;
     const runId = normalizeNonEmptyString(opts.runId);
     const runPermissionScope = opts.interactivePermissionHandler && runId
       ? createRunScopedExecutionPermissionHandler({ runId, handler: opts.interactivePermissionHandler })
@@ -341,7 +313,15 @@ export function createExecutionRunBackend(opts: Readonly<{
       permissionMode: opts.permissionMode,
       interactiveHandler: runPermissionScope?.handler,
     });
-    const descriptor = getExecutionRunBackendDescriptor(backendId);
+    const descriptor: ExecutionRunBackendDescriptor | null = configuredTarget
+      ? {
+          factory: (options) => createLazyConfiguredAcpExecutionRunBackend({
+            ...options,
+            backendTarget: configuredTarget,
+            resolveMcpServers,
+          }),
+        }
+      : getExecutionRunBackendDescriptor(backendId);
     if (!descriptor) {
       throw new Error(`Unsupported execution-run backend: ${backendId}`);
     }
@@ -354,14 +334,15 @@ export function createExecutionRunBackend(opts: Readonly<{
     const retentionPolicy = String(opts.start?.retentionPolicy ?? '').trim();
     const shouldCleanupIsolation = retentionPolicy === 'ephemeral';
     const shouldIsolate = shouldCleanupIsolation
-      || String(opts.runId ?? '').trim().length > 0
+      || runId !== undefined
+      || configuredTarget !== null
       || hasConnectedServicesEnv;
     const intent = (() => {
       const raw = String(opts.start?.intent ?? '').trim();
       return raw.length > 0 ? raw : undefined;
     })();
 
-    const isolationId = shouldIsolate ? (String(opts.runId ?? '').trim() || `run_${backendId}_${Date.now()}`) : '';
+    const isolationId = shouldIsolate ? (runId ?? `run_${backendId}_${Date.now()}`) : '';
     const isolationRequest: BackendIsolationRequest = {
       backendId,
       isolationId,
@@ -378,8 +359,21 @@ export function createExecutionRunBackend(opts: Readonly<{
     // Generic, pre-descriptor CS env merge (design pin: the isolation-bundle choke point). Provider env
     // keys (e.g. `CODEX_HOME`) come from the daemon materializer and take precedence over the base
     // isolation env so the run reads the materialized CS home instead of the runner's inherited account.
+    const connectedKeysNormalized = hasConnectedServicesEnv && connectedServicesEnv
+      ? new Set(Object.keys(connectedServicesEnv).map((key) => normalizeEnvVarKeyForPlatform(key)))
+      : null;
     const baseBundle = resolvedBaseBundle && hasConnectedServicesEnv && connectedServicesEnv
-      ? { ...resolvedBaseBundle, env: { ...resolvedBaseBundle.env, ...connectedServicesEnv } }
+      ? {
+          ...resolvedBaseBundle,
+          env: applyEnvVarOverrides({ ...resolvedBaseBundle.env }, connectedServicesEnv) as Record<string, string>,
+          ...(resolvedBaseBundle.unsetEnv
+            ? {
+                unsetEnv: resolvedBaseBundle.unsetEnv.filter(
+                  (key) => !connectedKeysNormalized!.has(normalizeEnvVarKeyForPlatform(key)),
+                ),
+              }
+            : {}),
+        }
       : resolvedBaseBundle;
 
     // The backend's contribution may add env and cleanup, or refuse an ephemeral run it cannot isolate.
@@ -400,9 +394,18 @@ export function createExecutionRunBackend(opts: Readonly<{
       accountSettings,
       resolveMcpServers,
       permissionHandler,
+      canRequestUserInput: permissionHandler.canRequestUserInput,
       ...(opts.sendSessionEvent ? { sendSessionEvent: opts.sendSessionEvent } : {}),
       start: opts.start ?? null,
-      ...(bundle ? { isolation: { env: bundle.env, settingsPath: bundle.settingsPath } } : {}),
+      ...(bundle
+        ? {
+            isolation: {
+              env: bundle.env,
+              ...(bundle.unsetEnv?.length ? { unsetEnv: bundle.unsetEnv } : {}),
+              settingsPath: bundle.settingsPath,
+            },
+          }
+        : {}),
     });
 
     // The native sessions an ephemeral run opened, handed to its isolation cleanup to discard.

@@ -1,4 +1,4 @@
-import { stripInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
+import { stripInheritedConnectedServiceEnvironmentWithRemovedKeys } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import type { BackendIsolationBundle, BackendIsolationRequest } from './types';
 
 function readDefinedProcessEnv(): Record<string, string> {
@@ -18,7 +18,12 @@ function readDefinedProcessEnv(): Record<string, string> {
  */
 export function resolveBackendIsolationBundle(request: BackendIsolationRequest): BackendIsolationBundle {
   const env = readDefinedProcessEnv();
+  if (request.scope === 'ephemeral_task') {
+    return { env };
+  }
+  const stripped = stripInheritedConnectedServiceEnvironmentWithRemovedKeys(env);
   return {
-    env: request.scope === 'ephemeral_task' ? env : stripInheritedConnectedServiceEnvironment(env),
+    env: stripped.env,
+    ...(stripped.removedKeys.length > 0 ? { unsetEnv: stripped.removedKeys } : {}),
   };
 }

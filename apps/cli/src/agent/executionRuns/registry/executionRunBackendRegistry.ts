@@ -9,7 +9,7 @@ import { executionRunBackendFactory as kilo } from '@/backends/kilo/executionRun
 import { executionRunBackendFactory as copilot } from '@/backends/copilot/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as pi } from '@/backends/pi/executionRuns/executionRunBackendFactory';
 import { executionRunBackendFactory as devin } from '@/backends/devin/executionRuns/executionRunBackendFactory';
-import { agyAcpRuntimeSessionModelAdapter } from '@/backends/agy/acp/modelControls';
+import { executionRunBackendFactory as agy } from '@/backends/agy/executionRuns/executionRunBackendFactory';
 import { resolveAgyExecutionRunIsolation } from '@/backends/agy/executionRuns/resolveAgyExecutionRunIsolation';
 import { createCatalogDefinedExecutionRunBackendFactory } from '@/agent/acp/catalog/createCatalogDefinedExecutionRunBackendFactory';
 
@@ -37,7 +37,7 @@ const REGISTRY: Record<string, ExecutionRunBackendDescriptor> = {
   pi: { factory: pi },
   devin: { factory: devin },
   agy: {
-    factory: createCatalogDefinedExecutionRunBackendFactory('agy', agyAcpRuntimeSessionModelAdapter),
+    factory: agy,
     resolveIsolation: resolveAgyExecutionRunIsolation,
   },
   fx: { factory: createCatalogDefinedExecutionRunBackendFactory('fx') },

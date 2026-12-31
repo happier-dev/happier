@@ -1115,7 +1115,7 @@ describe('AcpBackend.waitForResponseComplete', () => {
     await withTempDir('happier-acp-no-default-timeout-', async (dir) => {
       const scriptPath = writeFakeAcpHangingToolCallAgentScript({ dir });
       let backendForCleanup: AcpBackend | undefined;
-      let waiting: Promise<void> | null = null;
+      let waiting: Promise<unknown> | null = null;
 
       try {
         const backend = new AcpBackend({

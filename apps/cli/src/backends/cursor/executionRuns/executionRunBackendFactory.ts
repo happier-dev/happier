@@ -4,6 +4,12 @@ import { cursorAcpRuntimeSessionModelAdapter } from '@/backends/cursor/acp/curso
 
 export const executionRunBackendFactory = createCatalogDefinedExecutionRunBackendFactory(
   'cursor',
-  cursorAcpRuntimeSessionModelAdapter,
-  { trustWorkspace: true, lockInitialMode: true } satisfies Partial<CursorBackendOptions>,
+  {
+    ...cursorAcpRuntimeSessionModelAdapter,
+    resolveCatalogBackendOptions: (_options, defaults) => ({
+      ...defaults,
+      trustWorkspace: true,
+      lockInitialMode: true,
+    } satisfies CursorBackendOptions),
+  },
 );

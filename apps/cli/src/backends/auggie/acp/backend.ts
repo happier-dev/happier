@@ -13,6 +13,7 @@ import type { AgentBackend, AgentFactoryOptions, McpServerConfig } from '@/agent
 import { auggieTransport } from '@/backends/auggie/acp/transport';
 import type { PermissionMode } from '@/api/types';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { buildAuggiePermissionArgs } from './permissions';
 
 export interface AuggieBackendOptions extends AgentFactoryOptions {
@@ -24,7 +25,7 @@ export interface AuggieBackendOptions extends AgentFactoryOptions {
 
 export function createAuggieBackend(options: AuggieBackendOptions): AgentBackend {
   const allowIndexing = options.allowIndexing === true;
-  const processEnv = { ...process.env, ...options.env };
+  const processEnv = buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv);
   const launch = requireProviderCliLaunchSpec('auggie', { processEnv });
 
   const args = ['--acp', ...(allowIndexing ? ['--allow-indexing'] : []), ...buildAuggiePermissionArgs(options.permissionMode)];
@@ -40,6 +41,7 @@ export function createAuggieBackend(options: AuggieBackendOptions): AgentBackend
       NODE_ENV: 'production',
       DEBUG: '',
     },
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     transportHandler: auggieTransport,

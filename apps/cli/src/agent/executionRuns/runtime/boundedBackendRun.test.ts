@@ -1901,4 +1901,249 @@ describe('executeBoundedBackendRun', () => {
       expect.objectContaining({ kind: 'plan_output.v1' }),
     );
   });
+
+  it('fails bounded delegate runs immediately on classified assistant turn failure without JSON repair retry', async () => {
+    const runId = 'run_agy_silent_fail_1';
+    const callId = 'subagent_agy_silent_fail_1';
+    const sidechainId = callId;
+    const childSessionId: SessionId = 'child_agy_fail_1' as SessionId;
+    const prompts: string[] = [];
+    const handlers = new Set<(msg: AgentMessage) => void>();
+    let resolveTerminal!: () => void;
+    const terminalPromise = new Promise<void>((resolve) => {
+      resolveTerminal = resolve;
+    });
+    const classification = {
+      kind: 'validation' as const,
+      limitCategory: 'validation_failed' as const,
+      serviceId: 'antigravity' as const,
+      profileId: null,
+      groupId: null,
+      groupGeneration: null,
+      credentialRevision: null,
+      sourceProviderAccountId: null,
+      sourceAccountLabel: null,
+      failingAccessTokenFingerprint: null,
+      resetsAtMs: null,
+      retryAfterMs: null,
+      quotaScope: 'account' as const,
+      planType: null,
+      rateLimits: { limitCategory: 'validation_failed' as const, resetAtMs: null, retryAfterMs: null, quotaScope: 'account' as const },
+      source: 'stable_provider_message' as const,
+    };
+    const backend: AgentBackend = {
+      async startSession() { return { sessionId: childSessionId }; },
+      async sendPrompt(_sessionId, prompt) {
+        prompts.push(prompt);
+        for (const h of handlers) h({ type: 'model-output', textDelta: '\n⚠ Verification required\n' });
+      },
+      async cancel() {},
+      onMessage(handler) { handlers.add(handler); },
+      offMessage(handler) { handlers.delete(handler); },
+      async dispose() {},
+      async waitForResponseComplete() { return { kind: 'completed', stopReason: 'end_turn' }; },
+      async classifyAssistantTurnFailure(input) {
+        expect(input.text).toContain('⚠ Verification required');
+        expect(input.stopReason).toBe('end_turn');
+        expect(input.providerSessionId).toBe(childSessionId);
+        return Object.assign(new Error('Verification required'), { runtimeAuthClassification: classification });
+      },
+    };
+    const ctrl: ExecutionRunBackendController = {
+      kind: 'backend',
+      backend,
+      backendSupportsResume: false,
+      childSessionId,
+      buffer: '',
+      sidechainStreamBuffer: '',
+      sidechainStreamKey: '',
+      streamWriter: null,
+      cancelled: false,
+      turnCount: 0,
+      turnEpoch: 0,
+      turnInFlight: false,
+      turnCancelReason: null,
+      turnCancelEpoch: null,
+      pendingExternalMessages: [],
+      pendingExternalMessagesSignal: null,
+      lastMarkerWriteAtMs: 0,
+      terminalPromise,
+      resolveTerminal,
+    };
+    const controllers = new Map([[runId, ctrl]]);
+    const runs = new Map<string, ExecutionRunState>();
+    const messageHandler = createBackendControllerMessageHandler({
+      ctrl,
+      runId,
+      sidechainId,
+      intent: 'delegate',
+      ioMode: 'request_response',
+      sendAcp: () => {},
+      parentProvider: 'agy',
+      runs,
+      backendSupportsResume: false,
+      writeActivityMarker: async () => {},
+      getNowMs: () => 1,
+      isCurrentController: () => controllers.get(runId) === ctrl,
+    });
+    backend.onMessage(messageHandler);
+    const finishRun = vi.fn<FinishExecutionRun>();
+
+    await executeBoundedBackendRun({
+      runId,
+      callId,
+      sidechainId,
+      startedAtMs: 0,
+      params: {
+        sessionId: 'parent_agy_1',
+        intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+        instructions: 'do work',
+        permissionMode: 'workspace_write',
+        retentionPolicy: 'ephemeral',
+        runClass: 'bounded',
+        ioMode: 'request_response',
+      },
+      controllers,
+      sendAcp: () => {},
+      parentProvider: 'agy',
+      getNowMs: () => 1,
+      boundedTimeoutMs: null,
+      finishRun,
+    });
+
+    expect(prompts).toHaveLength(1);
+    expect(finishRun).toHaveBeenCalledWith(
+      runId,
+      expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'validation' }) }),
+      expect.objectContaining({
+        output: expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'validation' }) }),
+        isError: true,
+      }),
+    );
+  });
+
+  it('fails bounded runs on refused outcome even without a custom classifier and preserves benign warning prose', async () => {
+    const runCase = async (params: Readonly<{
+      text: string;
+      outcome: { kind: 'refused'; stopReason: 'refusal' } | { kind: 'completed'; stopReason: 'end_turn' };
+      classifier?: AgentBackend['classifyAssistantTurnFailure'];
+    }>) => {
+      const runId = `run_outcome_${Math.random()}`;
+      const callId = `call_${runId}`;
+      const handlers = new Set<(msg: AgentMessage) => void>();
+      let resolveTerminal!: () => void;
+      const backend: AgentBackend = {
+        async startSession() { return { sessionId: 'child_1' as SessionId }; },
+        async sendPrompt() {
+          for (const h of handlers) h({ type: 'model-output', textDelta: params.text });
+        },
+        async cancel() {},
+        onMessage(handler) { handlers.add(handler); },
+        async dispose() {},
+        async waitForResponseComplete() { return params.outcome; },
+        ...(params.classifier ? { classifyAssistantTurnFailure: params.classifier } : {}),
+      };
+      const ctrl: ExecutionRunBackendController = {
+        kind: 'backend',
+        backend,
+        backendSupportsResume: false,
+        childSessionId: 'child_1' as SessionId,
+        buffer: '',
+        sidechainStreamBuffer: '',
+        sidechainStreamKey: '',
+        streamWriter: null,
+        cancelled: false,
+        turnCount: 0,
+        turnEpoch: 0,
+        turnInFlight: false,
+        turnCancelReason: null,
+        turnCancelEpoch: null,
+        pendingExternalMessages: [],
+        pendingExternalMessagesSignal: null,
+        lastMarkerWriteAtMs: 0,
+        terminalPromise: new Promise<void>((resolve) => { resolveTerminal = resolve; }),
+        resolveTerminal,
+      };
+      const controllers = new Map([[runId, ctrl]]);
+      backend.onMessage(createBackendControllerMessageHandler({
+        ctrl,
+        runId,
+        sidechainId: callId,
+        intent: 'delegate',
+        ioMode: 'request_response',
+        sendAcp: () => {},
+        parentProvider: 'agy',
+        runs: new Map(),
+        backendSupportsResume: false,
+        writeActivityMarker: async () => {},
+        getNowMs: () => 1,
+        isCurrentController: () => controllers.get(runId) === ctrl,
+      }));
+      const finishRun = vi.fn<FinishExecutionRun>();
+      await executeBoundedBackendRun({
+        runId,
+        callId,
+        sidechainId: callId,
+        startedAtMs: 0,
+        params: {
+          sessionId: 'parent_1',
+          intent: 'delegate',
+          backendTarget: { kind: 'builtInAgent', agentId: 'agy' },
+          instructions: 'do work',
+          permissionMode: 'workspace_write',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
+        },
+        controllers,
+        sendAcp: () => {},
+        parentProvider: 'agy',
+        getNowMs: () => 1,
+        boundedTimeoutMs: null,
+        finishRun,
+      });
+      return finishRun.mock.calls[0]?.[1];
+    };
+
+    const refused = await runCase({
+      text: JSON.stringify({ summary: 'should fail', deliverables: [] }),
+      outcome: { kind: 'refused', stopReason: 'refusal' },
+    });
+    expect(refused).toMatchObject({ status: 'failed' });
+
+    const { classifyAgyAssistantTurnFailure } = await import('@/backends/agy/connectedServices/classifyAgyRuntimeFailure');
+    const refusedClassified = await runCase({
+      text: '\n⚠ Individual quota reached. Resets in 2h.\n',
+      outcome: { kind: 'refused', stopReason: 'refusal' },
+      classifier: (input) => classifyAgyAssistantTurnFailure({
+        ...input,
+        stopReason: (input.stopReason ?? null) as any,
+        processEnv: {},
+      }),
+    });
+    expect(refusedClassified).toMatchObject({ status: 'failed', error: { code: 'usage_limit' } });
+
+    const benign = await runCase({
+      text: `Note: ⚠ check logs.\n${JSON.stringify({ summary: 'Done', deliverables: [{ id: 'd1', title: 'Ok' }] })}`,
+      outcome: { kind: 'completed', stopReason: 'end_turn' },
+      classifier: (input) => classifyAgyAssistantTurnFailure({
+        ...input,
+        stopReason: (input.stopReason ?? null) as any,
+        processEnv: {},
+      }),
+    });
+    expect(benign).toMatchObject({ status: 'succeeded' });
+
+    const pluginNotice = await runCase({
+      text: `${JSON.stringify({ summary: 'Done', deliverables: [{ id: 'd1', title: 'Ok' }] })}\n⚠ The docs plugin needs you to sign in. Open /plugin to sign in.`,
+      outcome: { kind: 'completed', stopReason: 'end_turn' },
+      classifier: (input) => classifyAgyAssistantTurnFailure({
+        ...input,
+        stopReason: (input.stopReason ?? null) as any,
+        processEnv: {},
+      }),
+    });
+    expect(pluginNotice).toMatchObject({ status: 'succeeded' });
+  });
 });

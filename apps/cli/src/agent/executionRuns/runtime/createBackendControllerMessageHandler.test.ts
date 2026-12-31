@@ -214,4 +214,14 @@ describe('createBackendControllerMessageHandler', () => {
     expect(first.options?.localId).toBe(first.body.id);
     expect(second.options?.localId).toBe(first.body.id);
   });
+
+  it('clears lastModelOutputText at segment boundaries so stale warnings cannot fail a later empty segment', () => {
+    const harness = createHandlerHarness();
+
+    harness.send({ type: 'model-output', textDelta: '\n⚠ Verification required\n' });
+    expect(harness.ctrl.lastModelOutputText).toBe('\n⚠ Verification required\n');
+
+    harness.send({ type: 'tool-call', toolName: 'read', args: { file: 'README.md' }, callId: 'tool_2' });
+    expect(harness.ctrl.lastModelOutputText).toBeUndefined();
+  });
 });

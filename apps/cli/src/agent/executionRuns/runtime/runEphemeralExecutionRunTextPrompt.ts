@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 
 import type { AgentBackend, AgentMessageHandler } from '@/agent/core/AgentBackend';
+import {
+  isModelOutputSegmentBoundary,
+  reconcileModelOutput,
+  resetModelOutputSegment,
+  type ModelOutputReconciliationState,
+} from '@/agent/core/reconcileModelOutput';
+import { assertExecutionRunTurnSucceeded } from '@/agent/executionRuns/runtime/assertExecutionRunTurnSucceeded';
 import { createExecutionRunBackend } from '@/agent/executionRuns/runtime/createExecutionRunBackend';
 import { configuration } from '@/configuration';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol';
@@ -89,18 +96,16 @@ export async function runOneShotAgentTextPrompt(params: Readonly<{
   timeoutMs?: number | null;
 }>): Promise<string> {
   const { backend } = params;
-  let buffer = '';
-  let sawFullText = false;
+  const modelOutputState: ModelOutputReconciliationState = { turnText: '', segmentText: '' };
+  let lastModelOutputText = '';
   const handler: AgentMessageHandler = (msg) => {
+    if (isModelOutputSegmentBoundary(msg, modelOutputState)) {
+      resetModelOutputSegment(modelOutputState);
+      lastModelOutputText = '';
+    }
     if (msg.type !== 'model-output') return;
-    if (typeof msg.fullText === 'string') {
-      buffer = msg.fullText;
-      sawFullText = true;
-      return;
-    }
-    if (typeof msg.textDelta === 'string' && !sawFullText) {
-      buffer += msg.textDelta;
-    }
+    lastModelOutputText = msg.textDelta ?? msg.fullText ?? '';
+    reconcileModelOutput(modelOutputState, msg);
   };
 
   backend.onMessage(handler);
@@ -112,15 +117,22 @@ export async function runOneShotAgentTextPrompt(params: Readonly<{
     }
     await backend.sendPrompt(started.sessionId, params.prompt);
 
-    if (backend.waitForResponseComplete) {
-      if (typeof params.timeoutMs === 'number') {
-        await backend.waitForResponseComplete(params.timeoutMs);
-      } else {
-        await backend.waitForResponseComplete();
-      }
-    }
+    const outcome = backend.waitForResponseComplete
+      ? typeof params.timeoutMs === 'number'
+        ? await backend.waitForResponseComplete(params.timeoutMs)
+        : await backend.waitForResponseComplete()
+      : undefined;
 
-    return buffer.trim();
+    await assertExecutionRunTurnSucceeded({
+      backend,
+      outcome,
+      text: modelOutputState.segmentText,
+      lastMessageText: lastModelOutputText,
+      turnText: modelOutputState.turnText,
+      providerSessionId: started.sessionId,
+    });
+
+    return modelOutputState.turnText.trim();
   } finally {
     try {
       await backend.dispose();

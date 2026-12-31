@@ -54,6 +54,7 @@ export interface CreateAcpBackendOptions {
 
   /** Optional permission handler for tool approval */
   permissionHandler?: AcpPermissionHandler;
+  cancelTurnOnPermissionDenied?: AcpBackendOptions['cancelTurnOnPermissionDenied'];
   providerTurnSource?: AcpBackendOptions['providerTurnSource'];
   permissionMode?: AcpBackendOptions['permissionMode'];
   getPermissionMode?: AcpBackendOptions['getPermissionMode'];
@@ -124,6 +125,7 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     unsetEnv: options.unsetEnv,
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
+    cancelTurnOnPermissionDenied: options.cancelTurnOnPermissionDenied,
     providerTurnSource: options.providerTurnSource,
     permissionMode: options.permissionMode,
     getPermissionMode: options.getPermissionMode,

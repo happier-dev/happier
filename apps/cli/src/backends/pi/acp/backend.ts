@@ -9,6 +9,7 @@ import { PiRpcBackend, type PiRpcSpawnOptions } from '@/backends/pi/rpc/PiRpcBac
 import type { PiRpcChannelHost } from '@/backends/pi/rpc/piRpcChannel';
 import { readConnectedServiceChildSelectionsFromEnv } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { parsePermissionIntentAlias, providers } from '@happier-dev/agents';
 
 export interface PiBackendOptions extends AgentFactoryOptions {
@@ -139,7 +140,7 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
   const env = Object.fromEntries(
     Object.entries(options.env ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
   );
-  const processEnv = { ...process.env, ...env };
+  const processEnv = buildEffectiveProcessEnv(process.env, env, options.unsetEnv);
   const thinkingLevel = providers.pi.resolvePiThinkingLevelFromEnv(env);
   const launchSelection = resolvePiLaunchSelectionFromConnectedServiceSelection(env);
   const launch = requireProviderCliLaunchSpec('pi', { processEnv });
@@ -187,5 +188,6 @@ export function createPiBackend(options: PiBackendOptions): AgentBackend {
       // CI tells Pi it has no interactive user; it must never reach the native TUI.
       ...(interactive ? {} : { CI: '1' }),
     },
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
   });
 }

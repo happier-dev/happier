@@ -17,6 +17,7 @@ export type BackendIsolationCleanupContext = Readonly<{
 
 export type BackendIsolationBundle = Readonly<{
   env: Record<string, string>;
+  unsetEnv?: readonly string[];
   settingsPath?: string;
   /** Runs after the backend is disposed, only for an ephemeral run. */
   cleanup?: (context: BackendIsolationCleanupContext) => void | Promise<void>;

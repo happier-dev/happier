@@ -181,7 +181,7 @@ describe('createExecutionRunBackend (configured ACP)', () => {
       machineId: 'machine-1',
       directory: '/tmp/workspace',
     });
-    expect(createConfiguredAcpBackendMock).toHaveBeenCalledWith({
+    expect(createConfiguredAcpBackendMock).toHaveBeenCalledWith(expect.objectContaining({
       cwd: '/tmp/workspace',
       backend: expect.objectContaining({ backendId: 'review-bot' }),
       launchEnv: { ACP_TOKEN: 'token-1' },
@@ -189,7 +189,7 @@ describe('createExecutionRunBackend (configured ACP)', () => {
         github: { command: 'github-mcp', args: ['--stdio'] },
       },
       permissionHandler: expect.any(Object),
-    });
+    }));
   });
 
   it('does not advertise resumability before the configured ACP backend proves it', async () => {
@@ -341,5 +341,4 @@ describe('createExecutionRunBackend (configured ACP)', () => {
     expect(onMessage).toHaveBeenCalledTimes(1);
     expect(onMessage).toHaveBeenCalledWith(handler);
   });
-
 });

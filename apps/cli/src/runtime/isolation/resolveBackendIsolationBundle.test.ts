@@ -73,6 +73,13 @@ describe('resolveBackendIsolationBundle', () => {
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON).toBeUndefined();
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON).toBeUndefined();
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT).toBeUndefined();
+      expect(bundle.unsetEnv).toEqual(expect.arrayContaining([
+        'OPENAI_API_KEY',
+        'CODEX_HOME',
+        'HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON',
+        'HAPPIER_CONNECTED_SERVICE_TARGET_MATERIALIZED_ROOT',
+      ]));
     } finally {
       vi.resetModules();
       await rm(homeDir, { recursive: true, force: true });
@@ -86,6 +93,23 @@ describe('resolveBackendIsolationBundle', () => {
     }
   });
 
+  it('removes inherited spellings of a withheld key before the backend can overlay the bundle', async () => {
+    vi.stubEnv('parent_materialized_value', 'parent-value');
+    vi.stubEnv('UNRELATED_PROCESS_ENV', 'native-value');
+    vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['PARENT_MATERIALIZED_VALUE']));
+    try {
+      const { resolveBackendIsolationBundle } = await import('./resolveBackendIsolationBundle');
+      const bundle = resolveBackendIsolationBundle({
+        backendId: 'claude', isolationId: 'run_2', scope: 'execution_run', cwd: process.cwd(), ephemeral: false,
+      });
+      expect(bundle.env).not.toHaveProperty('parent_materialized_value');
+      expect(bundle.env.UNRELATED_PROCESS_ENV).toBe('native-value');
+      expect(bundle.unsetEnv).toContain('PARENT_MATERIALIZED_VALUE');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keeps the session's own connected account for an ephemeral task it runs on the session's behalf", async () => {
     vi.stubEnv('CODEX_HOME', '/session/connected/codex-home');
     vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['CODEX_HOME']));
@@ -96,6 +120,7 @@ describe('resolveBackendIsolationBundle', () => {
       });
       expect(bundle.env.CODEX_HOME).toBe('/session/connected/codex-home');
       expect(bundle.env.HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON).toBe(JSON.stringify(['CODEX_HOME']));
+      expect(bundle.unsetEnv).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
     }

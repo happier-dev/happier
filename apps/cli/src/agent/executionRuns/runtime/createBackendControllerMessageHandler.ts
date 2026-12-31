@@ -106,6 +106,7 @@ export function createBackendControllerMessageHandler(args: Readonly<{
     if (segmentBoundary) {
       resetModelOutputSegment(state);
       args.ctrl.modelOutputSegmentSnapshot = state.segmentText;
+      args.ctrl.lastModelOutputText = undefined;
     }
 
     if (args.ctrl.streamWriter && segmentBoundary) {
@@ -115,6 +116,7 @@ export function createBackendControllerMessageHandler(args: Readonly<{
     forwarder.forward(msg);
 
     if (msg.type === 'model-output') {
+      args.ctrl.lastModelOutputText = msg.textDelta ?? msg.fullText ?? '';
       const { state, change } = applyModelOutput(args.ctrl, msg);
 
       // Streaming: emit best-effort sidechain transcript updates.

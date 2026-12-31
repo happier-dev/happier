@@ -22,12 +22,16 @@ function writeFakePermissionAgentScript(params: {
   dir: string;
   promptResponse?: Record<string, unknown>;
   deferPromptResponse?: boolean;
+  completeAfterPermissionResponse?: boolean;
+  emitAfterPermissionResponse?: boolean;
 }): string {
   const promptResponse = JSON.stringify(params.promptResponse ?? {});
   const src = `
     const decoder = new TextDecoder();
     let buf = '';
     let permissionRequestId = null;
+    let deferredPromptId = null;
+    let cancelCount = 0;
 
     function send(obj) {
       process.stdout.write(JSON.stringify(obj) + '\\n');
@@ -62,8 +66,15 @@ function writeFakePermissionAgentScript(params: {
           continue;
         }
 
+        if (method === 'session/cancel') {
+          cancelCount += 1;
+          continue;
+        }
+
         if (method === 'session/prompt') {
-          if (!${params.deferPromptResponse === true}) {
+          if (${params.completeAfterPermissionResponse === true}) {
+            deferredPromptId = id;
+          } else if (!${params.deferPromptResponse === true}) {
             ok(id, ${promptResponse});
           }
           send({
@@ -105,6 +116,44 @@ function writeFakePermissionAgentScript(params: {
         if (!method && id === permissionRequestId) {
           // Intentionally emit no terminal tool updates. Backend must clear active tool call
           // on denied permission so waitForResponseComplete can resolve.
+          if (${params.emitAfterPermissionResponse === true}) {
+            setTimeout(() => {
+              send({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  sessionId: 'test-session',
+                  update: {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: {
+                      type: 'text',
+                      text: JSON.stringify({ recovered: true, outcome: msg.result?.outcome ?? null, cancelCount }),
+                    },
+                  },
+                },
+              });
+            }, 20);
+          } else if (${params.completeAfterPermissionResponse === true} && deferredPromptId !== null) {
+            const promptId = deferredPromptId;
+            deferredPromptId = null;
+            setTimeout(() => {
+              send({
+                jsonrpc: '2.0',
+                method: 'session/update',
+                params: {
+                  sessionId: 'test-session',
+                  update: {
+                    sessionUpdate: 'agent_message_chunk',
+                    content: {
+                      type: 'text',
+                      text: JSON.stringify({ outcome: msg.result?.outcome ?? null, cancelCount }),
+                    },
+                  },
+                },
+              });
+              ok(promptId, { stopReason: 'end_turn' });
+            }, 30);
+          }
           continue;
         }
 
@@ -264,6 +313,134 @@ describe('AcpBackend permission deny cleanup', () => {
         expect(evidence.kind).toBe('accepted_without_exact_final_response');
 
         await expect(backend.waitForResponseComplete(250)).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        await backendForCleanup?.dispose().catch(() => {});
+      }
+    });
+  });
+
+  it('returns the denial outcome without cancelling when cancelTurnOnPermissionDenied is false', async () => {
+    await withTempDir('happier-acp-perm-deny-no-cancel-', async (dir) => {
+      const scriptPath = writeFakePermissionAgentScript({
+        dir,
+        completeAfterPermissionResponse: true,
+      });
+      let backendForCleanup: AcpBackend | undefined;
+      let assistantText = '';
+
+      try {
+        const backend = new AcpBackend({
+          agentName: 'test',
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          cancelTurnOnPermissionDenied: false,
+          permissionHandler: {
+            handleToolCall: async () => ({ decision: 'denied' }),
+          },
+          transportHandler: createAcpTestTransportHandler({
+            initTimeoutMs: 1_000,
+            idleTimeoutMs: 1,
+          }),
+        });
+        backendForCleanup = backend;
+        backend.onMessage((msg) => {
+          if (msg.type === 'model-output' && typeof msg.textDelta === 'string') {
+            assistantText += msg.textDelta;
+          }
+        });
+
+        const started = await backend.startSession();
+        await backend.sendPrompt(started.sessionId, 'please run bash with permission');
+
+        const outcome: unknown = await backend.waitForResponseComplete(500);
+        expect(outcome).toEqual({ kind: 'completed', stopReason: 'end_turn' });
+        expect(JSON.parse(assistantText)).toEqual({
+          outcome: { outcome: 'selected', optionId: 'deny' },
+          cancelCount: 0,
+        });
+      } finally {
+        await backendForCleanup?.dispose().catch(() => {});
+      }
+    });
+  });
+
+  it('still cancels the turn on explicit abort even when cancelTurnOnPermissionDenied is false', async () => {
+    await withTempDir('happier-acp-perm-abort-no-cancel-', async (dir) => {
+      const scriptPath = writeFakePermissionAgentScript({
+        dir,
+        completeAfterPermissionResponse: true,
+      });
+      let backendForCleanup: AcpBackend | undefined;
+
+      try {
+        const backend = new AcpBackend({
+          agentName: 'test',
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          cancelTurnOnPermissionDenied: false,
+          permissionHandler: {
+            handleToolCall: async () => ({ decision: 'abort' }),
+          },
+          transportHandler: createAcpTestTransportHandler({
+            initTimeoutMs: 1_000,
+            idleTimeoutMs: 1,
+          }),
+        });
+        backendForCleanup = backend;
+
+        const started = await backend.startSession();
+        await backend.sendPrompt(started.sessionId, 'please run bash with permission');
+
+        await expect(backend.waitForResponseComplete(250)).rejects.toMatchObject({ name: 'AbortError' });
+      } finally {
+        await backendForCleanup?.dispose().catch(() => {});
+      }
+    });
+  });
+
+  it('defers idle emission after permission denial so early-ACK recovery output is preserved when cancelTurnOnPermissionDenied is false', async () => {
+    await withTempDir('happier-acp-perm-deny-early-ack-', async (dir) => {
+      const scriptPath = writeFakePermissionAgentScript({
+        dir,
+        promptResponse: {},
+        emitAfterPermissionResponse: true,
+      });
+      let backendForCleanup: AcpBackend | undefined;
+      let assistantText = '';
+
+      try {
+        const backend = new AcpBackend({
+          agentName: 'test',
+          cwd: dir,
+          command: process.execPath,
+          args: [scriptPath],
+          cancelTurnOnPermissionDenied: false,
+          permissionHandler: {
+            handleToolCall: async () => ({ decision: 'denied' }),
+          },
+          transportHandler: createAcpTestTransportHandler({
+            initTimeoutMs: 1_000,
+            idleTimeoutMs: 80,
+          }),
+        });
+        backendForCleanup = backend;
+        backend.onMessage((msg) => {
+          if (msg.type === 'model-output' && typeof msg.textDelta === 'string') {
+            assistantText += msg.textDelta;
+          }
+        });
+
+        const started = await backend.startSession();
+        await backend.sendPrompt(started.sessionId, 'please run bash with permission');
+        await backend.waitForResponseComplete(1_000);
+
+        expect(JSON.parse(assistantText)).toEqual({
+          recovered: true,
+          outcome: { outcome: 'selected', optionId: 'deny' },
+          cancelCount: 0,
+        });
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }

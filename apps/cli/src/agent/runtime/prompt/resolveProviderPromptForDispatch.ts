@@ -1,4 +1,5 @@
 import {
+    ExecutionRunCompletionV1Schema,
     HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1,
     MENTION_BOUNDS,
     sanitizeMentionRefsV1,
@@ -81,6 +82,14 @@ function countInboundReferences(meta: unknown): number {
     return sanitizeMentionRefsV1((envelope as Record<string, unknown>).mentions).length;
 }
 
+function isExecutionRunCompletionMeta(meta: unknown): boolean {
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+    const record = meta as Record<string, unknown>;
+    const envelope = record[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1];
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) return false;
+    return ExecutionRunCompletionV1Schema.safeParse((envelope as Record<string, unknown>).executionRunCompletion).success;
+}
+
 export type ResolvedProviderPromptForDispatch = Readonly<{
     providerPrompt: string;
     /** The dispatch metadata, with composer references resolved to provider context. */
@@ -130,19 +139,23 @@ export async function prepareProviderPromptForDispatch(
         text ? makeHappierAuthoredPromptTextInertForSession(text, params.session.getMetadataSnapshot()) : null
     );
     const sessionReferenceBlock = inert(buildSessionReferenceBlockV1(params.meta));
+    const isExecutionRunNotification = isExecutionRunCompletionMeta(params.meta);
+    const effectiveUserText = isExecutionRunNotification
+        ? (inert(params.userText) ?? params.userText)
+        : params.userText;
     // Keep slash-prefixed input in its existing provider-command position. This
     // controls layout only; the provider's existing command owner decides dispatch.
-    const preserveCommandSyntax = params.userText.trimStart().startsWith('/');
+    const preserveCommandSyntax = !isExecutionRunNotification && params.userText.trimStart().startsWith('/');
     const senderContext = inert(renderSessionMessageProvenanceContextV1(
-        params.meta, preserveCommandSyntax ? undefined : params.userText,
+        params.meta, preserveCommandSyntax ? undefined : effectiveUserText,
     ));
     const messagePrompt = [
-        senderContext && !preserveCommandSyntax ? senderContext : params.userText,
+        senderContext && !preserveCommandSyntax ? senderContext : effectiveUserText,
         sessionReferenceBlock,
         preserveCommandSyntax ? senderContext : null,
         inert(params.providerContext),
     ].filter((block): block is string => Boolean(block)).join('\n\n');
-    const framingChars = messagePrompt.length - params.userText.length;
+    const framingChars = Math.max(0, messagePrompt.length - params.userText.length);
 
     // Reference resolution runs BEFORE the seed, because consuming the replay seed mutates
     // session metadata: a send rejected by D-27 must not have burned the seed on its way out.

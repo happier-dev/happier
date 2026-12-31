@@ -11,6 +11,7 @@ import { kiloTransport } from '@/backends/kilo/acp/transport';
 import type { PermissionMode } from '@/api/types';
 import { buildOpenCodeFamilyPermissionEnv } from '@/backends/openCodeFamily/permission/openCodeFamilyPermissionEnv';
 import { requireProviderCliLaunchSpec } from '@/runtime/managedTools/requireProviderCliLaunchSpec';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 
 export interface KiloBackendOptions extends AgentFactoryOptions {
   mcpServers?: Record<string, McpServerConfig>;
@@ -19,7 +20,8 @@ export interface KiloBackendOptions extends AgentFactoryOptions {
 }
 
 export function createKiloBackend(options: KiloBackendOptions): AgentBackend {
-  const launch = requireProviderCliLaunchSpec('kilo', { processEnv: { ...process.env, ...options.env } });
+  const processEnv = buildEffectiveProcessEnv(process.env, options.env, options.unsetEnv);
+  const launch = requireProviderCliLaunchSpec('kilo', { processEnv });
   const backendOptions: AcpBackendOptions = {
     agentName: 'kilo',
     cwd: options.cwd,
@@ -32,6 +34,7 @@ export function createKiloBackend(options: KiloBackendOptions): AgentBackend {
       NODE_ENV: 'production',
       DEBUG: '',
     },
+    ...(options.unsetEnv?.length ? { unsetEnv: options.unsetEnv } : {}),
     mcpServers: options.mcpServers,
     permissionHandler: options.permissionHandler,
     transportHandler: kiloTransport,

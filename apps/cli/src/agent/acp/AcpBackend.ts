@@ -90,6 +90,7 @@ import {
 import { createAcpRequestFailureLogRecord, withRetry } from './withRetry';
 import { nodeToWebStreams } from './nodeToWebStreams';
 import { buildAcpSpawnSpec } from './acpSpawn';
+import { applyEnvVarOverrides, buildEffectiveProcessEnv, deleteEnvVarKeys } from '@/runtime/isolation/effectiveProcessEnv';
 import { killProcessTree } from '@/agent/runtime/process/killProcessTree';
 import {
   pickPermissionOutcome,
@@ -830,6 +831,15 @@ export interface AcpBackendOptions {
 
   /** Optional permission handler for tool approval */
   permissionHandler?: AcpPermissionHandler;
+
+  /**
+   * Cancel the in-flight prompt turn when the permission handler returns `'denied'`.
+   * Defaults to `true` so interactive user denials immediately stop the turn.
+   * Set to `false` only for headless policy-enforced execution runs so policy denials
+   * return the rejection outcome without aborting the turn. Explicit `'abort'` decisions
+   * always cancel regardless of this setting.
+   */
+  cancelTurnOnPermissionDenied?: boolean;
 
   /** Transport handler for agent-specific behavior (timeouts, filtering, etc.) */
   transportHandler?: TransportHandler;
@@ -1647,26 +1657,8 @@ export class AcpBackend implements AgentBackend {
   }
 
   private buildSpawnEnv(launchUnsetEnv: readonly string[] = []): NodeJS.ProcessEnv {
-    const inheritedEnv: NodeJS.ProcessEnv = { ...process.env };
-    const unsetEnvKeys = new Set(
-      (this.options.unsetEnv ?? [])
-        .filter((key) => key.trim().length > 0)
-        .map((key) => key.toLowerCase()),
-    );
-    if (unsetEnvKeys.size > 0) {
-      for (const key of Object.keys(inheritedEnv)) {
-        if (unsetEnvKeys.has(key.toLowerCase())) {
-          delete inheritedEnv[key];
-        }
-      }
-    }
-    const env = { ...inheritedEnv, ...this.options.env };
-    const launchUnsetKeys = new Set(launchUnsetEnv.map((key) => key.toLowerCase()));
-    if (launchUnsetKeys.size > 0) {
-      for (const key of Object.keys(env)) {
-        if (launchUnsetKeys.has(key.toLowerCase())) delete env[key];
-      }
-    }
+    const env = buildEffectiveProcessEnv(process.env, this.options.env, this.options.unsetEnv);
+    deleteEnvVarKeys(env, launchUnsetEnv);
     return env;
   }
 
@@ -1761,7 +1753,10 @@ export class AcpBackend implements AgentBackend {
       this.requireListedSessionOnLoad = preparedLaunch?.requireListedSessionOnLoad === true;
       this.preferSessionResume = preparedLaunch?.preferSessionResume === true;
       this.admitInitializedAgent = preparedLaunch?.admitInitializedAgent ?? null;
-      this.spawnedProcessEnv = { ...this.buildSpawnEnv(preparedLaunch?.unsetEnv), ...preparedLaunch?.env };
+      this.spawnedProcessEnv = applyEnvVarOverrides(
+        this.buildSpawnEnv(preparedLaunch?.unsetEnv),
+        preparedLaunch?.env,
+      );
 
       // Spawn the ACP agent process.
       // Use cross-spawn so Windows quoting/.cmd resolution is handled safely without joining args.
@@ -2276,18 +2271,24 @@ export class AcpBackend implements AgentBackend {
               //
               // Important: still return the actual permission outcome (e.g. "deny") so ACP agents
               // can distinguish an explicit rejection from a transport cancellation.
-              if (tracksForeground && ownsCurrentTurn()) {
-                void this.cancel(requestSessionId).catch((error: unknown) => {
-                  this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
-                });
+              const shouldCancelTurn = result.decision === 'abort'
+                || this.options.cancelTurnOnPermissionDenied !== false;
+              if (shouldCancelTurn) {
+                if (tracksForeground && ownsCurrentTurn()) {
+                  void this.cancel(requestSessionId).catch((error: unknown) => {
+                    this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
+                  });
+                }
+                return { outcome };
               }
-              return { outcome };
             }
 
             if (tracksForeground && (planReview ? outcome.outcome === 'selected' : isApproved)) {
               markToolCallRunningAfterPermission(toolCallId, this.createHandlerContext());
             } else if (tracksForeground) {
-              this.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`);
+              this.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`, {
+                deferIdle: !planReview && result.decision === 'denied' && this.options.cancelTurnOnPermissionDenied === false,
+              });
             }
             return { outcome };
           } catch (error) {
@@ -3865,6 +3866,15 @@ export class AcpBackend implements AgentBackend {
       && this.inFlightSteerHeldTurnGeneration !== this.turnGeneration;
   }
 
+  /** Whether a provider-initiated background continuation currently owns the active turn. */
+  hasActiveProviderTurn(): boolean {
+    return this.providerTurn !== null
+      && !this.disposed
+      && this.providerTurn.generation === this.turnGeneration
+      && this.waitingForResponse
+      && !this.isCurrentTurnGenerationClosed();
+  }
+
   private abortPendingPermissionsForCurrentTurn(reason: string, options?: AcpPendingPermissionAbortOptions): void {
     if (this.permissionFlushTurnGeneration === this.turnGeneration) return;
     this.permissionFlushTurnGeneration = this.turnGeneration;
@@ -3959,6 +3969,7 @@ export class AcpBackend implements AgentBackend {
     }
     this.responseCompletionError = error;
     this.waitingForResponse = false;
+    this.providerTurn = null;
     if (this.promptCompletionSettlement?.generation === this.turnGeneration) {
       this.promptCompletionSettlement = null;
     }
@@ -4622,17 +4633,27 @@ export class AcpBackend implements AgentBackend {
    * Wait for the response to complete (idle status after all chunks received)
    * Call this after sendPrompt to wait for Gemini to finish responding
    */
-  private clearTrackedToolCall(toolCallId: string, reason: string): void {
+  private clearTrackedToolCall(
+    toolCallId: string,
+    reason: string,
+    options?: Readonly<{ deferIdle?: boolean }>,
+  ): void {
     const wasActive = this.toolCalls.cancel(toolCallId);
     if (wasActive) {
       logger.debug(
         `[AcpBackend] Cancelled tracked tool call ${toolCallId} after ${reason}. Active tool calls: ${this.toolCalls.activeSize}`,
       );
     }
-    if (this.toolCalls.activeSize === 0) this.emitIdleStatus();
+    if (this.toolCalls.activeSize === 0) {
+      if (options?.deferIdle) {
+        this.scheduleIdleStatusAfterToolCompletion();
+      } else {
+        this.emitIdleStatus();
+      }
+    }
   }
 
-  async waitForResponseComplete(timeoutMs?: number | null): Promise<void>;
+  async waitForResponseComplete(timeoutMs?: number | null): Promise<AcpTurnOutcome | void>;
   async waitForResponseComplete(timeoutMs?: number | null): Promise<AcpTurnOutcome | void> {
     if (this.responseCompletionError) {
       throw this.responseCompletionError;
@@ -4652,6 +4673,7 @@ export class AcpBackend implements AgentBackend {
         this.idleResolver = null;
         this.idleRejecter = null;
         this.waitingForResponse = false;
+        this.providerTurn = null;
         if (this.promptCompletionSettlement?.generation === this.turnGeneration) {
           this.promptCompletionSettlement = null;
         }
@@ -4688,6 +4710,7 @@ export class AcpBackend implements AgentBackend {
         this.idleResolver = null;
         this.idleRejecter = null;
         this.waitingForResponse = false;
+        this.providerTurn = null;
         resolve(outcome);
       };
       this.idleRejecter = (error: Error) => {
@@ -4695,6 +4718,7 @@ export class AcpBackend implements AgentBackend {
         this.idleResolver = null;
         this.idleRejecter = null;
         this.waitingForResponse = false;
+        this.providerTurn = null;
         reject(error);
       };
     });

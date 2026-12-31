@@ -1,6 +1,7 @@
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import { logger } from '@/ui/logger';
+import { buildEffectiveProcessEnv } from '@/runtime/isolation/effectiveProcessEnv';
 import { buildProviderCliUnavailableMessage } from '@/runtime/managedTools/buildProviderCliUnavailableMessage';
 
 import { getCodexMcpCommand, getCodexVersionInfo } from './version';
@@ -12,6 +13,7 @@ export function createCodexTransport(params: {
     mode: CodexMcpClientSpawnMode;
     mcpServerArgs: string[];
     env?: NodeJS.ProcessEnv;
+    unsetEnv?: readonly string[];
 }): {
     transport: StdioClientTransport;
     versionInfo: ReturnType<typeof getCodexVersionInfo>;
@@ -38,18 +40,10 @@ export function createCodexTransport(params: {
         return [mcpCommand];
     })();
 
-    const env = Object.keys(process.env).reduce((acc, key) => {
-        const value = process.env[key];
-        if (typeof value === 'string') acc[key] = value;
-        return acc;
-    }, {} as Record<string, string>);
-    for (const [key, value] of Object.entries(params.env ?? {})) {
-        if (typeof value === 'string') {
-            env[key] = value;
-            continue;
-        }
-        delete env[key];
-    }
+    const effectiveEnv = buildEffectiveProcessEnv(process.env, params.env, params.unsetEnv);
+    const env = Object.fromEntries(
+        Object.entries(effectiveEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    );
 
     const transport = new StdioClientTransport({
         command: params.codexCommand,

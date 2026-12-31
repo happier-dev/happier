@@ -39,14 +39,16 @@ export class CodexMcpClient {
     private mode: CodexMcpClientSpawnMode;
     private mcpServerArgs: string[];
     private env?: NodeJS.ProcessEnv;
+    private unsetEnv?: readonly string[];
     private pendingAmendments = new Map<string, string[]>();
     private readonly onProviderTurnEvent?: () => void;
 
-    constructor(options?: { command?: string; mode?: CodexMcpClientSpawnMode; args?: string[]; env?: NodeJS.ProcessEnv; onProviderTurnEvent?: () => void }) {
+    constructor(options?: { command?: string; mode?: CodexMcpClientSpawnMode; args?: string[]; env?: NodeJS.ProcessEnv; unsetEnv?: readonly string[]; onProviderTurnEvent?: () => void }) {
         this.codexCommand = options?.command ?? requireProviderCliCommand('codex');
         this.mode = options?.mode ?? 'codex-cli';
         this.mcpServerArgs = options?.args ?? [];
         this.env = options?.env;
+        this.unsetEnv = options?.unsetEnv;
         this.onProviderTurnEvent = options?.onProviderTurnEvent;
         this.client = this.createClient();
     }
@@ -92,6 +94,7 @@ export class CodexMcpClient {
             mode: this.mode,
             mcpServerArgs: this.mcpServerArgs,
             env: this.env,
+            ...(this.unsetEnv?.length ? { unsetEnv: this.unsetEnv } : {}),
         });
         this.transport = transport;
 

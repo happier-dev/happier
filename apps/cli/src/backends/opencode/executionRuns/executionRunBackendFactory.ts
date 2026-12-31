@@ -27,6 +27,7 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
     return createOpenCodeBackend({
       cwd: opts.cwd,
       env,
+      ...(opts.isolation?.unsetEnv?.length ? { unsetEnv: opts.isolation.unsetEnv } : {}),
       permissionHandler: opts.permissionHandler,
       permissionMode,
     });

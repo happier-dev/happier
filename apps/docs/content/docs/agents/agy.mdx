@@ -14,7 +14,7 @@ account-switch validation is still in progress.
 
 ## Requirements and authentication
 
-Install the Antigravity CLI using the [official Antigravity CLI guide](https://antigravity.google/docs/cli/install), and make sure `agy` is available on `PATH` on the machine where Happier runs. Happier needs Antigravity CLI 1.5.1 or newer: the 1.5.0 ACP server offers models other than Gemini only to a fixed list of editors, so Happier refuses it before opening a conversation. Connected accounts need Antigravity CLI 1.5.16 or newer, and quota and account status need 1.5.22 or newer. Run `agy update` to upgrade an older install.
+Install the Antigravity CLI using the [official Antigravity CLI guide](https://antigravity.google/docs/cli/install), and make sure `agy` is available on `PATH` on the machine where Happier runs. Happier needs Antigravity CLI 1.5.1 or newer: the 1.5.0 ACP server offers models other than Gemini only to a fixed list of editors, so Happier refuses it before opening a conversation. Connected accounts need Antigravity CLI 1.5.16 or newer, quota and account status need 1.5.22 or newer, and restricted execution runs (`read_only`, `no_tools`, `plan`) need 1.5.30 or newer. Run `agy update` to upgrade an older install.
 
 Native Antigravity can continue a background task after the conversation returns to idle. Its result appears on the original tool card, and later activity can appear as another continuation. Work Antigravity resumes on its own keeps the permission setting its background task started under. When Antigravity cannot identify which task the work belongs to, Happier keeps that setting only if all of the session's background work and its current setting agree; otherwise it asks you to decide, even if the newer setting is broader.
 

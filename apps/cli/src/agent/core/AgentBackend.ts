@@ -89,6 +89,23 @@ export type AgentTurnLivenessProbeResult = Readonly<{
 
 export type AgentCancelOptions = Readonly<{ sessionEnding?: boolean }>;
 
+export type AgentTurnCompletedStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests';
+
+export type AgentTurnOutcome =
+  | Readonly<{ kind: 'completed'; stopReason: AgentTurnCompletedStopReason }>
+  | Readonly<{ kind: 'aborted'; stopReason: 'cancelled' }>
+  | Readonly<{ kind: 'refused'; stopReason: 'refusal' }>
+  | Readonly<{ kind: 'failed'; error: Error }>
+  | Readonly<{ kind: 'timed_out'; capMs: number }>;
+
+export type AgentTurnFailureClassificationInput = Readonly<{
+  text: string;
+  lastMessageText?: string;
+  turnText?: string;
+  stopReason?: string | null;
+  providerSessionId?: string | null;
+}>;
+
 /**
  * Universal interface for agent backends.
  *
@@ -225,7 +242,13 @@ export interface AgentBackend {
    * 
    * @param timeoutMs - Optional stall budget in milliseconds. When unset/null, there is no timeout by default.
    */
-  waitForResponseComplete?(timeoutMs?: number | null): Promise<void>;
+  waitForResponseComplete?(timeoutMs?: number | null): Promise<AgentTurnOutcome | void>;
+
+  /**
+   * Optional provider verdict on a turn that resolved normally or with `refusal`.
+   * Returns an Error to fail the turn, or null when the turn succeeded.
+   */
+  classifyAssistantTurnFailure?(input: AgentTurnFailureClassificationInput): Error | null | Promise<Error | null>;
 
   /**
    * Probe whether the provider still has meaningful work for the current turn.

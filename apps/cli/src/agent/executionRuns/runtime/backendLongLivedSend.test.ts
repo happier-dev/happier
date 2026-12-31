@@ -307,4 +307,112 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(sendSteerPrompt).toHaveBeenCalledOnce();
     expect(sendPrompt).not.toHaveBeenCalled();
   });
+
+  it('fails the long-lived run when a follow-up turn ends with a classified assistant warning instead of emitting it as a reply', async () => {
+    const { backend, emit } = createResumableBackendHarness();
+    const { classifyAgyAssistantTurnFailure } = await import('@/backends/agy/connectedServices/classifyAgyRuntimeFailure');
+    const sendAcp = vi.fn();
+    const finishRun = vi.fn(async () => undefined);
+    backend.sendPrompt = async () => {
+      emit({ type: 'model-output', textDelta: '\n⚠ Individual quota reached. Resets in 2h.\n' });
+    };
+    backend.waitForResponseComplete = async () => ({ kind: 'refused', stopReason: 'refusal' });
+    backend.classifyAssistantTurnFailure = (input) => classifyAgyAssistantTurnFailure({
+      ...input,
+      stopReason: (input.stopReason ?? null) as any,
+      processEnv: {},
+    });
+
+    const run = createLongLivedResumableRun({ status: 'running' });
+    const runs = new Map([[run.runId, run]]);
+    const controller = { ...createActiveLongLivedController(backend), turnInFlight: false };
+    const controllers = new Map([[run.runId, controller]]);
+    const { createBackendControllerMessageHandler } = await import('./createBackendControllerMessageHandler');
+    backend.onMessage(createBackendControllerMessageHandler({
+      ctrl: controller,
+      runId: run.runId,
+      sidechainId: run.sidechainId,
+      intent: run.intent,
+      ioMode: run.ioMode,
+      sendAcp: sendAcp as any,
+      parentProvider: 'agy',
+      runs,
+      backendSupportsResume: true,
+      writeActivityMarker: async () => undefined,
+      getNowMs: () => 123,
+      isCurrentController: () => controllers.get(run.runId) === controller,
+    }));
+
+    await expect(sendBackendLongLivedRun({
+      runId: run.runId,
+      params: { message: 'follow up' },
+      runs,
+      controllers,
+      budgetRegistry: null,
+      createBackend: async () => ({ backend }),
+      maxTurns: null,
+      getNowMs: () => 123,
+      finishRun,
+      sendAcp: sendAcp as any,
+      parentProvider: 'agy',
+      streamedTranscriptSession: null,
+      writeActivityMarker: async () => undefined,
+      admitRuntimeActivity: async () => undefined,
+      rollbackRuntimeActivityAfterFailedAdmission: async () => undefined,
+      terminalRuntimeActivityAfterFailedAdmission: async () => undefined,
+    })).resolves.toEqual({ ok: true });
+
+    await vi.waitFor(() => {
+      expect(finishRun).toHaveBeenCalledWith(
+        run.runId,
+        expect.objectContaining({ status: 'failed', error: expect.objectContaining({ code: 'usage_limit' }) }),
+        expect.objectContaining({ isError: true }),
+      );
+    });
+    expect(sendAcp).not.toHaveBeenCalledWith(
+      'agy',
+      expect.objectContaining({ type: 'message', message: expect.stringContaining('Individual quota reached') }),
+    );
+  });
+
+  it('preserves provider_inactivity_timeout error code when a long-lived turn resolves with a timed_out outcome', async () => {
+    const { backend } = createResumableBackendHarness();
+    const finishRun = vi.fn(async () => undefined);
+    backend.waitForResponseComplete = async () => ({ kind: 'timed_out', capMs: 12_345 });
+
+    const run = createLongLivedResumableRun({ status: 'running' });
+    const runs = new Map([[run.runId, run]]);
+    const controller = { ...createActiveLongLivedController(backend), turnInFlight: false };
+    const controllers = new Map([[run.runId, controller]]);
+
+    await expect(sendBackendLongLivedRun({
+      runId: run.runId,
+      params: { message: 'follow up' },
+      runs,
+      controllers,
+      budgetRegistry: null,
+      createBackend: async () => ({ backend }),
+      maxTurns: null,
+      getNowMs: () => 123,
+      finishRun,
+      sendAcp: (() => undefined) as any,
+      parentProvider: 'agy',
+      streamedTranscriptSession: null,
+      writeActivityMarker: async () => undefined,
+      admitRuntimeActivity: async () => undefined,
+      rollbackRuntimeActivityAfterFailedAdmission: async () => undefined,
+      terminalRuntimeActivityAfterFailedAdmission: async () => undefined,
+    })).resolves.toEqual({ ok: true });
+
+    await vi.waitFor(() => {
+      expect(finishRun).toHaveBeenCalledWith(
+        run.runId,
+        expect.objectContaining({
+          status: 'failed',
+          error: expect.objectContaining({ code: 'provider_inactivity_timeout' }),
+        }),
+        expect.objectContaining({ isError: true }),
+      );
+    });
+  });
 });

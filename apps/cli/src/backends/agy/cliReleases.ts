@@ -18,6 +18,11 @@ export const AGY_CLI_RELEASES = {
   connectedAccounts: '1.5.16',
   /** First release with `agy usage`. */
   usageCommand: '1.5.22',
+  /**
+   * First release where `agy acp` honors saved `permissions` rules (`allow`, `deny`, `ask`) in
+   * `settings.json`, required so restricted execution-run overlays fail closed instead of auto-writing.
+   */
+  restrictedExecutionRuns: '1.5.30',
 } as const;
 
 export type AgyCliRelease = keyof typeof AGY_CLI_RELEASES;

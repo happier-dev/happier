@@ -805,6 +805,7 @@ export async function runPermissionModePromptLoop(opts: {
       // the backend was disposed. Retirement is already in flight; drain it here so
       // the next prompt reads a settled seed instead of prefixing it a second time.
       await awaitReplaySeedSettlement();
+      let releasedToProviderTurn = false;
       if (didBeginRuntimeTurn && !opts.shouldExit()) {
         if (suppressFlushTurnFailure) {
           try {
@@ -812,7 +813,9 @@ export async function runPermissionModePromptLoop(opts: {
           } catch {}
         } else {
           const turnResult = await opts.runtime.flushTurn();
-          if (turnResult) {
+          if (turnResult?.releasedToProviderTurn === true) {
+            releasedToProviderTurn = true;
+          } else if (turnResult) {
             readyTurnContext = {
               turnToken: readyTurnContext?.turnToken ?? null,
               startSeqExclusive: readyTurnContext?.startSeqExclusive ?? null,
@@ -827,7 +830,7 @@ export async function runPermissionModePromptLoop(opts: {
       // that outlives command callback completion. Setup/exit paths have no runtime flush.
       if (!providerOwnsPromptTurn && (!didBeginRuntimeTurn || opts.shouldExit())) opts.setThinking(false);
       opts.keepAlive();
-      if (shouldSendReady && !providerOwnsPromptTurn && !opts.shouldExit()) {
+      if (shouldSendReady && !providerOwnsPromptTurn && !opts.shouldExit() && !releasedToProviderTurn) {
         opts.sendReady(readyTurnContext);
       }
     }

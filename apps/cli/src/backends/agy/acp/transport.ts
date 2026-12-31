@@ -23,6 +23,7 @@ export class AgyTransport extends DefaultTransport {
 
   /** agy reports calls that hand subagents work as generic `other` calls; each is the sub-agent card of that work. */
   override determineToolName(toolName: string, _toolCallId: string, input: Record<string, unknown>): string {
+    if (toolName.trim().toLowerCase() === 'ask_question') return 'AskUserQuestion';
     if (isAgySubagentWorkInput(input)) return 'SubAgent';
     return isAgyUpdateStepsInput(input) ? 'TodoWrite' : toolName;
   }

@@ -56,6 +56,7 @@ export async function runCatalogDefinedAcpAgent(
       memoryRecallGuidanceEnabled,
       processEnv,
       providerInputConsumer,
+      onProviderTurnCompleted,
     }) => {
       const backendOptions = backendOptionsResolver?.({ session });
       return createCatalogProviderAcpRuntime<Record<string, unknown>>({
@@ -77,6 +78,7 @@ export async function runCatalogDefinedAcpAgent(
         },
         processEnv,
         providerInputConsumer,
+        onProviderTurnCompleted,
         ...(sessionModelAdapter ?? {}),
         ...(turnHooks ? { hooks: turnHooks } : {}),
         ...(backendOptions ? { backendOptions } : {}),
