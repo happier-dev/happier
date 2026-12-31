@@ -64,7 +64,7 @@ import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOptica
 import { IconLabelScaleProvider } from '@/components/ui/icons/iconLabelScale';
 import { useResolvedUiTextScale } from '@/components/ui/text/resolvedUiTextScale';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, usePhoneBodyRow, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, SIDE_PANE_ROW_GLYPH_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, usePhoneBodyRow, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -511,6 +511,8 @@ const SIDE_PANE_LEADING_COLUMN_STYLE = {
     minHeight: 0,
     marginRight: SIDE_PANE_ROW_GLYPH_GAP_PX,
 } as const;
+/** A side pane's glyph starts on the text edge and may reach into the gap; the titles keep the column's edge. */
+const SIDE_PANE_GLYPH_START_STYLE = { alignItems: 'flex-start' } as const;
 /** An identity mark (drawn at `rowIdentityMarkPx`) overhangs the side pane's glyph box evenly, on the same axis. */
 const SIDE_PANE_IDENTITY_MARK_OVERHANG_PX = (PAGE_LIST_METRICS.rowIdentityMarkPx - SIDE_PANE_ROW_GLYPH_BOX_PX) / 2;
 const PAGE_IDENTITY_MARK_SIDE_PANE_STYLE = {
@@ -1788,12 +1790,28 @@ function ItemRow(props: ItemProps & Readonly<{
     const labelScaledIconBoxStyle = iconLabelScale > 1 && icon != null && leftElement == null
         ? { minWidth: resolveHappierIconBesideLabelPx(resolvedIconBoxSize, iconLabelScale) }
         : null;
+    // A page navigation row's glyph is a landmark, not a status: one family, one size and the
+    // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
+    // status glyphs on non-navigation rows keep their own colour.
+    const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
+    // A side pane draws every row's glyph at one size; a mark the row does not size keeps its place in the box.
+    const sidePaneGlyphRow = sidePaneTextEdge && (isPageRow || (isCompact && !isMenuRow && !isCatalogRow && !inCollectionColumn));
+    const rowGlyphPx = sidePaneGlyphRow ? SIDE_PANE_ROW_GLYPH_PX : resolvedIconGlyphSize;
+    const resizedIcon = React.useMemo(() => resizeItemIconForDensity(icon, rowGlyphPx, pageNavigationIconColor),
+        [icon, pageNavigationIconColor, rowGlyphPx]);
+    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
+    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
+    const sizedIcon = React.useMemo(() => (resizedIcon == null ? resizedIcon
+        : <IconLabelScaleProvider value={iconLabelScale}>{resizedIcon}</IconLabelScaleProvider>), [iconLabelScale, resizedIcon]);
+    const glyphStartStyle = sidePaneGlyphRow && leftElement == null && resizedIcon !== icon
+        ? SIDE_PANE_GLYPH_START_STYLE : null;
     // Tight title-only rows align the mark and label on the same centre line.
     const iconContainerStyle = [
         iconContainerBaseStyle,
         labelScaledIconBoxStyle,
         isTight && !hasSubtitleContent ? null : ICON_LABEL_OPTICAL_NUDGE_STYLE,
         disabledPartFade,
+        glyphStartStyle,
     ];
     const resolvedIconMarginRight = isMenuRow
         ? MENU_ROW_METRICS.iconMarginRightPx
@@ -1802,16 +1820,6 @@ function ItemRow(props: ItemProps & Readonly<{
     const treeStep = resolvedIconBoxSize + resolvedIconMarginRight;
     const treeConnector = resolveHappierTreeConnector(theme.colors.border.default);
     const treeStartPx = treeGuide ? (treeGuide.continues.length + 1) * treeStep : treeIndentPx ?? 0;
-    // A page navigation row's glyph is a landmark, not a status: one family, one size and the
-    // secondary text colour, whatever tint the call site passed. Identity marks (`leftElement`) and
-    // status glyphs on non-navigation rows keep their own colour.
-    const pageNavigationIconColor = isPageRow && showAccessory ? theme.colors.text.secondary : undefined;
-    // The row's glyph stands beside its title, so it grows with the text scale and its box grows with it; an
-    // identity mark (`leftElement`) and the trailing controls keep their size (UI SYSTEM ORCH 2026-12-22 14:04).
-    const sizedIcon = React.useMemo(() => {
-        const resized = resizeItemIconForDensity(icon, resolvedIconGlyphSize, pageNavigationIconColor);
-        return resized == null ? resized : <IconLabelScaleProvider value={iconLabelScale}>{resized}</IconLabelScaleProvider>;
-    }, [icon, iconLabelScale, pageNavigationIconColor, resolvedIconGlyphSize]);
     const subtitleSizeStyle = pageRowStyles
         ? pageRowStyles.subtitle
         : catalogGeometry ? styles.subtitleCatalog

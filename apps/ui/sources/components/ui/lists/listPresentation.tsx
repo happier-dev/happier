@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type ViewStyle } from 'react-native';
-import { HAPPIER_COLLECTION_LIST_METRICS, HappierBodyEdgeContext, HappierPageSectionContext } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierBodyEdgeContext, HappierPageSectionContext, resolveHappierIconSize } from '@happier-dev/plugin-ui/presentation';
 
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
@@ -101,6 +101,8 @@ export function usePhoneBodyRow(): boolean {
  */
 export const SIDE_PANE_ROW_GLYPH_BOX_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox;
 export const SIDE_PANE_ROW_GLYPH_GAP_PX = HAPPIER_COLLECTION_LIST_METRICS.rowGlyphGap;
+/** A side pane row's glyph, whatever density the row takes: 16 px from the pane's text edge (lab agents-at-work-1227, 11-5). */
+export const SIDE_PANE_ROW_GLYPH_PX = resolveHappierIconSize('small');
 
 /**
  * From a page row's text edge to its title (its leading column and gap) where this content stands: what a
