@@ -11,8 +11,6 @@ import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/doma
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 import type {
   CommunityIndexMetadataPatchV1,
@@ -76,6 +74,7 @@ import {
   type StorePublishLicence,
   readArtifactPublishedAs,
 } from '../publish/storePublication';
+import { alertStorePreparationFailure } from '../publish/alertStorePreparationFailure';
 import { StoreListingGalleryField } from '../publish/StoreListingGalleryField';
 import { storeGalleryMetadata, type StoreListingGallery } from '../publish/storeListingGallery';
 import { heldCopyScope } from './useHeldStoreCopy';
@@ -746,7 +745,6 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
     const controller = new AbortController();
     freeze.current = controller;
     setOpening(true);
-    const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
     try {
       const [{ showStorePublishSheet }, prepare] = await Promise.all([
         import('../publish/showStorePublishSheet'),
@@ -758,7 +756,7 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
       if (controller.signal.aborted) return;
       if (!frozen?.publishedAs || frozen.publishedAs.listingId !== listing.slug
         || !storePublishDestinationForListing([destination], frozen.publishedAs)) {
-        Modal.alert(t('common.error'), fallback);
+        Modal.alert(t('common.error'), t('capabilities.store.community.publish.errors.invalid_payload'));
         return;
       }
       showStorePublishSheet({
@@ -766,8 +764,7 @@ function ListingVersions({ destination, listing, reload, children }: Readonly<{
         destinations: [destination], onPublished: reload,
       });
     } catch (error) {
-      if (!controller.signal.aborted) Modal.alert(t('common.error'),
-        resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
+      if (!controller.signal.aborted) alertStorePreparationFailure(error, () => { void openVersion(); });
     } finally {
       freeze.current = null;
       if (!controller.signal.aborted) setOpening(false);

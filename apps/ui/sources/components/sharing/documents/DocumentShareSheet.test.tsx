@@ -1936,6 +1936,41 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
 
+    it('says the Home did not answer when a Workflow could not be prepared for the Store, and Retry opens the review', async () => {
+        vi.useRealTimers();
+        host.document = { header: { ...WORKFLOW_DOCUMENT.header, definitionId: LINKED_WORKFLOW_ID }, body: JSON.stringify({
+            kind: 'workflow-definition.v1', definition: { version: 1, defaults: {},
+                blocks: [{ kind: 'step', id: 'summarize', document: { text: 'Write a summary', references: [], attachments: [] } }] },
+        }) };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'workflows', true)).toBe(true);
+        const ready = { serverId: host.serverId, snapshot: { status: 'ready', features } } as const;
+        primeServerFeaturesSnapshot(ready);
+        const screen = await renderScreen(<DocumentShareSheet artifactId={LINKED_WORKFLOW_ID} kind="workflow-definition.v1" />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+        // The Home still answers for the document, then stops saying what it offers.
+        host.repositoryStoreRoute = request => {
+            if (request.path === `/v1/artifacts/${LINKED_WORKFLOW_ID}`) primeServerFeaturesSnapshot({
+                serverId: host.serverId, snapshot: { status: 'error', reason: 'response_status', httpStatus: 503 } });
+            return undefined;
+        };
+        onTestFinished(() => { host.repositoryStoreRoute = null; });
+        modal.alert.mockClear();
+        showModal.mockClear();
+        await screen.pressByTestIdAsync('document-share-publish-to-store');
+        await waitForHomeGovernance(() => expect(modal.alert.mock.lastCall).toBeDefined());
+        expect(modal.alert.mock.lastCall?.[1]).toBe(t('workflows.readState.storageBody'));
+        host.repositoryStoreRoute = null;
+        await act(async () => primeServerFeaturesSnapshot(ready));
+        const retry = (modal.alert.mock.lastCall?.[2] as { text: string; onPress?: () => void }[] | undefined)
+            ?.find(button => button.text === t('common.retry'));
+        await act(async () => { retry?.onPress?.(); });
+        await waitForHomeGovernance(() => expect(showModal.mock.lastCall?.[0].props)
+            .toMatchObject({ publication: { registryKind: 'workflow' } }));
+        await screen.unmount();
+    });
+
     it('republishes a checkout Design to its original listing when two listings have the same title', async () => {
         const { DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design');
         const services = await import('@/components/plugins/surfaces/pluginSurfaceAccountActionServices');

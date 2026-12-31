@@ -31,6 +31,7 @@ import { ReviewedDocumentShareSheet, type ReviewedDocumentShareSelection } from 
 import { useLinkedDocumentShareOffer } from './useLinkedDocumentShareOffer';
 import { Modal } from '@/modal';
 import { Text } from '@/components/ui/text/Text';
+import { alertStorePreparationFailure } from '@/components/store/publish/alertStorePreparationFailure';
 import { readArtifactPublishedAs } from '@/components/store/publish/storePublication';
 import { useStorePublishDestinations } from '@/components/store/publish/useStorePublishDestinations';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -85,50 +86,49 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
     const freezeRequest = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => freezeRequest.current?.abort(),
         [canPublishToStore, artifactId, design, scope.accountId, scope.serverId]);
+    const open = async () => {
+        if (freezeRequest.current) return;
+        const request = new AbortController();
+        freezeRequest.current = request;
+        const { signal } = request;
+        try {
+            const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
+                import('@/components/store/publish/freezeArtifactForStore'),
+                import('@/components/store/publish/showStorePublishSheet'),
+            ]);
+            if (signal.aborted || (!design && !artifactId)) return;
+            const designPreview = design ? await prepareDesignStorePreview(scope, design, signal) : null;
+            const frozen = designPreview
+                ?? (!design && artifactId ? await freezeArtifactForStore(scope, artifactId, signal) : null);
+            if (signal.aborted) return;
+            if (!frozen) {
+                Modal.alert(t('common.error'), t('capabilities.store.community.publish.errors.invalid_payload'));
+                return;
+            }
+            const recordPublishedAs = designPreview?.recordPublishedAs
+                ?? (artifactId ? (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, artifactId, receipt) : undefined);
+            const onPublished = frozen.publishedAs || !recordPublishedAs ? undefined
+                : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => recordPublishedAs({ indexUrl, listingId: slug });
+            showStorePublishSheet({
+                scope,
+                name: name ?? frozen.name,
+                publication: frozen.publication,
+                destinations: publishDestinations,
+                publishedAs: frozen.publishedAs,
+                onPublished,
+            });
+        } catch (error) {
+            if (!signal.aborted) alertStorePreparationFailure(error, () => { void open(); });
+        } finally {
+            freezeRequest.current = null;
+        }
+    };
     return canPublishToStore ? {
         ...(publishDestinations.length > 0 || listed
             ? { label: t('capabilities.store.community.publish.entry'), description: t('shareSheet.documents.publishDescription') }
             : { label: t('capabilities.store.community.publish.destinationFile'),
                 description: t('capabilities.store.community.publish.destinationFileHint') }),
-        onOpen: async () => {
-            if (freezeRequest.current) return;
-            const request = new AbortController();
-            freezeRequest.current = request;
-            const { signal } = request;
-            const fallback = t('capabilities.store.community.publish.errors.invalid_payload');
-            try {
-                const [{ freezeArtifactForStore, recordArtifactPublishedAs }, { showStorePublishSheet }] = await Promise.all([
-                    import('@/components/store/publish/freezeArtifactForStore'),
-                    import('@/components/store/publish/showStorePublishSheet'),
-                ]);
-                if (signal.aborted || (!design && !artifactId)) return;
-                const designPreview = design ? await prepareDesignStorePreview(scope, design, signal) : null;
-                const frozen = designPreview
-                    ?? (!design && artifactId ? await freezeArtifactForStore(scope, artifactId, signal) : null);
-                if (signal.aborted) return;
-                if (!frozen) {
-                    Modal.alert(t('common.error'), fallback);
-                    return;
-                }
-                const recordPublishedAs = designPreview?.recordPublishedAs
-                    ?? (artifactId ? (receipt: StorePublishedAsV1) => recordArtifactPublishedAs(scope, artifactId, receipt) : undefined);
-                const onPublished = frozen.publishedAs || !recordPublishedAs ? undefined
-                    : ({ indexUrl, slug }: { indexUrl: string; slug: string }) => recordPublishedAs({ indexUrl, listingId: slug });
-                showStorePublishSheet({
-                    scope,
-                    name: name ?? frozen.name,
-                    publication: frozen.publication,
-                    destinations: publishDestinations,
-                    publishedAs: frozen.publishedAs,
-                    onPublished,
-                });
-            } catch (error) {
-                if (!signal.aborted) Modal.alert(t('common.error'),
-                    resolveActionExecutionErrorMessage(parseActionExecuteFailure(error), fallback));
-            } finally {
-                freezeRequest.current = null;
-            }
-        },
+        onOpen: open,
         hasIndex: publishDestinations.length > 0,
     } : undefined;
 }
