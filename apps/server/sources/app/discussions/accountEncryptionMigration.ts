@@ -7,6 +7,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { DiscussionMessageContentV1StoredSchema, DiscussionTitleV1StoredSchema, readDiscussionAttachmentReferencesV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionWrappedKeyV1Schema } from '@happier-dev/protocol/discussions/models';
+import { DiscussionReservedParticipantLaunchV1Schema, projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { AccountEncryptionMigrateDiscussionsDirectiveV1, DiscussionAccountEncryptionInventoryV1 } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
 import type { ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -16,7 +17,7 @@ import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMig
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { getDbProviderFromEnv } from '@/storage/prisma';
+import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { storageSql } from '@/storage/storageSql';
 import { resolveDiscussionAudiencesInTx, resolveDiscussionCommentedItemAccessInTx } from './access';
 import { readDiscussionRecipientCensusInTx } from './accessService';
@@ -314,7 +315,20 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             nonTaskRows.push(row);
         }
     }
-    const audiences = await resolveDiscussionAudiencesInTx(tx, rows.map(row => row.id));
+    const invites = input.toMode === 'e2ee' ? await tx.discussionParticipant.findMany({
+        where: { createdByAccountId: input.accountId, modelLaunch: { not: getActivePrismaRuntime().DbNull } },
+        select: { discussionId: true, participantSlotId: true, modelLaunch: true },
+        orderBy: [{ discussionId: 'asc' }, { participantSlotId: 'asc' }],
+    }) : [];
+    const retiredInvites = invites.flatMap(invite => {
+        const launch = DiscussionReservedParticipantLaunchV1Schema.safeParse(invite.modelLaunch);
+        if (!launch.success) return [];
+        const { name: _name, ...display } = projectDiscussionModelParticipantDisplayV1(launch.data);
+        return [{ invite, display }];
+    });
+    const audiences = await resolveDiscussionAudiencesInTx(tx, [
+        ...rows.map(row => row.id), ...retiredInvites.map(({ invite }) => invite.discussionId),
+    ]);
     if (input.toMode === 'e2ee' && nonTaskRows.length > 0) {
         const { targetRecipient, authentication } = input;
         if (!targetRecipient || !authentication) return { status: 'migration_incomplete' };
@@ -615,6 +629,14 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     }
     for (const chunk of portableQueryChunks({ values: replacementKeyEnvelopes, bindingsPerValue: 5 })) {
         await tx.discussionKeyEnvelope.createMany({ data: [...chunk] });
+    }
+    for (const { invite, display } of retiredInvites) {
+        const changed = await tx.discussionParticipant.updateMany({
+            where: { discussionId: invite.discussionId, participantSlotId: invite.participantSlotId,
+                createdByAccountId: input.accountId, modelLaunch: { equals: invite.modelLaunch as Prisma.InputJsonValue } },
+            data: { modelLaunch: display },
+        });
+        if (changed.count !== 1) throw new Error('Discussion participant launch changed during Account encryption migration');
     }
     await markDiscussionAudiencesChangedInTx(tx, audiences, true);
     if (targetCustodyToConsume.length > 0) {

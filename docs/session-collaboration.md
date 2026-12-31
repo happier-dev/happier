@@ -1901,9 +1901,11 @@ Session Start receives the selected launch and its comparison salt in the encryp
 Machine request. Session creation gives the Home the sealed reservation. The Home
 compares its tag, Agent and model at repeated invitation and Session birth.
 
-If the inviter's Account changes mode and the reservation cannot be reopened, starting
-or retrying that participant asks the inviter to invite the Agent again. A participant
-that has started keeps its Session and that Session's own launch.
+Turning on the inviter's Account encryption removes the saved plaintext launch.
+The roster keeps the Agent and model. If the reservation can no longer be opened
+after a mode change, starting or retrying the participant asks the inviter to
+invite the Agent again. A participant that has started keeps its Session and
+that Session's own launch.
 
 The backing Session belongs to the person adding the model, who retains ordinary
 Session control; the thread owner does not acquire that control through Discussion

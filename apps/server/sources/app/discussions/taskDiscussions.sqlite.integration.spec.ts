@@ -6,6 +6,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import {
     DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema,
 } from '@happier-dev/protocol/discussions/participants';
+import { DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { isExternalTaskDiscussionId } from '@happier-dev/protocol/discussions/references';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, type TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import tweetnacl from 'tweetnacl';
@@ -27,7 +28,7 @@ import { matchDiscussionAccountEncryptionMigrationPostStateInTx, migrateDiscussi
     readDiscussionAccountEncryptionInventoryInTx } from './accountEncryptionMigration';
 import { createDiscussion, postDiscussionMessage } from './mutations';
 import { getDiscussion, listDiscussions, readAdmittedTaskDiscussionIdForAnchorInTx, readDiscussionMessages } from './queries';
-import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus, setDiscussionGrant } from './accessService';
+import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus, setDiscussionGrant, inviteDiscussionParticipant } from './accessService';
 import { createHash } from 'node:crypto';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 
@@ -365,6 +366,17 @@ describe('Task Discussion first comment', () => {
         const created = await createDiscussion({ actorAccountId: owner.id, authentication, request });
         if (!created.ok) throw new Error(created.error);
         const { discussion, firstMessage } = created.value;
+        const invitedLaunch = DiscussionModelParticipantLaunchV1Schema.parse({
+            executionTarget: { serverId: 'private-home', machineId: 'private-machine' },
+            directory: { kind: 'path', path: '/private/invited-folder' },
+            title: 'Private invited title',
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            modelSelection: { v: 1, ref: { agentTargetKey: 'happier.agent.codex/codex', providerConnectionId: null,
+                modelId: 'selected-model' }, updatedAt: 1 },
+        });
+        expect(await inviteDiscussionParticipant({ actorAccountId: owner.id, authentication, discussionId: discussion.id,
+            request: { participant: { kind: 'model', participantSlotId: 'invited-agent', launch: invitedLaunch } } }))
+            .toMatchObject({ ok: true });
         const wrappedByTask = encodeBase64(tweetnacl.randomBytes(72));
         const input = { accountId: owner.id, fromMode: 'plain' as const, toMode: 'e2ee' as const, managedTasks: new Set([task.id]),
             directive: { items: [{ discussionId: discussion.id, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -377,6 +389,13 @@ describe('Task Discussion first comment', () => {
         expect(await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, input))).toEqual({ status: 'migration_incomplete' });
         await db.discussionGrant.delete({ where: { id: grant.id } });
         expect(await inTx(tx => migrateDiscussionAccountEncryptionInTx(tx, input))).toEqual({ status: 'applied' });
+        const invited = await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: {
+            discussionId: discussion.id, participantSlotId: 'invited-agent',
+        } } });
+        expect(invited.modelLaunch).toEqual({
+            agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' }, modelId: 'selected-model',
+        });
+        expect(JSON.stringify(invited.modelLaunch)).not.toMatch(/private-home|private-machine|invited-folder|Private invited title/);
         expect(await inTx(tx => matchDiscussionAccountEncryptionMigrationPostStateInTx(tx, input))).toEqual({ status: 'matched' });
     });
 

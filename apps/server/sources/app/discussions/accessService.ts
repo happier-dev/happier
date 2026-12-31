@@ -4,7 +4,7 @@ export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasur
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { projectDiscussionAudiencePreviewInTx, taskDiscussionNamedReaderIds } from './reviewedAudience';
 import { isDeepStrictEqual } from "node:util";
-import { DiscussionStoredParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
+import { DiscussionModelParticipantDisplayV1Schema, DiscussionStoredParticipantLaunchV1Schema, isDiscussionCrewParticipantLaunch, isDiscussionSealedParticipantLaunch,
     modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1, type DiscussionStoredParticipantLaunchV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
 import { isAccountScopedBlobCiphertextForKind } from "@happier-dev/protocol/crypto/accountScopedCipherEnvelope";
 import * as privacyKit from "privacy-kit";
@@ -13,7 +13,7 @@ import type { PrincipalRefV1 } from "@happier-dev/protocol/teams/principal";
 import type { ResourceRecipientKeyEnvelopeInputV1 } from "@happier-dev/protocol/teams/resourceGrantAccessV1";
 import type { DiscussionCreateRequestV1 } from "@happier-dev/protocol/discussions/api";
 import { DiscussionStoredInviteRequestV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionSessionParticipantV1Schema,
-    DiscussionStoredModelParticipantV1Schema,
+    DiscussionStoredModelParticipantV1Schema, DiscussionStoredSharedModelParticipantV1Schema,
     DiscussionParticipantPolicySetRequestV1Schema, type DiscussionParticipantPolicySetRequestV1,
     type DiscussionAnswerPolicyV1, type DiscussionStoredInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
     type DiscussionInviteResponseV1, type DiscussionRemoveParticipantResponseV1, type DiscussionStoredModelParticipantV1,
@@ -385,7 +385,8 @@ export async function bindDiscussionExecutableParticipantInTx(tx: Tx, input: Dis
         const existing = await tx.discussionParticipant.findUnique({ where });
         if (existing && !existing.removedAt && existing.createdByAccountId === input.actorAccountId) {
             const retained = DiscussionStoredParticipantLaunchV1Schema.safeParse(existing.modelLaunch);
-            if (retained.success && !storedLaunchMatchesAccountMode(retained.data, context.viewerAccountMode)) {
+            if (retained.success ? !storedLaunchMatchesAccountMode(retained.data, context.viewerAccountMode)
+                : DiscussionModelParticipantDisplayV1Schema.safeParse(existing.modelLaunch).success) {
                 return discussionFailure("discussion_participant_launch_unavailable");
             }
         }
@@ -580,7 +581,18 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
     for (const row of rows) {
         if (row.modelLaunch != null) {
             const projected = projectModelParticipant(row, context.storageMode);
-            if (!projected.ok) return projected;
+            if (!projected.ok) {
+                const retired = DiscussionStoredSharedModelParticipantV1Schema.safeParse({
+                    participant: { kind: 'model', participantSlotId: row.participantSlotId },
+                    sessionId: row.sessionId, answerPolicy: row.answerPolicy, createdAt: row.createdAt.getTime(),
+                    display: row.modelLaunch, launchUnavailable: true,
+                    ...(row.createdByAccountId && (row.createdByAccountId === input.actorAccountId || attributable?.has(row.createdByAccountId))
+                        ? { invitedByAccountId: row.createdByAccountId } : {}),
+                });
+                if (!retired.success) return projected;
+                participants.push(retired.data);
+                continue;
+            }
             const { launch } = projected.value;
             const crewInvitation = isDiscussionSealedParticipantLaunch(launch) ? launch.crewInvitation : isDiscussionCrewParticipantLaunch(launch);
             const participant = row.createdByAccountId && attributable?.has(row.createdByAccountId) ? {
@@ -670,7 +682,8 @@ export async function readDiscussionParticipantBirthAdmissionInTx(tx: Tx, input:
         return discussionFailure("discussion_subject_ineligible");
     }
     const retained = DiscussionStoredParticipantLaunchV1Schema.safeParse(row.modelLaunch);
-    if (!retained.success) return discussionFailure("discussion_idempotency_conflict");
+    if (!retained.success) return discussionFailure(DiscussionModelParticipantDisplayV1Schema.safeParse(row.modelLaunch).success
+        ? "discussion_participant_launch_unavailable" : "discussion_idempotency_conflict");
     if (!storedLaunchMatchesAccountMode(retained.data, context.viewerAccountMode)) {
         return discussionFailure("discussion_participant_launch_unavailable");
     }

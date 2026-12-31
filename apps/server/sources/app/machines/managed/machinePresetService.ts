@@ -8,7 +8,7 @@ import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machine
 import { isManagedResizeActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { ManagedOpaqueMachineSetupStateV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineSetupV1Schema, ManagedOpaqueMachineSetupStateV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ProviderObservationV1Schema, projectManagedOpaquePresetObservationV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isQualifiedConnectedAccountProfileActiveV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -41,7 +41,7 @@ import {
     sameManagedInput, projectManagedControllerAccess, readManagedJsonEqualityOperand,
     readStoredOpaquePresetLaunch, storeOpaquePresetLaunch, invalidateManagedMachineInTx, invalidateManagedMachinesInTx,
     type ManagedDeclaration, type ManagedDeclarationBodies, type StoredManagedMachine, readManagedReviewedDeclaration,
-    readManagedAdmissionState, projectManagedPresetAdmissionForOpaqueStorage,
+    readManagedAdmissionState, projectManagedOneOffSetupIdentity, projectManagedPresetAdmissionForOpaqueStorage,
 } from "./managedRows";
 import { readTeamResourcePublicationAudienceInTx, readTeamResourcePublicationAudiencesInTx } from '@/app/teams/resourcePublicationAudience';
 import { readManagedPresetPoolCandidatesInTx } from './machinePresetPool';
@@ -1117,7 +1117,49 @@ export async function migrateAccountManagedMachinePresetsForModeInTx(
         });
         if (updated.count !== 1) return { status: 'migration_incomplete' };
     }
-    await invalidateManagedMachinesInTx(tx, snapshotRewrites.map(rewrite => rewrite.row));
+    const changedMachines = snapshotRewrites.map(rewrite => rewrite.row);
+    if (input.toMode === 'e2ee') {
+        const oneOffs = await tx.managedMachine.findMany({
+            where: { custodianAccountId: input.accountId, presetId: null },
+            orderBy: { id: 'asc' },
+        });
+        const settledAtMs = Date.now();
+        const { DbNull } = getActivePrismaRuntime();
+        for (const row of oneOffs) {
+            const data: Prisma.ManagedMachineUpdateManyMutationInput = {};
+            const admission = readManagedAdmissionState(row.admittedInput);
+            if (admission.computeInput) {
+                const computeInput = projectManagedOneOffSetupIdentity(admission.computeInput);
+                if (computeInput !== admission.computeInput) data.admittedInput = { ...admission, computeInput };
+            }
+            const reviewed = row.reviewedFacts;
+            if (reviewed && typeof reviewed === 'object' && !Array.isArray(reviewed) && Object.hasOwn(reviewed, 'setup')) {
+                const { setup: _setup, ...retained } = reviewed;
+                data.reviewedFacts = Object.keys(retained).length ? retained : DbNull;
+            }
+            const setup = createStoredReadSchema(ManagedMachineSetupV1Schema).safeParse(row.machineSetup).data;
+            if (setup && (data.admittedInput !== undefined || data.reviewedFacts !== undefined
+                || Object.keys(setup.setup).length > 0 || setup.sourceFacts !== undefined)) {
+                const { setup: _recipe, sourceFacts: _sources, ...lifecycle } = setup;
+                data.machineSetup = lifecycle.state === 'pending' || lifecycle.state === 'running'
+                    ? { ...lifecycle, setup: {}, state: 'failed', errorCode: 'account_encryption_changed', settledAtMs }
+                    : { ...lifecycle, setup: {} };
+            }
+            if (Object.keys(data).length === 0) continue;
+            const updated = await tx.managedMachine.updateMany({
+                where: {
+                    id: row.id, presetId: null, custodianAccountId: input.accountId,
+                    admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) },
+                    reviewedFacts: { equals: row.reviewedFacts === null ? DbNull : readManagedJsonEqualityOperand(row.reviewedFacts) },
+                    machineSetup: { equals: row.machineSetup === null ? DbNull : readManagedJsonEqualityOperand(row.machineSetup) },
+                },
+                data,
+            });
+            if (updated.count !== 1) return { status: 'migration_incomplete' };
+            changedMachines.push(row);
+        }
+    }
+    await invalidateManagedMachinesInTx(tx, changedMachines);
     return { status: 'applied' };
 }
 

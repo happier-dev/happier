@@ -50,8 +50,9 @@ import { admitManagedAcquire } from "./managedAcquire";
 import { validateManagedCreationBirthInTx } from './managedCreationBirth';
 import { transitionSessionArchiveStateInTx } from '@/app/session/archive/transitionSessionArchiveStateInTx';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { skipManagedMachineSetup } from './machineSetup';
 import { admitManagedControl, reportManagedAcquire, reportManagedIntent, reportManagedResize, submitManagedAcquire } from './managedMutations';
-import { buildManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
+import { buildManagedConfigurationFactsV1, ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { CRABBOX_PLUGIN } from '@happier-dev/plugins-machine-crabbox/manifest';
 import { mutateQualifiedConnectedServiceCredential, deleteQualifiedConnectedServiceCredential, listQualifiedConnectedAccounts } from "@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository";
@@ -422,6 +423,38 @@ describe("Machine preset relational owner", () => {
         } }))
             .rejects.toMatchObject({ code: 'account_mode_mismatch' });
         expect(plainSourceAccountReads, 'Plain preset sources have no recipient keys to load').toBe(0);
+    });
+
+    it('retires the setup of a retained one-off when Account encryption turns on', async () => {
+        const accountId = 'preset-migration-one-off-redaction';
+        const homeId = await getOrCreateServerIdentityId();
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain', publicKey: null } });
+        const retention = { kind: 'until-delete' as const };
+        const selection = { kind: 'one-off', homeId, launch, retention, wakeOnAcceptedMessage: false };
+        const setup = { scripts: [{ body: 'echo private one-off setup' }] };
+        const reviewedFacts = ManagedConfigurationFactsV1Schema.parse({ launch, optionStatus: 'current',
+            prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'billed' },
+            retentionCapabilities: { supportedIntents: ['delete'] }, retention, wakeOnAcceptedMessage: false });
+        const enrolled = await db.machine.create({ data: { id: 'one-off-setup-machine', accountId, metadata: '{}' } });
+        const machine = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: accountId, admittedActionRequestId: 'one-off-setup', enrolledMachineId: enrolled.id,
+            admittedInput: { enrollmentAccountId: accountId, computeInput: { selection, reviewedFacts: { ...reviewedFacts, setup } } },
+            launch, reviewedFacts: { ...reviewedFacts, setup },
+            machineSetup: { setup: {}, state: 'running', operation: { operationId: 'setup-operation' } },
+            allocation: 'bound', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { id: 'one-off-native-resource' } }, retention, wakeOnAcceptedMessage: false,
+        } });
+        expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, {
+            accountId, fromMode: 'plain', toMode: 'e2ee', ownerContentPublicKeyFingerprint: null,
+            directive: { presets: [], snapshots: [] },
+        }))).toEqual({ status: 'applied' });
+        const migrated = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+        expect(migrated.reviewedFacts).toEqual(reviewedFacts);
+        expect(migrated.admittedInput).toEqual({ enrollmentAccountId: accountId, computeInput: { selection, reviewedFacts } });
+        expect(migrated.machineSetup).toEqual({ setup: {}, state: 'failed', errorCode: 'account_encryption_changed',
+            operation: { operationId: 'setup-operation' }, settledAtMs: expect.any(Number) });
+        await expect(skipManagedMachineSetup({ actorAccountId: accountId, input: {
+            homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision,
+        } })).resolves.toMatchObject({ machineSetup: { state: 'skipped' } });
     });
 
     it('refuses a tagged preset whose content mode disagrees with the author Account mode', async () => {

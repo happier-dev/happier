@@ -347,7 +347,7 @@ export function readManagedOpaquePresetContentOverride(row: Pick<StoredManagedMa
 }
 
 /** Plain controllerless setup lives in the row's canonical reviewed facts. */
-function projectManagedOneOffSetupIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>): NonNullable<StoredManagedAdmission['computeInput']> {
+export function projectManagedOneOffSetupIdentity(input: NonNullable<StoredManagedAdmission['computeInput']>): NonNullable<StoredManagedAdmission['computeInput']> {
     if (input.selection.kind !== 'one-off' || input.selection.controller || input.reviewedFacts?.setup === undefined) return input;
     const { setup: _setup, ...reviewedFacts } = input.reviewedFacts;
     return { ...input, reviewedFacts };
@@ -1041,7 +1041,8 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
     const digest = readManagedAcquisitionDigest(admission);
     // A computer its Home created retains its acquisition digest in hex; signed continuations carry these bytes in base64url.
     return { requestEnvelopeDigest: digest && /^[0-9a-f]{64}$/u.test(digest) ? Buffer.from(digest, 'hex').toString('base64url') : digest, state,
-        runnable: recorded && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup),
+        runnable: (preset !== undefined || oneOff !== undefined)
+            && state !== 'succeeded' && state !== 'skipped' && !isHostedBootstrapLoginRetirement(machine.machineSetup),
         preset, oneOff };
 }
 

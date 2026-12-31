@@ -1415,7 +1415,7 @@ async function eraseAccount(input: AccountErasureRequest, invocation: "request" 
         for (const ids of portableQueryChunks({ values: [...retainedManagedIds], bindingsPerValue: 1, fixedBindings: 2 })) {
             retainedMachines.push(...await tx.managedMachine.findMany({
                 where: { ...managedOwner, id: { in: [...ids] } },
-                select: { id: true, enrolledMachineId: true, bootstrapCredentialRef: true, launch: true, admittedInput: true },
+                select: { id: true, enrolledMachineId: true, bootstrapCredentialRef: true, launch: true, admittedInput: true, reviewedFacts: true },
             }));
         }
         if (retainedManagedIds.size === 0) {

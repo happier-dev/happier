@@ -584,6 +584,10 @@ implicit restore preserves that pin across credential kinds even when the Home r
 continues to refuse the unverified downgrade. Only an explicit custody write
 bound to `expectedCredentials` can reclassify that pin as historical.
 
+Turning on Account encryption removes the old setup recipe from one-off rented
+computers. The managed computer record is retained. A setup still pending or running is
+marked failed and can be skipped.
+
 In 0.3 development, turning on Account encryption also clears legacy 0.2
 Automation Run failure text.
 

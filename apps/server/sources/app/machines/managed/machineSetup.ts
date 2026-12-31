@@ -376,9 +376,14 @@ export async function skipManagedMachineSetup(params: Readonly<{
         const target = { homeId: row.homeId, machineId: row.enrolledMachineId };
         const preset = row.presetId && row.presetRevision !== null
             ? { ...target, presetId: row.presetId, presetRevision: row.presetRevision } : undefined;
-        const setup = preset && isStoredOpaquePresetMachine(row)
-            ? requireOpaqueCreationSetup(row, preset)
-            : requireCreationSetup(row, preset ?? { ...target, creationRequestId: row.admittedActionRequestId });
+        let setup;
+        if (preset && isStoredOpaquePresetMachine(row)) {
+            setup = requireOpaqueCreationSetup(row, preset);
+        } else {
+            // Skipping uses the lifecycle even when the Account switch removed the recipe.
+            requireCreationTarget(row, preset ?? { ...target, creationRequestId: row.admittedActionRequestId });
+            setup = readSetup(row);
+        }
         if (setup.state === 'skipped') return projectManagedMachineReadForActorInTx(tx, row, params.actorAccountId);
         if (setup.state === 'succeeded' || setup.state === 'running') throw new ManagedMachineError('intent_changed');
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision,

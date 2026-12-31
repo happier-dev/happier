@@ -68,7 +68,10 @@ it('clears retained setup and rewrites distinct admissions as JSON on the active
     const fixtures = admittedInputs.map((admittedInput, index) => ({
         id: `retained-admission-${index}`, custodianAccountId: accountId, homeId: 'hosted-erasure-test',
         admittedActionRequestId: `retained-admission-request-${index}`, admittedInput,
-        launch: {}, machineSetup: { setup: 'private setup' }, retention: { kind: 'until-delete' },
+        launch: {}, machineSetup: { setup: 'private setup' },
+        ...(index < 2 ? { reviewedFacts: { setup: { scripts: [{ body: 'echo retained setup' }] },
+            ...(index === 0 ? { name: 'Retained machine' } : {}) } } : {}),
+        retention: { kind: 'until-delete' },
         wakeOnAcceptedMessage: true, allocation: 'bound' as const,
     }));
     await db.managedMachine.createMany({ data: fixtures });
@@ -81,11 +84,11 @@ it('clears retained setup and rewrites distinct admissions as JSON on the active
     const rows = await db.managedMachine.findMany({
         where: { custodianAccountId: accountId },
         orderBy: { id: 'asc' },
-        select: { admittedInput: true, machineSetup: true },
+        select: { admittedInput: true, machineSetup: true, reviewedFacts: true },
     });
     expect(rows).toEqual([
-        { admittedInput: { v: 1, homeCreation: { errorCode: 'first' } }, machineSetup: null },
-        { admittedInput: { v: 1, homeCreation: { errorCode: 'second' } }, machineSetup: null },
-        { admittedInput: { v: 1 }, machineSetup: null },
+        { admittedInput: { v: 1, homeCreation: { errorCode: 'first' } }, machineSetup: null, reviewedFacts: { name: 'Retained machine' } },
+        { admittedInput: { v: 1, homeCreation: { errorCode: 'second' } }, machineSetup: null, reviewedFacts: null },
+        { admittedInput: { v: 1 }, machineSetup: null, reviewedFacts: null },
     ]);
 });
