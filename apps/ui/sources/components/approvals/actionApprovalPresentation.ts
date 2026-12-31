@@ -762,8 +762,6 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         // Only the person's own review lists apps; an administrator gets one general sentence.
         : spec.id === HOME_ACCOUNTS_DELETE_ACTION_ID_V1 && !erasure.success ? [t('homeGovernance.erasureOtherPersonDeployments')] : [];
     const lockedTeamItems = describeTeamItemsLockedAfter(readRecord(input.preview).teamArtifactCustody);
-    const storeBilling = erasure.success && erasure.data.storeCancellations?.length
-        ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const keyLoss = describeRemovedAccountKey(input.removedAccountKey ?? null);
     // Its question comes first, because an Inbox row shows one line; what else changes stays below it.
     const addressChange = spec.id === 'providers.connections.endpoint.set' ? readShownProviderAddressChangeV1(input.preview) : null;
@@ -823,7 +821,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         title,
         summary: [governanceSummary ?? acquireLine ?? visibleSummary,
             input.kind === 'confirmation' && spec.id === FRIENDS_REMOVE_ACTION_ID_V1 ? t('friends.directSharesStay') : null,
-            disclosure, storeBilling,
+            disclosure,
             // Each subject reads as one paragraph: what is shared, what the Team loses, what keeps running.
             shareLoss.join('\n'), teamComputerLoss.join('\n'), teamContentLoss.join('\n'), staysOutside.join('\n'), ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
