@@ -3498,15 +3498,17 @@ definition:
   describe('new text for a failed step of a Run the shared Session started', () => {
     const recordId = '33333333-3333-4333-8333-333333333333';
     const text = { document: { text: 'Other work', references: [], attachments: [] }, input: [] };
-    const requestedBy = (accountId: string) => ({ requestRef: 'turn', requester: { serverId: 'home', accountId },
+    /** Null: somebody without an Account, such as a visitor of an embedded chat, or a follow another person set. */
+    const requestedBy = (accountId: string | null) => ({ requestRef: 'turn',
+      ...(accountId === null ? { requester: null, fromAnotherPerson: true } : { requester: { serverId: 'home', accountId } }),
       persona: { serverId: 'home', sessionId: 'shared' }, origin: null });
 
     /** One Agent step failed; `startedBy` is the person whose turn started the Run, or null when nobody was recorded. */
-    async function recover(startedBy: string | null, caller: string, args: object, approvedBy?: string) {
+    async function recover(startedBy: string | null, caller: string | null, args: object, approvedBy?: string, state = 'interrupted') {
       if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
       const accepted = acceptedSnapshotResult.snapshot;
       const snapshot = runSnapshot();
-      snapshot.run = { ...snapshot.run, origin: { kind: 'direct', originSessionId: 'shared' }, state: 'interrupted', revision: 2 };
+      snapshot.run = { ...snapshot.run, origin: { kind: 'direct', originSessionId: 'shared' }, state, revision: 2 };
       snapshot.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
         mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
         acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ ...accepted,
@@ -3535,6 +3537,11 @@ definition:
         if (operation.operation === 'invocations.get') return { invocation: { ...rows.find(row => row.index.id === operation.invocationId), parentRevision: 2 } };
         if (operation.operation === 'invocations.list') return { invocations: rows.map(row => row.index), parentRevision: 2, keyCensus: snapshot.keyCensus,
           progressEnvelopesByInvocationId: Object.fromEntries(rows.map(row => [row.index.id, row.contentEnvelope])) };
+        if (operation.operation === 'run-revisions.read') return { revisionRecord: null };
+        if (operation.operation === 'run-revisions.submit') {
+          recovered.push((operation.revisionRecord as { contentEnvelope: string }).contentEnvelope);
+          return { kind: 'accepted', revision: 1 };
+        }
         if (operation.operation !== 'invocations.recover') throw new Error('unexpected_storage_operation');
         const [recovery] = operation.recoveries as { newInvocationId: string; contentEnvelope: string }[];
         recovered.push(recovery!.contentEnvelope);
@@ -3563,6 +3570,17 @@ definition:
       expect(await recover('guest', 'guest', args)).toEqual(accepted);
       for (const startedBy of ['account-1', 'guest', null]) expect(await recover(startedBy, 'account-1', args), String(startedBy)).toEqual(accepted);
       expect(await recover('account-1', 'guest', args, 'account-1')).toEqual(accepted);
+    });
+
+    it('changes the next steps of a running Run only for the person it was started for', async () => {
+      if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
+      const { authoredDefinition } = acceptedSnapshotResult.snapshot;
+      const args = { actionId: 'workflow.run.update', input: { runId, requestId: '44444444-4444-4444-8444-444444444444', expectedRevision: 0,
+        definition: { ...authoredDefinition, blocks: authoredDefinition.blocks.map(block => block.kind === 'step' ? { ...block, document: text.document } : block) } } };
+      const accepted = { outcome: 'accepted', changed: [true] };
+      for (const caller of [null, 'guest']) expect(await recover('account-1', caller, args, undefined, 'running'), String(caller)).toEqual(refused);
+      expect(await recover('account-1', 'account-1', args, undefined, 'running')).toEqual(accepted);
+      expect(await recover('account-1', null, args, 'account-1', 'running')).toEqual(accepted);
     });
 
     it('lets another person retry with the original text', async () => {

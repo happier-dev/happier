@@ -6347,9 +6347,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
     }
     if (args.actionId === WORKFLOW_RUN_UPDATE_ACTION_ID_V1) {
+      const opened = await readAccepted(args.input.runId, args.context.signal, undefined, preopenedSnapshot, { write: true })
+        .catch(error => translateStorageError(error));
+      assertRunTextFromItsPerson(args.context, opened.accepted);
       try {
-        return await updateRun(args, await readAccepted(
-          args.input.runId, args.context.signal, undefined, preopenedSnapshot, { write: true }), ingressContext);
+        return await updateRun(args, opened, ingressContext);
       } catch (error) {
         translateStorageError(error);
       }
