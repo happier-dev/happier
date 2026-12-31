@@ -1,5 +1,5 @@
 import { changeTodoAskV1, hasTodoEarlierWorkV1, createTodoItemV1, readTodoLeadSessionIdV1, updateTodoItemV1, transitionTodoItemV1, resolveTodoStateV1, sameTodoAttempt,
-  isTodoBlockerFinishedV1, transitionTodoClaimV1, selectTodoOutsideTakeV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
+  isTodoBlockerFinishedV1, transitionTodoClaimV1, selectTodoOutsideTakeV1, readTodoOutsideTakeWorkBlockV1, isSupersededTodoClaimV1, readTodoResponsibleAccountIdV1, readTodoClaimResultReplayV1, matchesTodoActiveTakeV1, matchesTodoTakeIdentityV1, matchesTodoTakeReplayV1, TodoItemV1StoredSchema, TodoIndexV1StoredSchema, type TodoAcceptanceActorV1, type TodoClaimAttemptBindingV1, type TodoClaimMutationV1,
   TodoSessionLinkErrorV1, type TodoItemV1, type TodoIndexV1 } from './todoSessionLinkV1.js';
 import { retainStoredFields } from '../json/retainStoredFields.js';
 import { resolveAnchoredListMoveV1 } from '../actions/anchoredListOrderV1.js';
@@ -20,7 +20,7 @@ import { admitItemRecipientsV1, type ItemSharesV1 } from '../teams/itemShareReco
 import { executeTodoPlanSaveV1 } from './todoPlanSaveV1.js';
 import { isTodoLinkedMutationV1, matchesTodoLinkedFactReplayV1, projectTodoLastReturnV1, projectTodoReturnTimeV1, readTodoCompletionAcceptanceV1, settleTodoLinkedWorkV1, writeTodoPullRequestHandoffV1, type TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
-import { applyTodoWorkSpendingLimitV1, isTodoWorkSpendingTakerV1, type TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
+import { applyTodoWorkSpendingLimitV1, isTodoWorkSpendingTakerV1, readTodoWorkSpendingLimitToCheckV1, type TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
 export type { TodoWorkSpendingPortV1 } from './todoWorkSpendingV1.js';
 export * from './taskResourceClientV1.js';
 export type { TodoLinkedEvidenceReaderV1 } from './todoLinkedTaskV1.js';
@@ -46,7 +46,7 @@ function readOwnedTodoSavedLeadSessionId(todo: TodoItemV1, requesterAccountId: s
 }
 const project = (item: TodoItemV1, version: number, requesterAccountId: string, ownerAccountId = requesterAccountId) => {
   const savedLeadSessionId = readOwnedTodoSavedLeadSessionId(item, requesterAccountId, ownerAccountId);
-  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers,
+  const { settledClaim, takeReceipt: _takeReceipt, planOrigin: _planOrigin, formerWorkers, workSpendingAllowedAmount: _allowedAmount,
     runLink, owner, assignee, ...todo } = item;
   const lastReturned = projectTodoLastReturnV1(settledClaim);
   const returnedBy = lastReturned?.by;
@@ -340,10 +340,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     });
     const spendingJobs = (row: TaskGraphRow, graph: Awaited<ReturnType<typeof readTodoReadinessGraphV1>>) => {
       if (!args.spending || row.ownerAccountId !== args.scope.accountId) return [];
-      return graph.ancestors(row)?.filter(todo => todo.group && todo.workSpendingLimit !== undefined
-        && todo.workSpendingLimitReachedAt === undefined && todo.hold === undefined) ?? [];
+      return graph.ancestors(row)?.filter(todo => todo.group && readTodoWorkSpendingLimitToCheckV1(todo)) ?? [];
     };
-    const admitSpending = async (job: TodoItemV1, useResources: boolean,
+    const admitSpending = async (job: TodoItemV1, useResources: boolean, intent: 'observe' | 'take',
       membership: () => Promise<TaskGraphInventory | undefined>) => {
       const address = { ownerAccountId: args.scope.accountId, taskId: job.id };
       const port = args.spending!;
@@ -351,10 +350,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const opened = await resources.read(address);
         args.requireCurrent();
         const current = toVersionedJob(opened);
-        if (current.todo.hold || current.todo.workSpendingLimitReachedAt !== undefined) {
-          return { status: 'changed' as const, job: current };
-        }
-        return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, membership, requireCurrent: args.requireCurrent,
+        return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, intent, membership, requireCurrent: args.requireCurrent,
           save: async next => {
             try {
               return { saved: true, job: toVersionedJob(await resources.save(opened, next, current.version)) };
@@ -369,10 +365,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       args.requireCurrent();
       if (row.value === null) return { status: 'conflict' as const };
       const current = { todo: parseTodo(job.id, row.value), version: row.version };
-      if (current.todo.hold || current.todo.workSpendingLimitReachedAt !== undefined) {
-        return { status: 'changed' as const, job: current };
-      }
-      return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, membership, requireCurrent: args.requireCurrent,
+      return applyTodoWorkSpendingLimitV1({ scope: args.scope, job: current, port, intent, membership, requireCurrent: args.requireCurrent,
         save: async next => {
           const result = await args.port.mutate([{ key, value: retainStoredFields(row.value, current.todo, next), version: row.version }]);
           if (result.success) {
@@ -462,14 +455,17 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
           for (const row of visibleRows) {
             if (state !== undefined && state !== (graph.state(row)?.state ?? row.todo.state)) continue;
             const ancestors = spendingJobs(row, graph);
-            if (ancestors.length > 0 && graph.readiness(row).ready) {
+            if (ancestors.length === 0) continue;
+            const readiness = graph.readiness(row);
+            if (readiness.ready || (admitStarts !== undefined && readTodoOutsideTakeWorkBlockV1(readiness))) {
               for (const job of ancestors) jobs.set(job.id, job);
             }
           }
           let loaded: Promise<TaskGraphInventory | undefined> | undefined;
           const membership = () => partial ? loaded ??= graphLoader(useResources).membership() : Promise.resolve(inventory);
+          const intent = admitStarts === undefined ? 'observe' : 'take';
           for (const job of jobs.values()) {
-            const result = await admitSpending(job, useResources, membership);
+            const result = await admitSpending(job, useResources, intent, membership);
             if (result.status === 'conflict') return { status: 'refused' as const, reason: 'task_version_conflict' };
             if (result.status === 'limit_not_known_here') unknownSpendingLimits.push(result.job);
             if (result.status === 'changed') {
@@ -816,14 +812,15 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const replacesOwnClaim = callerSessionId !== undefined && callerSessionId === currentClaim?.sessionId
           && (claim.attemptBinding === undefined || claim.attemptBinding.sessionId === callerSessionId)
           && sameTodoAttempt(claim.replaceAttempt, currentClaim);
+        const checksSpending = !replacesOwnClaim && state === 'started' && args.spending !== undefined && isTodoWorkSpendingTakerV1(args.acceptanceAuthor);
         const graph = await graphFor(existing, useResources, !replacesOwnClaim);
         const row = { todo: existing, ownerAccountId };
         readiness = graph.readiness(row);
-        if (state === 'started' && isTodoWorkSpendingTakerV1(args.acceptanceAuthor) && !replacesOwnClaim && readiness.ready) {
+        if (checksSpending && (readiness.ready || (claim.replaceAttempt && readTodoOutsideTakeWorkBlockV1(readiness)))) {
           let loaded: Promise<TaskGraphInventory | undefined> | undefined;
           const membership = () => loaded ??= graphLoader(useResources).membership();
           for (const job of spendingJobs(row, graph)) {
-            const settled = await admitSpending(job, useResources, membership);
+            const settled = await admitSpending(job, useResources, 'take', membership);
             if (settled.status === 'conflict') return { ok: false as const, reason: 'task_version_conflict' };
             if (settled.status === 'limit_not_known_here') (unknownSpendingLimits ??= []).push(settled.job);
             if (settled.status === 'changed') graph.replace({ ownerAccountId, todo: settled.job.todo });
@@ -973,12 +970,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
     // Only an exact committed replay is acknowledged after a CAS conflict.
     const created = createFields ? createTodoItemV1({ ...createFields, id: taskId }, Date.now()) : null;
     args.requireCurrent();
-    const [row, indexRow] = await Promise.all([
-      // A new identifier uses the same absent-row CAS as plan adoption.
-      // Create only reads its own fresh row to confirm a write without a receipt.
-      created ? Promise.resolve({ value: null, version: -1 }) : args.port.read(key),
-      initialTake ? Promise.resolve(outsideIndex!) : created || transition ? args.port.read('todo.index') : Promise.resolve(null),
-    ]);
+    // A new identifier uses the same absent-row CAS as plan adoption.
+    // Create only reads its own fresh row to confirm a write without a receipt.
+    const row = created ? { value: null, version: -1 } : await args.port.read(key);
     args.requireCurrent();
     if (!created && row.value === null) return { status: 'refused', reason: 'task_deleted' };
     const previous = replayFromRow(row);
@@ -997,7 +991,9 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
       if (reason) return { status: 'refused', reason };
     }
     const mutations: AccountJsonKvMutation[] = [{ key, value: retainStoredFields(row.value, existing, todo), version: expectedVersion ?? row.version }];
-    if (indexRow !== null) {
+    const changesOrder = created !== null || existing!.done !== todo.done;
+    if (changesOrder) {
+      const indexRow = outsideIndex ?? await args.port.read('todo.index');
       const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
       let undoneOrder = index.undoneOrder;
       let completedOrder = index.completedOrder;
@@ -1005,7 +1001,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         if (todo.done) completedOrder = [taskId, ...completedOrder];
         else undoneOrder = [...undoneOrder, taskId];
       }
-      else if (existing!.done !== todo.done) {
+      else {
         undoneOrder = undoneOrder.filter(id => id !== taskId);
         completedOrder = completedOrder.filter(id => id !== taskId);
         if (todo.done) completedOrder = [taskId, ...completedOrder];
@@ -1042,7 +1038,7 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         : { status: 'refused', reason: 'task_conflict' };
     }
     const written = result.results.find(row => row.key === key);
-    if (!written || (indexRow !== null && !result.results.some(row => row.key === 'todo.index'))) {
+    if (!written || (changesOrder && !result.results.some(row => row.key === 'todo.index'))) {
       const committed = await readCommittedAfterWrite();
       return committed ?? { status: 'uncertain', reason: 'task_receipt_incomplete' };
     }

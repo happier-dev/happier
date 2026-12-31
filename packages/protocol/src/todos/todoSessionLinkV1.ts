@@ -184,6 +184,7 @@ const TodoItemBodyV1Schema = lazyZodSchema(() => z.strictObject({
   returnAcceptances: z.optional(asProtocolZod(defineProtocolArray(taskReturnAcceptance))),
   hold: z.optional(asProtocolZod(todoHold)),
   workSpendingLimitReachedAt: z.optional(z.number().check(z.int(), z.minimum(0))),
+  workSpendingAllowedAmount: z.optional(z.number().check(z.nonnegative())),
   ...taskFields, ...taskCreateFacts, state: z.optional(TodoStateV1Schema), createdBy: z.optional(z.string().check(z.minLength(1))),
   labelChange: z.optional(z.strictObject({
     version: z.number().check(z.int(), z.nonnegative()), occurredAt: z.number().check(z.int(), z.nonnegative()),
@@ -673,6 +674,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
   if (fields.workSpendingLimit !== undefined
     && !sameStrictJsonValue(todo.workSpendingLimit ?? null, updated.workSpendingLimit ?? null)) {
     delete updated.workSpendingLimitReachedAt;
+    delete updated.workSpendingAllowedAmount;
     if (todo.workSpendingLimitReachedAt !== undefined && updated.hold?.at === todo.workSpendingLimitReachedAt) {
       delete updated.hold;
     }

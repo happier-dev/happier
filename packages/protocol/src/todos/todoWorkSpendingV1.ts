@@ -17,6 +17,12 @@ export function isTodoWorkSpendingTakerV1(author: TodoAcceptanceActorV1 | undefi
   return author?.kind === 'session' || author?.kind === 'workflowRun';
 }
 
+export function readTodoWorkSpendingLimitToCheckV1(todo: TodoItemV1) {
+  const limit = todo.workSpendingLimit;
+  return todo.hold !== undefined || (limit?.response === 'tell' && todo.workSpendingLimitReachedAt !== undefined)
+    ? undefined : limit;
+}
+
 function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGraphInventory) {
   const owned = inventory.rows.filter(row => row.ownerAccountId === scope.accountId);
   const descendants = readTodoDescendantIdsV1(job.id, indexTodoChildrenV1(owned));
@@ -45,6 +51,7 @@ function jobMembers(job: TodoItemV1, scope: InternalTaskScope, inventory: TaskGr
 
 export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
   scope: InternalTaskScope; job: VersionedTodoV1; port: TodoWorkSpendingPortV1;
+  intent: 'observe' | 'take';
   membership: () => Promise<TaskGraphInventory | undefined>;
   save: (next: TodoItemV1) => Promise<Readonly<{ saved: boolean; job?: VersionedTodoV1 }>>;
   requireCurrent: () => void;
@@ -55,8 +62,9 @@ export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
   | { status: 'changed'; job: VersionedTodoV1 }
 > {
   const { scope, job, port } = input;
-  const limit = job.todo.workSpendingLimit;
-  if (!limit || job.todo.workSpendingLimitReachedAt !== undefined || job.todo.hold !== undefined) return { status: 'proceed' };
+  if (job.todo.hold !== undefined) return { status: 'changed', job };
+  const limit = readTodoWorkSpendingLimitToCheckV1(job.todo);
+  if (!limit) return { status: 'proceed' };
   const inventory = await input.membership();
   if (!inventory) return { status: 'proceed' };
   const { members, leadSessionId, workerSessionDigests, omitsOtherAccounts } = jobMembers(job.todo, scope, inventory);
@@ -73,11 +81,29 @@ export async function applyTodoWorkSpendingLimitV1(input: Readonly<{
     return { status: result.status, job: { ownerAccountId: scope.accountId, taskId: job.todo.id } };
   }
   if (result.status !== 'reached') return { status: 'proceed' };
+  if (limit.response !== 'tell' && job.todo.workSpendingLimitReachedAt !== undefined) {
+    const { amount, bound } = result;
+    const allowed = job.todo.workSpendingAllowedAmount;
+    if (allowed !== undefined && (allowed === amount || (bound === 'at_least' && amount < allowed))) {
+      return { status: 'proceed' };
+    }
+    if (allowed === undefined) {
+      if (input.intent === 'observe') return { status: 'proceed' };
+      const committed = await input.save({ ...job.todo, updatedAt: Date.now(), workSpendingAllowedAmount: amount });
+      // A concurrent Take can save the same allowance, or a hold can take precedence.
+      if (!committed.job || (!committed.saved && !committed.job.todo.hold
+        && committed.job.todo.workSpendingAllowedAmount !== amount)) return { status: 'conflict' };
+      return { status: 'changed', job: committed.job };
+    }
+  }
   const at = Date.now();
   const next = { ...job.todo, updatedAt: at, workSpendingLimitReachedAt: at,
     ...(limit.response === 'tell' ? {} : { hold: { at, by: { kind: 'person' as const, accountId: scope.accountId } } }) };
+  delete next.workSpendingAllowedAmount;
   const committed = await input.save(next);
-  if (!committed.job) return { status: 'conflict' };
+  if (!committed.job || (limit.response !== 'tell' && !committed.saved && !committed.job.todo.hold)) {
+    return { status: 'conflict' };
+  }
   if (committed.saved && limit.response !== 'pause') {
     await port.notice({ scope, job: committed.job, response: limit.response }).catch(() => undefined);
   }

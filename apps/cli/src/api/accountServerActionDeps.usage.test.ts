@@ -136,7 +136,7 @@ function registerAccountingRoutes(app: FastifyInstance,
 }
 
 describe('Work spending admission Usage read', () => {
-  it.each(['session', 'workflowRun'] as const)('checks Task spending under the captured Account of a %s Run', async callerKind => {
+  it.each(['session', 'workflowRun', 'sharedSession'] as const)('checks Task spending under the captured Account for %s', async callerKind => {
     const app = fastify();
     const origin = 'http://run-work-spending.test';
     const scope = { serverId: 'task-home', accountId: 'requester' };
@@ -144,7 +144,15 @@ describe('Work spending admission Usage read', () => {
     const report = { ...createSessionNotificationContextFixture('c222222222222222222222222'), manager: { sessionId: leadSessionId } };
     const workerSessionId = 'c333333333333333333333333';
     const formerSessionId = 'c444444444444444444444444';
-    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null };
+    const runSessionId = 'run-session';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`, encryption: null,
+      ...(callerKind === 'sharedSession' && { requesterSessionCredentialScope: {
+        serverId: scope.serverId, serverHttpBaseUrl: origin, requesterSession: {
+          sessionId: runSessionId, attribution: { ...scope, machineId: 'shared-machine', installationId: 'installed-identity' },
+          machineAdmission: { custodianAccountId: 'another-account', role: 'use' as const },
+        },
+      } }),
+    };
     const features = registerAccountHomeHttp(app, scope);
     const limit = { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' };
     const job = TaskResourceV1Schema.parse({
@@ -162,9 +170,13 @@ describe('Work spending admission Usage read', () => {
     const reportReads: string[] = [];
     let installedJob = job;
     let installedPiece = piece;
+    let nextPiece = TaskResourceV1Schema.parse({ ...piece, taskId: 'next',
+      content: { t: 'plain', v: { id: 'next', title: 'Next', done: false, parentId: 'job', createdAt: 1, updatedAt: 1 } },
+    });
+    let totalTokens = 12;
     let usageCredentialIsCurrent = false;
     app.get<{ Querystring: { selection?: string } }>('/v1/tasks', async request => {
-      const tasks = [installedJob, installedPiece];
+      const tasks = [installedJob, installedPiece, nextPiece];
       if (request.query.selection === undefined) return { tasks };
       const selection = TaskResourceSelectionV1Schema.parse(JSON.parse(request.query.selection));
       if (selection.kind !== 'ids') throw new Error('Expected Task graph selection by address');
@@ -177,8 +189,14 @@ describe('Work spending admission Usage read', () => {
       installedPiece = TaskResourceV1Schema.parse({ ...piece, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
       return installedPiece;
     });
+    app.get(`/v1/tasks/${scope.accountId}/next`, async () => nextPiece);
+    app.put(`/v1/tasks/${scope.accountId}/next`, async request => {
+      nextPiece = TaskResourceV1Schema.parse({ ...nextPiece, version: nextPiece.version + 1,
+        content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      return nextPiece;
+    });
     app.put(`/v1/tasks/${scope.accountId}/job`, async request => {
-      installedJob = TaskResourceV1Schema.parse({ ...job, version: 2, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
+      installedJob = TaskResourceV1Schema.parse({ ...installedJob, version: installedJob.version + 1, content: TaskResourceMutateRequestV1Schema.parse(request.body).content });
       return installedJob;
     });
     app.get(`/v1/kv/${TODO_LABEL_CATALOG_KEY_V1}`, async (_request, reply) => reply.code(404).send({ error: 'not_found' }));
@@ -195,6 +213,9 @@ describe('Work spending admission Usage read', () => {
       const query = UsageAnalyticsQueryRequestSchema.parse(request.body);
       const ids = query.filters?.sessionIds ?? [];
       queries.push(ids);
+      const scopedResponse = { ...response, totals: { ...response.totals,
+        tokens: { ...response.totals.tokens, input: totalTokens - 2, total: totalTokens },
+      } };
       if (query.breakdowns?.includes('session')) {
         const keys = [leadSessionId, report.id, workerSessionId, formerSessionId];
         return { ...response, breakdowns: { session: keys.map(key => ({ key, ...response.totals })) },
@@ -202,7 +223,7 @@ describe('Work spending admission Usage read', () => {
             range: { ...query.dateRange, complete: true },
             ranked: [{ dimension: 'session', totalEntries: keys.length, returnedEntries: keys.length, complete: true }] } };
       }
-      return ids.includes(formerSessionId) ? response : {
+      return ids.includes(formerSessionId) ? scopedResponse : {
         ...response, totals: { ...response.totals, tokens: { ...response.totals.tokens, input: 1, output: 1, total: 2 } },
       };
     });
@@ -211,19 +232,19 @@ describe('Work spending admission Usage read', () => {
     const account = createAccountServerActionDeps({ credentials, token: credentials.token,
       serverId: scope.serverId, serverHttpBaseUrl: origin, isCredentialCurrent: () => usageCredentialIsCurrent });
     const executor = createActionExecutor({
-      ...createCliActionDeps({ token: credentials.token, credentials, sessionId: 'run-session', mode: 'plain', ctx: null,
+      ...createCliActionDeps({ token: credentials.token, credentials, sessionId: runSessionId, mode: 'plain', ctx: null,
         serverId: scope.serverId, serverHttpBaseUrl: origin }, () => ({ ...createUnavailableActionTransportDeps(), ...account })),
       ...account,
     });
     try {
       const context: ActionExecutorContext = {
-        surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: 'run-session',
+        surface: 'agent', authority: 'account_automation', bypassApprovals: true, defaultSessionId: runSessionId,
         serverId: scope.serverId, runtimeAccountId: scope.accountId, runtimeRunId: 'background-run', approvalProfileId: null,
         actionCaller: callerKind === 'workflowRun' ? { kind: 'workflowRun', runId: 'background-run',
           authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }
-          : { kind: 'session', sessionId: 'run-session', starterDepth: 0, turnDepth: 0 },
+          : { kind: 'session', sessionId: runSessionId, starterDepth: 0, turnDepth: 0 },
       };
-      const attribution = { requestRef: 'request', requester: scope, persona: { serverId: scope.serverId, sessionId: 'run-session' }, origin: null };
+      const attribution = { requestRef: 'request', requester: scope, persona: { serverId: scope.serverId, sessionId: runSessionId }, origin: null };
       const guest = await executor.execute('tasks.internal.list', { ready: true }, {
         ...context, actionRequestAttributionV1: { ...attribution, requester: { ...scope, accountId: 'guest' } },
       });
@@ -242,6 +263,18 @@ describe('Work spending admission Usage read', () => {
       expect(installedJob.version).toBe(1);
 
       usageCredentialIsCurrent = true;
+      if (callerKind === 'sharedSession') {
+        const take = await executor.execute('tasks.internal.transition', {
+          taskId: 'piece', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+        }, admittedContext);
+        expect(take, JSON.stringify(take)).toMatchObject({ ok: true, result: { status: 'applied', todo: { state: 'started' },
+          unknownSpendingLimits: [{ ownerAccountId: scope.accountId, taskId: 'job' }],
+        } });
+        expect(reportReads).toEqual([]);
+        expect(queries).toEqual([]);
+        expect(installedJob.version).toBe(1);
+        return;
+      }
       if (callerKind === 'workflowRun') {
         const take = await executor.execute('tasks.internal.transition', {
           taskId: 'piece', expectedVersion: 1, state: 'started', claim: { kind: 'take' },
@@ -257,6 +290,20 @@ describe('Work spending admission Usage read', () => {
       expect(reportReads.sort()).toEqual(['active', 'archived']);
       expect(queries).toEqual([[], [leadSessionId, report.id, workerSessionId, formerSessionId]]);
       expect(installedJob).toMatchObject({ version: 2, content: { v: { hold: { by: { accountId: scope.accountId } } } } });
+      if (callerKind === 'workflowRun') {
+        const allow = await executor.execute('tasks.internal.edit', { taskId: 'job', expectedVersion: 2,
+          fields: { hold: null },
+        }, { ...admittedContext, surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+        expect(allow, JSON.stringify(allow)).toMatchObject({ ok: true, result: { status: 'applied' } });
+        const take = (taskId: string) => executor.execute('tasks.internal.transition', {
+          taskId, expectedVersion: 1, state: 'started', claim: { kind: 'take' },
+        }, admittedContext);
+        expect(await take('piece')).toMatchObject({ ok: true, result: { todo: { state: 'started' } } });
+        expect(installedJob).toHaveProperty('content.v.workSpendingAllowedAmount', 12);
+        totalTokens = 13;
+        expect(await take('next')).toMatchObject({ ok: false, errorCode: 'task_not_ready' });
+        expect(installedJob).toHaveProperty('content.v.hold');
+      }
     } finally { cleanup?.(); cleanup = undefined; await app.close(); }
   });
 

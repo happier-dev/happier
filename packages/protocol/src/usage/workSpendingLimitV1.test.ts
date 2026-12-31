@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { getUsageQueryKey, usageQueryToAnalyticsRequest } from '../inputs/usageQuery.js';
 import { aggregateUsageContributionCosts, createEmptyUsageTokens } from './usageAggregation.js';
 import { UsageAnalyticsQueryResponseSchema, type UsageAccountingCoverageReason, type UsageObservationCost } from './usageAnalyticsContracts.js';
 import { serializeUsageCostBasis } from './usageCostFacts.js';
@@ -67,8 +68,35 @@ describe('job spending limit', () => {
     });
     expect(spending.decideWorkSpendingLimitV1(limit, accounting([billed], [], 9007199254740992), true))
       .toEqual({ status: 'below_limit', amount: 9007199254740992, bound: 'at_least' });
-    expect(spending.decideWorkSpendingLimitV1(limit, accounting([billed], [], 9007199254740994), true))
-      .toEqual({ status: 'reached', amount: 9007199254740994, bound: 'at_least', response: 'pause' });
+    const reached = spending.decideWorkSpendingLimitV1(limit, accounting([billed], [], 9007199254740994), true);
+    expect(reached).toMatchObject({ status: 'reached', amount: 9007199254740994, bound: 'at_least', response: 'pause' });
+  });
+
+  it('uses matched Session coverage when a deleted linked member denies the scoped read', async () => {
+    const limit = spending.WorkSpendingLimitV1Schema.parse({ ...moneyLimit, basis: 'tokens', unit: 'total_tokens', amount: '10' });
+    const lead = accounting([], [], 12);
+    const account = accounting([], ['missing_baseline'], 100);
+    const scopes: Array<readonly string[] | undefined> = [];
+    const result = await spending.checkWorkSpendingLimitV1({
+      limit, members: [{ kind: 'session', sessionId: 'lead' }, { kind: 'session', sessionId: 'deleted' }],
+      omitsOtherAccounts: false, requester: { serverId: 'home', accountId: 'owner' },
+    }, async ({ queries }) => ({
+      v: 1,
+      results: queries.map(query => {
+        const ids = usageQueryToAnalyticsRequest(query).filters?.sessionIds;
+        scopes.push(ids);
+        const denied = ids?.includes('deleted');
+        return { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, pending: false,
+          sources: denied ? [{ source: 'accounting', status: 'error', errorCode: 'denied' }] : [],
+          ...(denied ? {} : { accounting: ids?.length ? lead : { ...account,
+            coverage: { ...account.coverage!, ranked: [{ dimension: 'session', complete: true, totalEntries: 2, returnedEntries: 2 }] },
+            breakdowns: { session: [{ key: 'lead', ...lead.totals }, { key: 'unrelated', ...account.totals }] },
+          } }),
+        };
+      }),
+    }));
+    expect(result).toMatchObject({ status: 'reached', amount: 12, bound: 'exact' });
+    expect(scopes).toEqual([['deleted', 'lead'], undefined, ['lead']]);
   });
 
   it('rejects mixed accounting and denominations different from the chosen basis', () => {

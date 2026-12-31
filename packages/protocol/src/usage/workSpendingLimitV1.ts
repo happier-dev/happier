@@ -43,7 +43,7 @@ type WorkUsageAccounting = Pick<UsageAnalyticsQueryResponse, 'totals' | 'coverag
 type WorkUsageTotal = Readonly<{ amount: number | null; bound: UsageCoverageTotalBound }>;
 export type WorkSpendingLimitDecisionV1 = WorkUsageTotal & (
   | Readonly<{ status: 'unresolved' | 'below_limit' }>
-  | Readonly<{ status: 'reached'; response: WorkSpendingLimitV1['response'] }>
+  | Readonly<{ status: 'reached'; amount: number; response: WorkSpendingLimitV1['response'] }>
 );
 
 export function workSpendingLimitMeasureV1(basis: WorkSpendingLimitV1['basis']) {
@@ -232,14 +232,13 @@ export async function checkWorkSpendingLimitV1(
   const matched = accounting?.breakdowns?.session?.filter(row => sessionIds.has(row.key)
     || (unmatched.size > 0 && unmatched.has(digestTodoWorkerSessionIdV1(row.key)))) ?? [];
 
-  if (unmatched.size > 0) {
-    const resolved = new Set(matched.map(row => row.key));
-    if (!ranking?.complete) for (const id of sessionIds) resolved.add(id);
-    if (resolved.size > 0) {
-      const scoped = await readScoped(resolved);
-      if (scoped?.accounting) return decideWorkSpendingLimitV1(limit, scoped.accounting,
-        omitsOtherAccounts || !ranking?.complete);
-    }
+  const resolved = new Set(matched.map(row => row.key));
+  if (unmatched.size > 0 && !ranking?.complete) for (const id of sessionIds) resolved.add(id);
+  // A scoped retry uses the matched Sessions' coverage, excluding unrelated Account gaps.
+  if (resolved.size > 0) {
+    const scoped = await readScoped(resolved);
+    if (scoped?.accounting) return decideWorkSpendingLimitV1(limit, scoped.accounting,
+      omitsOtherAccounts || !ranking?.complete);
   }
 
   const matchedAccounting = accounting && matched.length > 0 ? {

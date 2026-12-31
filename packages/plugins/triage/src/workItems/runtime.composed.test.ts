@@ -299,14 +299,14 @@ describe('internal task Work Items batch', () => {
         const lead = 'lead';
         const scope = { serverId: 'home', accountId: ownerAccountId };
         const workSpendingLimit = { amount: '100', unit: 'total_tokens', basis: 'tokens', response: 'pause', period: { kind: 'job' } } as const;
-        const hold = { at: 4, by: { kind: 'person' as const, accountId: ownerAccountId }, reason: 'Existing hold' };
+        const hold = { at: 5, by: { kind: 'person' as const, accountId: ownerAccountId }, reason: 'Existing hold' };
         const spending = { workSpendingLimit, workSpendingLimitReachedAt: 4, hold };
-        const root = { ...createTodoItemV1({ id: 'job', title: 'Private job', group: true }, 1), createdBy: ownerAccountId, ...spending,
+        const root = { ...createTodoItemV1({ id: 'job', title: 'Private job', group: true }, 1), createdBy: ownerAccountId, ...spending, workSpendingAllowedAmount: 120,
             planOrigin: { sessionId: lead, source: { kind: 'session', id: lead }, digest: 'plan' } };
         const phase = createTodoItemV1({ id: 'phase', title: 'Private phase', parentId: root.id, group: true }, 1);
         const kids = Array.from({ length: size }, (_, i) => ({
             ...createTodoItemV1({ id: `piece-${i}`, title: `Piece ${i}`, parentId: i < 2 ? root.id : phase.id }, 1),
-            ...(i === 0 ? spending : {}),
+            ...(i === 0 ? { ...spending, workSpendingAllowedAmount: 120 } : {}),
             ...(i === 0 || i === 1 ? { linkedSessions: { [lead]: {
                 title: 'Lead', linkedAt: 2, session: { ...scope, sessionId: lead },
             } } } : {}),
@@ -393,6 +393,7 @@ describe('internal task Work Items batch', () => {
                 expect(items[itemId(root.id)]).toMatchObject({ task: {
                     group: true, ...spending,
                 } });
+                expect(items[itemId(root.id)]).not.toHaveProperty('task.workSpendingAllowedAmount');
                 expect(items[itemId(kids[2]!.id)]).toMatchObject({
                     task: { state: 'completed', parent: { itemId: itemId(phase.id), title: phase.title } },
                     linkedSessions: [],
@@ -418,6 +419,7 @@ describe('internal task Work Items batch', () => {
                 expect(shared[sharedId]).not.toHaveProperty('task.parent');
                 expect(shared[sharedId]).not.toHaveProperty('task.workSpendingLimit');
                 expect(shared[sharedId]).not.toHaveProperty('task.workSpendingLimitReachedAt');
+                expect(shared[sharedId]).not.toHaveProperty('task.workSpendingAllowedAmount');
                 expect(shared[sharedId]).not.toHaveProperty('task.hold');
                 expect(JSON.stringify(shared)).not.toContain(root.title);
                 expect(listReads).toBe(3);

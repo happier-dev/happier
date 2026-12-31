@@ -116,7 +116,8 @@ function device(baseUrl: string, account: Awaited<ReturnType<typeof signedInAcco
             sealAccount: async value => options?.accountCipher?.sealEncrypted(value) ?? seal(value), openKey: async () => null,
             open: async value => openSealed(value), seal: async value => seal(value), ...options?.taskCrypto } };
     const run = (actionId: 'tasks.internal.create' | 'tasks.internal.read' | 'tasks.internal.delete' | 'tasks.internal.edit' | 'tasks.internal.transition' | 'tasks.internal.list', input: unknown, claimant?: { sessionId: string }) =>
-        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: options?.spending });
+        executeInternalTaskAction({ actionId, input, scope, port, resources, requireCurrent() {}, createId: () => 'unused', claimant, spending: options?.spending,
+            ...(claimant && { acceptanceAuthor: { kind: 'session' as const, ...claimant } }) });
     return { state, port, run,
         save: async (plan: object) => InternalTaskCreateOutputSchema.parse(await run('tasks.internal.create', { plan })),
         lookUp: async (plan: object) => InternalTaskReadOutputSchema.parse(await run('tasks.internal.read', { plan })),
@@ -256,7 +257,56 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it.each(['deleted', 'deleted with retained Usage', 'other Account', 'released', 'canceled'] as const)('pauses using Account Usage with a %s helper', async scenario => {
+    it('saves an Allow in encrypted Task content and rechecks the next agent Take', async () => {
+        const ownerKeys = await createEnrolledE2eeFixtureAccount();
+        const owner = await signIn(ownerKeys.id, 'e2ee');
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
+            const accountCipher = createAccountKvCipher({
+                mode: 'e2ee', material: ownerKeys.cliEncryption,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                dataKeyCipher: key => ({
+                    seal: async value => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                    open: value => openSessionDataKeyBundleV0(privacyKit.decodeBase64(value), key),
+                }),
+            });
+            let used = 12;
+            const author = device(baseUrl, owner, baseUrl, { accountCipher, spending: {
+                check: request => checkWorkSpendingLimitV1(request, async ({ queries }) => ({
+                    v: 1, results: queries.map(query => ({
+                        key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, sources: [], pending: false,
+                        accounting: { v: 1, totals: { eventCount: 1, cost: { reportedUsd: 0, estimatedUsd: null, currency: 'USD' },
+                            tokens: { input: used, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: used } },
+                            coverage: { status: 'complete', reasons: [], range: { complete: true }, missingDimensions: [], ranked: [], sources: [] } },
+                    })),
+                })),
+                notice: async () => {},
+            } });
+            const saved = await author.save({
+                ...proposal('encrypted-spending'),
+                tasks: [{ id: 'build', title: 'Build' }, { id: 'review', title: 'Review' }],
+            });
+            if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
+            const jobId = saved.jobTaskId;
+            const edit = (fields: object) => author.run('tasks.internal.edit', { taskId: jobId, fields });
+            expect(await edit({ workSpendingLimit: {
+                amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause',
+            } })).toMatchObject({ status: 'applied' });
+            const take = (taskId: string) => author.run('tasks.internal.transition',
+                { taskId, expectedVersion: 0, state: 'started', claim: { kind: 'take' } }, { sessionId: 'worker' });
+            const [first, second] = saved.tasks;
+            expect(await take(first!.taskId)).toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+            expect(await edit({ hold: null })).toMatchObject({ status: 'applied' });
+            expect(await take(first!.taskId)).toMatchObject({ status: 'applied' });
+            expect((await author.port.read(`todo.${jobId}`)).value).toHaveProperty('workSpendingAllowedAmount', 12);
+            expect(await author.run('tasks.internal.read', { taskId: jobId })).not.toHaveProperty('todo.workSpendingAllowedAmount');
+            used = 13;
+            expect(await take(second!.taskId)).toMatchObject({ status: 'refused', reason: 'task_not_ready' });
+        }, { authentication: 'real' });
+    });
+
+    it.each(['deleted', 'deleted with retained Usage', 'deleted linked member with unrelated gap', 'other Account', 'released', 'canceled'] as const)('pauses using Account Usage with a %s helper', async scenario => {
         const owner = await signedInAccount('plain');
         const helperAccount = scenario === 'other Account' ? await signedInAccount('plain') : owner;
         const lead = await db.session.create({ data: { accountId: owner.id, tag: 'lead', metadata: '{}', encryptionMode: 'plain' } });
@@ -284,23 +334,48 @@ describe('Saved plan through the Home', () => {
                         pending: false, ...(slice && 'value' in slice ? { accounting: slice.value } : {}) };
                 }) };
             };
+            const linkedOnly = scenario === 'deleted linked member with unrelated gap';
             const saved = await author.save({ ...proposal(scenario), sessionId: lead.id, tasks: [
-                { id: 'worked', title: 'Worked', work: { state: 'working', attempt: { sessionId: helper.id } } },
+                { id: 'worked', title: 'Worked', ...(!linkedOnly && { work: { state: 'working', attempt: { sessionId: helper.id } } }) },
                 { id: 'next', title: 'Next' },
             ] });
             if (saved.status !== 'plan_applied' || !saved.jobTaskId) throw new Error(JSON.stringify(saved));
             const { taskId } = saved.tasks.find(task => task.planTaskId === 'worked')!;
             const outgoing = scenario === 'canceled' ? { state: 'canceled' } : { state: 'unstarted', claim: { kind: 'release' } };
-            expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, ...outgoing }, { sessionId: helper.id }))
-                .toMatchObject({ status: 'applied' });
-            const leadTokens = scenario === 'deleted' || scenario === 'other Account' ? 12 : 1;
+            if (linkedOnly) {
+                const key = `todo.${taskId}`;
+                await applyTodoSessionLinkV1({ taskId, scope: { serverId: 'home', accountId: owner.id },
+                    session: { serverId: 'home', accountId: owner.id, sessionId: helper.id } }, {
+                    read: () => author.port.read(key),
+                    compareAndSet: async (value, version) => {
+                        const result = await author.port.mutate([{ key, value, version }]);
+                        if (!result.success) throw new Error('Fixture link conflicted');
+                        return { success: true, version: result.results[0]!.version };
+                    },
+                }, { requireCurrent() {} });
+            } else {
+                expect(await author.run('tasks.internal.transition', { taskId, expectedVersion: 0, ...outgoing }, { sessionId: helper.id }))
+                    .toMatchObject({ status: 'applied' });
+            }
+            const leadTokens = linkedOnly || scenario === 'deleted' || scenario === 'other Account' ? 12 : 1;
             const observedAtMs = Date.now() - 1_000;
             const leadFact = { id: lead.id, sessionId: lead.id, observedAtMs, tokens: leadTokens, measured: true };
             const helperFact = { id: helper.id, sessionId: helper.id, observedAtMs, tokens: 11, measured: true };
             if (scenario.startsWith('deleted')) expect(await deleteOwnedSession({ reason: 'user_request', ownerAccountId: owner.id,
                 sessionId: helper.id })).toEqual({ ok: true });
-            await seedCountedUsageFacts(owner.id, 'happier',
-                helperAccount.id === owner.id && scenario !== 'deleted' ? [leadFact, helperFact] : [leadFact]);
+            const facts = helperAccount.id === owner.id && scenario !== 'deleted' && !linkedOnly
+                ? [leadFact, helperFact] : [leadFact];
+            let unrelatedSessionId: string | undefined;
+            if (linkedOnly) {
+                const unrelated = await db.session.create({ data: { accountId: owner.id, tag: 'unrelated', metadata: '{}', encryptionMode: 'plain' } });
+                unrelatedSessionId = unrelated.id;
+                facts.push({ id: unrelated.id, sessionId: unrelated.id, observedAtMs, tokens: 100, measured: true });
+            }
+            await seedCountedUsageFacts(owner.id, 'happier', facts);
+            if (unrelatedSessionId) await db.usageCounted.updateMany({
+                where: { accountId: owner.id, sessionId: unrelatedSessionId },
+                data: { coverageReasons: ['missing_baseline'] },
+            });
             if (helperAccount.id !== owner.id) await seedCountedUsageFacts(helperAccount.id, 'happier', [helperFact]);
             expect(await author.run('tasks.internal.edit', { taskId: saved.jobTaskId, fields: {
                 workSpendingLimit: { amount: '12', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response: 'pause' },

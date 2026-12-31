@@ -202,19 +202,232 @@ describe('Internal Task Action revisions', () => {
         .toMatchObject({ status: 'applied', todo: { version: 3 } });
     }
     expect(await ready()).toMatchObject({ todos: expect.arrayContaining([expect.objectContaining({ id: children[0] })]) });
-    expect(count).toBe(2);
+    const afterAllow = scenario.held ? 3 : 2;
+    expect(count).toBe(afterAllow);
     expect(notices).toBe(scenario.notices);
     const edit = await run('tasks.internal.edit', { taskId: job.id, fields: { workSpendingLimit: { ...limit, amount: '13' } } });
     expect(edit).not.toHaveProperty('todo.workSpendingLimitReachedAt');
     await ready();
-    expect(count).toBe(3);
+    expect(count).toBe(afterAllow + 1);
     expect(notices).toBe(scenario.notices);
     expect(await read()).not.toHaveProperty('todo.workSpendingLimitReachedAt');
     amount = 13;
     await ready();
-    expect(count).toBe(4);
+    expect(count).toBe(afterAllow + 2);
     expect(await read()).toHaveProperty('todo.workSpendingLimitReachedAt');
     expect(notices).toBe(scenario.notices * 2);
+  });
+
+  it.each(['ask', 'pause', 'tell'] as const)('checks the spending limit again after Allow (%s)', async response => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '10', unit: 'total_tokens', basis: 'tokens', period: { kind: 'job' }, response } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Saved job', group: true, workSpendingLimit: limit }, 1);
+    const worker = { sessionId: 'worker' };
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'f']) {
+      const value = { ...createTodoItemV1({ id, title: id, parentId: job.id }, 1),
+        linkedSessions: { [worker.sessionId]: { title: 'Worker', linkedAt: 1 } } };
+      rows.set('todo.' + id, { key: 'todo.' + id, version: 1, value });
+    }
+    const notices: string[] = [];
+    let used = 12;
+    let reads = 0;
+    let concurrentReads: (() => Promise<void>) | undefined;
+    const cost = serializeUsageCostBasis(aggregateUsageContributionCosts([], 'reported'), 'reported');
+    const spending = {
+      check: (request: Parameters<WorkSpendingLimitCheckV1>[0]) => checkWorkSpendingLimitV1(request, async ({ queries }) => {
+        reads++;
+        await concurrentReads?.();
+        return { v: 1, results: queries.map(query => ({
+          key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query, sources: [], pending: false,
+          accounting: { v: 1, totals: { eventCount: 1, tokens: { ...createEmptyUsageTokens(), total: used }, cost },
+            coverage: { status: 'complete', reasons: [], range: { complete: true }, missingDimensions: [], ranked: [], sources: [] } },
+        })) };
+      }),
+      notice: async (notice: { response: string }) => { notices.push(notice.response); },
+    };
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, taking = false) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', spending,
+        ...(taking && { claimant: worker, acceptanceAuthor: { kind: 'session' as const, ...worker } }) });
+    const take = (taskId: string) => run('tasks.internal.transition', { taskId, expectedVersion: 1,
+      state: 'started', claim: { kind: 'take', takeKey: 'take-' + taskId } }, true);
+    const edit = (fields: object) => run('tasks.internal.edit', { taskId: job.id, fields });
+    const clear = async () => { expect(await edit({ hold: null })).toMatchObject({ status: 'applied' }); };
+    const stored = () => rows.get('todo.job')?.value;
+    const held = { status: 'refused', reason: 'on_hold' };
+    const started = { status: 'applied', todo: { state: 'started' } };
+
+    if (response === 'pause') {
+      expect(await edit({ hold: {} })).toMatchObject({ status: 'applied' });
+      await clear();
+      expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+    }
+    if (response !== 'tell') {
+      expect(await take('a')).toEqual(held);
+      expect(notices).toEqual(response === 'ask' ? ['ask'] : []);
+      await clear();
+      for (const selection of [{ ready: true }, { ready: true }]) {
+        expect(await run('tasks.internal.list', selection)).toMatchObject({ status: 'ok', todos: expect.arrayContaining([
+          expect.objectContaining({ id: 'a', readiness: { ready: true } }),
+        ]) });
+        expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+      }
+    }
+    const a = await take('a');
+    expect(a).toMatchObject(started);
+    expect(await take('b')).toMatchObject(started);
+    if (response === 'tell') {
+      used = 13;
+      expect(await take('c')).toMatchObject(started);
+      expect(notices).toEqual(['tell']);
+      expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+      return;
+    }
+    used = 13;
+    expect(await take('c')).toEqual(held);
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(notices).toEqual(response === 'ask' ? ['ask', 'ask'] : []);
+    const readsBeforeReplay = reads;
+    expect(await take('a')).toEqual(a);
+    expect(reads).toBe(readsBeforeReplay);
+    expect(notices).toHaveLength(response === 'ask' ? 2 : 0);
+    await clear();
+
+    const before = rows.get('todo.job')!.version;
+    const gate = Promise.withResolvers<void>();
+    let pendingReads = 0;
+    concurrentReads = () => {
+      if (++pendingReads === 2) gate.resolve();
+      return gate.promise;
+    };
+    const afterAllow = await Promise.all([take('c'), take('d')]);
+    concurrentReads = undefined;
+    for (const result of afterAllow) expect(result, JSON.stringify(afterAllow)).toMatchObject(started);
+    expect(rows.get('todo.job')!.version).toBe(before + 1);
+    expect(stored()).toHaveProperty('workSpendingAllowedAmount', 13);
+    expect(await run('tasks.internal.read', { taskId: job.id })).not.toHaveProperty('todo.workSpendingAllowedAmount');
+    expect(JSON.stringify(await run('tasks.internal.list', {}))).not.toContain('workSpendingAllowedAmount');
+
+    used = 12;
+    if (response === 'ask') {
+      expect(await take('e')).toEqual(held);
+    } else {
+      expect(stored()).toHaveProperty('workSpendingAllowedAmount', 13);
+    }
+    expect(await edit({ workSpendingLimit: { ...limit, amount: '20' } })).toMatchObject({ status: 'applied' });
+    expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(stored()).not.toHaveProperty('hold');
+    used = 21;
+    expect(await take('f')).toEqual(held);
+    await clear();
+    expect(await take('f')).toMatchObject(started);
+    expect(await edit({ workSpendingLimit: null })).toMatchObject({ status: 'applied' });
+    expect(stored()).not.toHaveProperty('workSpendingAllowedAmount');
+    expect(stored()).not.toHaveProperty('workSpendingLimitReachedAt');
+  });
+
+  it.each([
+    { mode: 'start', response: 'ask' },
+    { mode: 'partial', response: 'ask' },
+    { mode: 'rename', response: 'ask' },
+    { mode: 'rename', response: 'pause' },
+    { mode: 'replace returned', response: 'ask' },
+    { mode: 'replace listed', response: 'ask' },
+    { mode: 'replace active', response: 'ask' },
+    { mode: 'replace same Session', response: 'ask' },
+  ] as const)('enforces the job spending limit during $mode ($response)', async ({ mode, response }) => {
+    const { port, rows } = planGraphFixture();
+    const scope = { serverId: 'home', accountId: 'account' };
+    const limit = { amount: '10', unit: 'cost_usd', basis: 'money_billed', period: { kind: 'job' }, response } as const;
+    const job = createTodoItemV1({ id: 'job', title: 'Job', group: true, workSpendingLimit: limit }, 1);
+    const task = createTodoItemV1({ id: 'piece', title: 'Piece', parentId: job.id }, 1);
+    const prior = { sessionId: 'prior', runId: 'old-run' };
+    const claimant = { sessionId: mode === 'replace same Session' ? prior.sessionId : 'next', runId: 'new-run' };
+    const replacing = mode.startsWith('replace');
+    rows.set('todo.job', { key: 'todo.job', version: 1, value: job });
+    rows.set('todo.piece', { key: 'todo.piece', version: 1, value: mode === 'replace returned' || mode === 'replace listed'
+      ? { ...task, state: 'ready_for_review', settledClaim: { attempt: prior, expectedVersion: 0 } }
+      : replacing ? { ...task, state: 'started', attemptBinding: prior, claimedAt: 1 } : task });
+    let amount = 12;
+    let bound: 'exact' | 'at_least' = 'exact';
+    let rename = mode === 'rename';
+    let notices = 0;
+    const check = vi.fn<WorkSpendingLimitCheckV1>().mockImplementation(async () => {
+      if (rename) {
+        rename = false;
+        await executeInternalTaskAction({ actionId: 'tasks.internal.edit', input: { taskId: job.id, fields: { title: 'Renamed' } },
+          scope, port, requireCurrent() {}, createId: () => 'unused' });
+      }
+      return { status: 'reached', response, amount, bound };
+    });
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused',
+        spending: { check, notice: async () => { notices++; } },
+        ...(actionId === 'tasks.internal.transition' && { claimant, acceptanceAuthor: { kind: 'session' as const, ...claimant } }) });
+    const list = () => run('tasks.internal.list', { admitStarts: [{ taskId: task.id }] });
+    const take = () => run('tasks.internal.transition', { taskId: task.id, expectedVersion: 1, state: 'started',
+      claim: { kind: 'take', takeKey: 'press', ...(replacing && { replaceAttempt: prior }) } });
+    const allow = () => run('tasks.internal.edit', { taskId: job.id, fields: { hold: null } });
+    const held = { status: 'refused', reason: 'on_hold' };
+    const heldList = { status: 'ok', todos: [{ id: task.id, readiness: { reason: 'on_hold' } }] };
+    const readyList = { status: 'ok', todos: [{ id: task.id, readiness: { ready: true } }] };
+    const stored = () => rows.get('todo.job')?.value;
+
+    if (mode === 'rename') {
+      expect(await take()).toEqual({ status: 'refused', reason: 'task_version_conflict' });
+      expect(stored()).toMatchObject({ title: 'Renamed' });
+      expect(stored()).not.toHaveProperty('hold');
+      expect(rows.get('todo.piece')?.version).toBe(1);
+      expect(notices).toBe(0);
+      return;
+    }
+    if (replacing) {
+      if (mode === 'replace same Session') {
+        // Work this Session already has goes on: neither the limit nor a pause asks it again.
+        expect(await take()).toMatchObject({ status: 'applied', todo: { attemptBinding: claimant } });
+        expect(check).not.toHaveBeenCalled();
+        expect(stored()).toEqual(job);
+        expect(notices).toBe(0);
+        return;
+      }
+      if (mode === 'replace listed') expect(await list()).toMatchObject(heldList);
+      else expect(await take()).toEqual(held);
+      expect(await allow()).toMatchObject({ status: 'applied' });
+      const accepted = await take();
+      expect(accepted).toMatchObject({ status: 'applied', todo: { attemptBinding: claimant } });
+      const checked = check.mock.calls.length;
+      amount = 13;
+      expect(await take()).toEqual(accepted);
+      expect(check).toHaveBeenCalledTimes(checked);
+      expect(notices).toBe(1);
+      return;
+    }
+    expect(await take()).toEqual(held);
+    expect(await allow()).toMatchObject({ status: 'applied' });
+    if (mode === 'start') {
+      expect(await list()).toMatchObject(readyList);
+      expect(stored()).toHaveProperty('workSpendingAllowedAmount', 12);
+      const admittedJob = rows.get('todo.job');
+      expect(await list()).toMatchObject(readyList);
+      expect(rows.get('todo.job')).toEqual(admittedJob);
+      amount = 13;
+      expect(await list()).toMatchObject(heldList);
+      expect(notices).toBe(2);
+      return;
+    }
+    amount = 15;
+    expect(await take()).toMatchObject({ status: 'applied' });
+    const snapshot = rows.get('todo.job');
+    amount = 11;
+    bound = 'at_least';
+    const another = createTodoItemV1({ id: 'another', title: 'Another', parentId: job.id }, 1);
+    rows.set('todo.another', { key: 'todo.another', version: 1, value: another });
+    expect(await run('tasks.internal.list', { admitStarts: [{ taskId: another.id }] }))
+      .toMatchObject({ status: 'ok', todos: [{ id: another.id, readiness: { ready: true } }] });
+    expect(rows.get('todo.job')).toEqual(snapshot);
+    expect(notices).toBe(1);
   });
 
   it('counts plan origin and Sessions from released, replaced and returned claims once', async () => {
@@ -279,7 +492,7 @@ describe('Internal Task Action revisions', () => {
       scope, port, createId: () => 'unused', requireCurrent() {},
       spending: { check, notice: async () => {} },
     });
-    expect(check.mock.calls.map(([request]) => request.limit.amount).sort()).toEqual(marked ? ['12'] : ['12', '9']);
+    expect(check.mock.calls.map(([request]) => request.limit.amount).sort()).toEqual(['12', '9']);
     expect(result).toMatchObject({ status: 'ok', todos: [
       expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
       expect.objectContaining({ readiness: expect.objectContaining({ reason: 'on_hold' }) }),
@@ -1046,8 +1259,9 @@ describe('Internal Task Action revisions', () => {
     const scope = { serverId: 'home', accountId: 'account' };
     const prior = { sessionId: 'worker', runId: 'first' };
     const replacement = { sessionId: 'worker', runId: 'replacement' };
-    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof prior) =>
-      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', claimant });
+    const run = (actionId: Parameters<typeof executeInternalTaskAction>[0]['actionId'], input: unknown, claimant?: typeof prior,
+      spending?: Pick<Parameters<typeof executeInternalTaskAction>[0], 'spending' | 'acceptanceAuthor'>) =>
+      executeInternalTaskAction({ actionId, input, scope, port, requireCurrent() {}, createId: () => 'unused', claimant, ...spending });
     const pause = (taskId: string, hold: { reason?: string } | null, claimant?: typeof prior) =>
       run('tasks.internal.edit', { taskId, fields: { hold } }, claimant);
     const take = (taskId: string, expectedVersion: number, claimant = prior, replaceAttempt?: typeof prior) =>
@@ -1089,7 +1303,11 @@ describe('Internal Task Action revisions', () => {
     expect(await pause('task', null)).toMatchObject({ status: 'applied' });
     expect(await read('task')).toMatchObject({ todo: { readiness: jobReadiness } });
 
-    expect(await take('working', 2, replacement, prior)).toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
+    // As an Agent's Take really arrives, with the spending check beside it.
+    expect(await run('tasks.internal.transition', { taskId: 'working', expectedVersion: 2, state: 'started',
+      claim: { kind: 'take', replaceAttempt: prior } }, replacement, { acceptanceAuthor: { kind: 'session', ...replacement },
+      spending: { check: async () => { throw new Error('Unexpected spending check'); }, notice: async () => {} } }))
+      .toMatchObject({ status: 'applied', todo: { attemptBinding: replacement } });
     expect(await run('tasks.internal.transition', { taskId: 'working', expectedVersion: 3, state: 'completed',
       claim: { kind: 'result', report: 'Finished during pause' } }, replacement))
       .toMatchObject({ status: 'applied', todo: { report: 'Finished during pause' } });
