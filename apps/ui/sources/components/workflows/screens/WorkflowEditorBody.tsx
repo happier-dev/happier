@@ -144,6 +144,8 @@ import {
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { projectWorkflowFlow, retainWorkflowFlowProjection, type WorkflowFlowEditTarget, type WorkflowFlowProjection } from '../flow/workflowFlowProjection';
@@ -1693,9 +1695,11 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const repositoryWorkspaceId = props.projectTarget?.workspaceRefId;
     const repositorySource = repositoryMachineId !== undefined && repositoryWorkspaceId !== undefined;
     const latestRunDemanded = settingsPopoverShown || (canvasShown && (explicitRunId === null || repositorySource));
-    const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; testRunId: string | null }> | null>(null);
-    const testRunId = props.testRunId ?? null;
-    const pickedRunId = pickedRun?.testRunId === testRunId ? pickedRun.runId : null;
+    // A pick belongs to the Workflow and to the test or debugged Run it was made beside, not to the page of recent Runs.
+    const pickContext = JSON.stringify([props.testRunId ?? null, props.debugRun?.runId ?? null, ...(repositorySource
+        ? [props.repositoryWorkflowRef, props.repositoryBranch ?? null, repositoryMachineId, repositoryWorkspaceId] : [props.currentWorkflowRef ?? null])]);
+    const [pickedRun, setPickedRun] = React.useState<Readonly<{ runId: string; context: string }> | null>(null);
+    const pickedRunId = pickedRun?.context === pickContext ? pickedRun.runId : null;
     const latestRunObserved = latestRunDemanded || pickedRunId !== null;
     const latestRunIds = React.useMemo(() => latestRunObserved && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
         [props.currentWorkflowRef, latestRunObserved]);
@@ -1732,7 +1736,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             title={loading ? t('common.loading') : failed || repositoryWindow.loadMoreFailed ? t('workflows.retry') : t('automations.detail.loadMoreRuns')}
             onPress={() => { void (failed ? repositoryWindow.retry() : repositoryWindow.loadMore()); }} />;
     };
-    const runChoices = React.useMemo(() => {
+    const listedRunChoices = React.useMemo(() => {
         const choices: Array<{ id: string; title: string; subtitle?: string }> = [];
         if (props.testRunId != null) choices.push({ id: props.testRunId, title: t('workflows.testRun.title') });
         const debugRunId = props.debugRun?.runId;
@@ -1750,15 +1754,31 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         return choices;
     }, [latestRunId, props.debugRun?.runId, props.testRunId, sourceRuns]);
     const selectRun = React.useCallback((runId: string) => {
-        setPickedRun({ runId, testRunId });
-    }, [testRunId]);
-    const stepIoRunId = runChoices.some(run => run.id === pickedRunId) ? pickedRunId : explicitRunId ?? latestRunId;
-    const inspectedRunTitle = runChoices.find(run => run.id === stepIoRunId)?.title
-        ?? (stepIoRunId !== null && stepIoRunId === latestRunId ? t('workflows.run.stepIo.lastRun') : undefined);
+        setPickedRun({ runId, context: pickContext });
+    }, [pickContext]);
+    const stepIoRunId = pickedRunId ?? explicitRunId ?? latestRunId;
     const inspectedRun = useWorkflowEditorRun(
         settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
         props.accountLifetime,
     );
+    // Newer Runs can push the picked one off the listed page. It has no place in that list any more, so its start names it.
+    const pickedRunUnlisted = pickedRunId !== null && !listedRunChoices.some(run => run.id === pickedRunId);
+    const unlistedRun = pickedRunUnlisted ? inspectedRun.run : undefined;
+    const unlistedRunTitle = unlistedRun === undefined || unlistedRun.state === 'queued' ? t('workflows.run.title')
+        : t('workflows.run.startedAt', { time: formatAsOfTime(Date.parse(unlistedRun.createdAt)) });
+    const unlistedRunState = unlistedRun === undefined ? undefined : readWorkflowRunWorkStatusFacts(unlistedRun).word;
+    const runChoices = React.useMemo(() => !pickedRunUnlisted || pickedRunId === null ? listedRunChoices
+        : [...listedRunChoices, { id: pickedRunId, title: unlistedRunTitle, ...(unlistedRunState === undefined ? {} : { subtitle: unlistedRunState }) }],
+    [listedRunChoices, pickedRunId, pickedRunUnlisted, unlistedRunState, unlistedRunTitle]);
+    const inspectedRunTitle = runChoices.find(run => run.id === stepIoRunId)?.title
+        ?? (stepIoRunId !== null && stepIoRunId === latestRunId ? t('workflows.run.stepIo.lastRun') : undefined);
+    // Only the Home's own answer that this Run is gone or closed to the person ends the pick; a failed read can be retried.
+    const readFailure = inspectedRun.history.failure;
+    const pickedRunGone = pickedRunUnlisted && readFailure instanceof WorkflowActionError
+        && (readFailure.code === 'run_not_found' || readFailure.code === 'run_access_denied');
+    React.useEffect(() => {
+        if (pickedRunGone) setPickedRun(null);
+    }, [pickedRunGone]);
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     const [runBarHeight, setRunBarHeight] = React.useState(0);
     const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.run : undefined;

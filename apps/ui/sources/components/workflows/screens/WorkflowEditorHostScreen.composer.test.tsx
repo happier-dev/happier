@@ -3819,7 +3819,8 @@ describe('editor workflow composer', () => {
 
     it.each(['debug replay', 'Last run inputs', 'Earlier run with Debug open', 'nested Earlier run with a Review edit',
         'Earlier run with a cleared Boolean', 'reopened private test', 'compact Result fields', 'Earlier run with failed history',
-        'Earlier run after a private Test', 'compact Input after a failed Run detail read'] as const)(
+        'Earlier run after a private Test', 'compact Input after a failed Run detail read',
+        'Earlier run pushed out of the recent Runs'] as const)(
         'uses the selected step occurrence for %s', async (scenario) => {
         const useDebug = scenario === 'debug replay' || scenario === 'Earlier run with Debug open';
         const nested = scenario === 'nested Earlier run with a Review edit';
@@ -3842,7 +3843,10 @@ describe('editor workflow composer', () => {
         const sourceRunId = '8fab3a81-5e64-4000-8000-000000000008';
         const latestRunId = '8fab3a81-5e64-4000-8000-000000000009';
         const earlierRunId = '8fab3a81-5e64-4000-8000-000000000010';
-        const historyRuns = scenario === 'debug replay' ? [] : [latestRunId, earlierRunId];
+        const displaced = scenario === 'Earlier run pushed out of the recent Runs';
+        const newestRunId = '8fab3a81-5e64-4000-8000-000000000011';
+        const historyRuns = scenario === 'debug replay' ? [] : [latestRunId, earlierRunId, ...(displaced ? [newestRunId] : [])];
+        let earlierRunGone = false;
         const branchForRun = (runId: string) => runId === latestRunId ? 'release'
             : runId === earlierRunId ? 'maintenance' : 'accepted-branch';
         const project = { machineId: 'machine-1', directory: '/source-run-project' };
@@ -3901,7 +3905,7 @@ describe('editor workflow composer', () => {
         runStart.mockImplementation(async request => ({ admission: 'created', run: detailFor(request.runId).run }));
         const unexpectedOperations: string[] = [];
         const bodyReads: unknown[] = [];
-        const recent = historyRuns.map(runId => ({
+        const recent = historyRuns.filter(runId => runId !== newestRunId).map(runId => ({
             runId, state: 'succeeded', workflowCustodyState: 'settled', attentionRequired: false,
             failureUnseen: false, invocationAttentionRequired: false,
         }));
@@ -3932,6 +3936,7 @@ describe('editor workflow composer', () => {
                 if (request.runId === earlierRunId && rejectEarlierHistory) {
                     return { status: 503, body: { error: 'target_unavailable' } };
                 }
+                if (request.runId === earlierRunId && earlierRunGone) return { status: 404, body: { error: 'run_not_found' } };
                 if (progressEnvelopes === true) bodyReads.push(request);
                 const isOriginal = request.runId === sourceRunId;
                 const invocationId = isOriginal ? seed.sourceAttemptId : `test-review-${request.runId}`;
@@ -4042,6 +4047,38 @@ describe('editor workflow composer', () => {
                     expect(findRetry()).toHaveLength(0);
                     expect(screen.findByTestId(testStep)?.props.disabled).toBe(false);
                 });
+            }
+            if (displaced) {
+                const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                const overlay = () => screen.root.findByType(WorkflowStepIoOverlay).props;
+                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+                const announceRun = (runId: string) => act(async () => publishHomeAccountChange(appliedHome.serverId, [`workflow-run:${runId}`]));
+                await vi.waitFor(() => expect(overlay().runChoices.map(run => run.id)).toEqual([latestRunId, earlierRunId]));
+                await act(async () => overlay().onSelectRun(earlierRunId));
+                await vi.waitFor(() => expect(overlay().runDetail?.run.id).toBe(earlierRunId));
+
+                // A newer Run takes the picked one's place in the page of recent Runs.
+                recent.splice(0, recent.length, { ...recent[0]!, runId: newestRunId }, recent[0]!);
+                await announceRun(newestRunId);
+                await vi.waitFor(() => expect(overlay().runChoices.some(run => run.id === newestRunId)).toBe(true));
+                expect(overlay()).toMatchObject({ runId: earlierRunId, runDetail: { run: { id: earlierRunId } } });
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${earlierRunId}`));
+                const choices = overlay().runChoices;
+                expect(choices.map(run => run.id)).toEqual([newestRunId, latestRunId, earlierRunId]);
+                expect(choices[2]?.title).toContain('workflows.run.startedAt');
+                expect(screen.getTextContent(screen.findByTestId('workflow-editor-step-io-select-run')!)).toContain('workflows.run.startedAt');
+
+                // The person's next choice and a Run the Home no longer has both end the pick.
+                await act(async () => overlay().onSelectRun(latestRunId));
+                await vi.waitFor(() => expect(overlay().runDetail?.run.id).toBe(latestRunId));
+                expect(overlay().runChoices.map(run => run.id)).toEqual([newestRunId, latestRunId]);
+                await act(async () => overlay().onSelectRun(earlierRunId));
+                expect(overlay().runId).toBe(earlierRunId);
+                earlierRunGone = true;
+                await announceRun(earlierRunId);
+                await vi.waitFor(() => expect(overlay().runId).toBe(newestRunId));
+                expect(overlay().runChoices.map(run => run.id)).toEqual([newestRunId, latestRunId]);
+                return;
             }
             if (scenario === 'Earlier run with Debug open' || nested || cleared || failedHistory) {
                 const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
