@@ -2735,8 +2735,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string' || implicitPoolId !== undefined;
     const configuredAgentPoolId = configuredAgent && poolMaySupplyLaunchRoute ? multiProviderPoolId ?? implicitPoolId
         : configuredAgent && canUseImplicitPool ? null : undefined;
+    const hostResolvedAgent = creationProfile?.modelCatalog !== undefined
+        && creationProfile.agentTargetKey === selectedBackendTargetKey;
     // An Account choice that needs the selected Agent cannot start until that Agent is available.
-    const configuredTargetBlocksStart = configuredTargetUnavailable && (configuredAgentPoolId !== undefined
+    const configuredTargetBlocksStart = !hostResolvedAgent && configuredTargetUnavailable && (configuredAgentPoolId !== undefined
         || !(poolMaySupplyLaunchRoute && !authoredBackendTarget && !isRetainedRegistryAgentTarget(backendTarget)));
     const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
     // An Agent lists its models in the folder it starts in. A server's folder isn't on the Machine that lists them.
@@ -5552,13 +5554,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }) : null, [requiresLocalAgent, selectedMachineId, startMachineAgent, startInstallsAgent, hasPresetCredential,
         composerMachineName, targetServerId, sessionCredential, connectedServicesRecoveryAction,
         agentPlaceRefusal, requestComposerPicker]);
-    const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
+    const agentLaunchBlockedReason = hostResolvedAgent ? null : resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
         acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent: startMachineAgent,
         machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure,
         agentStartBlock: selectedMachineId ? agentStartBlock : undefined, startInstallsAgent,
         requiresLocalAgent,
-        resolvedHostAgentTargetKey: creationProfile?.modelCatalog ? creationProfile.agentTargetKey : null,
     });
     const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
     const createAdmission = resolveNewSessionCreateAdmission([
@@ -5588,7 +5589,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             reason: directoryPreflight.reason
                 ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
         { ready: !configuredTargetBlocksStart,
-            reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
+            reason: agentLaunchBlockedReason ?? (creationProfile ? null : `${t('settings.acpCatalog')} · ${t('common.unavailable')}`) },
         // What follows judges the Agent on screen, which nobody chose and which may still change.
         { ready: !awaitsDefaultAgent, reason: null, awaitsAgent: true },
         resolveNewSessionCredentialDefaultsRequirement({ status: poolMaySupplyLaunchRoute ? 'ready' : connectedAccountDefaultsStatus,
@@ -6215,9 +6216,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isBackendEntrySelectable, linkedEngineTargetKey, modelMode, modelOptions, navigateToProjectOpen, pathPopover,
         promptLinkCheckoutHint, pullRequestReview, requestComposerPicker, resolvedBackendEntries, selectedBackendTargetKey,
         selectedPath, setDraftModelMode, targetServerId, temporaryComputerTargetBinding]);
-    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer || homeCloudConsentNotice || configuredTargetBlocksStart) ? <>
+    const showMissingRegistryAgentNotice = !creationProfile && configuredTargetBlocksStart;
+    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer || homeCloudConsentNotice || showMissingRegistryAgentNotice) ? <>
         {suppliedComposerTopContent}
-        {configuredTargetBlocksStart
+        {showMissingRegistryAgentNotice
             ? <MissingRegistryAgentNotice backendTarget={backendTarget} scope={temporaryComputerTargetScope} />
             : null}
         {homeCloudConsentNotice}
@@ -6232,7 +6234,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onDismiss={promptLinkBanner.dismiss}
             targetRows={linkedTargetRows}
         /> : null}
-    </> : suppliedComposerTopContent, [backendTarget, configuredTargetBlocksStart, draftScope, homeCloudConsentNotice,
+    </> : suppliedComposerTopContent, [backendTarget, showMissingRegistryAgentNotice, draftScope, homeCloudConsentNotice,
         input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref, promptLinkBanner.collapsed,
         promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer, promptLinkBanner.toggle,
         suppliedComposerTopContent, temporaryComputerTargetScope]);

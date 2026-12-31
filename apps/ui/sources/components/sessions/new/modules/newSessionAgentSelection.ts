@@ -9,7 +9,6 @@ import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { resolveAgentSessionStartBlock, resolveMachineAgentStatus } from '@/components/machines/agents/machineAgentPresentation';
 import { formatMachineAgentStatus } from '@/components/machines/agents/machineAgentCopy';
-import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { t } from '@/text';
 
 export type NewSessionSelectableBackendEntry = Pick<
@@ -40,13 +39,7 @@ export function resolveAgentLaunchBlockedReasonForNewSession(params: Readonly<{
     agentStartBlock: Readonly<{ text: string }> | null | undefined;
     startInstallsAgent?: boolean;
     requiresLocalAgent?: boolean;
-    /** Exact Agent target successfully resolved by an injected creation host. */
-    resolvedHostAgentTargetKey?: string | null;
 }>): string | null {
-    if (params.resolvedHostAgentTargetKey
-        && resolveBackendTargetKeyV2(params.backendTarget) === params.resolvedHostAgentTargetKey) {
-        return null;
-    }
     if (params.selectedBackendEntry === null) {
         const configuredTarget = params.backendTarget.kind === 'agent'
             ? params.backendTarget.definitionId !== undefined
