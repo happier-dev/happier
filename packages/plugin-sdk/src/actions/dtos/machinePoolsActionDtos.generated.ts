@@ -60,6 +60,14 @@ export type MachinePoolsActionInputById = {
         startOrigin?: 'automatic' | 'press' | undefined;
         repository?: ActionDtoShape_49531d7a13e3a6bb;
         localRepositoryMachineIds?: string[] | undefined;
+    } | {
+        purpose: 'workflow';
+        allowedMachineIds: string[];
+        poolId: string;
+        requestKey: string;
+        startOrigin?: 'automatic' | 'press' | undefined;
+        repository?: ActionDtoShape_49531d7a13e3a6bb;
+        localRepositoryMachineIds?: string[] | undefined;
     };
 };
 export type MachinePoolsActionResultById = {
