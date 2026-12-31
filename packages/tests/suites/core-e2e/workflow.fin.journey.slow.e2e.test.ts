@@ -290,6 +290,35 @@ describe('FIN saved Workflow journeys through UI Actions and a real daemon', () 
       state: 'missed', dueAt: scheduledAt, startedAt: null, producedSessionId: null, errorCode: 'machine_offline' });
   });
 
+  itWithDaemon('settles two consecutive scheduled occurrences with code_step_failed', async () => {
+    const saved = WorkflowDefinitionCreateResultV1Schema.parse(await act('workflow.definition.create', {
+      definitionId: randomUUID(), metadata: { title: 'Failing nightly report' },
+      definition: { version: 1, blocks: [
+        { kind: 'code', id: 'report', input: [], code: 'throw new Error("Cannot produce nightly report");' },
+      ] },
+    }));
+    const { triggerId } = WorkflowTriggerWriteResultV1Schema.parse(await act('workflow.trigger.add', {
+      workflow: saved.definitionId, project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+      trigger: { kind: 'schedule', enabled: true,
+        schedule: { kind: 'interval', everyMs: 30_000, timezone: null, scheduleExpr: null } },
+    }));
+    if (!triggerId) throw new Error('Schedule identity unavailable');
+
+    const readHistory = async () => WorkflowRunListResultV1Schema.parse(
+      await act('workflow.run.list', { triggerId }, 'account'),
+    ).runs;
+    for (const count of [1, 2]) {
+      let settled: Awaited<ReturnType<typeof readHistory>> = [];
+      await waitFor(async () => {
+        settled = (await readHistory()).filter(run => run.state === 'failed' || run.state === 'interrupted');
+        return settled.length >= count;
+      }, { context: `scheduled Code occurrence ${count} settles`, intervalMs: 1_000, timeoutMs: 120_000, failFast: true });
+      expect(settled.slice(0, count)).toMatchObject(Array.from({ length: count }, () => ({
+        state: 'failed', errorCode: 'code_step_failed',
+      })));
+    }
+  });
+
   itWithDaemon('J3 Save a command → Start as the person → open its accepted content', async () => {
     const saved = await save('Fresh command', 'echo FIN-start');
     const started = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
@@ -757,8 +786,8 @@ HTTPServer(('127.0.0.1', ${listener.port}), Handler).serve_forever()
       runId: randomUUID(), executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
     }));
-    expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['terminal'] }))
-      .toMatchObject({ observation: 'terminal', run: { state: 'failed' } });
+    expect(await act('workflow.run.wait', { runId: first.run.id, conditions: ['attention'] }))
+      .toMatchObject({ observation: 'needs_attention', run: { state: 'interrupted' } });
     const failedHistory = WorkflowInvocationListResultV1Schema.parse(await act('workflow.run.invocations.list', {
       runId: first.run.id, includeContent: true,
     }));

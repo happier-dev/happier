@@ -1303,10 +1303,10 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       if (isUnattendedWorkflowRun(automationCause) && (code === 'approval_rejected'
         // The Agent has ended and nobody is there to retry it. A Home read refusal settles only this attempt.
         || (agentExecution && isWorkflowAgentFailureTerminal(code))
+        || (record.blockKind === 'code' && isWorkflowCodeFailureSettledV1(code, record.failureCause))
         || (code === 'approval_unavailable' && record.blockKind === 'step' && record.execution?.kind === 'action'
           && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1))) {
-        // A person said no, or the message is no longer the one they allowed. A Run kept open for it would hold back the
-        // trigger's next Runs. A Run a person started stays open, so they can retry the step.
+        // Settle definitive failures when nobody is there to retry, so the trigger can run again.
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A persisted definitive leaf failure remains collectable after process
