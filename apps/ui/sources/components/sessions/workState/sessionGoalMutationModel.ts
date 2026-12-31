@@ -1,4 +1,4 @@
-import type { SessionGoalSetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
+import type { SessionGoalMutationRequest } from '@/sync/ops/sessionGoals';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 /**
@@ -11,12 +11,7 @@ import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sess
 
 export type { SessionGoalOperationResult as SessionWorkStateGoalOperationResult } from '@/sync/ops/sessionGoalOperationResult';
 
-export type SessionWorkStateGoalSetRequest = Readonly<{
-    objective?: string;
-    status?: 'active' | 'paused' | 'complete';
-    tokenBudget?: number | null;
-    resumeInactiveWithInitialGoal?: boolean;
-}> & Pick<SessionGoalSetRequestV1, 'conditions' | 'conditionAnswer' | 'conditionChangeReason' | 'expectedRevision'>;
+export type SessionWorkStateGoalSetRequest = SessionGoalMutationRequest;
 
 /**
  * After the goal RPC is acknowledged we keep the popover in a "setting goal…" pending state until
