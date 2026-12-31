@@ -1163,7 +1163,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
   constructor(deps: Readonly<{
     nowMs: () => number;
     switchCore?: ConnectedServiceSessionAuthSwitchCore;
-    readLatestCompletedTurnAtMs?: (sessionId: string, signal: AbortSignal) => Promise<number | null>;
+    readLatestTurnAtMs?: (sessionId: string, signal: AbortSignal, event: 'started' | 'completed') => Promise<number | null>;
     baseBackoffMs?: number;
     maxBackoffMs?: number;
     jitterMs?: () => number;
@@ -1296,14 +1296,15 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
           const execute = async () => {
             // A switch or Stop can retire the exact attempt while it is queued.
             context.signal.throwIfAborted();
-            if (!alreadyAwaitingContinuationProof && intent.status !== 'resumed_awaiting_proof' && !intent.classification.rejectedInput
-              && (intent.classification.kind === 'usage_limit' || intent.classification.kind === 'auth_expired')) {
-              // Missing completion evidence leaves the existing recovery path in charge.
-              const completedAtMs = await deps.readLatestCompletedTurnAtMs?.(intent.sessionId, context.signal)
-                .catch(() => null);
+            const { kind, rejectedInput } = intent.classification;
+            if (!alreadyAwaitingContinuationProof && intent.status !== 'resumed_awaiting_proof' && !rejectedInput
+              && (kind === 'usage_limit' || (kind === 'auth_expired' && intent.lastError !== RUNTIME_AUTH_RECOVERY_UNPROVEN_PROVIDER_OUTCOME_ERROR))) {
+              // A saved sign-in refusal ends on newer work. A recovery's own continuation still awaits provider proof.
+              const event = kind === 'auth_expired' ? 'started' : 'completed';
+              const turnAtMs = await deps.readLatestTurnAtMs?.(intent.sessionId, context.signal, event).catch(() => null);
               context.signal.throwIfAborted();
-              if (completedAtMs != null && completedAtMs > timing.classificationObservedAtMs) {
-                return { status: 'recovery_superseded', reason: 'later_turn_completed' };
+              if (turnAtMs != null && turnAtMs > timing.classificationObservedAtMs) {
+                return { status: 'recovery_superseded', reason: `later_turn_${event}` };
               }
             }
             return continueAfterReset

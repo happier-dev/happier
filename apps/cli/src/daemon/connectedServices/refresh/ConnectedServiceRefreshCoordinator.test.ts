@@ -4373,6 +4373,12 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
       await new Promise((resolve) => setTimeout(resolve, 10));
+      if (init?.method === 'GET') {
+        return Response.json({
+          account: { uuid: 'acct', has_claude_max: true },
+          organization: { uuid: 'fixture-organization', rate_limit_tier: 'max_5x' },
+        });
+      }
       return {
         ok: true,
         json: async () => ({
@@ -4454,8 +4460,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
 
     expect(forcedResult.status).toBe('refreshed');
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
-    // Status is local. The real Claude token exchange performs one profile
-    // enrichment because this boundary response omits organization metadata.
+    // Concurrent renewals share both the provider profile read and the token exchange.
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'GET').map(([request]) => String(request)))
       .toEqual(['https://api.anthropic.com/api/oauth/profile']);
     expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);

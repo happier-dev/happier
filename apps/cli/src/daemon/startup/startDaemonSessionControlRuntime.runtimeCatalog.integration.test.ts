@@ -21464,6 +21464,12 @@ describe('startDaemonSessionControlRuntime', () => {
             for (const [accountId, credentialRevision] of [[accountA, revisionA], [accountB, revisionB]]) {
                 const ref = { service, accountId };
                 const request = async ({ url, body }: { url: string; body?: string | Uint8Array }) => {
+                    if (new URL(url).pathname.endsWith('/oauth/profile')) {
+                        return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                            account: { uuid: accountId, email_address: accountId + '@example.test', has_claude_max: true },
+                            organization: { uuid: 'fixture-organization', rate_limit_tier: 'max_5x' },
+                        })) };
+                    }
                     const { grant_type } = JSON.parse(typeof body === 'string' ? body : new TextDecoder().decode(body));
                     const rotating = grant_type === 'refresh_token';
                     return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
@@ -30259,6 +30265,108 @@ describe('startDaemonSessionControlRuntime', () => {
             /** `replaced` null: the Home doesn't answer which computers were replaced. */
             moveToComputer: (machineId: string, replaced: readonly unknown[] | null) => { metadata = { ...metadata, machineId }; replacedComputers = replaced; } };
     }
+
+    it.each(['failed', 'in_progress'] as const)('retires a saved sign-in refusal on restart when the newer turn is %s', async (status) => {
+        const sessionId = 'sess-newer-turn-at-restart';
+        const otherSessionId = 'sess-other-pending-notice';
+        const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-restarted-sign-in-'));
+        const originalActiveServerDir = configuration.activeServerDir;
+        Object.assign(configuration, { activeServerDir });
+        onTestFinished(async () => {
+            Object.assign(configuration, { activeServerDir: originalActiveServerDir });
+            await rm(activeServerDir, { recursive: true, force: true });
+        });
+        answerPlainAccountCurrentness();
+        const refusedAt = Date.now();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+        onTestFinished(() => { clock.mockRestore(); });
+        const stageTranscriptEvent = vi.fn(async () => ({ persisted: true as const, delivered: true }));
+        const start = async () => {
+            const runtime = await startDaemonSessionControlRuntime({
+                machineId: 'machine-1', credentials: { token: 'token-daemon', encryption: null },
+                api: { getAccountEncryptionMode: async () => 'plain' } as never,
+                daemonSessionMutationCustody: { stageTranscriptEvent },
+                connectedServicesMaterializationBaseDir: join(activeServerDir, 'materialized'),
+                getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+                trackedSessionsByKey: new Map(), spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+                spawnWebhookTimeoutByKey: new Map(), getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(),
+                sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+                onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+            });
+            const control = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+            return { runtime, recovery: control.runtimeAuthRecoveryScheduler! };
+        };
+        const before = await start();
+        try {
+            const classification = {
+                kind: 'auth_expired', serviceId: 'happier.agent.claude/claude-subscription', profileId: 'primary', groupId: null,
+                resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+            } as const;
+            for (const id of [sessionId, otherSessionId]) {
+                const report = { reportId: `refused-sign-in-${id}`, sessionId: id, switchesThisTurn: 0, classification };
+                const intake = await before.recovery.beginClassifiedFailure(report);
+                if (!('attemptId' in intake)) throw new Error('Expected the refused sign-in to be admitted');
+                await before.recovery.enqueueHandlerFailure({
+                    ...report, expectedAttemptId: intake.attemptId,
+                    error: Object.assign(new Error('Home unavailable'), { code: 'ECONNRESET' }),
+                });
+                expect(before.recovery.read(id)?.pendingVisibleEvents).toHaveLength(1);
+            }
+            const nextRetryAt = before.recovery.read(sessionId)?.nextRetryAtMs;
+            if (nextRetryAt == null) throw new Error('Expected a saved retry');
+            clock.mockReturnValue(nextRetryAt + 1_000);
+        } finally {
+            await before.runtime.stopControlServer();
+        }
+
+        const turnId = 'newer-turn';
+        const startedAt = refusedAt + 1;
+        const readTurns = Promise.withResolvers<void>();
+        const releaseTurns = Promise.withResolvers<void>();
+        const readOtherTurns = fetchSessionTurnsProjectionMock.getMockImplementation();
+        fetchSessionTurnsProjectionMock.mockImplementation(async () => {
+            readTurns.resolve();
+            await releaseTurns.promise;
+            const updatedAt = status === 'failed' ? startedAt + 1 : startedAt;
+            return { v: 1, sessionId, latestTurnId: turnId, updatedAt, turns: [
+                { turnId: 'refused-turn', startedAt: refusedAt - 1, terminalAt: refusedAt, updatedAt: refusedAt, status: 'failed' },
+                { turnId, startedAt, updatedAt, status, ...(status === 'failed' ? { terminalAt: updatedAt } : {}) },
+            ] };
+        });
+        onTestFinished(() => { if (readOtherTurns) fetchSessionTurnsProjectionMock.mockImplementation(readOtherTurns); });
+        handleConnectedServiceRuntimeAuthFailureForSessionMock.mockClear();
+        sendSessionMessageMock.mockClear();
+        const after = await start();
+        let replay: ReturnType<typeof after.recovery.wake> | undefined;
+        let drain: Promise<number> | undefined;
+        try {
+            expect(after.recovery.read(sessionId)).toMatchObject({ status: 'waiting' });
+            replay = after.recovery.wake({ sessionId, reason: 'timer' });
+            await Promise.race([readTurns.promise, replay]);
+            const delivered: string[] = [];
+            drain = after.recovery.drainPendingVisibleEvents(async (delivery) => {
+                delivered.push(delivery.sessionId);
+            });
+            releaseTurns.resolve();
+            if (status === 'in_progress') {
+                // Both notices were queued before reopening the scheduler. The second
+                // must reach its receiver even when the first Session never ends its turn.
+                await vi.waitFor(() => expect(delivered).toContain(otherSessionId));
+            }
+            await expect(replay).resolves.toEqual({ status: 'superseded' });
+            await drain;
+            expect(delivered).toEqual([sessionId, otherSessionId]);
+            expect(after.recovery.readForSession(sessionId)).toEqual([]);
+            expect(after.recovery.read(otherSessionId)?.pendingVisibleEvents ?? []).toEqual([]);
+            expect(handleConnectedServiceRuntimeAuthFailureForSessionMock).not.toHaveBeenCalled();
+            expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            expect(stageTranscriptEvent).not.toHaveBeenCalled();
+        } finally {
+            releaseTurns.resolve();
+            await after.runtime.stopControlServer();
+            await Promise.allSettled([replay, drain]);
+        }
+    });
 
     it('admits a due account continuation with two qualified credential reads', async () => {
         const { sessionId, resetsAtMs, recovery, sentMessages, quotaCredentialReads } = await startSessionWaitingForReset('account');

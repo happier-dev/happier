@@ -976,7 +976,7 @@ describe('createRuntimeAuthRecoverySchedulerForDaemon', () => {
       nowMs = scheduledAt!;
       second = createRuntimeAuthRecoverySchedulerForDaemon({
         activeServerDir, nowMs: () => nowMs, recover,
-        readLatestCompletedTurnAtMs: async () => {
+        readLatestTurnAtMs: async () => {
           if (latestCompletedAt instanceof Error) throw latestCompletedAt;
           return latestCompletedAt;
         },

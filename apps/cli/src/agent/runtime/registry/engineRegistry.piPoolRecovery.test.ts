@@ -446,7 +446,7 @@ it.each([
         const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
           nowMs, recover: handleFailure,
           // Home projects completed turns from the runner's published turn mutations.
-          ...(duringWait === 'new input' ? { readLatestCompletedTurnAtMs: async () => latestCompletedTurnAtMs } : {}),
+          ...(duringWait === 'new input' ? { readLatestTurnAtMs: async () => latestCompletedTurnAtMs } : {}),
           ...(timed && solo ? {
             continueAfterUsageLimitReset: async (intent, context) => {
               const result = await continueSingleAccountUsageLimitReset({

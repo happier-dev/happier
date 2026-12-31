@@ -199,17 +199,27 @@ describe('registered Session native auth refresh through the canonical coordinat
         }
     });
 
-    it.each([1, 40])('writes the Claude pool sign-in before separate delivery with %i pool targets', async count => {
+    it.each([1, 40])('reads Claude profile context before rotating and updates the pool first with %i pool targets', async count => {
         const serviceId = 'happier.agent.claude/claude-subscription';
         const registry = new ConnectedServiceRuntimeRegistry();
         const releases: Array<() => void> = [];
         let poolHome: string | undefined;
+        let directHome: string | undefined;
         let providerAnswered = false;
+        const profileRequested = Promise.withResolvers<'profile lookup'>();
+        const releaseProfile = Promise.withResolvers<void>();
+        const directDeliveryStarted = Promise.withResolvers<'pool delivered'>();
+        const releaseDirectDelivery = Promise.withResolvers<void>();
         const beforePoolWrite: string[] = [];
-        async function poolAccessToken() {
-            if (!poolHome) throw new Error('Pool native home unavailable');
-            const auth = JSON.parse(await readFile(join(poolHome, '.credentials.json'), 'utf8'));
+        async function nativeAccessToken(home: string | undefined): Promise<string> {
+            if (!home) throw new Error('Claude native home unavailable');
+            const auth = JSON.parse(await readFile(join(home, '.credentials.json'), 'utf8'));
             return auth.claudeAiOauth.accessToken;
+        }
+        const poolAccessToken = () => nativeAccessToken(poolHome);
+        async function inferenceStatus(home: string | undefined): Promise<number> {
+            const acceptedToken = providerAnswered ? 'access-new' : 'access-old';
+            return await nativeAccessToken(home) === acceptedToken ? 200 : 401;
         }
         async function observeHome(name: string) {
             if (providerAnswered && await poolAccessToken() === 'access-old') beforePoolWrite.push(name);
@@ -219,16 +229,28 @@ describe('registered Session native auth refresh through the canonical coordinat
             serviceId: 'claude-subscription', controller: pluginReloadController, runtimeRegistry: registry, groupBinding: true,
             observeGroupRead: () => observeHome('pool'),
             registerSessionTranscriptSecrets: async ({ sessionId }) => {
-                if (sessionId === 'direct' && providerAnswered) poolTokensAtDirectHandOut.push(await poolAccessToken());
+                if (sessionId === 'direct' && providerAnswered) {
+                    poolTokensAtDirectHandOut.push(await poolAccessToken());
+                    directDeliveryStarted.resolve('pool delivered');
+                    await releaseDirectDelivery.promise;
+                }
             },
         });
         const provider = stubUndiciFetch(async (request) => {
             const url = request instanceof Request ? request.url : String(request);
-            if (!url.includes('/oauth/token')) return new Response(null, { status: 503 });
+            if (!url.includes('/oauth/token')) {
+                profileRequested.resolve('profile lookup');
+                await releaseProfile.promise;
+                return Response.json({
+                    account: { uuid: 'work', has_claude_max: true },
+                    organization: { uuid: 'test-organization', rate_limit_tier: 'max_5x' },
+                });
+            }
             providerAnswered = true;
             return Response.json({ access_token: 'access-new', refresh_token: 'test-refresh', expires_in: 3600,
                 scope: 'user:inference user:profile user:sessions:claude_code' });
         });
+        let refresh: ReturnType<typeof h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight> | undefined;
         try {
             const mutate = h.mutateCredential.getMockImplementation()!;
             h.mutateCredential.mockImplementation(async request => {
@@ -267,6 +289,7 @@ describe('registered Session native auth refresh through the canonical coordinat
                 if (!launch?.env.CLAUDE_CONFIG_DIR) throw new Error('Session native home unavailable');
                 releases.push(() => launch.materializationPurposeLease?.dispose());
                 if (kind === 'pool') poolHome = launch.env.CLAUDE_CONFIG_DIR;
+                else directHome = launch.env.CLAUDE_CONFIG_DIR;
                 for (let target = 0; target < (kind === 'pool' ? count : 1); target++) {
                     const sessionId = kind === 'direct' ? kind : `pool-${target}`;
                     const lease = h.purposeRuntime.activateSessionPurposeBindings({
@@ -278,15 +301,46 @@ describe('registered Session native auth refresh through the canonical coordinat
                         exactPurposeBindingSubjectId: lease.subjectId });
                 }
             }
-            await expect(h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
+            expect(await inferenceStatus(poolHome)).toBe(200);
+            expect(await inferenceStatus(directHome)).toBe(200);
+            refresh = h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight({
                 serviceId: 'claude-subscription', profileId: 'work', force: true,
-            })).resolves.toMatchObject({ status: 'refreshed', credentialRevision: h.secondRevision });
+            });
+            const first = await Promise.race([
+                profileRequested.promise,
+                directDeliveryStarted.promise,
+                refresh.then(result => result.status),
+            ]);
+            expect(first).toBe('profile lookup');
+            expect(await inferenceStatus(poolHome)).toBe(200);
+            expect(await inferenceStatus(directHome)).toBe(200);
+            expect(providerAnswered).toBe(false);
+            releaseProfile.resolve();
+            await expect(Promise.race([
+                directDeliveryStarted.promise,
+                refresh.then(result => result.status),
+            ])).resolves.toBe('pool delivered');
+            expect(await inferenceStatus(poolHome)).toBe(200);
+            expect((await h.readCredential()).credentialRevision).toBe(h.secondRevision);
+            expect(await inferenceStatus(directHome)).toBe(401);
+            releaseDirectDelivery.resolve();
+            await expect(refresh).resolves.toMatchObject({ status: 'refreshed', credentialRevision: h.secondRevision });
+            expect(await inferenceStatus(directHome)).toBe(200);
+            for (const home of [poolHome, directHome]) {
+                if (!home) throw new Error('Claude native home unavailable');
+                const auth = JSON.parse(await readFile(join(home, '.credentials.json'), 'utf8'));
+                expect(auth.claudeAiOauth).toMatchObject({ subscriptionType: 'max', rateLimitTier: 'max_5x' });
+            }
+            expect(provider).toHaveBeenCalledTimes(2);
             expect(poolTokensAtDirectHandOut.length).toBeGreaterThan(0);
             expect([...new Set(poolTokensAtDirectHandOut)]).toEqual(['access-new']);
             expect(await poolAccessToken()).toBe('access-new');
             // The first Home read after saving is the pool's current selection for delivery.
             expect(beforePoolWrite.slice(0, 2)).toEqual(['store', 'pool']);
         } finally {
+            releaseProfile.resolve();
+            releaseDirectDelivery.resolve();
+            await refresh?.catch(() => undefined);
             for (const release of releases) release();
             provider.mockRestore();
             await h.dispose();

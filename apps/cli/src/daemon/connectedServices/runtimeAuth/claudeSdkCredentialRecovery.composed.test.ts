@@ -44,6 +44,14 @@ vi.mock('axios', async importOriginal => {
     return { ...axios, default: Object.assign(axios.default, home) };
 });
 
+function answerClaudeProfile(url: string): Response | null {
+    if (!new URL(url).pathname.endsWith('/oauth/profile')) return null;
+    return Response.json({
+        account: { uuid: 'work', has_claude_max: true },
+        organization: { uuid: 'stand-in-organization', rate_limit_tier: 'max_5x' },
+    });
+}
+
 const serviceId = 'happier.agent.claude/claude-subscription';
 const selection = { kind: 'profile', serviceId, profileId: 'claude-member' } as const;
 const cwd = '/tmp/claude-diagnostics';
@@ -143,7 +151,7 @@ it.each(['renewed before answer', 'renewed after tool and text', 'refused after 
                 scope: 'user:inference user:profile user:sessions:claude_code',
                 account: { uuid: 'work' }, organization: { uuid: 'stand-in-organization' } });
     });
-    vi.stubGlobal('fetch', renewAtProvider);
+    vi.stubGlobal('fetch', (url: string, request?: RequestInit) => answerClaudeProfile(url) ?? renewAtProvider(url, request));
     const events: AgentSessionRuntimeEvent[] = [];
     const record = (event: AgentSessionRuntimeEvent) => events.push(event);
     const runtime = openRuntime(launchEnv, false);
@@ -482,7 +490,9 @@ describe.each(['session', 'run'] as const)('Claude SDK %s credential recovery', 
                 account: { uuid: 'work' }, organization: { uuid: 'stand-in-organization' },
             });
         });
-        if (refreshHarness) vi.stubGlobal('fetch', renewAtProvider);
+        if (refreshHarness) {
+            vi.stubGlobal('fetch', (url: string, request?: RequestInit) => answerClaudeProfile(url) ?? renewAtProvider(url, request));
+        }
         const refresh = vi.fn(async () => refreshHarness
             ? refreshHarness.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({
                 serviceId: 'claude-subscription', profileId: selection.profileId,

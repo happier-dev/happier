@@ -10759,7 +10759,7 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
-      readLatestCompletedTurnAtMs: async (sessionId, signal) => {
+      readLatestTurnAtMs: async (sessionId, signal, event) => {
         const requester = await readKeptScopedSessionRequester(sessionId);
         const projection = await (requester ? async () => {
           const home = { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl };
@@ -10777,11 +10777,12 @@ export async function startDaemonSessionControlRuntime(
         }))();
         signal.throwIfAborted();
         if (projection?.sessionId !== sessionId) return null;
-        let latestCompletedAt: number | null = null;
+        let latestTurnAt: number | null = null;
         for (const turn of projection.turns) {
-          if (turn.status === 'completed') latestCompletedAt = Math.max(latestCompletedAt ?? 0, turn.terminalAt ?? turn.updatedAt);
+          if (event === 'started') latestTurnAt = Math.max(latestTurnAt ?? 0, turn.startedAt);
+          else if (turn.status === 'completed') latestTurnAt = Math.max(latestTurnAt ?? 0, turn.terminalAt ?? turn.updatedAt);
         }
-        return latestCompletedAt;
+        return latestTurnAt;
       },
       readInputReportSource: (sessionId, issue) => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);

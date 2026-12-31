@@ -266,24 +266,41 @@ describe('Claude Subscription Connected Account', () => {
     expect(staged.values.get('organizationUuid')).toBe('new-organization');
     expect(staged.values.get('providerAccountId')).toBe('provider-user');
   });
-  it('clears prior organization in staged and public metadata when a rotated grant has no context attestation', async () => {
+  it.each([
+    { organization: 'organization-a', expectedTier: 'max_20x' },
+    { organization: undefined, expectedTier: 'max_20x' },
+    { organization: 'organization-a', tier: 'max_5x', expectedTier: 'max_5x' },
+    { organization: 'organization-b', expectedTier: undefined },
+  ])('restages the Claude plan after a profile 401 ($organization, $tier)', async ({ organization, tier, expectedTier }) => {
     const runtime = await activateConnectedAccountRuntime();
     const staged = credentialStore();
     const context = readContext('oauth', new Map([
       ['accessToken', 'old-access'], ['refreshToken', 'old-refresh'],
       ['providerAccountId', 'provider-user-a'], ['organizationUuid', 'organization-a'],
+      ['subscriptionType', 'max'], ['rateLimitTier', 'max_20x'],
     ]));
+    const profiles: (string | undefined)[] = [];
     const result = await runtime.refresh({ ...context,
       operation: { operationId: 'unavailable-profile', configurationRevision: 'configuration-1' },
       stagedCredentials: staged.store,
       services: { ...context.services, http: { async request(request) {
-        return { status: request.method === 'GET' ? 503 : 200, finalUrl: request.url, headers: {},
-          body: new TextEncoder().encode(JSON.stringify({ access_token: 'new-access', refresh_token: 'new-refresh' })) };
+        if (request.method === 'GET') {
+          const authorization = request.headers?.Authorization;
+          profiles.push(authorization);
+          return { status: authorization === 'Bearer old-access' ? 401 : 429, finalUrl: request.url, headers: {}, body: new Uint8Array() };
+        }
+        return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          access_token: 'new-access', refresh_token: 'new-refresh',
+          ...(organization ? { account: { uuid: 'provider-user-a' }, organization: { uuid: organization, rate_limit_tier: tier } } : {}),
+        })) };
       } } },
     });
     expect(result).toMatchObject({ status: 'connected', providerIdentity: { accountId: 'provider-user-a' } });
-    expect(result).toHaveProperty('providerIdentity.organizationId', null);
-    expect(staged.values.has('organizationUuid')).toBe(false);
+    expect(profiles).toEqual(organization ? ['Bearer old-access'] : ['Bearer old-access', 'Bearer new-access']);
+    expect(result).toHaveProperty('providerIdentity.organizationId', organization ?? null);
+    expect(staged.values.get('organizationUuid')).toBe(organization);
+    expect(staged.values.get('subscriptionType')).toBe(expectedTier ? 'max' : undefined);
+    expect(staged.values.get('rateLimitTier')).toBe(expectedTier);
     expect(staged.values.get('accessToken')).toBe('new-access');
   });
 
