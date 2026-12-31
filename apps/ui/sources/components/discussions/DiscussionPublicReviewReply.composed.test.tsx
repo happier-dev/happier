@@ -33,15 +33,16 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { DiscussionDetailsView } = await import('./DiscussionDetailsView');
 const { useDiscussionPost } = await import('./useDiscussionPost');
-const { offerGuestPassOn } = await import('./DiscussionGuestPassOn');
+const { GuestPassOnDestinations } = await import('./DiscussionGuestPassOn');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-const { useDiscussionDraft } = await import('./useDiscussionDraft');
+const { offerGuestPassOn, useDiscussionDraft } = await import('./useDiscussionDraft');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
 const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
 const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
 const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { discussionFailureLabel } = await import('./discussionFailureLabel');
+const { flushSessionDraftLocally, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
 const { AgentInput } = await import('@/components/sessions/agentInput');
 const { t } = await import('@/text');
@@ -301,4 +302,86 @@ it.each([['while the link is on', 'offer', link, undefined], ['after the link is
     const offered = () => screen.findAllByType(DropdownMenu).filter(node => (node.props.items as readonly { id: string }[]).some(item => item.id === 'passOn'))
         .map(node => node.props.testID as string);
     await vi.waitFor(() => expect(offered()).toEqual(['session-discussion-message-menu-guest-comment']));
+    if (!reviewLink) return;
+    const destinationId = 'destination';
+    const open = (id: string) => renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId: id }} active standaloneSurface={false} />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    const offer = screen.findAllByType(DropdownMenu)
+        .find(node => node.props.testID === 'session-discussion-message-menu-guest-comment')!
+        .props.items.find((item: { id: string }) => item.id === 'passOn')!.submenu!;
+    const destination = answerDiscussionThreadForTests(homes, review.serverId, { discussionId: destinationId,
+        loseCreate: false, loseFirstRejoin: false, losePost: true });
+    const created = await review.client.create({ creationLocalId: 'other-discussion', messageLocalId: 'other-root',
+        title: 'The other Discussion', content: { v: 1, parts: [{ t: 'text', text: 'Discussion opener.' }] } });
+    expect(created.kind).toBe('succeeded');
+    homes.answer(review.serverId, `/v1/discussions/${destinationId}/participants`, { body: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId: destinationId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [],
+        audiencePreview: { reviewedAudience: 'a'.repeat(43), homeReadable: false, namedReaders: [{ accountId: 'sam', name: 'Sam' }],
+            hasUnnamedReaders: false, includesFutureTeamMembers: false },
+    }) });
+    const picker: React.ReactNode = offer.renderContent!({ maxHeight: 400, maxWidth: 400, placement: 'bottom', requestClose: () => {} });
+    // The row supplies the selection callback; use the actual destination created above.
+    if (!React.isValidElement<React.ComponentProps<typeof GuestPassOnDestinations>>(picker) || picker.type !== GuestPassOnDestinations) {
+        throw new Error('The review did not provide its destination picker');
+    }
+    await act(async () => { picker.props.onChoose(destination.stored()!.discussion.id); });
+    await screen.unmount();
+
+    const scope = { ...review.scope, serverId: `srv_public_review_${name}` };
+    const address = { kind: 'discussion' as const, discussionId: destinationId };
+    const reload = async () => {
+        await flushSessionDraftLocally({ scope, address });
+        resetSessionDraftRepositoryForTests();
+    };
+    const waitForCard = async (screen: Awaited<ReturnType<typeof open>>) => {
+        await vi.waitFor(() => {
+            const card = screen.findHostByTestId('discussion-guest-pass-on');
+            expect(card, screen.getTextContent()).not.toBeNull();
+            expect(screen.getTextContent(card!)).toContain('The date is wrong.');
+            expect(screen.getTextContent(card!)).toContain('Sam');
+        });
+    };
+    await reload();
+    // Read through the fresh draft owner before remounting. A surviving module-level card
+    // would otherwise make an in-process reload appear to restore its words.
+    const held = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionGuestPassOn;
+    expect(held).toMatchObject({ words: 'The date is wrong.', artifactId: link.artifactId,
+        marks: [{ frameId: 'text_quote', draftId: expect.any(String) }] });
+    expect(getSessionDraftSnapshot({ ...scope, accountId: 'someone-else' }, address)?.localSupplement ?? {}).toEqual({});
+
+    const summary = destination.stored()!.discussion;
+    const writable = summary.capabilities;
+    Object.assign(summary, { capabilities: { ...writable, postMessages: false } });
+    const readOnly = await open(destinationId);
+    await vi.waitFor(() => {
+        const refusal = readOnly.findHostByTestId('discussion-guest-pass-on-problem');
+        expect(refusal, readOnly.getTextContent()).not.toBeNull();
+        expect(readOnly.getTextContent(refusal!)).toContain(discussionFailureLabel('discussion_publication_read_only'));
+    });
+    expect(readOnly.getTextContent()).toContain('The date is wrong.');
+    await readOnly.unmount();
+    Object.assign(summary, { capabilities: writable });
+    await reload();
+
+    let reopened = await open(destinationId);
+    await waitForCard(reopened);
+    await reopened.pressByTestIdAsync('discussion-guest-pass-on-send');
+    await vi.waitFor(() => expect(reopened.findHostByTestId('discussion-guest-pass-on-problem')).not.toBeNull());
+    expect(destination.messages).toHaveLength(2);
+    const firstPost = destination.messages.at(-1)!;
+    expect(firstPost.localId).toBe(held?.localId);
+    await reopened.unmount();
+    await reload();
+
+    reopened = await open(destinationId);
+    await waitForCard(reopened);
+    await reopened.pressByTestIdAsync('discussion-guest-pass-on-send');
+    await vi.waitFor(() => expect(reopened.findHostByTestId('discussion-guest-pass-on')).toBeNull());
+    expect(homes.requestsFor(`/v1/discussions/${destinationId}/messages`).filter(request => request.method === 'POST')).toHaveLength(2);
+    expect(destination.messages).toHaveLength(2);
+    expect(destination.messages.at(-1)).toEqual(firstPost);
+    await reopened.unmount();
+    await reload();
+    expect(getSessionDraftSnapshot(scope, address)?.localSupplement.discussionGuestPassOn).toBeUndefined();
 });

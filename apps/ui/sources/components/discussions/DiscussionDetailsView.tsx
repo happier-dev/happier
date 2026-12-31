@@ -91,7 +91,7 @@ import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/ap
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
 import { getStorage, selectSessionDisplayNameSource, useActiveServerAccountScope, useSessionDisplayNameProjections, useDiscussionRequesterApprovals, type SessionDisplayNameSource } from '@/sync/domains/state/storage';
 import { ApprovalRequesterThreadCard } from '@/components/approvals/ApprovalRequesterThreadCard';
-import { DiscussionGuestPassOnCard, GuestFace, GuestMark, GuestPassOnDestinations, offerGuestPassOn } from './DiscussionGuestPassOn';
+import { DiscussionGuestPassOnCard, GuestFace, GuestMark, GuestPassOnDestinations } from './DiscussionGuestPassOn';
 import { DiscussionWaitingApprovalCard, DiscussionWaitingApprovalNotice } from './DiscussionWaitingApprovalCard';
 import { DiscussionParticipantRequestLine } from '@/components/discussions/DiscussionParticipantRequestLine';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -218,7 +218,7 @@ import { DiscussionDetailsPanel, type DiscussionDefaultResponderSetting } from '
 import type { DiscussionStorageSource } from '@/components/storage/discussion/DiscussionStorage';
 import type { DiscussionStorageMessage } from '@/components/storage/discussion/discussionStorageMessages';
 import { createDiscussionPassageBadge, createDiscussionReplyBadge } from './discussionComposerContextItems';
-import { useDiscussionDraft, useDiscussionDraftComposerValue, useDiscussionDraftHasText } from './useDiscussionDraft';
+import { discussionDraftFocusKey, offerGuestPassOn, useDiscussionDraft, useDiscussionDraftComposerValue, useDiscussionDraftHasText, useDiscussionGuestPassOnDraft } from './useDiscussionDraft';
 import { useDiscussionRepository as useRepository, useNewDiscussionCreate } from './useNewDiscussionCreate';
 import { formatDiscussionPresenceLine } from '@/components/discussions/discussionPresenceLine';
 import { answerPolicyLabel } from './discussionAnswerPolicyLabels';
@@ -716,6 +716,15 @@ function readArchivedSession(source: SessionDisplayNameSource | null): string | 
 function readableDiscussionAnchorTitle(source: SessionDisplayNameSource | null): string | null {
     return source?.archivedAt == null ? readableSessionDisplayTitle(source) : null;
 }
+function DiscussionHeldGuestPassOn({ scope, discussionId, present }: Readonly<{
+    scope: ServerAccountScope;
+    discussionId: string;
+    present: (words: string | null) => React.ReactElement;
+}>) {
+    const { selection } = useDiscussionGuestPassOnDraft(scope, discussionId);
+    return present(selection?.words ?? null);
+}
+
 /**
  * A thread that could not be read says so in its own words (the same ones whether the page or only the messages are
  * missing), with the one way out: Try again. Revoked access has its own state, and Loading none.
@@ -2043,21 +2052,26 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             teamId={thread.signInTeamId ?? null} serverId={props.scope.serverId} />);
     }
     if (accessRevoked) {
-        // Without anything held here, the refusal says neither that the Discussion exists nor that it was ever shared.
-        const neverHeld = thread?.status === 'revoked' && !thread.hadContent && !draft.text;
-        const denied = <SurfaceStateCard
-            testID="session-discussion-details-state"
-            kind={neverHeld ? 'unavailable' : 'denied'}
-            title={t(neverHeld ? 'embed.errors.unavailable' : 'sessionConversation.discussion.revokedTitle')}
-            reason={t(neverHeld ? 'errors.sessionDeletedDescription' : 'sessionConversation.discussion.revokedReason')}
-            action={{ label: t('sessionConversation.discussion.closeTab'), onPress: closeSurface }}
-        />;
-        if (!draft.text) return stateChrome(denied);
-        const draftText = <View style={[styles.stateLine, threadColumn]}>
-            <DiscussionHeldDraft text={draft.text} scope={props.scope} onClose={closeSurface} />
-        </View>;
-        if (externalComment) return <>{externalComment.fallback}{draftText}</>;
-        return stateChrome(<ScrollView>{denied}{draftText}</ScrollView>);
+        const presentRefusal = (guestWords: string | null) => {
+            // Without anything held here, the refusal says neither that the Discussion exists nor that it was ever shared.
+            const neverHeld = thread?.status === 'revoked' && !thread.hadContent && !draft.text && !guestWords;
+            const denied = <SurfaceStateCard
+                testID="session-discussion-details-state"
+                kind={neverHeld ? 'unavailable' : 'denied'}
+                title={t(neverHeld ? 'embed.errors.unavailable' : 'sessionConversation.discussion.revokedTitle')}
+                reason={t(neverHeld ? 'errors.sessionDeletedDescription' : 'sessionConversation.discussion.revokedReason')}
+                action={{ label: t('sessionConversation.discussion.closeTab'), onPress: closeSurface }}
+            />;
+            if (!draft.text && !guestWords) return stateChrome(denied);
+            const draftText = <View style={[styles.stateLine, threadColumn]}>
+                {draft.text ? <DiscussionHeldDraft text={draft.text} scope={props.scope} onClose={closeSurface} /> : null}
+                {guestWords ? <DiscussionHeldDraft text={guestWords} scope={props.scope} onClose={closeSurface} /> : null}
+            </View>;
+            if (externalComment) return <>{externalComment.fallback}{draftText}</>;
+            return stateChrome(<ScrollView>{denied}{draftText}</ScrollView>);
+        };
+        return discussionId ? <DiscussionHeldGuestPassOn scope={props.scope} discussionId={discussionId} present={presentRefusal} />
+            : presentRefusal(null);
     }
     if (!thread || thread.status === 'idle' || (thread.status === 'loading' && !discussion)) {
         return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" kind="loading" title={t('sessionConversation.discussion.loadingTitle')} />);
@@ -2266,8 +2280,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 onReview={reviewWaiting}
             />} />
     </View> : null;
-    const guestPassOnCard = discussionId && discussion?.capabilities.postMessages ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
-        <DiscussionGuestPassOnCard scope={props.scope} accountLifetime={props.accountLifetime} discussionId={discussionId} repository={repository} post={postGuestPassOn}
+    const guestPassOnCard = discussionId && discussion ? <View style={[styles.stateLine, threadColumn, items.length > 0 ? styles.threadTextLine : null]}>
+        <DiscussionGuestPassOnCard key={discussionDraftFocusKey(props.scope, { kind: 'discussion', discussionId })}
+            scope={props.scope} accountLifetime={props.accountLifetime} discussionId={discussionId} destination={discussion}
+            repository={repository} post={postGuestPassOn}
             outset={items.length > 0 ? THREAD_ROW_SELECTION_EDGE_PX + SPEAKER_FACE_PX + theme.space.s10 : 0} />
     </View> : null;
     renderTimelineItemRef.current = ({ item }) => {

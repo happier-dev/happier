@@ -21,6 +21,7 @@ import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { Text } from '@/components/ui/text/Text';
 import { encodeBase64 } from '@/encryption/base64';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { DiscussionGuestPassOnSelection } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { DiscussionRepository } from '@/sync/ops/discussions/discussionRepository';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -28,35 +29,14 @@ import { useDiscussionReviewedAudience } from './discussionAudience';
 import { DiscussionAudienceLine } from './DiscussionAudienceLine';
 import { DiscussionDraftFrame } from './DiscussionDraftFrame';
 import { discussionFailureLabel } from './discussionFailureLabel';
-import { listDiscussionGuestPassOnDestinations, type DiscussionGuestPassOnDraft } from './discussionGuestReply';
+import { discussionGuestPassOnDestinationRefusal, listDiscussionGuestPassOnDestinations, type DiscussionGuestPassOnDraft, type PassOnDestination } from './discussionGuestReply';
 import { loadDiscussionGuestPassOnPictures, type DiscussionGuestPassOnPicture } from './discussionGuestPassOnPhoto';
 import { DiscussionRowMark } from './discussionRowContent';
+import { useDiscussionGuestPassOnDraft } from './useDiscussionDraft';
 import { useOpenDiscussion } from './useOpenDiscussion';
 import { useWritableDiscussions } from './useWritableDiscussions';
 
 const FACE_PX = 26;
-
-/** One guest's words on their way into a Discussion: the choice is made in the review, the yes is given where they go. */
-type GuestPassOn = Readonly<{
-    draft: DiscussionGuestPassOnDraft;
-    review: Readonly<{ artifactId: string }>;
-    kept: boolean;
-}>;
-
-/** Held only while the App is open. Nothing has been sent, and the review still has the words. */
-const passOns = new Map<string, GuestPassOn>();
-const listeners = new Set<() => void>();
-const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
-const passOnKey = (scope: ServerAccountScope, discussionId: string) => JSON.stringify([scope.serverId, scope.accountId, discussionId]);
-
-function setGuestPassOn(key: string, next: GuestPassOn | null): void {
-    if (next) passOns.set(key, next); else passOns.delete(key);
-    for (const listener of listeners) listener();
-}
-
-export function offerGuestPassOn(scope: ServerAccountScope, discussionId: string, passOn: Omit<GuestPassOn, 'kept'>): void {
-    setGuestPassOn(passOnKey(scope, discussionId), { ...passOn, kept: false });
-}
 
 /** Where the words may go: the person's own Discussions they can post in, never the review itself. The chosen one opens. */
 export function GuestPassOnDestinations(props: Readonly<{
@@ -95,61 +75,69 @@ export function DiscussionGuestPassOnCard(props: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     discussionId: string;
     repository: DiscussionRepository;
+    destination: PassOnDestination;
     outset: number;
     post: PostGuestPassOn;
 }>) {
-    const key = passOnKey(props.scope, props.discussionId);
-    const passOn = React.useSyncExternalStore(subscribe, () => passOns.get(key) ?? null, () => null);
+    const { selection, clear, flush } = useDiscussionGuestPassOnDraft(props.scope, props.discussionId);
     // What was kept is said once, where it was decided.
-    React.useEffect(() => () => { if (passOns.get(key)?.kept) setGuestPassOn(key, null); }, [key]);
-    if (!passOn) return null;
-    return passOn.kept ? <KeptLine passOn={passOn} scope={props.scope} accountLifetime={props.accountLifetime} />
-        : <WaitingCard key={passOn.draft.localId} {...props} passOn={passOn} onSettled={next => setGuestPassOn(key, next)} />;
+    const [kept, setKept] = React.useState<DiscussionGuestPassOnSelection | null>(null);
+    if (!selection) return kept ? <KeptLine selection={kept} scope={props.scope} accountLifetime={props.accountLifetime} /> : null;
+    return <WaitingCard key={selection.localId} {...props} selection={selection} flush={flush}
+        onSent={() => { clear(selection.localId); setKept(null); }}
+        onKeep={() => { clear(selection.localId); setKept(selection); }} />;
 }
 
-function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCard> & Readonly<{ passOn: GuestPassOn; onSettled: (next: GuestPassOn | null) => void }>) {
+function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCard> & Readonly<{
+    selection: DiscussionGuestPassOnSelection;
+    flush: () => Promise<void>;
+    onSent: () => void;
+    onKeep: () => void;
+}>) {
     const phone = useDeviceType() === 'phone';
-    const { passOn, repository, discussionId, scope, onSettled } = props;
-    const { draft } = passOn;
+    const { selection, repository, discussionId, scope } = props;
+    const refusal = discussionGuestPassOnDestinationRefusal(selection, props.destination);
     const readAudience = React.useCallback((signal: AbortSignal) => repository.participants(discussionId, signal, true), [discussionId, repository]);
-    const { audience, retry } = useDiscussionReviewedAudience({ subject: draft.localId, readAudience, requirePreview: true });
-    // The link's question and the photos the guest marked, and no others, read on this device; they go up only with Pass on.
+    const { audience, retry } = useDiscussionReviewedAudience({ subject: selection.localId, readAudience, requirePreview: true });
     const { maxFileBytes } = useAttachmentsUploadConfig(scope);
-    const settled = React.useRef({ passOn, onSettled }); settled.current = { passOn, onSettled };
-    const { marks, pictures, askedByLinkAt } = draft;
+    const { marks, artifactId, askedByLinkAt } = selection;
+    // The card reopens the existing signed-in artifact using the captured pins and their stable attachment IDs.
+    const [pictures, setPictures] = React.useState<DiscussionGuestPassOnDraft['pictures']>(() => (
+        marks.length > 0 || askedByLinkAt !== undefined ? { kind: 'loading' } : { kind: 'ready', pictures: [] }
+    ));
     const reading = pictures.kind === 'loading';
-    const { artifactId } = passOn.review;
     React.useEffect(() => {
         if (!reading) return;
         const controller = new AbortController();
         void loadDiscussionGuestPassOnPictures({ scope, artifactId, marks, askedByLinkAt, maxFileBytes, signal: controller.signal }).then(read => {
-            const { passOn: current, onSettled: settle } = settled.current;
-            if (controller.signal.aborted) return;
-            settle({ ...current, draft: { ...current.draft, pictures: read,
-                ...(read.kind === 'ready' && read.question !== undefined ? { question: read.question } : {}) } });
+            if (!controller.signal.aborted) setPictures(read);
         });
         return () => controller.abort();
     }, [artifactId, askedByLinkAt, marks, maxFileBytes, reading, scope]);
-    const readAgain = () => onSettled({ ...passOn, draft: { ...draft, pictures: { kind: 'loading' } } });
-    const canPass = audience.status === 'ready' && pictures.kind === 'ready';
+    const draft: DiscussionGuestPassOnDraft = pictures.kind === 'ready' && pictures.question !== undefined
+        ? { ...selection, pictures, question: pictures.question } : { ...selection, pictures };
+    const canPass = refusal === null && audience.status === 'ready' && pictures.kind === 'ready';
     const [sending, setSending] = React.useState(false);
     const [problem, setProblem] = React.useState<string | null>(null);
     const send = async () => {
         if (sending || !canPass || audience.status !== 'ready') return;
         setSending(true);
         setProblem(null);
-        const result = await props.post(draft, audience.preview).catch(() => ({ ok: false as const, errorCode: 'request_failed' }));
+        const result = await props.flush().then(() => props.accountLifetime.isCurrent()
+            ? props.post(draft, audience.preview) : { ok: false as const, errorCode: 'discussion_read_denied' })
+            .catch(() => ({ ok: false as const, errorCode: 'request_failed' }));
         setSending(false);
-        if (result.ok) return onSettled(null);
+        if (result.ok) return props.onSent();
         setProblem(discussionFailureLabel(result.errorCode));
         // Who can read it now has to be seen before the next press.
         if (result.errorCode === 'discussion_audience_changed') retry();
     };
+    const problemLabel = refusal === null ? problem : discussionFailureLabel(refusal);
     return <DiscussionDraftFrame testID="discussion-guest-pass-on" outset={props.outset} head={<>
         <GuestFace name={draft.guestName} size={FACE_PX} />
         <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.name}>{draft.guestName ?? t('teams.role.guest')}</Text>
         {draft.guestName ? <GuestMark /> : null}
-        <ReviewSentence words={t('session.collaboration.discussion.passOn.wroteOn')} passOn={passOn} scope={scope} accountLifetime={props.accountLifetime} />
+        <ReviewSentence words={t('session.collaboration.discussion.passOn.wroteOn')} selection={selection} scope={scope} accountLifetime={props.accountLifetime} />
     </>}>
         <View style={styles.words}>
             {draft.question ? <ReplyQuote kind="message" source={{ state: 'available', label: t('session.collaboration.pane.you'), text: draft.question }} /> : null}
@@ -157,10 +145,10 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
         </View>
         {pictures.kind === 'loading' ? marks.length > 0 ? <View style={styles.pictures}><View style={[styles.picture, styles.reading]}><ActivitySpinner accessibilityLabel={t('common.loading')} /></View></View> : null
             : pictures.kind === 'unavailable' ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-picture-problem" size="line" kind="error"
-                title={discussionFailureLabel(pictures.errorCode)} action={{ label: t('common.retry'), onPress: readAgain }} /></View>
+                title={discussionFailureLabel(pictures.errorCode)} action={{ label: t('common.retry'), onPress: () => setPictures({ kind: 'loading' }) }} /></View>
                 : pictures.pictures.length > 0 ? <View style={styles.pictures}>{pictures.pictures.map((picture, index) =>
                     <MarkedPicture key={index} picture={picture} label={t('session.collaboration.discussion.passOn.picture')} />)}</View> : null}
-        {problem ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-problem" size="line" kind="error" title={problem} /></View> : null}
+        {problemLabel ? <View style={styles.flush}><SurfaceStateCard testID="discussion-guest-pass-on-problem" size="line" kind="error" title={problemLabel} /></View> : null}
         <View style={phone ? styles.stacked : styles.line}>
             <View style={[styles.readers, styles.flush]}>
                 <DiscussionAudienceLine testID="discussion-guest-pass-on-readers" audience={audience} viewerAccountId={scope.accountId} onRetry={retry} />
@@ -169,7 +157,7 @@ function WaitingCard(props: React.ComponentProps<typeof DiscussionGuestPassOnCar
                 approve={{ label: t(sending ? 'session.collaboration.discussion.passOn.sending' : 'session.collaboration.discussion.passOn.send'),
                     testID: 'discussion-guest-pass-on-send', disabled: !canPass, onPress: () => { void send(); } }}
                 reject={{ label: t('session.collaboration.discussion.passOn.keep'), testID: 'discussion-guest-pass-on-keep',
-                    onPress: () => onSettled({ ...passOn, kept: true }) }} />
+                    onPress: props.onKeep }} />
         </View>
     </DiscussionDraftFrame>;
 }
@@ -179,25 +167,25 @@ function MarkedPicture({ picture, label }: Readonly<{ picture: DiscussionGuestPa
     return <SafeExpoImage testID="discussion-guest-pass-on-picture" source={source} contentFit="cover" accessibilityLabel={label} style={styles.picture} />;
 }
 
-function KeptLine({ passOn, scope, accountLifetime }: Readonly<{ passOn: GuestPassOn; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
+function KeptLine({ selection, scope, accountLifetime }: Readonly<{ selection: DiscussionGuestPassOnSelection; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
     const { theme } = useUnistyles();
     return <View testID="discussion-guest-pass-on-kept" accessibilityLiveRegion="polite" style={styles.kept}>
         <Icon name="lock" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-        <ReviewSentence words={t('session.collaboration.discussion.passOn.kept', { name: passOn.draft.guestName ?? t('teams.role.guest') })}
-            passOn={passOn} scope={scope} accountLifetime={accountLifetime} />
+        <ReviewSentence words={t('session.collaboration.discussion.passOn.kept', { name: selection.guestName ?? t('teams.role.guest') })}
+            selection={selection} scope={scope} accountLifetime={accountLifetime} />
     </View>;
 }
 
 /** A sentence that ends in the thing the guest wrote on; it opens the review at their words. */
-function ReviewSentence(props: Readonly<{ words: string; passOn: GuestPassOn; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
+function ReviewSentence(props: Readonly<{ words: string; selection: DiscussionGuestPassOnSelection; scope: ServerAccountScope; accountLifetime: ServerAccountScopeLifetime }>) {
     const router = useRouter();
-    const { review, draft } = props.passOn;
-    const artifactIds = React.useMemo(() => [review.artifactId], [review.artifactId]);
+    const { artifactId, source } = props.selection;
+    const artifactIds = React.useMemo(() => [artifactId], [artifactId]);
     const title = useArtifactTitleProjections(props.scope, artifactIds, true, undefined, props.accountLifetime)[0] ?? t('artifacts.untitled');
     return <View style={styles.sentence}>
         <Text variant="label" style={styles.quiet}>{props.words}</Text>
         <TextLinkButton testID="discussion-guest-pass-on-review" presentation="inline" size="label" label={title}
-            onPress={() => router.push(artifactViewRoute(review.artifactId, { serverId: props.scope.serverId, thread: draft.source.messageId }) as Href)} />
+            onPress={() => router.push(artifactViewRoute(artifactId, { serverId: props.scope.serverId, thread: source.messageId }) as Href)} />
     </View>;
 }
 

@@ -1,3 +1,5 @@
+import { DiscussionGuestPassOnSourceV1Schema } from '@happier-dev/protocol/discussions/equality';
+import { DiscussionLocalIdSchema, DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/references';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { RawIngressStructuredInputV1Schema } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -16,7 +18,7 @@ import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { SessionDraftDocumentV1Schema, SessionDraftSessionMessagingValueV1Schema, isMeaningfulSessionDraftRecipientValueV1, type SessionDraftDocumentV1, type SessionDraftExpectedRevisionV1, type SessionDraftSessionMessagingValueV1, type StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionPublicReviewPinV1Schema, DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { DiscussionReviewedAudienceV1Schema, DiscussionInitialParticipantsV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { SYNCED_SESSION_AUTHORING_FIELD_IDS_V2, SyncedSessionAuthoringValueV2Schema, type SyncedSessionAuthoringValueV2 } from '@happier-dev/protocol/sessions/authoring/index';
@@ -226,6 +228,23 @@ const botTemplateTryDraftSchema = z.object({
 });
 type BotTemplateTryDraft = Readonly<z.infer<typeof botTemplateTryDraftSchema>>;
 
+const discussionGuestPassOnSelectionFields = {
+    source: DiscussionMessageRefV1Schema,
+    contentVersion: DiscussionGuestPassOnSourceV1Schema.shape.contentVersion,
+    guestName: z.nullable(z.string()),
+    words: z.string(),
+    localId: DiscussionLocalIdSchema,
+    artifactId: z.string(),
+    marks: z.readonly(z.array(z.extend(z.pick(DiscussionPublicReviewPinV1Schema, { frameId: true, nodeId: true }), { draftId: z.string() }))),
+    askedByLinkAt: z.optional(z.number()),
+};
+const discussionGuestPassOnSelectionSchema = z.union([
+    z.strictObject({ ...discussionGuestPassOnSelectionFields, question: z.null(), answered: z.optional(z.never()) }),
+    z.strictObject({ ...discussionGuestPassOnSelectionFields, question: z.string(), answered: DiscussionGuestPassOnSourceV1Schema.shape.answered }),
+]);
+
+export type DiscussionGuestPassOnSelection = Readonly<z.infer<typeof discussionGuestPassOnSelectionSchema>>;
+
 export type SessionDraftLocalSupplement = Readonly<{
     /** A Try can be interrupted before its template is copied to a New Session. */
     botTemplateTry?: BotTemplateTryDraft;
@@ -245,6 +264,8 @@ export type SessionDraftLocalSupplement = Readonly<{
     sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
     /** Device-local New Session state that must not become part of the synchronized document. */
     newSessionLocalState?: NewSessionDraftLocalState;
+    /** A selected guest comment belongs only to the drafting Account on this device. */
+    discussionGuestPassOn?: DiscussionGuestPassOnSelection;
     /** Crash-stable identity for the retired singleton new-session draft adapter. */
     legacyNewSessionDraftV1?: true;
     /** Captured legacy existing-session text/value owners exactly once. */
@@ -1030,6 +1051,7 @@ function matchesDraftDeletionSnapshot(scope: SessionDraftRepositoryScope, expect
     const before = expected.localSupplement.newSessionLocalState;
     const after = current.localSupplement.newSessionLocalState;
     return areDraftDocumentsSemanticallyEqual(expected.document, current.localRawDocument)
+        && expected.localSupplement.discussionGuestPassOn?.localId === current.localSupplement.discussionGuestPassOn?.localId
         && areJsonValuesEqual(before?.instructionsDraft ?? null, after?.instructionsDraft ?? null)
         && areJsonValuesEqual(before?.actionDefault ?? null, after?.actionDefault ?? null)
         && (expected.newSessionAttachmentSources === undefined
@@ -1163,9 +1185,14 @@ function normalizeLocalSupplement(value: unknown, expectedAddress: SessionDraftA
         sessionMessagingMutationAttempt?: SessionMessagingDraftMutationAttempt;
         undeliveredFirstMessage?: UndeliveredFirstMessage;
         newSessionLocalState?: NewSessionDraftLocalState;
+        discussionGuestPassOn?: DiscussionGuestPassOnSelection;
         legacyNewSessionDraftV1?: true;
         legacyExistingSessionDraftV1?: true;
     } = {};
+    if (expectedAddress.kind === 'discussion') {
+        const selected = discussionGuestPassOnSelectionSchema.safeParse(candidate.discussionGuestPassOn);
+        if (selected.success) normalized.discussionGuestPassOn = selected.data;
+    }
     if (expectedAddress.kind === 'newSession') {
         const tried = botTemplateTryDraftSchema.safeParse(candidate.botTemplateTry);
         if (tried.success) normalized.botTemplateTry = tried.data;
@@ -1920,12 +1947,41 @@ export class SessionDraftRepository {
         if (latest) this.writeReplica(scope, { ...latest, ...presentation });
     }
 
+    private writePassOnOnlyReplica(
+        scope: SessionDraftRepositoryScope,
+        address: SessionDraftAddressV2,
+        selection: DiscussionGuestPassOnSelection,
+        existing: PersistedReplica | null,
+    ): void {
+        const now = this.now();
+        this.writeReplica(scope, {
+            address,
+            baseRevision: 'absent',
+            baseRawDocument: null,
+            localRawDocument: createEmptyDocument(address, this.randomUUID),
+            documentRevision: (existing?.documentRevision ?? 0) + 1,
+            pendingFieldMutations: [],
+            status: 'clean',
+            conflict: null,
+            createdAt: existing?.createdAt ?? now,
+            updatedAt: now,
+            materialized: false,
+            deleteWhenEmpty: false,
+            localSupplement: { discussionGuestPassOn: selection },
+        });
+    }
+
     private deleteReplica(
         scope: SessionDraftRepositoryScope,
         address: SessionDraftAddressV2,
-        options: Readonly<{ authoritativeRemoval?: boolean }> = {},
+        options: Readonly<{ authoritativeRemoval?: boolean; preserveGuestPassOn?: true }> = {},
     ): void {
         const current = this.readReplica(scope, address);
+        const selection = current?.localSupplement.discussionGuestPassOn;
+        if (options.preserveGuestPassOn && selection) {
+            this.writePassOnOnlyReplica(scope, address, selection, current);
+            return;
+        }
         const deleted = this.getScopeState(scope).replicas.delete(canonicalSessionDraftAddressV2(address));
         if (!deleted) return;
         if (isNewSessionListAddress(address)) this.newListProjectionCache.delete(this.scopeKey(scope));
@@ -2125,6 +2181,32 @@ export class SessionDraftRepository {
             localSupplement: existing?.localSupplement ?? {},
         });
         return shouldSync;
+    }
+
+    writeDiscussionGuestPassOn(params: Readonly<{
+        scope: SessionDraftRepositoryScope;
+        address: Extract<SessionDraftAddressV2, { kind: 'discussion' }>;
+    }> & (Readonly<{ selection: DiscussionGuestPassOnSelection }> | Readonly<{ clearLocalId: string }>)): void {
+        const { scope, address } = params;
+        const existing = this.readReplica(scope, address);
+        if ('selection' in params) {
+            if (existing?.localRawDocument) {
+                this.writeReplica(scope, { ...existing,
+                    localSupplement: { ...existing.localSupplement, discussionGuestPassOn: params.selection } });
+            } else {
+                this.writePassOnOnlyReplica(scope, address, params.selection, existing);
+            }
+            return;
+        }
+        if (!existing || existing.localSupplement.discussionGuestPassOn?.localId !== params.clearLocalId) return;
+        const { discussionGuestPassOn: _selection, ...localSupplement } = existing.localSupplement;
+        if (existing.status === 'clean' && !existing.baseRawDocument && existing.pendingFieldMutations.length === 0
+            && !existing.deleteWhenEmpty && Object.keys(localSupplement).length === 0
+            && !hasMeaningfulContent(existing.localRawDocument, address)) {
+            this.deleteReplica(scope, address);
+        } else {
+            this.writeReplica(scope, { ...existing, localSupplement });
+        }
     }
 
     writeSessionDraftLocalSupplement(params: Readonly<{
@@ -3204,7 +3286,8 @@ export class SessionDraftRepository {
     ): 'clean' | 'pending' {
         if (!latest?.localRawDocument || !hasMeaningfulContent(latest.localRawDocument, address,
             { localSupplement: latest.localSupplement })) {
-            this.deleteReplica(scope, address, { authoritativeRemoval: true });
+            this.deleteReplica(scope, address, { authoritativeRemoval: true,
+                ...(latest?.localSupplement.discussionGuestPassOn ? { preserveGuestPassOn: true } : {}) });
             return 'clean';
         }
         const status = pending.length > 0 ? 'pending' : 'clean';
@@ -3386,7 +3469,7 @@ export class SessionDraftRepository {
                     const kept = this.readReplica(scope, address);
                     if (kept?.baseRawDocument) this.writeReplica(scope, { ...kept, baseRevision: 'absent', baseRawDocument: null });
                 });
-            } else this.deleteReplica(scope, address);
+            } else this.deleteReplica(scope, address, { preserveGuestPassOn: true });
         } else this.deleteReplica(params.scope, params.address);
         if (this.storage.flush) await this.flushStorage(params.scope, params.address);
     }
@@ -3485,7 +3568,7 @@ export class SessionDraftRepository {
             unavailable: status => {
                 if (status === 'local-only') {
                     const replica = this.readReplica(scope, address);
-                    if (replica?.deleteWhenEmpty) this.deleteReplica(scope, address);
+                    if (replica?.deleteWhenEmpty) this.deleteReplica(scope, address, { preserveGuestPassOn: true });
                     else if (replica) this.writeReplica(scope, { ...replica, status: 'clean', keepLocal: true });
                 }
                 return { status };
@@ -3785,7 +3868,7 @@ export class SessionDraftRepository {
         }
         const meaningfulContent = hasMeaningfulContent(localDocument, address, { localSupplement: replica.localSupplement });
         if (remoteDocument === null && remaining.length === 0 && conflicts.length === 0 && !meaningfulContent) {
-            this.deleteReplica(scope, address, { authoritativeRemoval: true });
+            this.deleteReplica(scope, address, { authoritativeRemoval: true, preserveGuestPassOn: true });
             return 'rebased';
         }
         const documentChanged = !areJsonValuesEqual(replica.localRawDocument, localDocument);
@@ -3890,7 +3973,7 @@ export class SessionDraftRepository {
             && replica.baseRevision === 'absent'
             && replica.baseRawDocument === null
         ) {
-            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true });
+            this.deleteReplica(params.scope, params.address, { authoritativeRemoval: true, preserveGuestPassOn: true });
             await this.awaitDraftRemovalCleanup(params.scope, params.address);
             if (this.storage.flush) await this.flushStorage(params.scope, params.address);
             return;
@@ -4174,7 +4257,7 @@ export class SessionDraftRepository {
             if (local.baseRevision === 'absent') {
                 // An older read can return before the first save acknowledges. Keep the pending
                 // clear so that acknowledgement cannot bring back the document that save carried.
-                if (local.deleteWhenEmpty && !local.unansweredFieldIds?.length) this.deleteReplica(scope, address);
+                if (local.deleteWhenEmpty && !local.unansweredFieldIds?.length) this.deleteReplica(scope, address, { preserveGuestPassOn: true });
                 return local.pendingFieldMutations.length > 0 && !local.deleteWhenEmpty;
             }
             // Access-filtered absence says nothing about the saved base. Rebase pending
@@ -4182,7 +4265,7 @@ export class SessionDraftRepository {
             if (address.kind === 'session' && local.pendingFieldMutations.length > 0) return false;
             if (local.pendingFieldMutations.length === 0 || !local.localRawDocument
                 || !hasMeaningfulContent(local.localRawDocument, address, { localSupplement: local.localSupplement })) {
-                this.deleteReplica(scope, address, { authoritativeRemoval: true });
+                this.deleteReplica(scope, address, { authoritativeRemoval: true, preserveGuestPassOn: true });
                 return false;
             }
             const conflicts = local.pendingFieldMutations.map((mutation): SessionDraftConflictField => ({
@@ -4208,7 +4291,7 @@ export class SessionDraftRepository {
             if (local && address.kind === 'newSession' && hasLocalInstructionsAuthoring(local.localSupplement)) {
                 this.rebaseConflictWithDocument(scope, address, local, response.record, null);
             } else if (!local?.pendingFieldMutations.length) {
-                this.deleteReplica(scope, address, { authoritativeRemoval: true });
+                this.deleteReplica(scope, address, { authoritativeRemoval: true, preserveGuestPassOn: true });
             } else {
                 this.rebaseConflictWithDocument(scope, address, local, response.record, null);
             }
@@ -4595,6 +4678,7 @@ export const getSessionComposerDraftSnapshot = singleton.getSessionComposerDraft
 export const subscribeSessionDraft = singleton.subscribeSessionDraft.bind(singleton);
 export const subscribeSessionDraftList = singleton.subscribeSessionDraftList.bind(singleton);
 export const writeExistingSessionDraft = singleton.writeExistingSessionDraft.bind(singleton);
+export const writeDiscussionGuestPassOn = singleton.writeDiscussionGuestPassOn.bind(singleton);
 export const writeDiscussionSessionDraft = singleton.writeDiscussionSessionDraft.bind(singleton);
 export const writeNewSessionDraft = singleton.writeNewSessionDraft.bind(singleton);
 export const writeProjectOpenDraft = singleton.writeProjectOpenDraft.bind(singleton);

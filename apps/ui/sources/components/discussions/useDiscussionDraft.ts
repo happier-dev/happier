@@ -30,12 +30,14 @@ import {
     discussionSubmittedDraftFields,
     releaseDiscussionDraftSubmission,
     flushSessionDraft,
+    flushSessionDraftLocally,
     saveSessionDraftsForSend,
     getSessionComposerDraftSnapshot,
     getSessionDraftSnapshot,
     materializeExactSessionDraft,
     purgeSessionDraftPresentation,
     subscribeSessionDraft,
+    writeDiscussionGuestPassOn,
     writeDiscussionSessionDraft,
     writeSessionDraftLocalSupplement,
     type DiscussionSessionDraftPatch,
@@ -58,6 +60,7 @@ import {
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
 import { reconcileStructuredInputMentionsWithText, type ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { DiscussionGuestPassOnDraft } from './discussionGuestReply';
 import type { DiscussionComposerValue } from './DiscussionComposer';
 import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 
@@ -65,6 +68,27 @@ export type DiscussionDraftAddress = Extract<
     SessionDraftAddressV2,
     { kind: 'discussion' | 'newDiscussion' }
 >;
+
+export function offerGuestPassOn(scope: ServerAccountScope, discussionId: string, passOn: Readonly<{
+    draft: DiscussionGuestPassOnDraft;
+    review: Readonly<{ artifactId: string }>;
+}>): void {
+    const { pictures: _prepared, ...draft } = passOn.draft;
+    writeDiscussionGuestPassOn({ scope, address: { kind: 'discussion', discussionId }, selection: { ...draft, artifactId: passOn.review.artifactId } });
+}
+
+export function useDiscussionGuestPassOnDraft(scope: ServerAccountScope, discussionId: string) {
+    const address = React.useMemo(() => ({ kind: 'discussion' as const, discussionId }), [discussionId]);
+    const subscribe = React.useCallback((listener: () => void) => subscribeSessionDraft(scope, address, listener), [scope, address]);
+    const read = React.useCallback(() => getSessionDraftSnapshot(scope, address)?.localSupplement.discussionGuestPassOn ?? null, [scope, address]);
+    const selection = React.useSyncExternalStore(subscribe, read, () => null);
+    const flush = React.useCallback(() => flushSessionDraftLocally({ scope, address }), [scope, address]);
+    const clear = React.useCallback((localId: string) => {
+        writeDiscussionGuestPassOn({ scope, address, clearLocalId: localId });
+        fireAndForget(flush(), { tag: 'Clear guest pass-on draft', logError: false });
+    }, [scope, address, flush]);
+    return { selection, flush, clear };
+}
 
 export type DiscussionDraftContentOptions = Readonly<{
     replyTarget?: DiscussionReplyTargetV1;

@@ -53,7 +53,7 @@ export type DiscussionGuestPassOnDraft = Readonly<{
     answered?: Readonly<{ messageId: string; contentVersion: string }>;
 }>);
 
-type PassOnDestination = Omit<Pick<DiscussionOpenedSummaryV1, 'id' | 'capabilities' | 'publicReviewLinkV1'>, 'capabilities'>
+export type PassOnDestination = Omit<Pick<DiscussionOpenedSummaryV1, 'id' | 'capabilities' | 'publicReviewLinkV1'>, 'capabilities'>
     & Readonly<{ capabilities: Pick<DiscussionOpenedSummaryV1['capabilities'], 'postMessages'> }>;
 
 function readPassOnWords(content: DiscussionMessageContentV1): string {
@@ -90,7 +90,7 @@ export function captureDiscussionGuestPassOn(
     return { ...draft, question: null };
 }
 
-function destinationRefusal(draft: DiscussionGuestPassOnDraft, discussion: PassOnDestination) {
+export function discussionGuestPassOnDestinationRefusal(draft: Pick<DiscussionGuestPassOnDraft, 'source'>, discussion: PassOnDestination) {
     if (discussion.id === draft.source.discussion.discussionId || discussion.publicReviewLinkV1 !== undefined) return 'discussion_post_denied' as const;
     if (!discussion.capabilities.postMessages) return 'discussion_publication_read_only' as const;
     return null;
@@ -101,7 +101,7 @@ export function listDiscussionGuestPassOnDestinations<T extends PassOnDestinatio
     draft: DiscussionGuestPassOnDraft, serverId: string, discussions: readonly T[],
 ): T[] {
     if (!areServerProfileIdentifiersEquivalent(draft.source.discussion.serverId, serverId)) return [];
-    return discussions.filter(discussion => destinationRefusal(draft, discussion) === null);
+    return discussions.filter(discussion => discussionGuestPassOnDestinationRefusal(draft, discussion) === null);
 }
 
 export function prepareDiscussionGuestPassOn(draft: DiscussionGuestPassOnDraft, destination: Readonly<{
@@ -112,7 +112,7 @@ export function prepareDiscussionGuestPassOn(draft: DiscussionGuestPassOnDraft, 
     if (!areServerProfileIdentifiersEquivalent(draft.source.discussion.serverId, destination.serverId)) {
         return { ok: false, error: 'discussion_guest_pass_on_different_home' } as const;
     }
-    const refusal = destinationRefusal(draft, destination.discussion);
+    const refusal = discussionGuestPassOnDestinationRefusal(draft, destination.discussion);
     if (refusal) return { ok: false, error: refusal } as const;
     const { reviewedAudience, publicReviewReplies } = destination.audience;
     if (publicReviewReplies !== undefined) return { ok: false, error: 'discussion_post_denied' } as const;
