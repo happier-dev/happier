@@ -582,9 +582,10 @@ serve() { # checkout-id folder size places needs command...
     # A build writes its output, and of the code only what generators make. The other code comes as read-only links, as test
     # files do: 0.6 of the 0.95 GB that a run copied at its start on 31 December 2026.
     # A script of the repository counts as a build here; a command that edits by itself still gets copies.
+    # So do fixtures: tests copy them, and a copy of a read-only file cannot be written a second time.
     if [[ $* = *[Bb]uil* || $* = *generate* ]] && ! edits "$(sed -E 's,(^|[^[:alnum:]_/.-])node (--?[a-z][^ ]* )*[[:alnum:]_/.-]+\.mjs,,g' <<<"$*")"; then
       test_files='\.[cm]?[jt]sx?$'
-      copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|(?!.*(generated|index\.browser\.ts$)).*'$test_files')'
+      copied='^(?!.*\.(png|webp|jpe?g|gif|mp4|webm|gz|zip|otf|ttf|woff2?|wasm)$|(?!.*(generated|/fixtures/|index\.browser\.ts$)).*'$test_files')'
     fi
   fi
   [ -e "$run/.git/kept" ] || discard "$run"

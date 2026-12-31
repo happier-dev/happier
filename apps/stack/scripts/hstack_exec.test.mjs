@@ -310,16 +310,16 @@ test('a place keeps the sources for its next run, and nothing that the last one 
   const tests = run('--target=w', '--', 'sh', '-c', `pwd; stat -c %h probe.test.mjs; node -e 'require("fs").appendFileSync("probe.test.mjs", "changed")' 2>&1
     echo own >new; mv new probe.test.mjs; cat probe.test.mjs`);
   assert.match(tests.stdout, /\.own\n[2-9]\n[^]*EACCES[^]*\nown\n$/, tests.stderr);
-  // So is all code of a run that only builds, except what generators write.
-  write('packages/a/src/x.generated.js', 'old'); write('packages/a/list.json', 'old');
+  // So is all code of a run that only builds, except what generators write and fixtures.
+  write('packages/a/src/x.generated.js', 'old'); write('packages/a/list.json', 'old'); write('packages/a/fixtures/one.mjs', 'old');
   write('packages/a/make.mjs', `import { appendFileSync, readFileSync, statSync } from 'node:fs';
-    for (const path of ['packages/a/src/index.js', 'packages/a/src/x.generated.js', 'packages/a/list.json']) {
+    for (const path of ['packages/a/src/index.js', 'packages/a/src/x.generated.js', 'packages/a/list.json', 'packages/a/fixtures/one.mjs']) {
       try { appendFileSync(path, '+'); } catch (error) { console.log(error.code, statSync(path).nlink > 1); continue; }
       console.log(readFileSync(path, 'utf8'));
     }
     console.log(process.env.HAPPIER_WORKSPACE_CHECKOUT_ONCE, process.cwd());`);
   const built = run('--target=w', '--', 'sh', '-c', 'node packages/a/make.mjs build 2>&1 | tail -n 9');
-  assert.match(built.stdout, /^EACCES true\nold\+\nold\+\n1 \S+\.own\n$/, built.stderr);
+  assert.match(built.stdout, /^EACCES true\nold\+\nold\+\nold\+\n1 \S+\.own\n$/, built.stderr);
   // A command that also edits by itself keeps its copies.
   assert.equal(run('--target=w', '--', 'sh', '-c', 'echo build >packages/a/src/index.js; cat packages/a/src/index.js').stdout, 'build\n');
   assert.deepEqual(probe().texts, third.texts);
