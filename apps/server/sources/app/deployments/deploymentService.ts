@@ -40,6 +40,7 @@ import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesBa
 import { readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
+import { readDeploymentVisitorVersionCandidatesInTx, recordHostedVersionEvidenceGapInTx } from './deploymentVersionService';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitDeploymentAcceptedControllerInTx, createDeploymentAcceptedExecution,
     deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, readDeploymentAcceptedExecution,
@@ -351,6 +352,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
     admitted?: { environment: AdmittedDeploymentEnvironment; repeatedReceipt: Receipt | null },
     reviewedChild?: DeploymentReviewedChildAdmission,
+    includeVisitorVersionCandidates = false,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted?.environment ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
@@ -679,7 +681,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     await publishDeploymentTelemetryOriginChangeInTx(tx, accountIds, domainCollectorAudiences);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, admittedRevision, undefined, false, accountIds);
     await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, row.revision, row.id, true, accountIds);
-    return receiptResult(row, admittedRevision);
+    const result = receiptResult(row, admittedRevision);
+    return includeVisitorVersionCandidates && acceptedExecution && operation !== 'teardown'
+        ? { ...result, visitorVersionCandidates: await readDeploymentVisitorVersionCandidatesInTx(tx, loaded.row.id) }
+        : result;
 }
 
 function readDeploymentTransitionRowInTx(tx: Tx, input: Readonly<{ deploymentId: string; environmentId: string }>) {
@@ -1040,6 +1045,9 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     }
     if (input.expectedTargetLinkRevision !== undefined) {
         await tx.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: input.servingDeploymentId ?? row.id, state: 'deployed', revision: { increment: 1 } }, select: { id: true } });
+        if (input.visitorVersions?.length) {
+            await recordHostedVersionEvidenceGapInTx(tx, row.environmentId, { reason: 'rollback', since: now.getTime() }, input.visitorVersions);
+        }
         // The signed uniform receipt and Domain owner jointly prove joining readiness.
         if (activatesJoining) {
             await tx.deploymentTargetLinkMachine.updateMany({ where: { targetLinkId: link.id, state: 'joining' }, data: { state: 'active' } });

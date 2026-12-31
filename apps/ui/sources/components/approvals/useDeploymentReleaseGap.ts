@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { createTodoLinkedEvidenceReaderV1 } from '@happier-dev/protocol/actions/executor/taskLinkedEvidence';
+import { createDeploymentReleaseVersionEvidenceReaderV1 } from '@happier-dev/protocol/actions/executor/taskLinkedEvidence';
 import {
     DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -34,14 +34,6 @@ type Result = Readonly<{
 const defaultExecute = createFrontDoorActionExecute();
 const inventoryUnavailable: Result = { missing: [], unknown: 0, inventoryUnavailable: true };
 
-function readOnce<T>(reads: Map<string, Promise<T>>, key: string, read: () => Promise<T>): Promise<T> {
-    const pending = reads.get(key);
-    if (pending) return pending;
-    const answer = read();
-    reads.set(key, answer);
-    return answer;
-}
-
 async function readReleaseGap(
     lifetime: ServerAccountScopeLifetime, environmentId: string | undefined, sha: string | undefined,
     execute: Execute, signal: AbortSignal, onChecking: (versions: number) => void,
@@ -57,16 +49,14 @@ async function readReleaseGap(
     if (!versions.ok || versions.value.closedEnvironmentIds?.includes(environmentId)) return inventoryUnavailable;
 
     const { serverId, accountId } = scope;
-    const evidence = createTodoLinkedEvidenceReaderV1((actionId, input, sessionId) => {
+    const evidence = sha ? createDeploymentReleaseVersionEvidenceReaderV1((actionId, input, sessionId) => {
         signal.throwIfAborted();
         return execute(actionId, input, {
             surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
             serverId, expectedAccountId: accountId, signal,
             ...(sessionId ? { defaultSessionId: sessionId, externalActionTarget: { kind: 'session', sessionId } } : {}),
         });
-    });
-    const merged = new Map<string, Promise<string | undefined>>();
-    const comparisons = new Map<string, ReturnType<typeof evidence.compareCommit>>();
+    }, sha) : undefined;
     const pending = versions.value.items.flatMap(({ title, environment }) => {
         if (environment.environmentId !== environmentId) return [];
         const runningShares = new Set(versionTestRuns(environment)
@@ -83,15 +73,7 @@ async function readReleaseGap(
         if (choices.length === 0) return [];
         const sessionId = environment.links?.session?.id;
         const url = environment.links?.pullRequest?.url;
-        const relation = !sha || !sessionId || !url ? Promise.resolve(undefined) : (async () => {
-            const mergeSha = await readOnce(merged, JSON.stringify([sessionId, url]), async () => {
-                const pr = await evidence.readPullRequest({ sessionId, prRef: { url } });
-                return pr?.state === 'merged' ? pr.mergeCommitSha : undefined;
-            });
-            if (!mergeSha) return undefined;
-            return readOnce(comparisons, JSON.stringify([sessionId, mergeSha]), () =>
-                evidence.compareCommit({ sessionId, baseOid: mergeSha, headOid: sha }));
-        })().catch(() => undefined);
+        const relation = evidence && sessionId && url ? evidence.read({ sessionId, pullRequestUrl: url }) : undefined;
         return choices.map(async version => ({ relation: await relation, version }));
     });
     if (pending.length > 0) onChecking(pending.length);

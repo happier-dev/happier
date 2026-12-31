@@ -464,6 +464,7 @@ export {
 
 export {
   readPullRequestDeploymentEvidenceV1,
+  createDeploymentReleaseVersionEvidenceReaderV1,
   type PullRequestDeploymentEvidenceInputV1,
   type PullRequestDeploymentEvidenceV1,
 } from './executor/taskLinkedEvidence.js';

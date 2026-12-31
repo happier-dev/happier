@@ -65,7 +65,7 @@ describe('SCM Action parity', () => {
     expect(isExecutionRunStartRpcPurpose('review.follow_up', 'execution.run.start', method)).toBe(false);
   });
 
-  it.each(['scm.status.snapshot', 'scm.remote.pull', 'scm.pullRequest.get', 'scm.suggestion.apply', 'scm.diffSummary.capture'] as const)('routes %s to its admitted Session without borrowing another Machine or default Session', async actionId => {
+  it.each(['scm.status.snapshot', 'scm.log.list', 'scm.remote.pull', 'scm.pullRequest.get', 'scm.suggestion.apply', 'scm.diffSummary.capture'] as const)('routes %s to its admitted Session without borrowing another Machine or default Session', async actionId => {
     type Deps = import('./executor/types.js').ActionExecutorDeps;
     const calls: unknown[] = [];
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'scm.remote.pull': ['cli'], 'scm.suggestion.apply': ['cli'] } });

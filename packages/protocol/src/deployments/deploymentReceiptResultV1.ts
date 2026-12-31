@@ -14,6 +14,22 @@ export const DeploymentNativeCleanupWarningV1Schema = lazyZodSchema(() => z.stri
 }));
 export type DeploymentNativeCleanupWarningV1 = z.infer<typeof DeploymentNativeCleanupWarningV1Schema>;
 
+/** Opt in to the Home's Machine-admission projection on the existing receipt POST. */
+export const DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1 = 'application/vnd.happier.deployment-visitor-versions.v1+json';
+
+const visitorVersionIdentity = { key: z.string().check(z.minLength(1)), versionId: z.string().check(z.minLength(1)) };
+export const DeploymentVisitorVersionEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
+  ...visitorVersionIdentity, contained: z.boolean(),
+}));
+export type DeploymentVisitorVersionEvidenceV1 = z.infer<typeof DeploymentVisitorVersionEvidenceV1Schema>;
+export const DeploymentVisitorVersionCandidateV1Schema = lazyZodSchema(() => z.strictObject({
+  ...visitorVersionIdentity,
+  content: z.strictObject({
+    artifactId: DeploymentIdentifierV1Schema, headerVersion: DeploymentRevisionV1Schema, bodyVersion: DeploymentRevisionV1Schema,
+  }),
+}));
+export type DeploymentVisitorVersionCandidateV1 = z.infer<typeof DeploymentVisitorVersionCandidateV1Schema>;
+
 /** Accepted deployment outcomes shared by semantic parents and storage transports. */
 export const DeploymentReceiptAcceptedResultV1Schema = lazyZodSchema(() => {
   const result = { ok: z.literal(true), environmentId: DeploymentIdentifierV1Schema, revision: DeploymentRevisionV1Schema };
@@ -21,6 +37,7 @@ export const DeploymentReceiptAcceptedResultV1Schema = lazyZodSchema(() => {
     z.strictObject({ ...result, deploymentId: DeploymentIdentifierV1Schema,
       deploymentRevision: DeploymentRevisionV1Schema, state: DeploymentStateV1Schema,
       environmentRemoved: z.optional(z.literal(true)), previewCleanup: z.optional(DeploymentPreviewCleanupV1Schema),
+      visitorVersionCandidates: z.optional(z.array(DeploymentVisitorVersionCandidateV1Schema)),
       nativeCleanupWarnings: z.optional(z.array(DeploymentNativeCleanupWarningV1Schema)) }),
     z.strictObject({ ...result, kind: z.literal('pending'), actionOperationId: DeploymentIdentifierV1Schema,
       operation: z.optional(ActionOperationAddressV1Schema) }),

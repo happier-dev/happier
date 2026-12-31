@@ -6,6 +6,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetGeneratedDomainAddInputV1ProtocolSchema }
@@ -1464,14 +1465,21 @@ describe('installed deployment storage and target composition', () => {
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');
     });
 
-    it.each(['build', 'member', 'member after outages', 'member with a late result', 'rollback with a recorded member result', 'rollback with a pending member result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
+    it.each(['build', 'member', 'member after outages', 'member with a late result', 'rollback with a recorded member result', 'rollback with one Visitor Release comparison', 'rollback with twenty Visitor Release comparisons', 'rollback with slow Visitor Release comparisons', 'rollback with a pending member result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
         const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const kind = scenario === 'build' ? 'build' : 'member';
         const rollback = scenario.startsWith('rollback');
+        const visitorRelease = scenario.includes('Visitor Release');
+        const includesForeignSession = scenario === 'rollback with twenty Visitor Release comparisons';
+        const slowEvidence = scenario === 'rollback with slow Visitor Release comparisons';
+        const recordsMember = visitorRelease || scenario === 'rollback with a recorded member result';
         const actionId = rollback ? 'deployments.rollback' : 'deployments.deploy';
         const remoteMember = { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const };
         const remoteKeys = tweetnacl.sign.keyPair();
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
+        const installedCredentials: StoredCredentials = visitorRelease
+            ? { token: `h.${Buffer.from(JSON.stringify({ sub: 'machine-owner' })).toString('base64url')}.s`, encryption: null }
+            : credentials;
         const environment = createDeploymentEnvironmentDetailV1();
         environment.environment.owner = { kind: 'account', accountId: 'owner' };
         environment.environment.buildMachineId = 'future-builder';
@@ -1505,6 +1513,31 @@ describe('installed deployment storage and target composition', () => {
         put(environment.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, environment.content);
         put(link.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, {});
         put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
+        const mergeSha = 'c'.repeat(40);
+        const prUrl = 'https://github.com/acme/app/pull/42';
+        const source = receipt.content.sourceIntent;
+        if (visitorRelease && source.kind !== 'repository') throw new Error('Expected a pinned repository fixture');
+        const releaseSha = source.kind === 'repository' ? source.sha : undefined;
+        const candidateCount = scenario === 'rollback with twenty Visitor Release comparisons' ? 20 : 1;
+        const candidates = Array.from({ length: candidateCount }, (_, index) => ({
+            key: `flag-${index}`, versionId: 'b', content: { artifactId: 'private-visitor-draft', headerVersion: 1, bodyVersion: 1 },
+        }));
+        const foreign = { key: 'foreign-flag', versionId: 'b',
+            content: { artifactId: 'private-visitor-foreign', headerVersion: 1, bodyVersion: 1 } };
+        if (visitorRelease) {
+            const linkedSessions = [['private-visitor-draft', 'building-session']];
+            if (includesForeignSession) linkedSessions.push(['private-visitor-foreign', 'foreign-session']);
+            for (const [artifactId, sessionId] of linkedSessions) {
+                put(artifactId, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, {
+                    title: null, sentence: null, choices: [{ id: 'b', name: 'B', sentence: null }],
+                    links: { session: { id: sessionId }, pullRequest: { url: prUrl, providerId: 'github' } },
+                });
+            }
+        }
+        const signedReports: unknown[] = [];
+        const evidenceReads: string[] = [];
+        let draftReads = 0;
+        let comparisonCancelled = false;
         let environmentReads = 0;
         if (rollback) {
             retained.content = { ...receipt.content, machineResults: retained.content.machineResults };
@@ -1537,14 +1570,20 @@ describe('installed deployment storage and target composition', () => {
                 const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, packet.params, packet.method);
                 const child = DeploymentChildRpcV1Schema.parse(decoded.params);
                 issuedChildren.push(child);
-                if (scenario === 'rollback with a recorded member result') recordRemoteResult();
+                if (visitorRelease) expect(evidenceReads).toContain('scm.log.list:building-session');
+                if (recordsMember) recordRemoteResult();
                 throw new Error('socket has been disconnected');
             };
             onTestFinished(() => { pendingSocket.acknowledgements.reply = undefined; });
         }
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(request.url!).pathname;
-            if (request.method === 'POST' && (path.endsWith('/deploy') || path.endsWith('/rollback'))) return { status: 200, data: result() };
+            if (request.method === 'POST' && (path.endsWith('/deploy') || path.endsWith('/rollback'))) {
+                if (!visitorRelease) expect(request.headers?.Accept).toBe('application/vnd.happier.deployment-visitor-versions.v1+json');
+                const visitorVersionCandidates = visitorRelease ? [...candidates, ...(includesForeignSession ? [foreign] : [])]
+                    : scenario === 'rollback with a recorded member result' ? [] : undefined;
+                return { status: 200, data: { ...result(), visitorVersionCandidates } };
+            }
             if (rollback && request.method === 'GET' && path.endsWith(`/receipts/${retained.deployment.id}`)) {
                 return { status: 200, data: DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment: retained.deployment }) };
             }
@@ -1558,6 +1597,10 @@ describe('installed deployment storage and target composition', () => {
             if (request.method === 'POST' && path.endsWith('/transitions')) {
                 const wire = z.record(z.string(), z.unknown()).parse(request.data);
                 dispatchTrace.push(`transition:${wire.state}`);
+                if (wire.visitorVersions !== undefined) {
+                    expect(wire.state).toBe('succeeded');
+                    signedReports.push(wire.visitorVersions);
+                }
                 if (scenario === 'quota transition') return { status: 413, data: DeploymentReceiptResultV1Schema.parse({
                     ok: false, error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 2,
                 }) };
@@ -1612,7 +1655,9 @@ describe('installed deployment storage and target composition', () => {
                 receiptReadsAfterTransition = 0;
                 return { status: 200, data: result() };
             }
-            if (request.method === 'GET' && path.endsWith(`/environments/${environment.environment.id}`)) environmentReads++;
+            if (request.method === 'GET' && path.endsWith(`/environments/${environment.environment.id}`)) {
+                environmentReads++;
+            }
             return { status: 200, data: DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
                 environment: environment.environment, secretScope: environment.secretScope, targetLinks: [link] }) };
         });
@@ -1644,7 +1689,12 @@ describe('installed deployment storage and target composition', () => {
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
-            return { status: 200, data: documents.get(path.split('/').at(-1)!) };
+            const id = path.split('/').at(-1)!;
+            if (id.startsWith('private-visitor-')) {
+                expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+                draftReads++;
+            }
+            return { status: 200, data: documents.get(id) };
         });
         vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
         vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'home' } } }));
@@ -1655,7 +1705,7 @@ describe('installed deployment storage and target composition', () => {
             privateKey: Buffer.from(keys.secretKey).toString('base64url') });
         const deps = createDaemonDeploymentActionDeps({
             resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
-            credentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
+            credentials, installedCredentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
             runtime: createOwnServerDeploymentRuntimeForHost({ credentials, serverId: 'home', serverHttpBaseUrl: 'https://dispatch.test', machineId: 'machine-a',
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
                 acquirePluginRuntimeRegistryLease: async () => { throw new Error('Transport refusal must not acquire native work'); } }) });
@@ -1666,18 +1716,61 @@ describe('installed deployment storage and target composition', () => {
         const target = { kind: 'machine' as const, machineId: 'machine-a' };
         const envelope = { v: 1 as const, requestId: 'dispatch-request', target, input };
         const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'dispatch-root', binding: {
+        const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'dispatch-root', binding: {
             serverIdentityId: 'home', accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
             admittedMachineRole: 'manage',
-            custodianAccountId: 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId,
+            custodianAccountId: visitorRelease ? 'machine-owner' : 'owner', machineId: 'machine-a', installationId: 'installation-a', actionId,
             environmentId: environment.environment.id, deploymentChildRoot: true, requestId: envelope.requestId, accountEncryptionMode: 'plain', target, requestEnvelopeDigest,
             deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ accountId: 'owner', serverIdentityId: 'home',
                 actionId, requestId: envelope.requestId, requestEnvelopeDigest,
                 environmentId: environment.environment.id, source: { id: environment.environment.projectSourceId, revision: 1 } }) } });
+        const authorization = visitorRelease ? sealExternalActionRequesterAccountContextV1({ authorization: root,
+            purpose: { kind: 'external_action' }, credentials: { token: credentials.token },
+            ...installationRecipientFixture(keys), randomBytes: length => new Uint8Array(randomBytes(length)),
+        }) : root;
         const requester = await prepareRequesterAccountActionContext({ authorization, purpose: { kind: 'external_action' },
             machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
-            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://dispatch.test', ownCredentials: credentials,
-            isCurrent: async () => true, createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps }) });
+            serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://dispatch.test', ownCredentials: installedCredentials,
+            isCurrent: async () => true, createExecutor: admitted => {
+                const transportDeps = { ...createUnavailableActionTransportDeps(), ...deps };
+                if (!visitorRelease) return createActionExecutor(transportDeps);
+                expect(admitted.credentials.token).toBe(credentials.token);
+                return createActionExecutor({ ...transportDeps,
+                    getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
+                    resolveSessionReference: async ({ actionId, sessionId, context }) => {
+                        expect(context.expectedSessionAddress).toEqual({ serverId: 'home', sessionId });
+                        expect(context.runtimeAccountId).toBe('owner');
+                        if (sessionId === 'foreign-session') {
+                            evidenceReads.push(`${actionId}:denied:${sessionId}`);
+                            return { kind: 'none' };
+                        }
+                        expect(sessionId).toBe('building-session');
+                        return { kind: 'unique', address: { serverId: 'home', sessionId } };
+                    },
+                    async scmActionExecute({ actionId: id, input, context }) {
+                        const sessionId = context.defaultSessionId;
+                        expect(sessionId).toBe('building-session');
+                        expect(context.runtimeAccountId).toBe('owner');
+                        evidenceReads.push(`${id}:${sessionId}`);
+                        if (id === 'scm.pullRequest.get') return { success: true, pullRequest: {
+                            provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                            title: 'Visitor version', url: prUrl, baseBranch: 'main', headBranch: 'visitor-feature',
+                            state: 'merged', mergeCommitSha: mergeSha,
+                        } };
+                        expect(input).toMatchObject({ revisionRange: { baseOid: mergeSha, headOid: releaseSha } });
+                        if (slowEvidence) {
+                            const signal = context.signal;
+                            if (!signal) throw new Error('Expected the release observation signal');
+                            await new Promise<void>(resolve => signal.addEventListener('abort', () => {
+                                comparisonCancelled = true;
+                                resolve();
+                            }, { once: true }));
+                        }
+                        return { success: true, revisionRange: { kind: 'revisionRange',
+                            baseOid: mergeSha, headOid: releaseSha, historyComplete: true, graphRelation: 'forward' } };
+                    },
+                });
+            } });
         if (!requester) throw new Error('Expected admitted requester custody');
         let dispatchAuthorization = scenario === 'missing custody' ? authorization : requester.authorization;
         if (scenario === 'native Session member') {
@@ -1709,16 +1802,34 @@ describe('installed deployment storage and target composition', () => {
                 ...(kind === 'member' ? { phase: 'activate', selectedDeploymentId: receipt.deployment.id } : {}) });
             expect(await isReviewedDeploymentChild({ authorization: requester.authorization, envelope,
                 actionId, machineId: child.machineId, params: child })).toBe(true);
-            const settled = await deps.deploymentAction(actionId, input, { externalActionExecutionAuthorization: dispatchAuthorization,
+            const settled = await deps.deploymentAction(actionId, input, { surface: 'cli', authority: 'present_user',
+                actionCaller: { kind: 'host' }, externalActionExecutionAuthorization: dispatchAuthorization,
                 ...(scenario === 'missing envelope' ? {} : { originalActionEnvelope: envelope }), externalActionTarget: target,
                 operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } });
             if (rollback) {
-                const expectedState = scenario === 'rollback with a recorded member result' ? 'succeeded' : 'outcome_unknown';
+                const expectedState = recordsMember ? 'succeeded' : 'outcome_unknown';
                 expect(issuedChildren, JSON.stringify({ settled, dispatchTrace })).toMatchObject([
                     { actionId, kind: 'member', phase: 'activate', machineId: remoteMember.machineId,
                         installationId: remoteMember.installationId, actionOperationId: receipt.deployment.actionOperationId },
                 ]);
                 expect(receipt.deployment.state, JSON.stringify({ settled, dispatchTrace })).toBe(expectedState);
+                if (visitorRelease) {
+                    expect(draftReads).toBe(includesForeignSession ? 2 : 1);
+                    expect(evidenceReads.toSorted()).toEqual([
+                        'scm.log.list:building-session', 'scm.pullRequest.get:building-session',
+                        ...(includesForeignSession ? ['scm.pullRequest.get:denied:foreign-session'] : []),
+                    ]);
+                    expect(comparisonCancelled).toBe(slowEvidence);
+                    expect(signedReports).toEqual(slowEvidence ? [] : [expect.arrayContaining(
+                        candidates.map(({ key, versionId }) => ({ key, versionId, contained: true })),
+                    )]);
+                    if (!slowEvidence) expect(signedReports[0]).toHaveLength(candidateCount);
+                    expect(settled).not.toHaveProperty('visitorVersionCandidates');
+                } else {
+                    expect(signedReports).toEqual([]);
+                    expect(draftReads).toBe(0);
+                    expect(evidenceReads).toEqual([]);
+                }
                 if (expectedState === 'succeeded') {
                     expect(settled).toMatchObject({ ok: true, state: 'succeeded' });
                     expect(receipt.content.machineResults).toMatchObject([{ activation: 'succeeded', health: 'healthy' }]);

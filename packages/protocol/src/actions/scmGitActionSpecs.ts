@@ -237,6 +237,9 @@ const worktreeRemoveInputFields = [
   { path: 'discardUncommittedChanges', title: 'Uncommitted changes that may be lost', widget: 'text' },
 ] as const;
 
+const SessionScmLogInputSchema = lazyZodSchema(() => z.safeExtend(scm.ScmLogListRequestSchema, {
+  sessionId: z.optional(SessionTargetV1Schema),
+}));
 const SessionScmStatusInputSchema = lazyZodSchema(() => z.extend(scm.ScmStatusSnapshotRequestSchema, {
   sessionId: z.optional(SessionTargetV1Schema),
 }));
@@ -271,7 +274,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   ScmActionSpecDefinition<'scm.commit.undoLast', typeof scm.ScmCommitUndoLastRequestSchema, typeof scm.ScmCommitUndoLastResponseSchema>,
   ScmActionSpecDefinition<'scm.commit.backout', typeof scm.ScmCommitBackoutRequestSchema, typeof scm.ScmCommitBackoutResponseSchema>,
   ScmActionSpecDefinition<'scm.history.entries', ReturnType<typeof z.lazy<typeof ScmHistoryEntriesInputV1Schema>>, ReturnType<typeof z.lazy<typeof ScmHistoryEntriesResponseSchema>>>,
-  ScmActionSpecDefinition<'scm.log.list', typeof scm.ScmLogListRequestSchema, typeof scm.ScmLogListResponseSchema>,
+  ScmActionSpecDefinition<'scm.log.list', typeof SessionScmLogInputSchema, typeof scm.ScmLogListResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.list', typeof branches.ScmBranchListRequestSchema, typeof branches.ScmBranchListResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.create', typeof branches.ScmBranchCreateRequestSchema, typeof branches.ScmBranchCreateResponseSchema>,
   ScmActionSpecDefinition<'scm.branch.checkout', typeof branches.ScmBranchCheckoutRequestSchema, typeof branches.ScmBranchCheckoutResponseSchema>,
@@ -670,6 +673,8 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   defineScmActionSpec({
     id: 'scm.log.list', returnsContent: 'none', approval: {result: 'required'},
     examples: { voice: { argsExample: '{"limit":5}' } },
+    sessionTarget: { field: 'sessionId', cardinality: 'one' },
+    executionPlacementForInput: sessionScmExecutionPlacement,
     title: 'Log list',
     description: 'Log list in the explicitly selected source-control repository.',
     safety: 'safe',
@@ -677,7 +682,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
     bindings: { rpcMethod: 'scm.log.list' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     sideEffectClass: 'read', localRepository: 'read',
-    inputSchema: scm.ScmLogListRequestSchema,
+    inputSchema: SessionScmLogInputSchema,
     outputSchema: scm.ScmLogListResponseSchema,
     inputHints: {
       description: 'Read commit history for the selected repository.',

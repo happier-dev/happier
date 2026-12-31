@@ -80,7 +80,7 @@ import { DeploymentChildRpcV1Schema } from '@happier-dev/protocol/deployments/de
 import { isDeploymentDomainChildActionIdV1, deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { ActionExecutorContext, ActionExecutorDeps, DeploymentDomainHeaderV1, DeploymentTargetLinkHeaderV1, DeploymentDeployInputV1, DeploymentEnvironmentCreateIntentInputV1, DeploymentTransitionInputV1, DeploymentTeardownInputV1, DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentCreationReviewV1Schema, type DeploymentVisitorVersionCandidateV1, type DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type HostReviewedChildrenPlanV1, readHostAdmittedReviewedChildV1, readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1, readHostReviewedChildOperationV1, retainHostReviewedChildAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { admitForkPreviewDeploymentForHost, prepareForkPreviewCreateForHost, readForkPreviewSourceEnrollmentForHost,
     type ForkCurrentPullRequestReader } from './forkPreviewCreateForHost';
@@ -98,9 +98,9 @@ import { createDeploymentReceiptArtifactHeaderV1, resolveStatelessDeploymentMove
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { findExistingNativeComposeTargetLinkV1, isCurrentDeploymentTargetLinkV1, isCurrentManagedDataLinkV1, isManagedPostgresqlDataLinkV1,
     readCreatedPlatformResourceName } from '@happier-dev/deployments';
-import type { LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readDeploymentArtifactContentV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentMemberVersionProjectionV1, deploymentDomainProbeVantageV1,
     projectDeploymentDomainHealthFactsV1 } from '@happier-dev/deployments';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -143,6 +143,8 @@ import { readDeploymentUniformTargetLinkRevisionV1 } from './deploymentUniformPr
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
 import { admitPromotionArtifactForTarget, readStoredPromotionCandidateForHost, createStoredPromotionReceiptContentForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { preparePromotionForHost } from './preparePromotionForHost';
+import { createDeploymentReleaseVersionEvidenceReaderV1 } from '@happier-dev/protocol/actions';
+import { DeploymentVersionDraftV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { projectDeploymentReviewRevisionV1, type DeploymentPromotionReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { previewDeploymentFolderOnHost } from './readDeploymentSourceIntentForHost';
 import { isDeploymentPromoteActionIdV1, isDeploymentMembershipActionIdV1,
@@ -663,7 +665,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         ...request, nativeIncumbentSource }) } }, authorization) };
             }
             const databaseRead = sizeAdmission(context);
-            return readDeploymentReceiptForHost({ environmentId, deploymentId, context }, {
+            const receipt = await readDeploymentReceiptForHost({ environmentId, deploymentId, context }, {
                 open: databaseRead ? async (artifactId, current) => {
                     const { environment, targetLinks } = await readEnvironmentMetadata({ environmentId, context: current });
                     return openDatabaseContent(artifactId, current, databaseRead.forContent(environment, targetLinks));
@@ -672,6 +674,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 async readMetadata(request) {
                     return readReceiptMetadata(request.environmentId, request.deploymentId, request.context);
                 } });
+            // The release's exact receipt is already opened by both computer execution paths.
+            compareReleaseObservation(context, receipt.deployment.id, receipt.content);
+            return receipt;
         },
         async readReceipt(request: Parameters<OwnServerDeploymentTargetHostInput['readReceipt']>[0]): ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']> {
             return narrowNativeReceipt(await targetHostReaders.readAnyReceipt(request));
@@ -1117,6 +1122,9 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const settled = ['succeeded', 'running_unverified', 'failed', 'cancelled', 'outcome_unknown'].includes(request.state);
                 const needsEnvironmentMetadata = !restoring && receipt.operation !== 'teardown'
                     && (request.state === 'succeeded' || request.state === 'running_unverified');
+                const observation = (request.context as ReleaseObservationContext)[releaseObservation];
+                const releaseSha = content && (request.state === 'running' || request.state === 'succeeded')
+                    ? compareReleaseObservation(request.context, request.deploymentId, content) : undefined;
                 if (content && receipt.contentArtifactId === null) return failure('deployment_content_unavailable');
                 let contentReference: Pick<DeploymentTransitionInputV1, 'contentArtifactId' | 'contentHeaderVersion' | 'contentBodyVersion'> | undefined;
                 // Recovery records its reason through the same atomic receipt
@@ -1163,6 +1171,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         actionOperationId: receipt.actionOperationId,
                         targetLink: link, content: DeploymentOwnServerContentV1Schema.parse(content) }) : undefined;
                 if (link && uniformProof == null) return failure('deployment_conflict');
+                const visitorVersions = request.state === 'succeeded' && observation?.deploymentId === request.deploymentId
+                    ? observation.finish(releaseSha) : undefined;
                 const body: Omit<DeploymentTransitionInputV1, 'proof'> = {
                     serverId: request.context.externalActionExecutionAuthorization?.binding.serverIdentityId ?? host.serverId,
                     environmentId: request.environmentId, deploymentId: request.deploymentId,
@@ -1173,6 +1183,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         telemetryTokenHash: request.telemetryTokenHash } : {}),
                     ...contentReference, ...(prepared ? { contentUpdate: prepared.mutation } : {}),
                     ...uniformProof,
+                    ...(visitorVersions?.length && uniformProof && !('servingDeploymentId' in uniformProof)
+                        && link?.id === environment?.environment.runtimeTargetLinkId ? { visitorVersions } : {}),
                     ...(request.teardownProof ? { teardownProof: request.teardownProof } : {}),
                 };
                 const proof = signMachineInstallationProof({ payload: { version: 1, machineId: host.machineId,
@@ -1610,7 +1622,103 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 preview: review(selected.controllerMachineId, selected.buildMachineId) };
         } catch (error) { return failure(context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
     }
-    const dispatchReceipt: NonNullable<Parameters<typeof createCliDeploymentActionDeps>[0]['dispatchReceipt']> = async request => {
+    type DispatchReceipt = Parameters<typeof createCliDeploymentActionDeps>[0]['dispatchReceipt'];
+    const releaseObservation = Symbol('releaseObservation');
+    type ReleaseObservationContext = ActionExecutorContext & Readonly<{
+        [releaseObservation]?: ReturnType<typeof startReleaseObservation>;
+    }>;
+
+    function compareReleaseObservation(context: ActionExecutorContext, deploymentId: string, content: DeploymentContentV1) {
+        const observation = (context as ReleaseObservationContext)[releaseObservation];
+        if (observation?.deploymentId !== deploymentId) return undefined;
+        try {
+            // A provider can report what it actually built. A reference's preview commit is not a build result.
+            const revision = content.sourceIntent?.kind === 'repository' ? projectDeploymentReviewRevisionV1(content) : null;
+            const sha = content.platform?.observation.builtSha ?? (revision?.kind === 'repository' ? revision.sha : undefined);
+            if (sha) observation.compare(sha);
+            return sha;
+        } catch {
+            // Unreadable release facts leave containment unknown; the release goes on.
+            return undefined;
+        }
+    }
+
+    function startReleaseObservation({ receipt, context }: Parameters<DispatchReceipt>[0]) {
+        const candidates = receipt.visitorVersionCandidates;
+        const authorization = context.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionTransportContext(authorization);
+        const executor = authorization?.requesterAccountExecutor;
+        if (!candidates?.length || !requester || !executor || context.signal?.aborted) return undefined;
+        const accountId = requester.authorization.binding.accountId;
+        const serverIdentityId = requester.authorization.binding.serverIdentityId;
+        const abort = new AbortController();
+        const signal = context.signal ? AbortSignal.any([context.signal, abort.signal]) : abort.signal;
+        const serverHttpBaseUrl = requester.serverHttpBaseUrl;
+        const store = createCredentialedAccountArtifactStore(requester.credentials, { serverIdentityId });
+        const openLinks = async (ref: DeploymentVisitorVersionCandidateV1['content']) => {
+            try {
+                const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(ref.artifactId, {
+                    signal, prepareRecipients: false, includeSharedAudience: false,
+                }));
+                const draft = readDeploymentArtifactContentV1({
+                    contentArtifactId: ref.artifactId,
+                    contentHeaderVersion: ref.headerVersion,
+                    contentBodyVersion: ref.bodyVersion,
+                }, artifact, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+                const sessionId = draft.ok ? draft.content.links?.session?.id : undefined;
+                const pullRequestUrl = draft.ok ? draft.content.links?.pullRequest?.url : undefined;
+                if (sessionId && pullRequestUrl) return { sessionId, pullRequestUrl };
+            } catch {
+                // Refused, stale or unreadable private drafts leave containment unknown.
+            }
+        };
+        const opened = new Map<string, ReturnType<typeof openLinks>>();
+        const drafts = candidates.map(({ key, versionId, content: ref }) => {
+            const artifactRevision = JSON.stringify([ref.artifactId, ref.headerVersion, ref.bodyVersion]);
+            let links = opened.get(artifactRevision);
+            if (!links) {
+                links = openLinks(ref);
+                opened.set(artifactRevision, links);
+            }
+            return { key, versionId, links };
+        });
+        const evidence: DeploymentVisitorVersionEvidenceV1[] = [];
+        let releaseSha: string | undefined;
+        return {
+            deploymentId: receipt.deploymentId,
+            compare(sha: string) {
+                if (releaseSha || signal.aborted) return;
+                releaseSha = sha;
+                const execute: Parameters<typeof createDeploymentReleaseVersionEvidenceReaderV1>[0] = (actionId, input, sessionId) => {
+                    signal.throwIfAborted();
+                    if (!sessionId) throw new Error('Release evidence requires a building Session');
+                    return executor.execute(actionId, { ...readRecord(input), sessionId }, {
+                        surface: context.surface, authority: context.authority, actionCaller: context.actionCaller,
+                        runtimeAccountId: accountId, expectedAccountId: accountId, serverId: context.serverId ?? serverIdentityId,
+                        serverIdentityId, defaultSessionId: sessionId, expectedSessionAddress: { serverId: serverIdentityId, sessionId },
+                        interactivePresentation: 'unavailable', signal,
+                    });
+                };
+                const reader = createDeploymentReleaseVersionEvidenceReaderV1(execute, sha);
+                for (const { key, versionId, links } of drafts) {
+                    void links.then(async links => {
+                        if (!links || signal.aborted) return;
+                        const relation = await reader.read(links);
+                        if (relation !== undefined && !signal.aborted) {
+                            evidence.push({ key, versionId, contained: relation !== 'diverged' });
+                        }
+                    });
+                }
+            },
+            finish(expectedSha: string | undefined) {
+                abort.abort();
+                return expectedSha && expectedSha === releaseSha && !context.signal?.aborted ? evidence : undefined;
+            },
+            cancel: () => abort.abort(),
+        };
+    }
+
+    const dispatchAdmittedReceipt: DispatchReceipt = async request => {
         let providerTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
         let teardownResumed = false;
         let admittedTeardownReceipt: DeploymentReceiptDetailV1 | undefined;
@@ -1707,6 +1815,21 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         return !domainWarnings.length || !removed.ok || 'kind' in removed ? removed
             : { ...removed, nativeCleanupWarnings: [...domainWarnings, ...removed.nativeCleanupWarnings ?? []] };
     };
+    const dispatchReceipt: DispatchReceipt = async request => {
+        let observation: ReturnType<typeof startReleaseObservation>;
+        try {
+            observation = startReleaseObservation(request);
+        } catch {
+            // Optional evidence setup cannot prevent the admitted release.
+        }
+        if (!observation) return dispatchAdmittedReceipt(request);
+        const context = { ...request.context, [releaseObservation]: observation };
+        try {
+            return await dispatchAdmittedReceipt({ ...request, context });
+        } finally {
+            observation.cancel();
+        }
+    };
     const platformVariables = createPlatformVariablesForHost({ withTargetRole: contributedTarget.withTargetRole,
         readEnvironment: targetHostReaders.readEnvironment });
     const dataRoleBindings = createOwnServerDataRoleBindingsForHost({ ...targetHost, open: openEnvironmentContent, sendChild,
@@ -1773,6 +1896,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     && current.installationId === member.installationId))) return failure('deployment_conflict');
             return null;
         },
+        requestVisitorVersionCandidates: true,
         dispatchReceipt,
     });
     async function readRuntimeLinkTarget(source: DeploymentTargetLinkCreateIntentInputV1['source']) {

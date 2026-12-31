@@ -13,6 +13,7 @@ import {
     type DeploymentVersionKeepInputV1Schema, type DeploymentVersionListInputV1Schema, type DeploymentVersionSaveInputV1Schema,
     type DeploymentVersionPauseInputV1Schema, type DeploymentVersionSetAudienceInputV1Schema, type DeploymentVersionStartInputV1Schema, type DeploymentVersionStopInputV1Schema, type DeploymentVersionTurnOffInputV1Schema,
 } from '@happier-dev/protocol';
+import type { DeploymentVisitorVersionCandidateV1, DeploymentVisitorVersionEvidenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { z } from 'zod';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
     deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestRuleV1,
@@ -632,21 +633,60 @@ export async function recordHostedVersionAllowanceGapInTx(tx: Tx, environmentId:
     }
 }
 
-export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: string,
-    gap: VersionComparisonInputV1['gaps'][number]): Promise<void> {
-    await lockDeploymentEnvironmentInTx(tx, environmentId);
+function releaseComparedVersionIds(storedServing: unknown, comparison: HostedCountedPlan['comparison']): string[] {
+    const { data: serving } = DeploymentVersionServingV1Schema.safeParse(storedServing);
+    if (!serving || serving.test?.state !== 'running') return [];
+    const { test } = serving;
+    if (comparison.testId !== test.id || comparison.round !== test.round) return [];
+    const assigned = new Set(test.shares.filter(share => share.percent > 0).map(share => share.versionId));
+    return serving.versions.filter(version => version.id !== serving.originalVersionId
+        && version.value.kind === 'branch' && assigned.has(version.id)).map(version => version.id);
+}
+
+/** The admitted Machine gets sealed content coordinates. It reads the links with the requester's access. */
+export async function readDeploymentVisitorVersionCandidatesInTx(tx: Tx, environmentId: string): Promise<DeploymentVisitorVersionCandidateV1[]> {
     const rows = await tx.deploymentVersion.findMany({
         where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
-        select: { id: true, revision: true, countedPlan: true },
+        select: { key: true, serving: true, countedPlan: true, contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true },
     });
-    for (const { id, revision, countedPlan } of rows) {
-        const plan = hostedCountedPlan.parse(countedPlan);
+    return rows.flatMap(row => {
+        const { data: plan } = hostedCountedPlan.safeParse(row.countedPlan);
+        if (!plan || row.contentArtifactId === null || row.contentHeaderVersion === null || row.contentBodyVersion === null) return [];
+        const content = { artifactId: row.contentArtifactId, headerVersion: row.contentHeaderVersion, bodyVersion: row.contentBodyVersion };
+        return releaseComparedVersionIds(row.serving, plan.comparison).map(versionId => ({ key: row.key, versionId, content }));
+    });
+}
+
+export async function recordHostedVersionEvidenceGapInTx(tx: Tx, environmentId: string,
+    gap: VersionComparisonInputV1['gaps'][number], visitorVersions?: readonly DeploymentVisitorVersionEvidenceV1[]): Promise<void> {
+    // Successful release settlement already holds the Environment lock.
+    if (!visitorVersions) await lockDeploymentEnvironmentInTx(tx, environmentId);
+    const evidence = visitorVersions ? Map.groupBy(visitorVersions, report => report.key) : undefined;
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId, countedPlan: { not: prismaRuntime.DbNull } },
+        select: { id: true, revision: true, countedPlan: true, ...(evidence ? { key: true, serving: true } : {}) },
+    });
+    for (const row of rows) {
+        const reports = evidence?.get(row.key);
+        if (evidence && !reports) continue;
+        const plan = reports ? hostedCountedPlan.safeParse(row.countedPlan).data : hostedCountedPlan.parse(row.countedPlan);
+        if (!plan) continue;
         const comparison = plan.comparison;
-        if (gap.since >= comparison.evidenceEndsAt || (gap.until ?? Infinity) <= comparison.enrollmentStartsAt
-            || comparison.gaps.some(existing => existing.reason === gap.reason)) continue;
-        await updateDeploymentVersionInTx(tx, { id, revision }, {
-            countedPlan: { ...plan, comparison: { ...comparison, gaps: [...comparison.gaps, gap] } },
-        });
+        const activeIds = reports ? new Set(releaseComparedVersionIds(row.serving, comparison)) : undefined;
+        const active = reports?.filter(report => activeIds?.has(report.versionId));
+        if (active?.length === 0) continue;
+        let gaps = comparison.gaps;
+        if (active && active.every(report => report.contained)) {
+            const open = gaps.find(existing => existing.reason === gap.reason && existing.until === undefined);
+            if (!open) continue;
+            gaps = gaps.map(existing => existing === open ? { ...existing, until: gap.since } : existing);
+        } else {
+            if (gap.since >= comparison.evidenceEndsAt || (gap.until ?? Infinity) <= comparison.enrollmentStartsAt
+                || gaps.some(existing => existing.reason === gap.reason && (gap.reason !== 'rollback'
+                    || existing.since < (gap.until ?? Infinity) && gap.since < (existing.until ?? Infinity)))) continue;
+            gaps = [...gaps, gap];
+        }
+        await updateDeploymentVersionInTx(tx, row, { countedPlan: { ...plan, comparison: { ...comparison, gaps } } });
     }
 }
 

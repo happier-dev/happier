@@ -221,3 +221,33 @@ export function createTodoLinkedEvidenceReaderV1(execute: ExecuteEvidenceAction)
     },
   };
 }
+
+/** Share PR reads and exact commit comparisons within one release, under each building Session. */
+export function createDeploymentReleaseVersionEvidenceReaderV1(execute: ExecuteEvidenceAction, releaseSha: string) {
+  const evidence = createTodoLinkedEvidenceReaderV1(execute);
+  const pullRequests = new Map<string, ReturnType<typeof evidence.readPullRequest>>();
+  const comparisons = new Map<string, ReturnType<typeof evidence.compareCommit>>();
+  return {
+    async read({ sessionId, pullRequestUrl }: { sessionId: string; pullRequestUrl: string }): Promise<CommitComparison> {
+      try {
+        const pullRequestKey = JSON.stringify([sessionId, pullRequestUrl]);
+        let pullRequest = pullRequests.get(pullRequestKey);
+        if (!pullRequest) {
+          pullRequest = evidence.readPullRequest({ sessionId, prRef: { url: pullRequestUrl } });
+          pullRequests.set(pullRequestKey, pullRequest);
+        }
+        const pr = await pullRequest;
+        if (pr?.state !== 'merged' || !pr.mergeCommitSha) return undefined;
+        const compareKey = JSON.stringify([sessionId, pr.mergeCommitSha]);
+        let comparison = comparisons.get(compareKey);
+        if (!comparison) {
+          comparison = evidence.compareCommit({ sessionId, baseOid: pr.mergeCommitSha, headOid: releaseSha });
+          comparisons.set(compareKey, comparison);
+        }
+        return await comparison;
+      } catch {
+        return undefined;
+      }
+    },
+  };
+}

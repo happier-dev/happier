@@ -15,7 +15,7 @@ import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/p
 import {
     DeploymentActionInputSchemasV1 as inputs, DeploymentActionOutputSchemasV1 as outputs,
     DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
-    DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentCancelResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
+    DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1, DeploymentTransitionInputV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentCancelResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentActionFailureV1Schema,
     DeploymentTargetLinksListInputV1Schema, DeploymentTargetLinksListResultV1Schema,
     DeploymentEnvironmentAccessInputV1Schema, DeploymentEnvironmentAccessResultV1Schema,
     DEPLOYMENT_ENVIRONMENT_CONTROLLER_HTTP_PATH_TEMPLATE_V1, DeploymentEnvironmentControllerInputV1Schema, DeploymentEnvironmentControllerResultV1Schema,
@@ -605,7 +605,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const execution = readDeploymentExecutionEffectFromRequest(request);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'deploy',
-            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild), {
+            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild,
+            request.headers.accept === DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1), {
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
             });
         return reply.code(status(result)).send(result);
@@ -646,7 +647,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const execution = readDeploymentExecutionEffectFromRequest(request);
         const result = await inTx(tx => createDeploymentInTx(tx, request.userId, request.body, 'rollback',
-            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild), {
+            readTeamOperationAuthenticationFromRequest(request), execution?.binding, undefined, execution?.reviewedChild,
+            request.headers.accept === DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1), {
                 // The Environment row lock and revision CAS own receipt exclusion, as for deploy.
                 // A Serializable snapshot conflicts with unrelated Account cursor publication.
                 isolationLevel: deploymentWriteIsolationLevel(request.body.hostedCredential !== undefined),
@@ -658,7 +660,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError || request.body.environmentId !== request.params.environmentId) return reply.code(400).send(invalid);
         const result = await inTx(tx => promoteDeploymentInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), { isolationLevel: deploymentWriteIsolationLevel() });
+            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined,
+            request.headers.accept === DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/deployments/:deploymentId/transitions', {

@@ -28,7 +28,7 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { decideDeploymentVersionV1, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { decideDeploymentVersionV1, DeploymentVersionHostedCountedPlanV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { db } from '@/storage/db';
 import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
@@ -349,7 +349,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (onAnalyticsRead && init.signal && input.searchParams.get('readonly') === '2') {
                 return onAnalyticsRead(init.signal, input);
             }
-            if (sql.includes('SELECT * FROM grouped ORDER BY at, version')) return new Response();
+            if (/SELECT \* FROM (?:grouped|comparison_rows) ORDER BY at, version/.test(sql)) return new Response();
             if (sql.includes('SELECT assignedVersion AS version, COUNT(*) AS assigned') && sql.includes('COUNT(reached0)')) {
                 return new Response();
             }
@@ -1063,12 +1063,15 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
-    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
+    it.each(['finish after a worker restarts', 'stop during the read', 'finish with sealed content', 'reject a private measure ID', 'reject a private unit', 'reject a private filter value', 'keep the winner', 'record a rollback gap', 'record repeated rollback gaps', 'record signed activation gaps', 'keep a winner before outer expiry', 'record a winner after outer expiry', 'save a private draft after claim', 'finish while enrollment is paused', 'reweight with prior visitors', 'read running without private content', 'stop early', 'keep early', 'turn off early', 'stop with store away', 'stop with writes pending', 'stop as enrollment starts'] as const)('closes counted versions: %s', async mode => {
         vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
         vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
         const lateWinner = mode === 'record a winner after outer expiry';
         const extendedWinner = mode === 'keep a winner before outer expiry';
-        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner;
+        const signedActivation = mode === 'record signed activation gaps';
+        const rollback = mode === 'record a rollback gap' || mode === 'record repeated rollback gaps' || signedActivation;
+        const autoKeep = mode === 'keep the winner' || extendedWinner || lateWinner || rollback;
+        const keepsWinner = autoKeep && !lateWinner && !rollback;
         const emptyPeriod = mode === 'stop as enrollment starts';
         const early = emptyPeriod || mode === 'read running without private content' || mode === 'stop early' || mode === 'keep early' || mode === 'turn off early'
             || mode === 'stop with store away' || mode === 'stop with writes pending';
@@ -1110,7 +1113,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         let updatedDraftContent: typeof content;
         const saved = await write('save', { expectedRevision: null, serving: {
             versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
-                { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                { id: 'b', value: rollback ? { kind: 'branch', name: 'alternative' } : { kind: 'text', text: 'Alternative' } }],
             originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
             allowedOrigins: [],
         }, ...(content ? { content } : early ? {} : { draft: { title, sentence: 'Research notes', choices: [] } }) });
@@ -1245,8 +1248,86 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
         const claim = (workerId: string) => claimNextCloudAutomationRun({ workerId });
         const pass = () => runAutomationScheduleWorkerPass({ now: new Date() });
+        const rollbackGaps: Array<{ reason: 'rollback'; since: number; until?: number }> = rollback && !signedActivation
+            ? [{ reason: 'rollback' as const, since: enrollmentEndsAt - 4000, until: enrollmentEndsAt - 3000 }]
+            : [];
+        if (mode === 'record repeated rollback gaps') {
+            rollbackGaps.push({ reason: 'rollback', since: enrollmentEndsAt - 2000, until: enrollmentEndsAt - 1000 });
+        }
         vi.useFakeTimers({ toFake: ['Date'] });
         try {
+            if (signedActivation) {
+                const installKeys = tweetnacl.sign.keyPair();
+                const installationId = randomUUID();
+                const other = await fixture(false, f.ownerId);
+                const sibling = await db.deploymentVersion.create({ data: {
+                    environmentId: other.environmentId, key, revision: internal.revision,
+                    serving: DeploymentVersionServingV1Schema.parse(internal.serving),
+                    countedPlan: internal.countedPlan as NonNullable<typeof internal.countedPlan>,
+                } });
+                const savedEnvironment = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environmentId } });
+                const machine = await db.machine.update({ where: { id: savedEnvironment.controllerMachineId! },
+                    data: { installationId, installationPublicKey: new Uint8Array(installKeys.publicKey) } });
+                const target = await db.deploymentTargetLink.findFirstOrThrow({ where: { environmentId: f.environmentId, role: 'runtime' } });
+                await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: { runtimeTargetLinkId: target.id } });
+                let linkRevision = target.revision;
+                const readGaps = async (id: string) => {
+                    const { countedPlan } = await db.deploymentVersion.findUniqueOrThrow({ where: { id }, select: { countedPlan: true } });
+                    return DeploymentVersionHostedCountedPlanV1Schema.parse(countedPlan).comparison.gaps;
+                };
+                const activate = async (visitorVersions?: DeploymentTransitionInputV1['visitorVersions']) => {
+                    const receipt = await db.deployment.create({ data: {
+                        environmentId: f.environmentId, targetLinkId: target.id, state: 'running', operation: 'deploy',
+                        requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: f.ownerId,
+                        startedAt: new Date(), contentArtifactId: target.contentArtifactId,
+                        contentHeaderVersion: target.contentHeaderVersion, contentBodyVersion: target.contentBodyVersion,
+                        ...deploymentAcceptedExecutionColumns(createDeploymentAcceptedExecution({ controller: { machineId: machine.id, installationId } })),
+                    } });
+                    const body: Omit<DeploymentTransitionInputV1, 'proof'> = {
+                        serverId, environmentId: f.environmentId, deploymentId: receipt.id, expectedRevision: receipt.revision,
+                        actionOperationId: receipt.actionOperationId, machineId: machine.id, installationId,
+                        kind: 'settle', state: 'succeeded', expectedTargetLinkRevision: linkRevision,
+                        ...(visitorVersions === undefined ? {} : { visitorVersions }),
+                    };
+                    const proof = signMachineInstallationProof({ payload: { version: 1, machineId: machine.id, installationId,
+                        accountId: f.ownerId, deploymentTransition: { serverId, environmentId: f.environmentId, deploymentId: receipt.id,
+                            actionOperationId: receipt.actionOperationId, expectedRevision: receipt.revision,
+                            requestBodyDigest: computeDeploymentTransitionRequestDigestV1(body) } }, privateKey: installKeys.secretKey });
+                    const response = await app.inject({ method: 'POST',
+                        url: `/v1/deployments/environments/${f.environmentId}/deployments/${receipt.id}/transitions`,
+                        headers, payload: { ...body, proof } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(response.json()).toMatchObject({ ok: true, state: 'succeeded' });
+                    expect(await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: target.id } }))
+                        .toMatchObject({ activeDeploymentId: receipt.id, revision: ++linkRevision });
+                    const active = await db.deployment.findUniqueOrThrow({ where: { id: receipt.id } });
+                    return active.settledAt!.getTime();
+                };
+
+                await activate();
+                expect(await readGaps(internal.id)).toEqual([]);
+                await activate([{ key, versionId: 'a', contained: false }]);
+                expect(await readGaps(internal.id)).toEqual([]);
+                for (let period = 0; period < 2; period++) {
+                    const since = await activate([{ key, versionId: 'b', contained: false }]);
+                    rollbackGaps.push({ reason: 'rollback', since });
+                    expect(await readGaps(internal.id)).toEqual(rollbackGaps);
+                    if (period === 0) {
+                        await activate();
+                        await activate([{ key, versionId: 'b', contained: false }]);
+                        expect(await readGaps(internal.id)).toEqual(rollbackGaps);
+                    }
+                    rollbackGaps[period]!.until = await activate([{ key, versionId: 'b', contained: true }]);
+                    expect(await readGaps(internal.id)).toEqual(rollbackGaps);
+                }
+                expect(await readGaps(sibling.id)).toEqual([]);
+            } else if (rollback) {
+                const { recordHostedVersionEvidenceGapInTx } = await import('./deploymentVersionService');
+                for (const gap of rollbackGaps) {
+                    vi.setSystemTime(gap.until!);
+                    await inTx(tx => recordHostedVersionEvidenceGapInTx(tx, f.environmentId, gap));
+                }
+            }
             const earlierB = versions.get('b')![0]!;
             if (early) {
                 const list = async (includeCountedDetails = true) => {
@@ -1547,11 +1628,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 expect(item.serving.test.state).toBe('stopped');
                 expect(item.countedResults).toBeUndefined();
             } else {
-                expect(item.countedResults).toMatchObject([{ choice: lateWinner ? { kind: 'record' } : autoKeep ? { kind: 'keep', versionId: 'b' } : { kind: 'ask' }, result: {
-                    round: 1, allocationRevision: 2, case: autoKeep ? 'one-winner' : content ? 'missing-evidence' : 'too-few',
+                expect(item.countedResults).toMatchObject([{ choice: keepsWinner ? { kind: 'keep', versionId: 'b' } : autoKeep ? { kind: 'record' } : { kind: 'ask' }, result: {
+                    round: 1, allocationRevision: 2, case: content || rollback ? 'missing-evidence' : autoKeep ? 'one-winner' : 'too-few',
                     versions: [{ version: 'a', assigned: visitorsPerVersion }, { version: 'b', assigned: visitorsPerVersion }],
                 } }]);
                 if (content) expect(item.countedResults[0].result.gaps).toMatchObject([{ reason: 'monthly-allowance' }]);
+                if (rollback) expect(item.countedResults[0].result).toMatchObject({ keepVersion: null, gaps: rollbackGaps });
                 const artifacts = { where: { accountId: f.ownerId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) }, select: { id: true }, orderBy: { id: 'asc' as const } };
                 const notices = await db.artifact.findMany(artifacts);
                 expect(notices).toHaveLength(!autoKeep || asking ? 1 : 0);
@@ -1572,7 +1654,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                             environment: { serverId, projectSourceId: f.sourceId, environmentId: asking.environmentId } },
                     }]);
                 }
-                expect(item.serving.rules[0]).toMatchObject(autoKeep && !lateWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
+                expect(item.serving.rules[0]).toMatchObject(keepsWinner ? { off: false, versionId: 'b' } : { off: true, versionId: 'a' });
                 const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
                 await executeHostedDeploymentVersionClose(deserted, {
                     workerId: 'counted-before-restart', signal: new AbortController().signal,
@@ -1587,7 +1669,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     expect((await asking.ask()).json()).toEqual({ status: 'asked' });
                 }
                 expect((await answer(earlierB.visitorId, [earlierB])).json().versions[0])
-                    .toMatchObject({ versionId: autoKeep && !lateWinner ? 'b' : 'a' });
+                    .toMatchObject({ versionId: keepsWinner ? 'b' : 'a' });
             }
         } finally {
             vi.useRealTimers();

@@ -65,7 +65,7 @@ export * from './deploymentReceiptEventsV1.js';
 import { DeploymentReceiptFailureSummaryV1Schema, DeploymentReceiptInvestigationV1Schema, PlatformFailureEnrollmentReadBackV1Schema, PlatformFailureEnrollmentV1Schema } from './deploymentReceiptEventsV1.js';
 
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
-import { DeploymentNativeCleanupWarningV1Schema, DeploymentReceiptAcceptedResultV1Schema } from './deploymentReceiptResultV1.js';
+import { DeploymentNativeCleanupWarningV1Schema, DeploymentReceiptAcceptedResultV1Schema, DeploymentVisitorVersionEvidenceV1Schema } from './deploymentReceiptResultV1.js';
 import { DeploymentFailureRecoveryV1Schema, DeploymentRuntimeReinstallV1Schema } from './deploymentFailureRecoveryV1.js';
 import { DeploymentBackupRestoreInputV1Schema, DeploymentBackupRestoreResultV1Schema } from './deploymentBackupRestoreV1.js';
 export * from './deploymentBackupRestoreV1.js';
@@ -85,7 +85,11 @@ export { DeploymentServiceCopiesInputV1Schema, DeploymentServiceCopiesResultV1Sc
 import { DeploymentRestartInputV1Schema } from './deploymentRestartV1.js';
 import { MachineServiceControlResultV1Schema } from '../actions/specs/machine/services.js';
 export { DeploymentRestartInputV1Schema, type DeploymentRestartInputV1 } from './deploymentRestartV1.js';
-export { DeploymentReceiptAcceptedResultV1Schema, type DeploymentReceiptAcceptedResultV1 } from './deploymentReceiptResultV1.js';
+export {
+  DEPLOYMENT_VISITOR_VERSION_ADMISSION_PROJECTION_V1,
+  DeploymentReceiptAcceptedResultV1Schema, type DeploymentReceiptAcceptedResultV1,
+  type DeploymentVisitorVersionCandidateV1, type DeploymentVisitorVersionEvidenceV1,
+} from './deploymentReceiptResultV1.js';
 import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -1722,6 +1726,7 @@ export const DeploymentTransitionInputV1Schema = lazyZodSchema(() => z.strictObj
   expectedTargetLinkRevision: z.optional(DeploymentRevisionV1Schema),
   /** Successful membership enrollment may retain the current immutable release. */
   servingDeploymentId: z.optional(DeploymentIdentifierV1Schema),
+  visitorVersions: z.optional(z.array(DeploymentVisitorVersionEvidenceV1Schema)),
   teardownProof: z.optional(DeploymentTeardownProofV1Schema),
 }).check(z.superRefine((input, context) => {
   if ((input.telemetryTokenHash === undefined) !== (input.telemetryMachineId === undefined)) {
@@ -1741,6 +1746,10 @@ export const DeploymentTransitionInputV1Schema = lazyZodSchema(() => z.strictObj
   }
   if (input.servingDeploymentId !== undefined && input.expectedTargetLinkRevision === undefined) {
     context.addIssue({ code: 'custom', path: ['servingDeploymentId'], message: 'Retaining a serving release requires a successful uniform settlement.' });
+  }
+  if (input.visitorVersions !== undefined && (input.kind !== 'settle' || input.state !== 'succeeded'
+    || input.expectedTargetLinkRevision === undefined || input.servingDeploymentId !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['visitorVersions'], message: 'Visitor version evidence requires a successful serving release.' });
   }
   if (input.teardownProof && (input.kind !== 'settle' || input.state !== 'succeeded' || input.expectedTargetLinkRevision !== undefined)) {
     context.addIssue({ code: 'custom', path: ['teardownProof'], message: 'Only a complete successful teardown can prove removal.' });

@@ -11,6 +11,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, input: DeploymentPromoteAdmissionInputV1,
     authentication: DeploymentAuthentication = {},
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
+    includeVisitorVersionCandidates = false,
 ) {
     await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     if (input.sourceEnvironmentId === input.environmentId) return deploymentFailure('deployment_invalid');
@@ -43,5 +44,5 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
     const retained = await tx.deployment.findFirst({ where: { id: input.sourceDeploymentId, environmentId: source.row.id } });
     if (!retained || (retained.state !== 'succeeded' && retained.state !== 'running_unverified')) return deploymentFailure('deployment_conflict');
     return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
-        { environment: destination, repeatedReceipt: null });
+        { environment: destination, repeatedReceipt: null }, undefined, includeVisitorVersionCandidates);
 }
