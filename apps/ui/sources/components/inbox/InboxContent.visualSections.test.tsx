@@ -24,6 +24,9 @@ import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary, type Workfl
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { projectSessionContextPresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import { RunFollowOccurrenceV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
@@ -1033,6 +1036,28 @@ describe('InboxContent renders the canonical item model in three views (C1 L10, 
         const facts = (id: string) => screen.findByTestId(`inbox.item.discussion:server-a:disc-1:${id}`)!.props.accessibilityLabel as string;
         expect(facts('m-1')).toContain('Release planning');
         expect(facts('m-2').match(/Release planning/g)).toHaveLength(1);
+    });
+
+    it('says on which computer a Run without a Session works, so two of one name can be told apart', async () => {
+        const machine = (id: string, displayName: string) => createHydratedPlainMachineFixture({ id, accountId: 'account-a',
+            machine: { metadata: { ...createMachineFixture().metadata!, displayName } } });
+        storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId,
+            'server-a': [machine('m-studio', 'Studio computer'), machine('m-travel', 'Travel laptop')] } });
+        const { InboxContent } = await import('./InboxContent');
+        const failedReview = (runId: string, machineId: string) => ({ address: { serverId: 'server-a', machineId },
+            run: ExecutionRunPublicStateSchema.parse({ runId, callId: 'call', sidechainId: 'sidechain', intent: 'review',
+                backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+                runClass: 'bounded', ioMode: 'request_response', status: 'failed', startedAtMs: NOW - 60_000, finishedAtMs: NOW - 30_000 }),
+            onceDeliveries: [RunFollowOccurrenceV1Schema.parse({ original: { source: { kind: 'execution_run', machineId, runId },
+                terminalEventId: `end-${runId}` }, event: { kind: 'finished' } })] });
+        const extraItems = buildInboxItems({ workGroups: [], sessionPresentation: { sessionsNeedingAttention: [], readySessions: [] } as never,
+            workflowServerId: 'server-a', accountServerId: 'server-a', notices: [],
+            executionRuns: [failedReview('run-1', 'm-studio'), failedReview('run-2', 'm-travel')] });
+        const screen = await renderScreen(<InboxContent model={createModel({ needsYou: false, extraItems })} view="updates" />, { wrapper: PagePresentation });
+        const label = (runId: string) => screen.findByTestId(`inbox.run.${runId}`)!.props.accessibilityLabel as string;
+        expect(label('run-1')).toContain('Studio computer');
+        expect(label('run-2')).toContain('Travel laptop');
+        expect(screen.findByTestId('inbox.run.run-1.summary:live')).toBeNull();
     });
 
     it('shows Mentions as their own view, each opening its item, with a calm empty state when none', async () => {

@@ -474,7 +474,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             producer: 'live', type, view: inboxItemView(type), title, context: null,
             createdAt: run.startedAtMs, read: false, focus, pageRoute: resolveInboxItemPageRoute(focus),
             // The question itself is its own row for whoever can answer it.
-            phase: needsYou ? 'attention' : run.waitingFor ? undefined : 'live',
+            phase: needsYou ? 'attention' : isExecutionRunActive(run) && !run.waitingFor ? 'live' : undefined,
             workStatus: resolveAgentActivityStatusPresentation(activityStatus, isExecutionRunActive(run),
                 entry.unavailable ? false : undefined, !needsYou && run.waitingFor ? 'someone' : null).workStatus,
             source: { kind: 'execution_run', id: run.runId, serverId: address.serverId, displayName: title,

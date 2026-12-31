@@ -46,7 +46,7 @@ import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { FollowSessionMark } from '@/components/sessions/follow/FollowSessionMark';
-import { useActiveServerAccountScope, useSessionListRowSelector } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useServerScopedMachineName, useSessionListRowSelector } from '@/sync/store/hooks';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -190,6 +190,9 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const sourceSession = item.source.session;
     const demandedSessions = React.useMemo(() => sourceSession ? [sourceSession] : NO_SESSION_ADDRESSES, [sourceSession]);
     useSessionContentDemand(demandedSessions, { tag: 'inbox.hydrateItemSource', hydrate: 'unsettled' });
+    // A Run without a Session has only its computer to say where it works.
+    const runComputer = useServerScopedMachineName(item.source.serverId,
+        item.focus.kind === 'execution_run' ? item.focus.machineId : null, { loadHistorical: false });
     // Lab P4 row: where it comes from, the title, what it says, and who. The excerpt is the detail
     // when the item carries one; a Discussion row without it says what happened.
     const asked = item.discussion?.askedRequest;
@@ -199,7 +202,7 @@ const InboxItemRow = React.memo(function InboxItemRow(props: Readonly<{
     const said = asWayCard ? null : (asked ? asked.line || asked.questions[0]?.question : way ? formatWorkSuggestionCopy(way).whyNow : item.excerpt)
         ?? (item.source.kind === 'discussion'
             ? t(item.type === 'mention' ? 'inbox.work.rows.mentionedYou' : 'inbox.work.rows.newMessage')
-            : item.context);
+            : item.context ?? runComputer);
     const byline = item.author
         ? { text: item.author.isSelf ? t('session.collaboration.pane.you') : item.author.name }
         : null;

@@ -2,7 +2,7 @@ import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBar
 import * as React from 'react';
 import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PANE_METRICS, createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { useCollectionRowSelection } from '@/components/ui/lists/collection/useCollectionRowSelection';
@@ -81,16 +81,23 @@ export function useInboxRowSelection() {
 }
 
 /** While rows are being picked, a row's own controls rest: a press anywhere on the row picks it. */
-export function InboxRowControls({ children, style }: React.PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
+export function InboxRowControls({ children, style, trailing }: React.PropsWithChildren<{
+    style?: StyleProp<ViewStyle>;
+    /** Beside the row's text: the controls stand next to each other, as the row shell sets its trailing group. */
+    trailing?: boolean;
+}>) {
     const selection = useInboxRowSelection();
     const picking = selection.isSelectionMode;
     return <View style={style}>
-        <View style={picking ? styles.resting : null}>{children}</View>
+        <View style={[trailing ? styles.trailing : null, picking ? styles.resting : null]}>{children}</View>
         {picking ? <Pressable testID="inbox.row.pick" accessible={false} focusable={false} onPress={event => { selection.selectOnPress(event); }} style={StyleSheet.absoluteFill} /> : null}
     </View>;
 }
 
-const styles = StyleSheet.create(() => ({ resting: { opacity: 0.45, pointerEvents: 'none' } }));
+const styles = StyleSheet.create(() => ({
+    trailing: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_WORK_PANE_METRICS.rowPaddingPx },
+    resting: { opacity: 0.45, pointerEvents: 'none' },
+}));
 
 export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);

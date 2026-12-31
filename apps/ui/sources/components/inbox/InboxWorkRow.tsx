@@ -58,7 +58,7 @@ export const InboxWorkRow = React.memo(function InboxWorkRow(props: Readonly<{
         checked={selecting ? selection.isSelected : undefined} hostFill={props.hostFill} controlRef={selection.pressableRef}
         onLongPress={selection.onLongPress} onKeyDown={selection.onPressableKeyDown}
         onFocusChange={focused => { if (focused) selection.onFocus(); }}
-        onPress={onPress} trailingAccessory={props.trailingAccessory ? <InboxRowControls>{props.trailingAccessory}</InboxRowControls> : undefined} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
+        onPress={onPress} trailingAccessory={props.trailingAccessory ? <InboxRowControls trailing>{props.trailingAccessory}</InboxRowControls> : undefined} trailingMeta={density === 'page' && !props.narrow ? props.time : undefined}
         belowAccessory={props.belowAccessory ? <InboxRowControls>{props.belowAccessory}</InboxRowControls> : undefined} accessibilityActions={props.accessibilityActions}
         onAccessibilityAction={props.onAccessibilityAction} density={density} showDivider={props.showDivider}
         multiline={isHappierWorkSummaryMultiline({ facts, factsTail: props.narrow ? props.time : undefined, byline: props.byline })} theme={theme} host={WORK_HOST}>

@@ -365,6 +365,10 @@ describe('one Inbox row projection', () => {
         expect(rows).toHaveLength(1);
         expect(rows[0]).toMatchObject({ producer: 'live', type: 'update', view: 'updates', read: false,
             source: { kind: 'execution_run', id: run.runId, onceDeliveries: [onceDelivery] } });
+        // A Run that ended no longer draws the working spinner beside its mark; a Run at work does.
+        expect(rows[0]?.phase).toBeUndefined();
+        expect(buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry, onceDeliveries: [],
+            run: { ...run, status: 'running', finishedAtMs: undefined } }] })[0]?.phase).toBe('live');
         const laterReceipt = RunFollowOccurrenceV1Schema.parse({ ...onceDelivery,
             original: { ...onceDelivery.original, terminalEventId: 'terminal-two' } });
         const changed = buildInboxItems({ ...emptyInput, executionRuns: [{ ...entry, onceDeliveries: [laterReceipt] }] }, rows);
