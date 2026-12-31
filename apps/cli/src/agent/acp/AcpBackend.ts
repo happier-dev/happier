@@ -786,6 +786,13 @@ export class AcpBackend implements CatalogAcpBackend {
   private providerTurnSourceEnv: Readonly<NodeJS.ProcessEnv> = {};
   private rawPromptRequestTurnGeneration: number | null = null;
   private idleStatusDeferredUntilPromptResponse = false;
+  /** A stopped prompt that missed the dispatch deadline may still publish updates. */
+  private latePrecedingPromptReply: Promise<unknown> | null = null;
+  private heldPromptTurnUpdates: Readonly<{
+    notification: SessionNotification;
+    source: 'live' | 'provider' | 'released';
+    finishHold?: () => void;
+  }>[] = [];
 
   /** Transport handler for agent-specific behavior */
   private readonly transport: TransportHandler;
@@ -2417,7 +2424,12 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   /** Normalize updates through shared publishers, excluding competing ACP prompt output while a journal continuation owns the turn. */
-  private async handleSessionUpdate(notification: SessionNotification, source: 'live' | 'provider' | 'released' = 'live'): Promise<void> {
+  private async handleSessionUpdate(
+    notification: SessionNotification,
+    source: 'live' | 'provider' | 'released' = 'live',
+    heldForTurn?: number,
+  ): Promise<void> {
+    if (heldForTurn !== undefined && !this.isTurnGenerationAwaitingAnswer(heldForTurn)) return;
     const replayCapture = this.replayCapture;
     if (replayCapture && notification.sessionId !== replayCapture.sessionId) return;
     let params = notification;
@@ -2434,7 +2446,7 @@ export class AcpBackend implements CatalogAcpBackend {
         params = envelope as SessionNotification;
       }
     }
-    if (source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
+    if (heldForTurn === undefined && source === 'live' && !replayCapture && params.sessionId === this.acpSessionId && this.providerTurns) {
       const update = asRecord(params.update);
       if (update) {
         const tool = update.sessionUpdate === 'tool_call_update' && update.status === 'completed'
@@ -2451,9 +2463,11 @@ export class AcpBackend implements CatalogAcpBackend {
       if (replayCapture) return params;
       const currentTurnClosed = this.isCurrentTurnGenerationClosed();
       const dropClosedTurnUpdates = !this.waitingForResponse && currentTurnClosed;
+      const lateReply = this.latePrecedingPromptReply !== null;
+      const promptEnded = this.endedPromptTurnGeneration === this.turnGeneration;
       const needsTurnUpdateFiltering = dropClosedTurnUpdates || this.prePromptResponseUpdateGuard !== 'none'
-        || this.dropPromptTurnUpdatesUntilPromptResponse;
-      const replyId = source === 'live' && !foreign && this.acpSessionId !== null
+        || this.dropPromptTurnUpdatesUntilPromptResponse || lateReply;
+      const replyId = heldForTurn === undefined && source === 'live' && !foreign && this.acpSessionId !== null
         ? this.options.readBackgroundReplyId?.(params, { betweenPrompts: dropClosedTurnUpdates }) : null;
       const backgroundReplyId = dropClosedTurnUpdates && replyId === this.lastAssistantMessageSincePrompt?.nativeMessageId
         ? null : replyId;
@@ -2506,10 +2520,12 @@ export class AcpBackend implements CatalogAcpBackend {
         if (dropClosedTurnUpdates && isPromptTurnSessionUpdate(update) && !isRetainedClosedTurnToolUpdate) {
           continue;
         }
-        if (!isPromptTurnSessionUpdate(update)) {
+        if (heldForTurn !== undefined || !isPromptTurnSessionUpdate(update)) {
           processable.push(update);
           continue;
         }
+        // The raw response can arrive before its asynchronous publication and turn settlement.
+        if (promptEnded && this.prePromptResponseUpdateGuard === 'terminal' && this.dropPromptTurnUpdatesUntilPromptResponse) continue;
         const isCurrentPromptUserBoundary =
           this.prePromptResponseUpdateGuard === 'terminal'
           && this.dropPromptTurnUpdatesUntilPromptResponse
@@ -2520,9 +2536,22 @@ export class AcpBackend implements CatalogAcpBackend {
           // ACP's user-message update is the explicit boundary for the newly issued prompt,
           // so retain the stale-output fence until this boundary instead of waiting for the
           // prompt RPC (some agents stream the complete successor turn before returning it).
-          this.prePromptResponseUpdateGuard = 'none';
-          this.dropPromptTurnUpdatesUntilPromptResponse = false;
           processable.push(update);
+          if (!lateReply) {
+            this.prePromptResponseUpdateGuard = 'none';
+            this.dropPromptTurnUpdatesUntilPromptResponse = false;
+          }
+          continue;
+        }
+        if (lateReply) {
+          if (this.waitingForResponse && !promptEnded) {
+            this.heldPromptTurnUpdates.push({
+              notification: carryHolderReplayRange(notification, { ...params, update } as SessionNotification),
+              source,
+              // Keep the native record pending until this held effect is published or discarded.
+              finishHold: getHolderReplayRecord(notification)?.beginEffect().onCommitted,
+            });
+          }
           continue;
         }
         if (this.prePromptResponseUpdateGuard === 'none' && !this.dropPromptTurnUpdatesUntilPromptResponse) {
@@ -2559,14 +2588,14 @@ export class AcpBackend implements CatalogAcpBackend {
         return null;
       }
 
-      const notification: MutableSessionNotificationEnvelope = { ...params };
+      const envelope: MutableSessionNotificationEnvelope = { ...params };
       if (raw.update !== undefined) {
-        notification.update = Array.isArray(raw.update) ? processable : processable[0];
+        envelope.update = Array.isArray(raw.update) ? processable : processable[0];
       } else {
-        delete notification.update;
+        delete envelope.update;
       }
-      notification.updates = raw.update === undefined && Array.isArray(raw.updates) ? processable : raw.updates;
-      return notification;
+      envelope.updates = raw.update === undefined && Array.isArray(raw.updates) ? processable : raw.updates;
+      return envelope;
     })();
     if (!filteredNotification) return;
     // The provider moved on after the answer or rejection that held steering.
@@ -2962,6 +2991,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private closeCurrentTurnGeneration(): void {
     this.closedTurnGeneration = this.turnGeneration;
     this.deferredPromptTurnOutcome = null;
+    this.discardHeldPromptTurnUpdates();
   }
 
   private isCurrentTurnGenerationClosed(): boolean {
@@ -3165,10 +3195,20 @@ export class AcpBackend implements CatalogAcpBackend {
     if (this.closedTurnGeneration === turnGeneration) return true;
 
     const stopReason = readPromptStopReason(promptResponse);
+    if (source === 'primary' && stopReason !== null && this.heldPromptTurnUpdates.length > 0) {
+      const held = this.heldPromptTurnUpdates;
+      this.heldPromptTurnUpdates = [];
+      try {
+        for (const { notification, source } of held) await this.handleSessionUpdate(notification, source, turnGeneration);
+      } finally {
+        for (const update of held) update.finishHold?.();
+      }
+      if (!this.isTurnGenerationAwaitingAnswer(turnGeneration)) return true;
+    }
     if (source === 'primary' && this.pendingPromptResponseTurnGeneration === turnGeneration) {
       this.pendingPromptResponseTurnGeneration = null;
     }
-    if (this.prePromptResponseUpdateGuard === 'terminal') {
+    if (this.latePrecedingPromptReply === null && this.prePromptResponseUpdateGuard === 'terminal') {
       this.dropPromptTurnUpdatesUntilPromptResponse = false;
     }
     if (stopReason === null) {
@@ -3422,10 +3462,29 @@ export class AcpBackend implements CatalogAcpBackend {
     }
 
     if (request !== null && this.rawPromptRequest === request) {
-      // The deadline releases dispatch. The old reply is still fenced by its closed turn.
+      // The deadline releases dispatch. The first reply to close resolves the held updates.
+      this.latePrecedingPromptReply = request;
+      void request.then(() => this.settleLatePrecedingPromptReply(request), () => this.settleLatePrecedingPromptReply(request));
       this.rawPromptRequest = null;
       this.rawPromptRequestTurnGeneration = null;
     }
+  }
+
+  private settleLatePrecedingPromptReply(request: Promise<unknown>): void {
+    if (this.latePrecedingPromptReply !== request) return;
+    this.latePrecedingPromptReply = null;
+    // The successor already closed first. Its response handler owns the held updates.
+    if (this.endedPromptTurnGeneration === this.turnGeneration) return;
+    this.discardHeldPromptTurnUpdates();
+    if (this.prePromptResponseUpdateGuard === 'terminal') {
+      this.prePromptResponseUpdateGuard = 'none';
+      this.dropPromptTurnUpdatesUntilPromptResponse = false;
+    }
+  }
+
+  private discardHeldPromptTurnUpdates(): void {
+    for (const update of this.heldPromptTurnUpdates) update.finishHold?.();
+    this.heldPromptTurnUpdates = [];
   }
 
   /** Wait for the preceding terminal turn's wire request before admitting the next prompt. */
@@ -3499,7 +3558,9 @@ export class AcpBackend implements CatalogAcpBackend {
     this.turnGeneration = turnGeneration;
     this.closedTurnGeneration = null;
     this.prePromptResponseUpdateGuard =
-      previousPromptEnded
+      this.latePrecedingPromptReply !== null
+        ? 'terminal'
+        : previousPromptEnded
         ? 'none'
         : previousTurnOutcome?.kind === 'completed'
           ? 'completed'
@@ -3660,6 +3721,7 @@ export class AcpBackend implements CatalogAcpBackend {
       };
       const endPrompt = (): void => {
         this.endedPromptTurnGeneration = Math.max(this.endedPromptTurnGeneration ?? 0, turnGeneration);
+        if (this.latePrecedingPromptReply === promptPromise) return;
         if (this.turnGeneration !== turnGeneration + 1 || this.prePromptResponseUpdateGuard !== 'terminal') return;
         this.prePromptResponseUpdateGuard = 'none';
         this.dropPromptTurnUpdatesUntilPromptResponse = false;

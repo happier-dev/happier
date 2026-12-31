@@ -13,8 +13,10 @@ describe('AcpBackend raw prompt ownership', () => {
   }> = {}) {
     vi.useFakeTimers();
     const firstReply = Promise.withResolvers<{ stopReason: 'end_turn' | 'cancelled' }>();
+    const secondReply = Promise.withResolvers<{ stopReason: 'end_turn' | 'cancelled' }>();
     const prompt = vi.fn(() => new Promise<{ stopReason: string }>(() => {}))
-      .mockImplementationOnce(() => firstReply.promise);
+      .mockImplementationOnce(() => firstReply.promise)
+      .mockImplementationOnce(() => secondReply.promise);
     const cancel = params.cancel ?? vi.fn<() => Promise<void>>(async () => undefined);
     const close = vi.fn();
     const backend = new AcpBackend({
@@ -33,7 +35,7 @@ describe('AcpBackend raw prompt ownership', () => {
       closed: Promise.resolve(),
     });
     Reflect.set(backend, 'acpSessionId', 'session-1');
-    return { backend, prompt, cancel, close, firstReply };
+    return { backend, prompt, cancel, close, firstReply, secondReply };
   }
 
   async function emitUpdate(
@@ -41,16 +43,17 @@ describe('AcpBackend raw prompt ownership', () => {
     sessionUpdate: 'agent_message_chunk' | 'user_message_chunk',
     text: string,
   ): Promise<void> {
+    await emitNotification(backend, { sessionUpdate, content: { type: 'text', text } });
+  }
+
+  async function emitNotification(backend: AcpBackend, update: object): Promise<void> {
     const handleSessionUpdate = Reflect.get(backend, 'handleSessionUpdate');
     if (typeof handleSessionUpdate !== 'function') {
       throw new Error('AcpBackend test fixture could not reach handleSessionUpdate');
     }
     await handleSessionUpdate.call(backend, {
       sessionId: 'session-1',
-      update: {
-        sessionUpdate,
-        content: { type: 'text', text },
-      },
+      update,
     });
   }
 
@@ -120,6 +123,70 @@ describe('AcpBackend raw prompt ownership', () => {
     expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
     await successor;
     expect(shown.join('')).toBe('the whole answer');
+  });
+
+  it('shows the held answer and tools in order when the successor closes first', async () => {
+    const { backend, prompt, firstReply, secondReply } = createPendingPromptBackend();
+    const shown: string[] = [];
+    backend.onMessage(message => {
+      if (message.type === 'model-output' && message.textDelta) shown.push(message.textDelta);
+      // The ACP tool result also refreshes the projected call with its final state.
+      if (message.type === 'tool-call' && !shown.includes(`tool-call ${message.callId}`)) shown.push(`tool-call ${message.callId}`);
+      if (message.type === 'tool-result') shown.push(`tool-result ${message.callId}`);
+    });
+    const first = backend.sendPrompt('session-1', 'first');
+    await emitUpdate(backend, 'agent_message_chunk', 'first words');
+    expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+    await first;
+
+    const cancellation = backend.cancel('session-1');
+    const successor = backend.sendPrompt('session-1', 'successor');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await emitUpdate(backend, 'agent_message_chunk', 'Checking');
+    await emitNotification(backend, { sessionUpdate: 'tool_call', toolCallId: 'read', title: 'Read', status: 'in_progress' });
+    await emitNotification(backend, { sessionUpdate: 'tool_call_update', toolCallId: 'read', status: 'completed', rawOutput: { text: 'Ready' } });
+    await emitUpdate(backend, 'agent_message_chunk', 'Ready');
+    expect(shown).toEqual(['first words']);
+    secondReply.resolve({ stopReason: 'end_turn' });
+    await vi.advanceTimersByTimeAsync(0);
+    const expected = ['first words', 'Checking', 'tool-call read', 'tool-result read', 'Ready'];
+    expect(shown).toEqual(expected);
+
+    await emitUpdate(backend, 'agent_message_chunk', 'late stopped words');
+    firstReply.resolve({ stopReason: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(0);
+    await cancellation;
+    await successor;
+    expect(shown).toEqual(expected);
+  });
+
+  it('drops old words when the stopped reply closes before the successor answer streams', async () => {
+    const { backend, prompt, firstReply, secondReply } = createPendingPromptBackend();
+    const shown: string[] = [];
+    backend.onMessage(message => { if (message.type === 'model-output' && message.textDelta) shown.push(message.textDelta); });
+    const first = backend.sendPrompt('session-1', 'first');
+    await emitUpdate(backend, 'agent_message_chunk', 'first words');
+    expect(backend.submitCompletionEvidence({ kind: 'completed' })).toBe(true);
+    await first;
+
+    const cancellation = backend.cancel('session-1');
+    const successor = backend.sendPrompt('session-1', 'successor');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    await emitUpdate(backend, 'agent_message_chunk', 'late stopped words');
+    expect(shown).toEqual(['first words']);
+    firstReply.resolve({ stopReason: 'cancelled' });
+    await vi.advanceTimersByTimeAsync(0);
+    await emitUpdate(backend, 'agent_message_chunk', 'successor ');
+    expect(shown).toEqual(['first words', 'successor ']);
+    await emitUpdate(backend, 'agent_message_chunk', 'answer');
+    expect(shown).toEqual(['first words', 'successor ', 'answer']);
+    secondReply.resolve({ stopReason: 'end_turn' });
+    await vi.advanceTimersByTimeAsync(0);
+    await cancellation;
+    await successor;
+    expect(shown).toEqual(['first words', 'successor ', 'answer']);
   });
 
   it('rejects new steers while cancellation is releasing raw prompt custody', async () => {

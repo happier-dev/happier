@@ -137,7 +137,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     };
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
-  holdCancelledReply?: (reply: () => Promise<void>) => void,
+  holdCancelledReply?: (reply: (confirmRead?: boolean) => Promise<void>) => void,
   replayModes: AcpWire['modes'] = wire.modes,
   startMode = replayModes?.[0],
 ) =>
@@ -489,11 +489,11 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (holdCancelledReply) {
               const { promptId } = live;
               live = null;
-              holdCancelledReply(async () => {
+              holdCancelledReply(async (confirmRead = true) => {
                 if (replayStop) await replayStop();
                 else write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
-                // Confirm the client read the cancelled prompt's reply.
-                await flush(socket);
+                // An empty successor can retire a Run before it can answer the barrier.
+                if (confirmRead) await flush(socket);
               });
             } else if (replayStop) {
               void replayStop();
