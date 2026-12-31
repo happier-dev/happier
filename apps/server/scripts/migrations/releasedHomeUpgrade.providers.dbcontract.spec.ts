@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -92,7 +92,12 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
         (${columns('id', 'accountId', 'token', 'androidActionPresentationV1', 'updatedAt')})
         VALUES ('released-push-token', 'released-owner', 'test-push-token', TRUE, CURRENT_TIMESTAMP)`);
     const token = bytes(Buffer.from('AQ=='));
+    // The first stable Homes saved connected accounts without a revision; later ones stored it.
     const metadata = JSON.stringify({ v: 2, format: 'account_scoped_v1', kind: 'oauth' });
+    const plainMetadata = JSON.stringify({ v: 3, storage: 'plain_json_v1', kind: 'oauth' });
+    const revisionedMetadata = JSON.stringify({ v: 2, format: 'account_scoped_v1', kind: 'oauth',
+        credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz012345' });
+    const laterMetadata = JSON.stringify({ v: 4, values: { scopes: [] } });
     await client.$executeRawUnsafe(`INSERT INTO ${quote('ServiceAccountToken')}
         (${columns('id', 'accountId', 'vendor', 'profileId', 'token', 'metadata', 'updatedAt')})
         VALUES ('released-credential', 'released-owner', 'openai-codex', 'work', ${token}, '${metadata}', CURRENT_TIMESTAMP),
@@ -112,8 +117,10 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
         ('released-case-work-member', 'released-case-work-group', 'released-hyphen', 'openai-codex', 'Work', 'Work', CURRENT_TIMESTAMP)`);
     await client.$executeRawUnsafe(`INSERT INTO ${quote('ServiceAccountToken')}
         (${columns('id', 'accountId', 'vendor', 'profileId', 'token', 'metadata', 'updatedAt')})
-        VALUES ('released-antigravity', 'released-owner', 'antigravity', 'work', ${token}, '${metadata}', CURRENT_TIMESTAMP),
-        ('released-openai', 'released-owner', 'openai', 'work', ${token}, '${metadata}', CURRENT_TIMESTAMP)`);
+        VALUES ('released-antigravity', 'released-owner', 'antigravity', 'work', ${token}, '${plainMetadata}', CURRENT_TIMESTAMP),
+        ('released-openai', 'released-owner', 'openai', 'work', ${token}, '${revisionedMetadata}', CURRENT_TIMESTAMP),
+        ('released-raw', 'released-owner', 'gemini', 'raw', ${token}, NULL, CURRENT_TIMESTAMP),
+        ('released-v4', 'released-owner', 'gemini', 'later', ${token}, '${laterMetadata}', CURRENT_TIMESTAMP)`);
     await client.$executeRawUnsafe(`INSERT INTO ${quote('ConnectedServiceAuthGroup')}
         (${columns('id', 'accountId', 'vendor', 'groupId', 'policyJson', 'activeProfileId', 'updatedAt')})
         VALUES ('released-cleared-group', 'released-owner', 'openai', 'primary', '{}', 'removed', CURRENT_TIMESTAMP)`);
@@ -160,6 +167,9 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     const readLedger = () => client.$queryRawUnsafe<{ migration_name: string; checksum: string }[]>(
         'SELECT migration_name, checksum FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY migration_name',
     );
+    const readCredentials = () => client.$queryRawUnsafe(`SELECT ${columns('id', 'token', 'lastUsedAt', 'createdAt', 'updatedAt')}
+        FROM ${quote('ServiceAccountToken')} ORDER BY ${quote('id')}`);
+    const originalCredentials = await readCredentials();
     const originalLedger = await readLedger();
     expect(Object.fromEntries(originalLedger.map(row => [row.migration_name, row.checksum]))).toEqual(released.providers[provider]);
 
@@ -224,7 +234,8 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
             const active = pool?.members.find(member => "account" in member && member.account.accountId === pool.activeConnectedAccountId);
             if (!active || !("account" in active)) throw new Error('Pool has no active Account');
             const opened = await readQualifiedConnectedServiceCredential({ accountId, ref: active.account, tx: client });
-            expect(opened).toMatchObject({ status: 'resolved', credential: { content: { t: 'encrypted', c: ciphertext } } });
+            expect(opened).toMatchObject({ status: 'resolved', credential: { revisionSemantics: 'revisioned',
+                content: { t: 'encrypted', c: ciphertext } } });
         }
     }
     expect(await client.serviceAccountToken.findMany({ where: { id: { in: ['released-antigravity', 'released-openai'] } }, orderBy: { id: 'asc' },
@@ -232,6 +243,22 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
         { servicePluginId: 'happier.agent.antigravity', authenticationModeId: 'oauth-personal' },
         { servicePluginId: 'happier.voice.openai', authenticationModeId: 'legacy-oauth-unsupported' },
     ]);
+    // A Session starts only with a revisioned credential: each early one has its first revision, everything else is as saved.
+    const readMetadata = async () => Object.fromEntries((await client.serviceAccountToken.findMany({ select: { id: true, metadata: true } }))
+        .map(row => [row.id, row.metadata]));
+    // 0.2 derived this value on every read. SQLite has no SHA-256, so its rows get a random one.
+    const firstRevision = (id: string) => provider === 'sqlite' ? expect.stringMatching(/^csr_[0-9a-f]{48}$/)
+        : 'csr_' + createHash('sha256').update('happier-connected-service-credential-revision-v1\0').update(id).digest('base64url');
+    const upgradedMetadata = await readMetadata();
+    expect(upgradedMetadata).toEqual({
+        'released-credential': { ...JSON.parse(metadata), credentialRevision: firstRevision('released-credential') },
+        'released-case-credential': { ...JSON.parse(metadata), credentialRevision: firstRevision('released-case-credential') },
+        'released-antigravity': { ...JSON.parse(plainMetadata), credentialRevision: firstRevision('released-antigravity') },
+        'released-openai': JSON.parse(revisionedMetadata),
+        'released-raw': null,
+        'released-v4': JSON.parse(laterMetadata),
+    });
+    expect(await readCredentials()).toEqual(originalCredentials);
     expect((await client.connectedServiceAuthGroup.findUniqueOrThrow({ where: { id: 'released-cleared-group' } })).activeConnectedAccountId).toBeNull();
     // The sign-in state after the upgrade.
     expect((await client.account.findMany({ orderBy: { id: 'asc' }, select: { tokenEpoch: true } })).map(row => row.tokenEpoch)).toEqual([0, 0, 3, 0, 0]);
@@ -266,6 +293,11 @@ async function proveUpgrade(provider: Provider, client: PrismaClientType, deploy
     ]);
     await deploy();
     expect(await readLedger()).toEqual(upgradedLedger);
+    // Repeating the step itself changes nothing either.
+    const revisionStep = (await listMigrations(provider)).find(name => name.endsWith('_connected_service_credential_revision'));
+    if (!revisionStep) throw new Error('Expected the step that stores the first revision');
+    await client.$executeRawUnsafe(await readFile(join(providerRoot(provider), 'migrations', revisionStep, 'migration.sql'), 'utf8'));
+    expect(await readMetadata()).toEqual(upgradedMetadata);
 
     expect(await client.account.findMany({
         orderBy: { id: 'asc' }, select: { id: true, username: true, usernameAutoFillEnabled: true },
