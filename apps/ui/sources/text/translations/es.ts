@@ -10939,6 +10939,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
             executionRun: ({ runId }: { runId: string }) => `Ejecución ${runId}`,
             cardTo: ({ label }: { label: string }) => `A: ${label}`,
             teamForwarding: 'Se le pide a Claude que reenvíe este mensaje.',
+            recipientEnded: ({ name }: { name: string }) => `${name} ya no puede recibir mensajes. Tu mensaje no se ha enviado. Elige otro destinatario.`,
             recipientUnreachable: ({ name }: { name: string }) => `${name} no puede recibir mensajes ahora mismo. Tu mensaje no se ha enviado. Elige otro destinatario o vuelve a enviarlo más tarde.`,
             unsupportedAttachmentsOrReviewComments: 'Enviar a un destinatario aún no admite adjuntos ni comentarios de revisión.',
             talk: {

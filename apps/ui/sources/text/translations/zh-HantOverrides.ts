@@ -9408,6 +9408,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 executionRun: ({ runId }: { runId: string }) => `執行 ${runId}`,
                 cardTo: ({ label }: { label: string }) => `傳送給：${label}`,
                 teamForwarding: '會請 Claude 轉傳這則訊息。',
+                recipientEnded: ({ name }: { name: string }) => `${name} 已無法再接收訊息。你的訊息未傳送。請選擇其他接收對象。`,
                 recipientUnreachable: ({ name }: { name: string }) => `${name} 目前無法接收訊息。你的訊息未傳送。請選擇其他接收對象，或稍後再傳送。`,
                 unsupportedAttachmentsOrReviewComments: '傳送給指定對象目前不支援附件或審查評論。',
                 talk: {

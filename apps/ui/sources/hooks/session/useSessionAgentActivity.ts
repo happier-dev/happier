@@ -106,6 +106,7 @@ export type SessionAgentActivityState = Readonly<{
     /** The locally derived roster, for hosts that render the subagent behind a row. */
     subagents: readonly SessionSubagent[];
     participantTargets: ReturnType<typeof useSessionSubagents>['participantTargets'];
+    endedRecipients: ReturnType<typeof useSessionSubagents>['endedRecipients'];
     /** The subagent behind an entry id, or `null` for a headline-only entry. */
     readSubagentForEntry: (entryId: string) => SessionSubagent | null;
     /**
@@ -277,7 +278,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
     enrichment: SessionAgentActivityEnrichment;
 }>): SessionAgentActivityState {
     const { enrichment, session } = params;
-    const { participantTargets, subagents } = params.roster;
+    const { participantTargets, endedRecipients, subagents } = params.roster;
     const runtimeNowMs = useSessionListRuntimeNowMs(session === null && params.runtimeSource != null);
     const fallbackNowMs = Math.max(runtimeNowMs, Date.now());
     const ownWorkEnd = session !== null ? params.roster.ownWorkEnd
@@ -403,6 +404,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
         diagnostics: merged.diagnostics,
         subagents,
         participantTargets,
+        endedRecipients,
         readSubagentForEntry,
         readExecutionRunEntry,
     }), [
@@ -411,6 +413,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
         evidenceAtMsById,
         merged.diagnostics,
         participantTargets,
+        endedRecipients,
         readExecutionRunEntry,
         readSubagentForEntry,
         subagents,

@@ -2247,7 +2247,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         pendingFireAndForget.length = 0;
         const now = Date.now();
         sessionState.session = createSessionFixture({ ...sessionState.session, active: false, presence: now - 600_000, activeAt: now - 600_000,
-            ...(end === 'stopped' ? { workerQuestionHandling: { explicitlyStopped: true } } : {}) });
+            metadata: { ...sessionState.session.metadata, flavor: 'claude', ...(end === 'stopped'
+                ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: now - 600_000 } } : {}) } });
         const teamCreated = createRunningSubAgentRunMessage('team-a-create');
         const teammateSpawned = createRunningSubAgentRunMessage('team-a-alpha');
         sessionSubagentSourceMessagesState.current = [
@@ -2285,7 +2286,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(uploadSpy).not.toHaveBeenCalled();
             expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
             expect(sendMessageSpy).not.toHaveBeenCalled();
-            expect(refusals().length).toBeGreaterThan(0);
+            // Stopped, the helper is gone for good; out of reach, it may still take the message later.
+            const { t } = await import('@/text');
+            expect(refusals()[0]?.props.text).toBe(t(end === 'stopped' ? 'session.participants.recipientEnded' : 'session.participants.recipientUnreachable',
+                { name: chosen === 'team' ? 'team-a' : 'alpha' }));
             expect(readComposerText(input())).toBe('for you only');
             expect(input().props.hasSendableAttachments).toBe(file);
             expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient')).toEqual(recipient);

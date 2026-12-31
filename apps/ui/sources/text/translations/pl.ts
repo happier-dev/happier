@@ -10777,6 +10777,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
           executionRun: ({ runId }: { runId: string }) => `Uruchomienie ${runId}`,
           cardTo: ({ label }: { label: string }) => `Do: ${label}`,
           teamForwarding: 'Claude otrzymuje prośbę o przekazanie tej wiadomości.',
+          recipientEnded: ({ name }: { name: string }) => `${name} nie może już odbierać wiadomości. Twoja wiadomość nie została wysłana. Wybierz innego odbiorcę.`,
           recipientUnreachable: ({ name }: { name: string }) => `${name} nie może teraz odbierać wiadomości. Twoja wiadomość nie została wysłana. Wybierz innego odbiorcę lub wyślij ją później.`,
           unsupportedAttachmentsOrReviewComments: 'Wysyłanie do odbiorcy nie obsługuje jeszcze załączników ani komentarzy do przeglądu.',
           talk: {

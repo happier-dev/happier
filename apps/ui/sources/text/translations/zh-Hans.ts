@@ -10628,6 +10628,7 @@ export const zhHans: TranslationStructure = {
         executionRun: ({ runId }: { runId: string }) => `运行 ${runId}`,
         cardTo: ({ label }: { label: string }) => `发送给：${label}`,
         teamForwarding: '会请 Claude 转发这条消息。',
+        recipientEnded: ({ name }: { name: string }) => `${name} 已无法再接收消息。你的消息未发送。请选择其他接收对象。`,
         recipientUnreachable: ({ name }: { name: string }) => `${name} 目前无法接收消息。你的消息未发送。请选择其他接收对象，或稍后再发送。`,
         unsupportedAttachmentsOrReviewComments: '发送给指定对象目前不支持附件或评审评论。',
         talk: {

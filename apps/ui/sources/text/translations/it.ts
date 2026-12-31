@@ -11171,6 +11171,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
             executionRun: ({ runId }: { runId: string }) => `Esecuzione ${runId}`,
             cardTo: ({ label }: { label: string }) => `A: ${label}`,
             teamForwarding: 'A Claude viene chiesto di inoltrare questo messaggio.',
+            recipientEnded: ({ name }: { name: string }) => `${name} non può più ricevere messaggi. Il tuo messaggio non è stato inviato. Scegli un altro destinatario.`,
             recipientUnreachable: ({ name }: { name: string }) => `${name} non può ricevere messaggi in questo momento. Il tuo messaggio non è stato inviato. Scegli un altro destinatario o invialo di nuovo più tardi.`,
             unsupportedAttachmentsOrReviewComments: 'L’invio a un destinatario non supporta ancora allegati o commenti di revisione.',
             talk: {

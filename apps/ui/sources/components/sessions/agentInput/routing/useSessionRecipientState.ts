@@ -58,6 +58,8 @@ export type SessionRecipientDraftPersistence = Readonly<{
 
 export function useSessionRecipientState(params: Readonly<{
     targets: readonly SessionParticipantTarget[];
+    /** Recipients that are gone for good; the others that aren't in `targets` may come back. */
+    endedRecipients?: readonly ParticipantRecipientV1[];
     autoRecipient: ParticipantRecipientV1 | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
     draftPersistence?: SessionRecipientDraftPersistence;
@@ -65,6 +67,8 @@ export function useSessionRecipientState(params: Readonly<{
     recipient: ParticipantRecipientV1 | null;
     /** The recipient is still the person's choice, but nothing sent to it now would reach it. */
     recipientUnreachable: boolean;
+    /** Unreachable for good: waiting doesn't help. */
+    recipientEnded: boolean;
     didManualOverride: boolean;
     setManualRecipient: (next: ParticipantRecipientV1 | null) => void;
     clearPersistedManualRecipient: () => void;
@@ -230,6 +234,9 @@ export function useSessionRecipientState(params: Readonly<{
     const recipientUnreachable = effectiveRecipient !== null && effectiveRecipient.kind !== 'execution_run'
         && !isParticipantRecipientAvailable({ targets: params.targets, recipient: effectiveRecipient });
 
+    const recipientEnded = recipientUnreachable
+        && (params.endedRecipients ?? []).some(ended => participantRecipientsMatch(ended, effectiveRecipient));
+
     const setManualRecipient = React.useCallback((next: ParticipantRecipientV1 | null) => {
         setDidManualOverride(true);
         setManualRecipientState(next);
@@ -303,6 +310,7 @@ export function useSessionRecipientState(params: Readonly<{
     return {
         recipient: effectiveRecipient,
         recipientUnreachable,
+        recipientEnded,
         didManualOverride: scmDiffSummaryDiscussion !== null || didManualOverride,
         scmDiffSummaryDiscussion,
         clearScmDiffSummaryStops,

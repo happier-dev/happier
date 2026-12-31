@@ -85,7 +85,7 @@ import { useSessionPendingMessagesRead } from "@/components/sessions/transcript/
 import type { BrowserContextState } from "@/sync/domains/browser/context";
 import { SessionBrowserContextRuntimeProvider, type SessionBrowserContextRuntime, useSessionBrowserContextRuntime } from "@/components/sessions/browser/sessionBrowserContextRuntime";
 import { alertBrowserContextUnavailable } from "@/components/sessions/browser/alertBrowserContextUnavailable";
-import { useSessionAgentActivity } from "@/hooks/session/useSessionAgentActivity";
+import { useSessionAgentActivity, type SessionAgentActivityState } from "@/hooks/session/useSessionAgentActivity";
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { hasSessionSubagentLaunchCards } from "@/agents/registry/sessionSubagentUiBehavior";
 import { nowServerMs } from "@/sync/runtime/time";
@@ -1381,7 +1381,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         session,
         externalSessionRuntime,
     });
-    const { counts: subagentCounts, participantTargets } = sessionAgentActivity;
+    const { counts: subagentCounts, participantTargets, endedRecipients } = sessionAgentActivity;
     // The one owner of this Session's Work sources (ORC R-09): the header strip reads its summary,
     // the Work tab and the Session body read the same sources through context.
     const runningWorkCount = useSessionSelector(acceptedSessionId, expectedRouteServerId ?? session?.serverId, current =>
@@ -2122,6 +2122,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
                            jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                            jumpToMessageId={props.jumpToMessageId ?? null}
                            participantTargets={participantTargets}
+                           endedRecipients={endedRecipients}
                            approvalRequests={approvalRequests}
                            transcriptApprovalRequests={transcriptApprovalRequests}
                            initialAttachmentDrafts={props.initialAttachmentDrafts ?? null}
@@ -2366,6 +2367,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
     jumpToSeqAtOrBefore?: boolean;
     jumpToMessageId: string | null;
     participantTargets: readonly SessionParticipantTarget[];
+    endedRecipients: SessionAgentActivityState['endedRecipients'];
     approvalRequests: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     /** Open approvals plus decided ones whose body keeps a settled presentation (the transcript's list). */
     transcriptApprovalRequests: ReadonlyArray<OpenApprovalArtifactForSession>;

@@ -6,7 +6,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import type { Message } from "@happier-dev/session-core/messages";
 import { shouldEnableExecutionRunPolling } from '@/sync/domains/session/participants/shouldEnableExecutionRunPolling';
 import { deriveExecutionRunPollingRefreshKey } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
-import { deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
+import { deriveEndedSessionSubagentRecipients, deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
 import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
 import { applyExecutionRunControlCapabilities } from '@/sync/domains/session/subagents/executionRuns/applyExecutionRunControlCapabilities';
 import { deriveSessionSubagentSidechainIds } from '@/sync/domains/session/subagents/sidechains/deriveSessionSubagentSidechainIds';
@@ -55,6 +55,8 @@ export function useSessionSubagents(params: Readonly<{
     ownWorkEnd: SessionOwnWorkEnd | null;
     runListAnswered: boolean;
     participantTargets: ReturnType<typeof deriveSessionSubagentRecipients>;
+    /** Helpers that can't take a message again, for somebody who still has one chosen. */
+    endedRecipients: ReturnType<typeof deriveEndedSessionSubagentRecipients>;
     sidechainIds: readonly string[];
 }> {
     const sessionServerId = params.serverId ?? params.session?.serverId ?? null;
@@ -164,11 +166,14 @@ export function useSessionSubagents(params: Readonly<{
     );
     const participantTargets = useStableValueBySignature(derivedParticipantTargets, participantTargetsSignature);
 
+    const derivedEndedRecipients = React.useMemo(() => deriveEndedSessionSubagentRecipients(subagents), [subagents]);
+    const endedRecipients = useStableValueBySignature(derivedEndedRecipients, buildStableJsonSignature(derivedEndedRecipients));
+
     const derivedSidechainIds = React.useMemo(() => {
         return deriveSessionSubagentSidechainIds(subagents);
     }, [subagents]);
     const sidechainIdsSignature = derivedSidechainIds.join('\0');
     const sidechainIds = useStableValueBySignature(derivedSidechainIds, sidechainIdsSignature);
 
-    return { subagents, ownWorkEnd, runListAnswered, participantTargets, sidechainIds };
+    return { subagents, ownWorkEnd, runListAnswered, participantTargets, endedRecipients, sidechainIds };
 }

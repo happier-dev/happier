@@ -375,6 +375,7 @@ import { HomeCloudConsentNotice } from '@/components/sessions/new/components/Hom
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import type { SessionParticipantTarget } from "@/sync/domains/session/participants/participantTargets";
+import type { SessionAgentActivityState } from "@/hooks/session/useSessionAgentActivity";
 import type { DiscardedPendingMessage, PendingMessage } from "@/sync/domains/state/storageTypes";
 import { findProviderRefusedMessage } from "@/components/sessions/pending/pendingMessageVisualState";
 import { useManagedWakeRecovery } from "@/components/sessions/pending/useManagedWakeRecovery";
@@ -671,6 +672,7 @@ export type SessionComposerControllerOptions = Readonly<{
     isEncryptedSessionLocked: boolean;
     executionRunsEnabled: boolean;
     participantTargets: readonly SessionParticipantTarget[];
+    endedRecipients?: SessionAgentActivityState['endedRecipients'];
     approvalRequests: ReadonlyArray<OpenApprovalAttentionArtifactForSession>;
     initialAttachmentDrafts: readonly AttachmentDraft[] | null;
     attachmentsUploadsEnabled: boolean;
@@ -719,6 +721,7 @@ export function useSessionComposerController({
     isEncryptedSessionLocked,
     executionRunsEnabled,
     participantTargets,
+    endedRecipients,
     approvalRequests,
     initialAttachmentDrafts,
     attachmentsUploadsEnabled: machineAttachmentsUploadsEnabled,
@@ -3353,6 +3356,7 @@ export function useSessionComposerController({
     const [isUploadingAttachments, setIsUploadingAttachments] = React.useState(false);
     const recipientState = useSessionRecipientState({
         targets: participantTargets,
+        endedRecipients,
         autoRecipient: null,
         accountLifetime: sessionAccountLifetime,
         draftPersistence: {
@@ -3361,7 +3365,7 @@ export function useSessionComposerController({
         },
     });
     const unreachableRecipientRefusal = useUnreachableRecipientRefusal({
-        recipient: recipientState.recipient, unreachable: recipientState.recipientUnreachable });
+        recipient: recipientState.recipient, unreachable: recipientState.recipientUnreachable, ended: recipientState.recipientEnded });
 
     useScmSessionAutoRefresh({ sessionId, serverId: sessionRouteServerId, intervalMs: SCM_SESSION_REFRESH_INTERVAL_MS });
 

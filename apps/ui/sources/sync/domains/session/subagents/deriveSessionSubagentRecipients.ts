@@ -1,5 +1,8 @@
+import type { ParticipantRecipientV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 
+import { isTerminalSubagentStatus } from './executionRuns/executionRunSubagentStatus';
 import type { SessionSubagent } from './types';
 import { resolveExecutionRunTitle } from '@/components/sessions/runs/resolveExecutionRunTitle';
 
@@ -36,4 +39,16 @@ export function deriveSessionSubagentRecipients(
     }
 
     return targets;
+}
+
+/** Team members that are gone for good, and teams none of whose members may still be there: a wait brings none back. */
+export function deriveEndedSessionSubagentRecipients(subagents: readonly SessionSubagent[]): readonly ParticipantRecipientV1[] {
+    const members = subagents.flatMap(({ recipient, status }) => recipient?.kind === 'agent_team_member'
+        ? [{ recipient, ended: isTerminalSubagentStatus(status) }] : []);
+    const teamIds = [...new Set(members.map(({ recipient }) => recipient.teamId))];
+    return [
+        ...members.flatMap(({ recipient, ended }) => ended ? [recipient] : []),
+        ...teamIds.flatMap(teamId => members.every(({ recipient, ended }) => ended || recipient.teamId !== teamId)
+            ? [{ kind: 'agent_team_broadcast' as const, teamId }] : []),
+    ];
 }

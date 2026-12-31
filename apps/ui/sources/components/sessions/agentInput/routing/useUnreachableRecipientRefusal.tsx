@@ -17,6 +17,7 @@ import { resolveRecipientLabel } from './recipientOptions';
 export function useUnreachableRecipientRefusal(params: Readonly<{
     recipient: ParticipantRecipientV1 | null;
     unreachable: boolean;
+    ended?: boolean;
 }>): Readonly<{ refuse: () => boolean; notice: React.ReactElement | null }> {
     const { recipient, unreachable } = params;
     const { theme } = useUnistyles();
@@ -35,7 +36,7 @@ export function useUnreachableRecipientRefusal(params: Readonly<{
         refuse,
         notice: refused && unreachable && name !== null ? (
             <View accessibilityLiveRegion="polite" style={{ paddingHorizontal: resolveComposerCardContentInsetX(theme, width) }}>
-                <RowStatusLine testID="session-recipient-unreachable" tone="bad" numberOfLines={3} text={t('session.participants.recipientUnreachable', { name })} />
+                <RowStatusLine testID="session-recipient-unreachable" tone="bad" numberOfLines={3} text={t(params.ended ? 'session.participants.recipientEnded' : 'session.participants.recipientUnreachable', { name })} />
             </View>
         ) : null,
     };
