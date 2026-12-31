@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -67,12 +68,12 @@ describe('presentScheduleHold', () => {
 describe('presentSpendingLimitPause', () => {
   // The first instant of February for a limit set two hours ahead of UTC: still January in UTC.
   const until = Date.UTC(2027, 0, 31, 22);
-  const paused = (facts: object, timeZoneOffsetMinutes = 120) => ({
-    triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: until, kind: 'schedule' as const,
-      schedule: { kind: 'cron' as const, scheduleExpr: '0 9 1 * *', everyMs: null, timezone: null }, ...facts }],
-    context: { spendingLimits: { [triggerId]: { basis: 'money_billed' as const, unit: 'cost_usd' as const, amount: '5',
-      period: { kind: 'month' as const, timeZoneOffsetMinutes }, response: 'pause' as const } } },
-  });
+  const paused = (facts: { pausedUntil: number; pauseSource?: 'spending_limit' }, timeZoneOffsetMinutes = 120) => ({
+    triggers: [{ id: triggerId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1, nextRunAt: until, kind: 'schedule',
+      schedule: { kind: 'cron', scheduleExpr: '0 9 1 * *', everyMs: null, timezone: null }, triggerDefinitionEnvelope: null, ...facts }],
+    context: { executionTarget: { kind: 'session' }, spendingLimits: { [triggerId]: { basis: 'money_billed', unit: 'cost_usd', amount: '5',
+      period: { kind: 'month', timeZoneOffsetMinutes }, response: 'pause' } } },
+  } satisfies Pick<WorkflowTriggerSetV1, 'triggers' | 'context'>);
 
   it('names the first of the month its limit counts by, until that day comes', () => {
     const set = paused({ pausedUntil: until, pauseSource: 'spending_limit' });
