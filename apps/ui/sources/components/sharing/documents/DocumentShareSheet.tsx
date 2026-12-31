@@ -351,7 +351,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             ...(publicLink.loaded && !publicLink.error && publicLink.publication ? { tabDetail: publicLinkState } : {}),
             stateLabel: publicLinkState,
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
-                    key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
+                    key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.addressRevision ?? ''}`}
                     link={publicLink} idPrefix={context.idPrefix} publishCommit={context.publishCommit} kind={anonymousKind} updatePreview={updatePreview}
                     album={album} destination={cloud ? linkDestination : undefined}
                     onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} workVersion={workPreview ? props.revision?.bodyVersion : undefined} />,
@@ -406,7 +406,7 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     return <>
         {publishToStore ? <Item testID="document-share-publish-to-store" title={publishToStore.label}
             subtitle={publishToStore.description} onPress={publishToStore.onOpen} /> : null}
-        {enabled ? <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
+        {enabled ? <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.addressRevision ?? ''}`}
         link={link} kind={kind} idPrefix="" updatePreview={updatePreview} album={album}
         destination={cloud ? linkDestination : undefined} onConnectCloud={suggestCloudLinks && !cloud ? connectCloud : undefined} />
             : <Text>{t('shareSheet.documents.errors.unavailable')}</Text>}

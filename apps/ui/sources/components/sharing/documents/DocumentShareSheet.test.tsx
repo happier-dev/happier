@@ -186,7 +186,7 @@ const host = vi.hoisted(() => ({
     previewAssociationGetUnavailable: false,
     previewAssociationWrites: [] as unknown[],
     designStorePosts: null as { path: string; body: unknown }[] | null,
-    repositoryStoreRoute: null as ((request: import('@/dev/testkit/harness/actionHomesHttpHarness').ServedHomeRequest) => Response | undefined) | null,
+    repositoryStoreRoute: null as ((request: import('@/dev/testkit/harness/actionHomesHttpHarness').ServedHomeRequest) => Response | Promise<Response> | undefined) | null,
     previewAssociationReadGate: null as Promise<void> | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
@@ -387,7 +387,7 @@ async function serveHome(): Promise<void> {
                 }
             }
             const repositoryStoreResponse = host.repositoryStoreRoute?.(request);
-            if (repositoryStoreResponse) return repositoryStoreResponse;
+            if (repositoryStoreResponse) return await repositoryStoreResponse;
             if (host.designStorePosts) {
                 if (request.path === '/v1/community-index/publisher-preview') {
                     return host.designStorePosts.length === 0 ? Response.json({ publicByline: 'Public Designer' })
@@ -4525,7 +4525,7 @@ describe('DocumentShareSheet', () => {
         host.documentVersion = 4;
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' };
         const scope = { serverId: host.serverId, accountId: 'owner' };
         // The Design plugin's preview list is the boundary here; its Home time only stands in for a copy without a stamp.
         const subject = { key: 'work-1', list: async () => [{ artifactId: 'wf-1', frozen: { at: Date.UTC(2026, 11, 1, 12, 0) } }],
@@ -4553,15 +4553,30 @@ describe('DocumentShareSheet', () => {
             await settle();
         };
         let screen = await renderScreen(<WorkLink />);
+        const homeList = createDeferred<void>();
+        const heldHomeList = vi.fn(async () => {
+            const response = Response.json({ publicShares: [host.publicShare] });
+            await homeList.promise;
+            return response;
+        });
         try {
             await settle();
             expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(14, Date.UTC(2026, 11, 14, 9, 30)));
             expect(text(screen, 'document-share-public-link-frozen')).toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
             expect(text(screen, 'document-share-public-link-served')).toContain(t('shareSheet.publicLink.servedBy', { name: home }));
 
+            host.repositoryStoreRoute = request => request.method === 'GET' && request.path === '/v1/public-shares'
+                ? heldHomeList() : undefined;
             await pressUpdate(screen);
+            await vi.waitFor(() => expect(heldHomeList).toHaveBeenCalled());
+            await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+            await settle();
+            expect(host.publicShare?.commentMode).toBe('view_only');
+            host.repositoryStoreRoute = null;
+            await act(async () => { homeList.resolve(); });
+            await settle();
             expect(refresh).toHaveBeenCalledTimes(1);
-            expect(host.publicRequests.map(request => request.method)).toEqual(['GET', 'GET']);
+            expect(screen.findHostByTestId('document-share-public-link-comments:view_only')?.props.accessibilityState.checked).toBe(true);
             expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
             expect(text(screen, 'document-share-public-link-frozen')).not.toContain(t('shareSheet.publicLink.newerVersions', { count: 3 }));
 
@@ -4570,8 +4585,10 @@ describe('DocumentShareSheet', () => {
             screen = await renderScreen(<WorkLink />);
             await settle();
             expect(text(screen, 'document-share-public-link-frozen')).toContain(frozenLine(17, Date.UTC(2026, 11, 15, 10, 0)));
-            expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([]);
+            expect(host.publicRequests.filter(request => request.method !== 'GET').map(request => request.method)).toEqual(['PATCH']);
         } finally {
+            host.repositoryStoreRoute = null;
+            homeList.resolve();
             await screen.unmount();
         }
 
@@ -4717,6 +4734,35 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.filter(request => request.method !== 'GET')).toEqual([
             { method: 'POST', body: expect.objectContaining({ commentMode: 'view_only', commentVisibility: 'everyone' }) }]);
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
+    });
+
+    it('shows a Workflow Update refusal that arrives after changing comments on the same link', async () => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', commentMode: 'open' });
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        const refusal = createDeferred<Response>();
+        const heldRead = vi.fn(() => refusal.promise);
+        try {
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await settle();
+            host.repositoryStoreRoute = request => request.method === 'GET' && request.path === '/v1/public-shares'
+                ? heldRead() : undefined;
+            await screen.pressByTestIdAsync('document-share-public-link-refresh-workflow');
+            await vi.waitFor(() => expect(heldRead).toHaveBeenCalled());
+            await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+            await vi.waitFor(() => expect(screen.findByTestId('document-share-public-link-guest-comments')).not.toBeNull());
+            await settle();
+            expect(host.publicShare?.commentMode).toBe('view_only');
+            modal.alert.mockClear();
+            await act(async () => { refusal.resolve(Response.json({ error: 'public_share_failed' }, { status: 503 })); });
+            await vi.waitFor(() => expect(modal.alert).toHaveBeenCalled());
+        } finally {
+            host.repositoryStoreRoute = null;
+            refusal.resolve(Response.json({ error: 'public_share_failed' }, { status: 503 }));
+            await screen.unmount();
+        }
     });
 
     it('sets guest comments and what guests see on the existing link through the update Action', async () => {

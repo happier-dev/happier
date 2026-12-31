@@ -359,8 +359,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
     const refreshWorkflow = React.useCallback(async () => {
         const active = publication.current;
         if (!workflow || !artifactId || !active) return;
-        const writing = ++revision.current;
-        const current = () => isCurrent() && writing === revision.current;
+        const reading = revision.current;
+        const current = () => isCurrent() && reading === revision.current && publication.current === active;
         try {
             const value = await request('artifact.public_link.update', { artifactId, shareId: active.id, refreshContent: true }, { confirmed: true });
             if (value === null || !current()) return;
@@ -466,9 +466,15 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
 
         // A successful Home freeze can outlive its share. Reconcile only the preview touched by Update.
-        const reading = ++revision.current;
+        const reading = revision.current;
         const response = await list({ artifactId: previous.subject.id }).catch((failure: unknown) => ({ failure }));
-        if (!isReadCurrent() || reading !== revision.current) return;
+        const selected = publication.current;
+        if (!isReadCurrent() || selected?.id !== shareId || selected.addressRevision !== previous.addressRevision) return;
+        // The publish wrote the copy. A concurrent settings change only supersedes the listing.
+        if (reading !== revision.current || selected !== previous) {
+            recordFacts();
+            return;
+        }
         if (!response || 'failure' in response) {
             recordFacts(response);
             return;
