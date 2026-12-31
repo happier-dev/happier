@@ -297,9 +297,10 @@ function selectFileEditorActionOwner(tabId: string | undefined, context?: FileEd
   return named.filter(owner => owner.editing !== false).at(-1) ?? null;
 }
 
-function readFileEditorOperands(actionId: FileEditorMutationId, input: unknown) {
-  const args = ScopeActionInputSchemas[actionId].parse(input);
-  return { tabId: args.tabId, resolution: 'resolution' in args ? args.resolution : undefined };
+function readFileEditorOperands(actionId: FileEditorMutationId, input: unknown): Readonly<{
+  tabId?: string; resolution?: FileEditorResolution;
+}> {
+  return ScopeActionInputSchemas[actionId].parse(input);
 }
 
 function draftDigest(draft: string): string {

@@ -213,7 +213,7 @@ export async function workspaceWriteFile(
         onFinalizeRecovery?: (recovery: TransferFinalizeRecoveryContinuation<WorkspaceFileUploadFinalizeResponse>) => void }>,
 ): Promise<WorkspaceWriteFileResponse> {
     options?.signal?.throwIfAborted();
-    if (options?.confirmed && !expectedHash) return { success: false, errorCode: 'approval_stale', error: 'approval_stale' };
+    if (options?.confirmed && !expectedHash) return classifyWorkspaceWriteFileFailure({ success: false, errorCode: 'approval_stale', error: 'approval_stale' });
     const route = projectWorkspaceFileSystemRoute(target);
     const contentBytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
     const inlineMaxBytes = resolveWorkspaceFileInlineMaxBytes();
