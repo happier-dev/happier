@@ -244,6 +244,8 @@ export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapt
             for (const key of SESSION_PANE_URL_PARAM_KEYS) delete params[key];
             Object.assign(params, serializeSessionPaneUrlState({ ...parseSessionPaneUrlState(retained.params), details: undefined }));
         }
+        // A message stands in the chat, whichever page of the Session the phone showed last.
+        if ((target.params.jumpSeq || target.params.jumpChildId) && !target.params.mobileSurface) delete params.mobileSurface;
         // A responsive return to the Session root must not keep projecting the
         // phone child route from the previous view's params.
         if (!target.params.workspacePathname) delete params.workspacePathname;

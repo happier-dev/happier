@@ -53,6 +53,7 @@ type InitialMobileSurfaceHintCache = Readonly<{
     activeServerId: string | null;
     activeScopeKey: string | null;
     explicitMobileSurfaceHint: string | null;
+    namesMessage: boolean;
     persistedSurface: string | null;
 }>;
 
@@ -60,6 +61,7 @@ function useInitialMobileSurfaceHint(
     sessionId: string,
     routeServerId: string | null,
     explicitMobileSurfaceHint: string | null,
+    namesMessage: boolean,
     activeServerId: string | null,
     activeScope: ServerAccountScope | null,
     persistedMobileSurface: string | null,
@@ -74,6 +76,7 @@ function useInitialMobileSurfaceHint(
         || cached.activeServerId !== activeServerId
         || cached.activeScopeKey !== activeScopeKey
         || cached.explicitMobileSurfaceHint !== explicitMobileSurfaceHint
+        || (namesMessage && !cached.namesMessage)
     ) {
         cacheRef.current = {
             sessionId,
@@ -81,11 +84,12 @@ function useInitialMobileSurfaceHint(
             activeServerId,
             activeScopeKey,
             explicitMobileSurfaceHint,
+            namesMessage,
             // The storage hook is the only session-selection reader/migrator.
             // Keep this route cache's incumbent snapshot behavior so a live
             // setting write cannot remount the currently focused cockpit tab.
             // A Details page owns its address. Its remembered selection cannot open Details on the Session route.
-            persistedSurface: explicitMobileSurfaceHint ?? (persistedMobileSurface === 'tabs' ? null : persistedMobileSurface),
+            persistedSurface: explicitMobileSurfaceHint ?? (namesMessage ? 'chat' : persistedMobileSurface === 'tabs' ? null : persistedMobileSurface),
         };
     }
     return cacheRef.current?.persistedSurface ?? null;
@@ -175,6 +179,7 @@ export function SessionDestinationBody(props: SessionDestinationBodyProps = {}) 
         sessionId,
         routeServerId.trim() || null,
         explicitMobileSurfaceHint,
+        routeJump !== null,
         activeServerSnapshot.serverId,
         activeServerAccountScope,
         persistedMobileSurface,

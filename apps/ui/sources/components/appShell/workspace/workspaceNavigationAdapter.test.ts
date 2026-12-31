@@ -759,6 +759,25 @@ describe('workspace navigation adapter', () => {
     expect(h.active().target.params.mobileSurface).toBe('chat');
   });
 
+  it('leaves the page a phone Session stood on when a link names a message, and keeps the side and bottom panes', () => {
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' });
+    const open = (path: string) => {
+      expect(h.adapter.openHref(path, { reuseExisting: true })).toBe(true);
+      return h.active().target.params;
+    };
+    const panes = { right: 'terminal', bottom: 'terminal' };
+    h.adapter.initialize('/session/A1?serverId=home-a&mobileSurface=browse&right=terminal&bottom=terminal');
+    expect(open('/session/A1?serverId=home-a')).toMatchObject({ mobileSurface: 'browse', ...panes });
+    const message = open('/session/A1?serverId=home-a&jumpSeq=7');
+    expect(message).toMatchObject({ jumpSeq: '7', ...panes });
+    expect(message.mobileSurface).toBeUndefined();
+    // A link that brings its own phone page keeps it.
+    expect(open('/session/A1?serverId=home-a&jumpSeq=8&mobileSurface=browse')).toMatchObject({ jumpSeq: '8', mobileSurface: 'browse', ...panes });
+    const nested = open('/session/A1/message/parent?serverId=home-a&jumpChildId=child');
+    expect(nested).toMatchObject({ jumpChildId: 'child' });
+    expect(nested.mobileSurface).toBeUndefined();
+  });
+
   it('keeps a phone Session in its retained tab when the cockpit URL selects a plugin surface', () => {
     const h = harness([], { serverId: 'home-a', accountId: 'alice' });
     h.adapter.initialize('/session/A1?serverId=home-a&mobileSurface=chat');
