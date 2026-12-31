@@ -32,6 +32,7 @@ import {
   sealDeviceLocalRespawnEnvironment,
   SessionRunnerRespawnDescriptorV1Schema,
   type SessionRunnerRespawnDescriptorV1,
+  readAppliedConnectedServiceSelections,
   replaceSessionRunnerRespawnModelBinding,
   writeSessionRunnerRespawnDescriptorForPersistence,
 } from './processSupervision/sessionRunnerRespawnDescriptor';
@@ -60,6 +61,7 @@ import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1S
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
 import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from './connectedServices/connectedServiceChildEnvironment';
 import type { DeviceLocalSecretStorage } from './deviceLocalSecretStorage';
 
 const RetainedConversationTranscriptSchema = lazyZodSchema(() => z.strictObject({
@@ -929,7 +931,13 @@ async function writeSessionMarkerUnlocked(
         processStartTimeMs: marker.processStartTimeMs,
       },
     );
-  const respawn = marker.respawn ?? (sameStartedRunner ? existingMarkerFromDisk?.respawn : undefined);
+  const incomingRespawn = marker.respawn ?? (sameStartedRunner ? existingMarkerFromDisk?.respawn : undefined);
+  const appliedSelections = readAppliedConnectedServiceSelections(incomingRespawn)
+    ?? (sameStartedRunner ? readAppliedConnectedServiceSelections(existingMarkerFromDisk?.respawn) : undefined);
+  const respawn = incomingRespawn && appliedSelections !== undefined
+    ? { ...incomingRespawn, environmentVariables: { ...incomingRespawn.environmentVariables,
+      [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections } }
+    : incomingRespawn;
   const preservedAuthorityPath = options.preserveAgentRuntimeDaemonServiceAuthorityPath
     && sameStartedRunner && marker.agentRuntimeDaemonServiceAuthorityFilePath === undefined
     ? existingMarkerFromDisk?.agentRuntimeDaemonServiceAuthorityFilePath : undefined;
@@ -1857,6 +1865,27 @@ export async function keepScopedSessionPermissionMode(sessionId: string, permiss
   for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
     if (happySessionId === sessionId) await keepScopedSessionRespawnChoices(trackingKey, sessionId, { permissionMode });
   }
+}
+
+export async function keepSessionMarkerAppliedConnectedServiceSelections(input: Readonly<{
+  trackingKey: SessionTrackingKey;
+  pid: number;
+  sessionId: string;
+  processStartTimeMs: number;
+  processCommandHash: string;
+  selections: string;
+}>): Promise<void> {
+  await runWithSessionMarkerMutationLock(input.trackingKey, async () => {
+    const existing = await readSessionMarker(input.trackingKey);
+    if (!existing?.respawn || !sessionMarkerRunnerMutationMatches(existing, input)) return;
+    if (readAppliedConnectedServiceSelections(existing.respawn) === input.selections) return;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, respawn, ...rest } = existing;
+    await writeSessionMarkerUnlocked({
+      ...rest,
+      respawn: { ...respawn, environmentVariables: { ...respawn.environmentVariables,
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: input.selections } },
+    });
+  });
 }
 
 /** Keeps the restart record on the model the runner runs now; false when there is no such record. */

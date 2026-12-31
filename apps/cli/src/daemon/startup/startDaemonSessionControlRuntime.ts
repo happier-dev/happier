@@ -581,6 +581,7 @@ import { resolveTrackedSessionRunnerIdentity } from '../sessions/sessionReportCo
 import {
   clearSessionMarkerConnectedServiceRestartIntent,
   keepScopedSessionRespawnChoices,
+  keepSessionMarkerAppliedConnectedServiceSelections,
   keepStoppedScopedSessionConnectedAccount,
   readScopedSessionRequester as readKeptScopedSessionRequester,
   keepScopedSessionStoppedByPerson,
@@ -935,7 +936,7 @@ import { createSessionConnectedServiceAuthHotApply } from '../connectedServices/
 import {
   createSessionConnectedServiceAccountAdoptionVerifier,
 } from '../connectedServices/sessionAuthSwitch/sessionConnectedServiceAccountAdoptionVerification';
-import { readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, readConnectedServiceChildSelectionsFromEnv } from '../connectedServices/connectedServiceChildEnvironment';
 import { SessionConnectedServiceAuthSwitchReceiptSchema, type SessionConnectedServiceAuthSwitchReceipt, type SessionConnectedServiceAuthSwitchRpcParams } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { createSessionConnectedServiceAuthOptionsReader } from '../connectedServices/sessionAuthSwitch/readSessionConnectedServiceAuthOptions';
 import { projectQualifiedConnectedAccountGroupSelectorMembersV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -2150,13 +2151,31 @@ export async function startDaemonSessionControlRuntime(
     }>,
   ): Promise<void> => {
     const context = resolveHotApplyRuntimeTargetContext(input.tracked);
-    if (!context) return;
-    await commitConnectedServiceHotApplyRuntimeTarget({
-      ...input,
-      ...context,
-      registry,
-      afterRegister: advanceProviderInputAdmissionsAfterHotApplyRegistration,
-    });
+    if (context) {
+      await commitConnectedServiceHotApplyRuntimeTarget({
+        ...input,
+        ...context,
+        registry,
+        afterRegister: advanceProviderInputAdmissionsAfterHotApplyRegistration,
+      });
+    }
+    const sessionId = input.tracked.happySessionId;
+    const runner = resolveTrackedSessionRunnerIdentity(input.tracked);
+    const selections = input.acceptedConnectedServiceSelectionsEnv[HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY];
+    if (sessionId && runner?.processStartTimeMs !== undefined && runner.processCommandHash && selections !== undefined) {
+      try {
+        await keepSessionMarkerAppliedConnectedServiceSelections({
+          pid: runner.pid,
+          processStartTimeMs: runner.processStartTimeMs,
+          processCommandHash: runner.processCommandHash,
+          trackingKey: input.tracked.trackingKey,
+          sessionId,
+          selections,
+        });
+      } catch {
+        logger.warn('[DAEMON RUN] Applied account choice could not be saved to the runner marker');
+      }
+    }
   };
   // Reattached children are restored as ongoing runtime targets only when their materialized
   // credential is revision-fenced. Server-observed credential revisions are the canonical
@@ -4835,8 +4854,9 @@ export async function startDaemonSessionControlRuntime(
     });
     if (metadata === 'home_unavailable') return metadata;
     const updatedAt = metadata?.connectedServicesUpdatedAt;
+    // Resume can refresh the saved choice before the retained runner applies it.
     if (typeof updatedAt !== 'number' || !Number.isFinite(updatedAt)
-      || updatedAt <= (tracked.spawnOptions?.connectedServicesUpdatedAt ?? 0)) return null;
+      || updatedAt < (tracked.spawnOptions?.connectedServicesUpdatedAt ?? 0)) return null;
     const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(metadata?.connectedServices);
     if (!bindings.success || !hasSavedSessionConnectedServiceChoiceChange(tracked, bindings.data)) return null;
     return { bindings: bindings.data, updatedAt };

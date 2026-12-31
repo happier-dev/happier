@@ -1648,6 +1648,7 @@ function resolveMaterializationIdentityForAcceptedBindings(input: Readonly<{
 function previousEffectiveBindings(
   raw: unknown,
   environmentVariables?: Record<string, string>,
+  preferRunnerSelections = false,
 ): ReadonlyMap<ConnectedServiceId, EffectiveBinding> {
   const parsed = readConnectedServiceBindingsOrEmpty(raw);
   const selections = readConnectedServiceChildSelectionsFromEnv(environmentVariables ?? {});
@@ -1665,7 +1666,24 @@ function previousEffectiveBindings(
       ? { ...effective, profileId: selection.activeProfileId }
       : effective);
   }
+  if (preferRunnerSelections) {
+    // A runtime snapshot can refresh the saved binding while the retained process
+    // still has its original credentials. Use the runner's materialized selections.
+    for (const [serviceId, selection] of selections ?? []) {
+      out.set(serviceId, {
+        serviceId,
+        source: 'connected',
+        selection: selection.kind,
+        profileId: selection.kind === 'group' ? selection.activeProfileId : selection.profileId,
+        groupId: selection.kind === 'group' ? selection.groupId : null,
+      });
+    }
+  }
   return out;
+}
+
+function readTrackedEffectiveBindings(tracked: TrackedSession, raw = resolveTrackedConnectedServiceBindingsRaw(tracked)) {
+  return previousEffectiveBindings(raw, tracked.spawnOptions?.environmentVariables, tracked.reattachedFromDiskMarker === true);
 }
 
 export function hasSavedSessionConnectedServiceChoiceChange(
@@ -1673,7 +1691,7 @@ export function hasSavedSessionConnectedServiceChoiceChange(
   bindings: ConnectedServiceBindingsV2,
 ): boolean {
   const environment = tracked.spawnOptions?.environmentVariables;
-  const previousByServiceId = previousEffectiveBindings(resolveTrackedConnectedServiceBindingsRaw(tracked), environment);
+  const previousByServiceId = readTrackedEffectiveBindings(tracked);
   const nextByServiceId = resolveNextEffectiveBindings({
     previousByServiceId,
     requestedByServiceId: previousEffectiveBindings(bindings, environment),
@@ -2048,7 +2066,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
   const previousBindings = readConnectedServiceBindingsOrEmpty(
     resolveTrackedConnectedServiceBindingsRaw(tracked),
   );
-  const previousByServiceId = previousEffectiveBindings(previousBindings, tracked.spawnOptions?.environmentVariables);
+  const previousByServiceId = readTrackedEffectiveBindings(tracked, previousBindings);
   const normalized = await normalizeRequestedBindings({
     api: input.api,
     qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
@@ -2536,10 +2554,7 @@ export async function switchSessionConnectedServiceAuth(
           api: input.api,
           qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
           agentId,
-          previousByServiceId: previousEffectiveBindings(
-            readConnectedServiceBindingsOrEmpty(resolveTrackedConnectedServiceBindingsRaw(tracked)),
-            tracked.spawnOptions?.environmentVariables,
-          ),
+          previousByServiceId: readTrackedEffectiveBindings(tracked),
           ownMachine: input.ownMachine ?? true,
           request: input.request,
         }) : undefined;

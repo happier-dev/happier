@@ -44,6 +44,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { logger } from '@/ui/logger';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 
 const SAFE_RESPAWN_ENVIRONMENT_VARIABLE_KEYS = [
   'CLAUDE_CONFIG_DIR',
@@ -298,6 +299,10 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
   if (!runtimeSelection) return undefined;
   const { runtimeDescriptorV1 } = runtimeSelection;
   const safeEnvironmentVariables = pickSafeRespawnEnvironmentVariables(candidate.environmentVariables);
+  const appliedSelections = readAppliedConnectedServiceSelections(candidate);
+  const environmentVariables = appliedSelections === undefined
+    ? safeEnvironmentVariables
+    : { ...safeEnvironmentVariables, [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections };
   const hasCanonicalModelSelection = candidate.modelSelection !== undefined;
   const parsedSelection = SessionModelSelectionSchema.safeParse(candidate.modelSelection);
   const normalizedParsedSelection = parsedSelection.success
@@ -352,7 +357,7 @@ function canonicalizeSessionRunnerRespawnDescriptorIngress(value: unknown): unkn
     ...(persistedBackendTarget ? { backendTarget: persistedBackendTarget } : {}),
     ...(normalizedBackendTargetV2Shadow ? { backendTargetV2: normalizedBackendTargetV2Shadow } : {}),
     ...(runtimeDescriptorV1 ? { runtimeDescriptorV1 } : {}),
-    ...(safeEnvironmentVariables ? { environmentVariables: safeEnvironmentVariables } : {}),
+    ...(environmentVariables ? { environmentVariables } : {}),
     ...(modelSelection ? { modelSelection } : {}),
   };
 }
@@ -762,11 +767,25 @@ export async function restoreSpawnSessionOptionsFromRespawnDescriptor(
   }
 }
 
+// Only a confirmed in-place apply adds the selection key to the marker's safe environment.
+export function readAppliedConnectedServiceSelections(
+  descriptor: Readonly<{ environmentVariables?: unknown }> | null | undefined,
+): string | undefined {
+  const environment = descriptor?.environmentVariables;
+  if (!environment || typeof environment !== 'object') return undefined;
+  const selection = Reflect.get(environment, HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY);
+  return typeof selection === 'string' ? selection : undefined;
+}
+
 function buildSpawnSessionOptions(
   descriptor: SessionRunnerRespawnDescriptorV1,
   openedEnvironmentVariables: Record<string, string> | null,
 ): SpawnSessionOptions {
-  const environmentVariables = openedEnvironmentVariables ?? descriptor.environmentVariables;
+  const restoredEnvironment = openedEnvironmentVariables ?? descriptor.environmentVariables;
+  const appliedSelections = readAppliedConnectedServiceSelections(descriptor);
+  const environmentVariables = appliedSelections === undefined
+    ? restoredEnvironment
+    : { ...restoredEnvironment, [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections };
   const persistedBackendTarget = descriptor.version === 1 && descriptor.backendTargetV2
     ? descriptor.backendTargetV2
     : descriptor.backendTarget;

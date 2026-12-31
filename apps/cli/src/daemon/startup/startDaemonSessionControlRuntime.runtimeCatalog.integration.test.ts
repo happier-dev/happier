@@ -35,8 +35,9 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import * as filesystem from 'node:fs/promises';
+import { runSelectionPostSwitchRecovery } from '../connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { answerLatestTurnInputsRead, createLatestTurnProjectionFixture } from '@/testkit/backends/latestTurnInputs';
@@ -238,8 +239,10 @@ import { legacyPidSessionTrackingKey, mintSessionTrackingKey, trackedSessionsFor
 // procfs; wrapped exports permit that fixture under native ESM namespaces.
 vi.mock('node:fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir) };
+    return { ...actual, open: vi.fn(actual.open), readdir: vi.fn(actual.readdir), rename: vi.fn(actual.rename) };
 });
+// Observe the recovery entry point while executing its original implementation.
+vi.mock('../connectedServices/sessionAuthSwitch/runSelectionPostSwitchRecovery', { spy: true });
 // The process census reads /proc synchronously through this adapter.
 vi.mock('@/processes/census/linuxProcfs', async importOriginal => {
     const actual = await importOriginal<typeof import('@/processes/census/linuxProcfs')>();
@@ -21317,13 +21320,16 @@ describe('startDaemonSessionControlRuntime', () => {
             scenario, agent: 'claude' as const, pluginId: 'happier.agent.claude',
             localId: 'anthropic', legacyService: 'anthropic' as const,
         })),
-        ...(['saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
+        ...(['saved B', 'a retained runtime snapshot already shows saved B', 'no saved choice', 'saved B then A', 'Home returns for the waiting input',
             'B is signed out at replacement', 'runner hold is unavailable', 'offline local turn with no change'] as const).map(scenario => ({
             scenario: `pinned choice after daemon replacement: ${scenario}` as const,
             agent: 'claude' as const, pluginId: 'happier.agent.claude', localId: 'anthropic', legacyService: 'anthropic' as const,
         })),
         { scenario: 'active turn', ...poolMoveAgents[3] },
         { scenario: 'active turn', ...poolMoveAgents[5] },
+        ...(['hot pinned account after daemon replacement', 'hot pool member after daemon replacement',
+            'hot pinned account when the marker write fails'] as const)
+            .map(scenario => ({ scenario, ...poolMoveAgents[5] })),
     ])('handles pending input when the pool account changes ($agent, $localId, $scenario)', async ({ scenario, agent, pluginId, localId, legacyService }) => {
         const createsPool = scenario === 'terminal creates a pool with the same account';
         const changesOtherPool = scenario === 'terminal changes another pool to a different account';
@@ -21348,6 +21354,9 @@ describe('startDaemonSessionControlRuntime', () => {
         const manualAtBoundary = scenario === 'manual choice at a busy terminal receipt';
         const queuedAtTurnEnd = manualAtBoundary || scenario.startsWith('queued at turn end');
         const hotApply = agent === 'codex';
+        const hotMarkerWriteFails = scenario === 'hot pinned account when the marker write fails';
+        const reattachesHotProfile = hotMarkerWriteFails || scenario === 'hot pinned account after daemon replacement';
+        const reattachesHotAccount = reattachesHotProfile || scenario === 'hot pool member after daemon replacement';
         const piRecovery = scenario === 'Pi startup during machine recovery';
         const homeConfirmsAnswer = scenario === 'Home confirms the answer after daemon restart';
         const answerEndsWhileAway = scenario === 'answer ends while daemon is away';
@@ -21500,7 +21509,7 @@ describe('startDaemonSessionControlRuntime', () => {
         const pinnedBindings = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
         } });
-        const bindings = pinnedReattach ? pinnedBindings(accountA) : { v: 2 as const, bindingsByServiceId: {
+        const bindings = pinnedReattach || reattachesHotProfile ? pinnedBindings(accountA) : { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: accountA },
         } };
         const claimedBeforeStartup = scenario === 'claimed before daemon startup';
@@ -21521,7 +21530,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: {
                     ...(pinnedReattach ? { CLAUDE_CONFIG_DIR: claudeConfigDir } : {}),
-                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([pinnedReattach
+                    [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([pinnedReattach || reattachesHotProfile
                         ? { kind: 'profile', serviceId, profileId: accountA, credentialRevision: revisionA }
                         : {
                             kind: 'group', serviceId, groupId, activeProfileId: observesDifferentAccount ? accountB : accountA,
@@ -21700,6 +21709,7 @@ describe('startDaemonSessionControlRuntime', () => {
         }
         let runner = predecessor;
         let vendorAccount = accountA;
+        const codexLogins: string[] = [];
         let sendCodexInput: ((message: string) => Promise<void>) | undefined;
         let finishCodexAnswer: (() => Promise<void>) | undefined;
         const codexRpc = new Map<string, RpcHandler>();
@@ -21724,6 +21734,7 @@ describe('startDaemonSessionControlRuntime', () => {
                                 const login = params as { chatgptAccountId: string; accessToken: string };
                                 expect(login.accessToken).toBe(codexOAuth(login.chatgptAccountId).accessToken);
                                 vendorAccount = login.chatgptAccountId;
+                                codexLogins.push(vendorAccount);
                             }
                             if (method === 'thread/start' || method === 'thread/resume') return { threadId: 'native-thread' };
                             if (method === 'turn/start') {
@@ -22006,6 +22017,7 @@ describe('startDaemonSessionControlRuntime', () => {
             },
         }) : null;
         const terminalSwitchAttempts: unknown[] = [];
+        const hotSwitchEvents: unknown[] = [];
         const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>,
             connectedServiceRuntimeRegistry: ConnectedServiceRuntimeRegistry,
             activatePurposeBindings?: Parameters<typeof startDaemonSessionControlRuntime>[0]['activatePurposeBindings'],
@@ -22018,6 +22030,8 @@ describe('startDaemonSessionControlRuntime', () => {
                 async stageTranscriptEvent({ data }) {
                     if (data?.type === 'connected-service-account-switch-deferral') deferred.resolve('turn boundary');
                     if ((terminal || signedOut || holdUnavailable) && data?.type === 'connected-service-account-switch-attempt') terminalSwitchAttempts.push(data);
+                    if (reattachesHotAccount && (data?.type === 'connected-service-account-switch'
+                        || data?.type === 'connected-service-account-switch-attempt')) hotSwitchEvents.push(data);
                     return { persisted: true, delivered: true };
                 },
             },
@@ -22386,6 +22400,22 @@ describe('startDaemonSessionControlRuntime', () => {
                 }
                 const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
                     pinnedReattach ? accounts.activatePurposeBindings : undefined);
+                if (scenario === 'pinned choice after daemon replacement: a retained runtime snapshot already shows saved B') {
+                    const { refreshTrackedSessionsRuntimeSnapshot } = await import('../sessions/runtimeSnapshot/respawn');
+                    const live = reattached.get(tracked.trackingKey)!;
+                    // Opening an already-running Session can refresh its resume options before replay.
+                    await refreshTrackedSessionsRuntimeSnapshot({
+                        sessionId, incomingOptions: live.spawnOptions!, trackedSessions: reattached.values(),
+                        readPersistedSessionMetadata: async () => JSON.parse(homeChoice(accountB, 2).metadata),
+                    });
+                    expect(live).toMatchObject({
+                        reattachedFromDiskMarker: true,
+                        spawnOptions: { connectedServices: pinnedBindings(accountB), connectedServicesUpdatedAt: 2 },
+                    });
+                    const { readConnectedServiceChildSelectionsFromEnv } = await import('../connectedServices/connectedServiceChildEnvironment');
+                    expect(readConnectedServiceChildSelectionsFromEnv(live.spawnOptions!.environmentVariables!)?.get(serviceId))
+                        .toMatchObject({ kind: 'profile', profileId: accountA });
+                }
                 await recovered.initializeReattachedSessions();
                 const reconciliation = recovered.reconcileReattachedConnectedServiceCredentialProjection();
                 const settled = reconciliation.then(() => 'reconciled', (error: Error) => error.message);
@@ -22649,6 +22679,103 @@ describe('startDaemonSessionControlRuntime', () => {
                         sessionId, serviceId, groupId, profileId: accountB, observedAtMs: Date.now() + 1,
                     })).toBeTruthy();
                 };
+            }
+            if (reattachesHotAccount) {
+                const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+                const { adoptSessionsFromMarkers } = await import('../reattach');
+                const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+                const markers = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+                const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+                const observed = { pid: tracked.pid, processStartTimeMs: tracked.processStartTimeMs!, command: processCommand };
+                const launchEnvironment = tracked.spawnOptions!.environmentVariables;
+                await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                    readProcessIdentityByPidFn: async () => observed });
+                const restoreMarkerRead = readSessionMarkerMock.getMockImplementation()!;
+                readSessionMarkerMock.mockImplementation(markers.readSessionMarker);
+                onTestFinished(() => { readSessionMarkerMock.mockImplementation(restoreMarkerRead); });
+                let saved = { connectedServices: bindings, connectedServicesUpdatedAt: 1 };
+                fetchSessionByIdCompatMock.mockImplementation(async () => ({
+                    ...sessionRecord(sessionId), metadata: JSON.stringify(saved),
+                }));
+                const writeMetadata = updateSessionMetadataWithRetryMock.getMockImplementation()!;
+                updateSessionMetadataWithRetryMock.mockImplementation(async ({ updater }) => {
+                    saved = { ...saved, ...await updater(saved) };
+                    return { version: 2, metadata: saved };
+                });
+                onTestFinished(() => updateSessionMetadataWithRetryMock.mockImplementation(writeMetadata));
+                const first = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(first?.message).toBe('birch');
+                await sendCodexInput!(first!.message);
+                await finishCodexAnswer!();
+                if (reattachesHotProfile) {
+                    const handlers = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0];
+                    const rename = vi.mocked(filesystem.rename);
+                    const realRename = rename.getMockImplementation()!;
+                    let markerWriteFailures = 0;
+                    if (hotMarkerWriteFails) {
+                        rename.mockImplementation(async (source, destination) => {
+                            if (basename(String(destination)) === `${tracked.trackingKey}.json`) {
+                                markerWriteFailures += 1;
+                                throw Object.assign(new Error('fixture marker write failure'), { code: 'EIO' });
+                            }
+                            await realRename(source, destination);
+                        });
+                    }
+                    const recovery = vi.mocked(runSelectionPostSwitchRecovery);
+                    const priorRecoveryCalls = recovery.mock.calls.length;
+                    const result = await handlers.handleSessionConnectedServiceAuthSwitch!({
+                        sessionId, agentId: agent, bindings: pinnedBindings(accountB),
+                    }, stopInput.signal).finally(() => {
+                        if (hotMarkerWriteFails) rename.mockImplementation(realRename);
+                    });
+                    if (hotMarkerWriteFails) expect(markerWriteFailures).toBe(1);
+                    expect(result).toMatchObject({ ok: true, action: 'hot_applied' });
+                    if (hotMarkerWriteFails) {
+                        expect(codexLogins).toEqual([accountB]);
+                        expect(recovery.mock.calls.slice(priorRecoveryCalls)).toEqual([[expect.objectContaining({
+                            sessionId, action: 'hot_applied',
+                        })]]);
+                        return;
+                    }
+                } else {
+                    pool = { accountId: accountB, generation: 2 };
+                    await runtime.reconcileConnectedServicesProjection({
+                        source: 'changes', executionAuthority: 'runtime_recovery', signal: stopInput.signal,
+                        connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                    });
+                }
+                expect(codexLogins).toEqual([accountB]);
+                const priorSwitchEvents = hotSwitchEvents.slice();
+                await runtime.stopControlServer();
+                const marker = await markers.readSessionMarker(tracked.trackingKey);
+                expect(marker).not.toBeNull();
+                const reattached = new Map<SessionTrackingKey, TrackedSession>();
+                await adoptSessionsFromMarkers({
+                    markers: [marker!], trackedSessionsByKey: reattached, deviceLocalSecretStorage,
+                    happyProcesses: [{ pid: tracked.pid, command: processCommand, type: 'daemon-spawned-session',
+                        cwd: home, environmentVariables: launchEnvironment }],
+                    processIdentityByPid: new Map([[tracked.pid, observed]]),
+                });
+                const live = reattached.get(tracked.trackingKey)!;
+                expect(live).toMatchObject({ reattachedFromDiskMarker: true, pid: tracked.pid });
+                const recovered = recoveredDuringAnswer = await startRuntime(reattached, new ConnectedServiceRuntimeRegistry(),
+                    accounts.activatePurposeBindings);
+                pending.push('cedar');
+                await recovered.initializeReattachedSessions();
+                await recovered.reconcileReattachedConnectedServiceCredentialProjection();
+                await expect(authorizeRetainedTurn('cedar', 2, live, true)).resolves.toMatchObject({
+                    ok: true, result: { status: 'admitted' },
+                });
+                const next = await predecessor.consumer.waitForNextInput({ abortSignal: stopInput.signal });
+                expect(next?.message).toBe('cedar');
+                await sendCodexInput!(next!.message);
+                await finishCodexAnswer!();
+                expect(vendor.mock.calls).toEqual([[accountA, 'birch'], [accountB, 'cedar']]);
+                expect(codexLogins).toEqual([accountB]);
+                expect(hotSwitchEvents).toEqual(priorSwitchEvents);
+                expect(spawn).not.toHaveBeenCalled();
+                expect(pending).toEqual([]);
+                return;
             }
             if (scenario !== 'unchanged during reattachment') {
                 pool = { accountId: scenario === 'empty during reattachment' ? null : accountB, generation: 2 };

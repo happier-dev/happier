@@ -15,12 +15,14 @@ import {
 } from '@/agent/catalog/resolution';
 import {
   buildSessionRunnerRespawnDescriptorV1FromSpawnOptions,
+  readAppliedConnectedServiceSelections,
   resolveSessionRunnerRespawnAccountContent,
   restoreSpawnSessionOptionsFromRespawnDescriptor,
   type SessionRunnerRespawnDescriptorV1,
   SessionRunnerRespawnDescriptorV1Schema,
 } from '../processSupervision/sessionRunnerRespawnDescriptor';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 
 import type { TrackedSession } from '../types';
 import { findAllHappyProcesses, findHappyProcessesByPid, type HappyProcessInfo } from '../doctor';
@@ -104,8 +106,9 @@ function buildRecoveredSpawnOptions(
 function mergeRecoveredSpawnOptions(params: Readonly<{
   liveSpawnOptions?: SpawnSessionOptions;
   respawnSpawnOptions?: SpawnSessionOptions;
+  appliedSelections?: string;
 }>): SpawnSessionOptions | undefined {
-  const { liveSpawnOptions, respawnSpawnOptions } = params;
+  const { liveSpawnOptions, respawnSpawnOptions, appliedSelections } = params;
   const directory = liveSpawnOptions?.directory ?? respawnSpawnOptions?.directory;
   if (!directory) {
     return undefined;
@@ -116,6 +119,9 @@ function mergeRecoveredSpawnOptions(params: Readonly<{
       ? {
           ...(respawnSpawnOptions?.environmentVariables ?? {}),
           ...(liveSpawnOptions?.environmentVariables ?? {}),
+          ...(appliedSelections === undefined
+            ? {}
+            : { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections }),
         }
       : undefined;
 
@@ -188,9 +194,14 @@ async function buildRecoveredRespawnDescriptor(params: Readonly<{
     return parsedRespawnDescriptor;
   }
 
+  const appliedSelections = readAppliedConnectedServiceSelections(parsedRespawnDescriptor);
   const mergedRespawn = SessionRunnerRespawnDescriptorV1Schema.safeParse({
     ...parsedRespawnDescriptor,
     ...rebuiltRespawn,
+    ...(appliedSelections === undefined ? {} : {
+      environmentVariables: { ...rebuiltRespawn.environmentVariables,
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: appliedSelections },
+    }),
     ...(parsedRespawnDescriptor.sealedEnvironmentVariables
       ? {
           sealedEnvironmentVariables:
@@ -412,6 +423,7 @@ async function recoverMarkerlessDaemonSpawnedSessions(params: Readonly<{
     const recoveredSpawnOptions = mergeRecoveredSpawnOptions({
       liveSpawnOptions,
       respawnSpawnOptions,
+      appliedSelections: readAppliedConnectedServiceSelections(parsedRespawnDescriptor),
     });
     const vendorResumeId = extractResumeIdFromCommand(processInfo.command);
     const spawnOptions = applyRecoveredRuntimeSnapshot({
