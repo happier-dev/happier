@@ -181,9 +181,9 @@ it.each(['plain', 'e2ee'] as const)('sets, repeats, rotates, moves and turns off
             return originalRequest(request);
         });
         await seedEnvironment(current.content);
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
+        const operation = fixture.inHome(() => createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: fixture.origin,
             snapshot: { source: 'network', settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
-                scopeKey: fixture.inHome(() => resolveAccountSettingsScopeKey(credentials)), settingsSecretsReadKeys: [] }, isCurrent: async () => true });
+                scopeKey: resolveAccountSettingsScopeKey(credentials), settingsSecretsReadKeys: [] }, isCurrent: async () => true }));
         const requester = selectHostRequesterExecutionIdentity({ hostHomeServerIdentityId: 'home', hostAccountAutomation: {
             accountId: 'account-cli-fixture', custodianAccountId: 'account-cli-fixture', machineId: 'target', installationId: identity.installationId } });
         const deps = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: fixture.origin,
