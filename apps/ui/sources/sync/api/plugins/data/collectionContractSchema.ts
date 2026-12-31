@@ -71,7 +71,7 @@ export function parseCollectionContractReadResult(
     access: PluginCollectionContractReadResultV1['access'];
     contract: NormalizedPluginAccountCollectionContractV1;
 }> | null {
-    if (held) {
+    if (held && !(body !== null && typeof body === 'object' && Object.hasOwn(body, 'contract'))) {
         const answer = PluginCollectionContractAccessReadResultV1Schema.safeParse(body);
         if (answer.success) return { access: answer.data.access, contract: held };
     }
@@ -81,7 +81,6 @@ export function parseCollectionContractReadResult(
     if (existing && existing.wire === wire) {
         const access = (body as { access?: unknown }).access;
         if (access !== 'readOnly' && access !== 'writable') return null;
-        if (Object.keys(body as object).length !== 2) return null;
         return { access, contract: existing.contract };
     }
     const parsed = PluginCollectionContractReadResultV1Schema.safeParse(body);

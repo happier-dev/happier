@@ -1,6 +1,6 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { personalRunFollowOnceKeyV1, type OtherAccountFollowV1, type PersonalRunFollowOnceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
-import { GetOtherAccountFollowResponseV1Schema, SetOtherAccountFollowResponseV1Schema, type SetOtherAccountFollowRequestV1 } from '@happier-dev/protocol/sessions/follow/api';
+import { getOtherAccountFollowAnswer, SetOtherAccountFollowResponseV1Schema, type SetOtherAccountFollowRequestV1 } from '@happier-dev/protocol/sessions/follow/api';
 import type { OtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/followSourceRefTransportV1';
 import { editFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/followPolicyEditorV1';
 import { resolveFollowDeliveryV1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -32,7 +32,7 @@ export async function readPersonalRunFollow(source: RunWorkNotificationSource, c
     if (!context) return unavailable('action_account_scope_changed');
     const result = await execute('follow.get', { receiver, source }, context);
     if (!result.ok) return result;
-    const parsed = GetOtherAccountFollowResponseV1Schema.safeParse(result.result);
+    const parsed = getOtherAccountFollowAnswer.safeParse(result.result);
     return parsed.success ? { ok: true as const, follow: parsed.data.follow } : unavailable('follow_get_result_invalid');
 }
 

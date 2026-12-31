@@ -2,10 +2,9 @@ import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { z } from 'zod/mini';
 import { SessionAccessLevelV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessGrantV1';
 import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
-import { EphemeralUpdateSchema, UpdateContainerSchema } from '@happier-dev/protocol/updates';
+import { EphemeralUpdateSchema, updateContainerAnswer } from '@happier-dev/protocol/updates';
 import type { UpdateContainer, EphemeralUpdate } from '@happier-dev/protocol/updates';
 
-const updateReader = answerReader(UpdateContainerSchema);
 const ephemeralReader = answerReader(EphemeralUpdateSchema);
 
 export type ExternalSessionTranscriptUpdatedEphemeralUpdate =
@@ -48,7 +47,7 @@ const LegacySharingUpdateBodySchema = z.discriminatedUnion('t', [
 ]);
 
 export function parseUpdateContainer(update: unknown): UpdateContainer | null {
-    const validatedUpdate = updateReader.safeParse(update);
+    const validatedUpdate = updateContainerAnswer.safeParse(update);
     if (!validatedUpdate.success) {
         // Compatibility fallback:
         // Some servers may emit `update.body` (or the `UpdateBody` itself) instead of the full container.

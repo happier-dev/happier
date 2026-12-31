@@ -30,7 +30,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_LIMIT_REACHED, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
-import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachineKeyBasisV1Schema, MachinePublishedRowV1Reader, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { decodeJwtPayload, readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
 import { renewStoredCredentialsForActiveHome, storedSignInNeedsRenewal } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
@@ -1644,7 +1644,7 @@ export class ApiClient {
       const response = await request('GET', path, undefined, signal);
       if (response.status !== 200) throw new MachineContentKeyUnavailableError(machineId);
       if (!response.data || typeof response.data !== 'object' || !('machine' in response.data)) throw new MachineContentKeyUnavailableError(machineId);
-      return MachinePublishedRowV1Schema.parse(response.data.machine);
+      return MachinePublishedRowV1Reader.parse(response.data.machine);
     };
     const custodianAccountId = readAccountIdFromToken(this.credential.token);
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
@@ -2179,7 +2179,7 @@ export class ApiClient {
       }
 
       // Registration may return an incumbent/winning row, never the proposed context.
-      const registered = await ApiClient.decodePublishedMachineForAuthority(opts.machineId, MachinePublishedRowV1Schema.parse(raw),
+      const registered = await ApiClient.decodePublishedMachineForAuthority(opts.machineId, MachinePublishedRowV1Reader.parse(raw),
         accountMode, registrationCredentials, undefined, undefined, history);
       // At its start the daemon moves a Machine key only the recovery history opens to the current recipient.
       // Registration already succeeded; a failed move leaves the key on the history and is reported beside it.

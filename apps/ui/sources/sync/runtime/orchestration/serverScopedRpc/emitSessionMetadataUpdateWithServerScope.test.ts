@@ -875,6 +875,7 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
         resolvedRequestSpy.mockResolvedValue(jsonResponse({
             error: 'Session metadata privacy upgrade required',
             code: 'metadata_privacy_upgrade_required',
+            futureRefusalField: true,
         }, 409));
         const { emitSessionMetadataUpdateWithServerScope } =
             await import('./emitSessionMetadataUpdateWithServerScope');
@@ -902,15 +903,6 @@ describe('emitSessionMetadataUpdateWithServerScope', () => {
     });
 
     it.each([
-        {
-            name: 'privacy refusal with a private extra',
-            status: 409,
-            body: {
-                error: 'Session metadata privacy upgrade required',
-                code: 'metadata_privacy_upgrade_required',
-                privateOwnerField: 'must-not-be-accepted',
-            },
-        },
         {
             name: 'privacy refusal missing its canonical error',
             status: 409,

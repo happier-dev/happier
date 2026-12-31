@@ -3,20 +3,20 @@ import { ACCOUNT_SESSION_FOLLOW_CHANGE_ENTITY_ID } from '@happier-dev/protocol/s
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { SessionFollowErrorCodeV1Schema, type SessionFollowErrorCodeV1, type SetSessionFollowRequest, GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, SessionAutoFollowPreferencesResponseSchema, ReplaceSessionVoiceInclusionsResponseSchema, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
+import { SessionFollowErrorCodeV1Schema, type SessionFollowErrorCodeV1, type SetSessionFollowRequest, GetSessionFollowResponseSchema, SetSessionFollowResponseSchema, RemoveSessionFollowResponseSchema, sessionAutoFollowPreferencesAnswer, replaceSessionVoiceInclusionsAnswer, SESSION_FOLLOW_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/api';
 import { SessionFollowSourcesErrorCodeV1Schema, type SessionFollowSourcesErrorCodeV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { EXPLICIT_SESSION_UNFOLLOW_STATE_V1, projectSessionFollowFactsV1, type SessionAutoFollowPreferencesPatchV1, type SessionFollowFactsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
 import type { SessionFollowActionIdV1, SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { FollowPreviewActionInputV1Schema, FollowRuleSetActionInputV1Schema, SessionFollowActionInputSchemasV1 } from '@happier-dev/protocol/sessions/follow/actions';
-import { equalFollowRuleReceiverV1, GetSessionFollowRuleResponseV1Schema, SetSessionFollowRuleResponseV1Schema,
+import { equalFollowRuleReceiverV1, getSessionFollowRuleAnswer, setSessionFollowRuleAnswer,
     SessionFollowRuleDefinitionV1Schema, SessionFollowRuleErrorResponseV1Schema, SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
     type SessionFollowRuleFailureV1,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { openSessionFollowRuleContentV1, sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleContentCodecV1';
-import { ListAccountSessionFollowsResponseV1Schema, type ListAccountSessionFollowsResponseV1 } from '@happier-dev/protocol/sessions/follow/api';
-import { ListSessionFollowSourcesResponseSchema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
+import { listAccountSessionFollowsAnswer, type ListAccountSessionFollowsResponseV1 } from '@happier-dev/protocol/sessions/follow/api';
+import { listSessionFollowSourcesAnswer } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { openAccountScopedStoredContentWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -193,7 +193,7 @@ export async function readAccountSessionFollowRelations(scope: ServerAccountScop
             });
             const response = await sendFollowRequest({ send, conditionalScope, signal, isCurrent,
                 request: resolveSessionFollowActionRequest('follow.list', { direction: 'following', receiver: { kind: 'account' }, ...page }) });
-            return response.kind === 'failed' ? response : { kind: 'ok' as const, value: ListAccountSessionFollowsResponseV1Schema.parse(response.value) };
+            return response.kind === 'failed' ? response : { kind: 'ok' as const, value: listAccountSessionFollowsAnswer.parse(response.value) };
         },
     });
 }
@@ -329,8 +329,8 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
             if (response.kind === 'failed') return response;
             const payload = response.value;
             if (ruleTarget && account && (actionId === 'follow.get' || actionId === 'follow.set')) {
-                const rule = actionId === 'follow.get' ? GetSessionFollowRuleResponseV1Schema.parse(payload).rule
-                    : SetSessionFollowRuleResponseV1Schema.parse(payload).rule;
+                const rule = actionId === 'follow.get' ? getSessionFollowRuleAnswer.parse(payload).rule
+                    : setSessionFollowRuleAnswer.parse(payload).rule;
                 if (rule && (rule.ruleId !== ruleTarget.ruleId || !equalFollowRuleReceiverV1(rule.receiver, ruleTarget.receiver))) return UNAVAILABLE;
                 const current = await readStorage(sealUsage);
                 if (current.mode !== account.mode) return UNAVAILABLE;
@@ -354,8 +354,8 @@ export async function executeSessionFollowAction<TActionId extends SessionFollow
                     if (current.mode !== census.mode) return UNAVAILABLE;
                 }
                 const rows = receiver.kind === 'account'
-                    ? { ...ListAccountSessionFollowsResponseV1Schema.parse(payload), sources: [] }
-                    : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(payload) };
+                    ? { ...listAccountSessionFollowsAnswer.parse(payload), sources: [] }
+                    : { follows: [], ...listSessionFollowSourcesAnswer.parse(payload) };
                 return { kind: 'ok', value: parseSessionFollowActionResponse(actionId, input, { ...rows,
                     rules: census?.rules.filter(rule => equalFollowRuleReceiverV1(rule.receiver, receiver)) ?? [],
                     coverage: rows.continuation ? 'partial' : 'complete',
@@ -534,15 +534,15 @@ export async function replaceSessionVoiceInclusions(
                 const error = SessionFollowErrorCodeV1Schema.safeParse(record.error);
                 return error.success ? { kind: 'failed', error: error.data } : UNAVAILABLE;
             }
-            return { kind: 'ok', value: ReplaceSessionVoiceInclusionsResponseSchema.parse(payload) };
+            return { kind: 'ok', value: replaceSessionVoiceInclusionsAnswer.parse(payload) };
         },
     });
 }
 
 export function sessionAutoFollowPreferencesGet(serverId: string) {
-    return executeUiSessionFollowAction('follow.preferences.get', {}, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
+    return executeUiSessionFollowAction('follow.preferences.get', {}, serverId, sessionAutoFollowPreferencesAnswer.parse);
 }
 
 export function sessionAutoFollowPreferencesSet(serverId: string, preferences: SessionAutoFollowPreferencesPatchV1) {
-    return executeUiSessionFollowAction('follow.preferences.set', preferences, serverId, SessionAutoFollowPreferencesResponseSchema.parse);
+    return executeUiSessionFollowAction('follow.preferences.set', preferences, serverId, sessionAutoFollowPreferencesAnswer.parse);
 }

@@ -33,6 +33,9 @@ describe('collection contract schema owner', () => {
         // The contract read answer is plain JSON, as the HTTP owner delivers it.
         const answer = parseCollectionContractReadResult(JSON.parse(JSON.stringify({ access: 'writable', contract })));
         expect(answer).not.toBeNull();
+        expect(parseCollectionContractReadResult({ access: 'readOnly', contract: JSON.parse(JSON.stringify(contract)), futureEnvelopeField: true }, answer!.contract))
+            .toEqual({ access: 'readOnly', contract: answer!.contract });
+        expect(parseCollectionContractReadResult({ access: 'writable', contract: null }, answer!.contract)).toBeNull();
         const admissions = vi.spyOn(PluginJsonSchemaV2Schema, 'safeParse');
         try {
             const prepared = prepareCollectionContractSchema(answer!.contract);

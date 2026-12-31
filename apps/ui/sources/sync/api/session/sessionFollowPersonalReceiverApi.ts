@@ -1,7 +1,7 @@
 import type { SessionListFilterFactsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { readOpenedSessionFollowOriginalV1, captureSemanticSessionFollowRuleSourceEvidenceV1,
     type SessionFollowOriginalOccurrenceV1, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
-import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, SessionFollowPersonalProgressResponseV1Schema,
+import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, sessionFollowPersonalProgressAnswer,
     type SessionFollowPersonalProgressRequestV1, type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAccountSourceRoutesRequestV1Schema,
     SessionFollowObserveAccountSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesBatchResponseV1Schema,
@@ -472,7 +472,7 @@ export async function submitSessionFollowPersonalReceiverProgress(input: Receive
             headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(progress), signal });
         check();
         if (!response.ok) unavailable(response.status === 401 || response.status === 403 ? 'forbidden' : 'personal_progress_unavailable');
-        const value = SessionFollowPersonalProgressResponseV1Schema.parse(await response.json());
+        const value = sessionFollowPersonalProgressAnswer.parse(await response.json());
         check();
         return value;
     });

@@ -112,15 +112,13 @@ function responseMatchesRequest(input: Readonly<{
 function isIntentRevisionConflictResponse(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const record = value as Readonly<Record<string, unknown>>;
-    return Object.keys(record).length === 1
-        && record.error === 'plugin_intent_revision_conflict';
+    return record.error === 'plugin_intent_revision_conflict';
 }
 
 function isWritableCollectionsPreparationRequiredResponse(value: unknown): boolean {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const record = value as Readonly<Record<string, unknown>>;
-    return Object.keys(record).length === 1
-        && record.error === 'plugin_intent_writable_collections_not_ready';
+    return record.error === 'plugin_intent_writable_collections_not_ready';
 }
 
 /**

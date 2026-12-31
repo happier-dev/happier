@@ -77,8 +77,9 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
         if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (!admitted(config?.headers)) return { status: 426, data: { error: 'client-upgrade-required' } };
-        return url.includes('?') ? { status: 200, data: { items: stored ? [stored] : [] } }
-            : stored ? { status: 200, data: stored } : { status: 404 };
+        const row = stored && { ...stored, futureRowField: true };
+        return url.includes('?') ? { status: 200, data: { items: row ? [row] : [], futurePageField: true } }
+            : row ? { status: 200, data: row } : { status: 404 };
     });
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
         if (!admitted(config?.headers)) return { status: 426, data: { error: 'client-upgrade-required' } };

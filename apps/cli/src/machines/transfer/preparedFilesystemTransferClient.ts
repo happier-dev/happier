@@ -34,12 +34,12 @@ function readTransferFailureCode(error: unknown): string | undefined {
   return 'code' in error && typeof error.code === 'string' ? error.code : undefined;
 }
 
-const FinalizeSchema = z.union([
-  z.strictObject({ success: z.literal(true), finalized: z.strictObject({ success: z.literal(true), path: z.string(), sizeBytes: z.number(), result: z.optional(z.unknown()) }), sha256: z.string() }),
-  z.strictObject({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()), keepSession: z.optional(z.boolean()), expiresAt: z.optional(z.number()) }),
+const FinalizeSchema = z.discriminatedUnion('success', [
+  z.object({ success: z.literal(true), finalized: z.object({ success: z.literal(true), path: z.string(), sizeBytes: z.number(), result: z.optional(z.unknown()) }), sha256: z.string() }),
+  z.object({ success: z.literal(false), error: z.string(), errorCode: z.optional(z.string()), keepSession: z.optional(z.boolean()), expiresAt: z.optional(z.number()) }),
 ]);
-const ChunkSchema = z.union([z.strictObject({ success: z.literal(true) }),
-  z.strictObject({ success: z.literal(false), error: z.string() })]);
+const ChunkSchema = z.discriminatedUnion('success', [z.object({ success: z.literal(true) }),
+  z.object({ success: z.literal(false), error: z.string() })]);
 
 function bindDownloadEnvelope(admission: FiniteCarrierAdmission | undefined): TransferEnvelope {
   const envelope = bindTransferEnvelope(admission);

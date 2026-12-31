@@ -391,7 +391,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     params.onResponse?.(ack);
     if (ack && typeof ack === 'object' && 'pendingAnswerLocalId' in ack) {
       if (params.retainNativeAnswer && 'ok' in ack && ack.ok === true
-        && ack.pendingAnswerLocalId === callId && Object.keys(ack).length === 2) {
+        && ack.pendingAnswerLocalId === callId && !('result' in ack)) {
         return { ok: true, pendingAnswerLocalId: callId } as R;
       }
       throw createRpcCallError({ error: 'Invalid retained answer acknowledgement' });
@@ -401,7 +401,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     if (params.content.mode === 'e2ee' && params.target.kind === 'session' && params.method === 'abort'
       && authorization?.kind === SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS.SESSION_WRITE && !answeringClient
       && ack && typeof ack === 'object' && 'ok' in ack && ack.ok === true
-      && 'result' in ack && ack.result === null && Object.keys(ack).length === 2) {
+      && 'result' in ack && ack.result === null) {
       return null as R;
     }
     const result = await socketRpcCodec.decodeResult(params.content, ack, callId);

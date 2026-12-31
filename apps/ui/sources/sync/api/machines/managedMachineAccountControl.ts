@@ -24,8 +24,8 @@ import { createUiManagedAccountCredential } from './managedMachineAccountCredent
 import { hydrateUiManagedOpaquePreset, isUiManagedOpaquePresetCarrier,
     type UiManagedOpaquePresetHydration } from './managedMachineAccountAcquire';
 import { log } from '@/log';
-import { BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { bindUiBrokerAccount, brokerJobAnswer } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { signInstalledBrokerPress, withInstalledBrokerJobSigningSeed } from '@/sync/ops/actions/actionAccountAutomationArming';
 
 type Control = Readonly<{ action: 'machines.managed.resize'; input: ManagedMachineActionInputV1<'machines.managed.resize'> }>
@@ -90,7 +90,7 @@ export async function executeUiManagedAccountControl(params: Readonly<{
             }, operand, [entryDigest]));
             if (!job) return failure('broker_signer_unavailable');
             try {
-                if (!BrokerJobSuccessV1Schema.safeParse(await send(HOME_BROKER_JOBS_PATH_V1, job)).success) {
+                if (!brokerJobAnswer.safeParse(await send(HOME_BROKER_JOBS_PATH_V1, job)).success) {
                     return failure('broker_operation_unavailable');
                 }
             } catch (error) {

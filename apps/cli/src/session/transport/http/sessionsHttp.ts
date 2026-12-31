@@ -31,7 +31,7 @@ import {
   type AdmittedSessionBrowserPolicyV1,
 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 import { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { SessionMetadataActiveConflictV1Schema, SessionMetadataInactiveModelIntentPatchSuccessV1Schema, SessionMetadataInactiveModelIntentVersionConflictV1Schema, SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataActiveConflictV1Reader, SessionMetadataInactiveModelIntentPatchSuccessV1Reader, SessionMetadataInactiveModelIntentVersionConflictV1Reader, SessionMetadataTuplePatchSuccessV1Reader, SessionMetadataVersionConflictV1Reader } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { SessionAgentTransitionDividerPayload } from '@/session/agentTransition/sessionAgentTransitionCutoverPayload';
 import { buildSessionOrganizationAssignmentSnapshotHttpRequestV1, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
@@ -936,7 +936,7 @@ export async function patchSessionMetadata(params: Readonly<{
   }
   if (response.status === 409) {
     const activeConflict =
-      SessionMetadataActiveConflictV1Schema.safeParse(response.data);
+      SessionMetadataActiveConflictV1Reader.safeParse(response.data);
     if (activeConflict.success) {
       return {
         success: false,
@@ -952,7 +952,7 @@ export async function patchSessionMetadata(params: Readonly<{
   const data = response.data;
   if (params.sessionExpectation) {
     const success =
-      SessionMetadataInactiveModelIntentPatchSuccessV1Schema.safeParse(data);
+      SessionMetadataInactiveModelIntentPatchSuccessV1Reader.safeParse(data);
     if (success.success) {
       return {
         success: true,
@@ -960,7 +960,7 @@ export async function patchSessionMetadata(params: Readonly<{
       };
     }
     const conflict =
-      SessionMetadataInactiveModelIntentVersionConflictV1Schema.safeParse(
+      SessionMetadataInactiveModelIntentVersionConflictV1Reader.safeParse(
         data,
       );
     if (conflict.success) {
@@ -1119,7 +1119,6 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     if (
       response.status === 409
       && body
-      && Object.keys(body).length === 2
       && body.error === 'Session metadata privacy upgrade required'
       && body?.code === 'metadata_privacy_upgrade_required'
     ) {
@@ -1157,7 +1156,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       };
     }
     const activeConflict =
-      SessionMetadataActiveConflictV1Schema.safeParse(body);
+      SessionMetadataActiveConflictV1Reader.safeParse(body);
     if (activeConflict.success) {
       return {
         success: false,
@@ -1177,7 +1176,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, 409);
     }
     const current =
-      answerReader(SessionMetadataVersionConflictV1Schema).safeParse(body);
+      SessionMetadataVersionConflictV1Reader.safeParse(body);
     if (!current.success) {
       throw new SessionDetailInvalidResponseError(
         'session_metadata_version_conflict_v1', current.error.issues,
@@ -1197,7 +1196,7 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
     throwUnexpectedStatusError(`/v2/sessions/${params.sessionId}`, response.status);
   }
 
-  const success = answerReader(SessionMetadataTuplePatchSuccessV1Schema).safeParse(body);
+  const success = SessionMetadataTuplePatchSuccessV1Reader.safeParse(body);
   if (!success.success) {
     throw new SessionDetailInvalidResponseError(
       'session_metadata_tuple_patch_success_v1', success.error.issues,
@@ -1263,7 +1262,7 @@ export type ApplySessionAgentTransitionCutoverHttpResult =
     }>
   | Readonly<{ ok: false; effect: 'unknown'; error: 'transport' }>;
 
-const SessionAgentTransitionCutoverSuccessSchema = lazyZodSchema(() => z.strictObject({
+const SessionAgentTransitionCutoverSuccessSchema = lazyZodSchema(() => z.object({
   success: z.literal(true),
   dividerSeq: z.number().check(z.int(), z.minimum(0)),
 }));

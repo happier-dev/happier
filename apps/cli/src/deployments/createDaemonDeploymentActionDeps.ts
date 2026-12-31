@@ -2272,7 +2272,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     installationId: installed.installationId, expectedRevision: environment.environment.revision,
                     expectedTargetLinkRevision: link.revision }), request.context);
                 if (response && typeof response === 'object' && 'errorCode' in response && typeof response.errorCode === 'string') return failure(response.errorCode, response);
-                const candidate = z.strictObject({ ok: z.literal(true), input: DeploymentDeployInputV1Schema,
+                const candidate = z.object({ ok: z.literal(true), input: DeploymentDeployInputV1Schema,
                     content: DeploymentContentV1Schema }).parse(response);
                 await assertCandidateCurrent();
                 if (candidate.input.serverId !== host.serverId || candidate.input.environmentId !== request.environmentId

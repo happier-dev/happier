@@ -348,7 +348,7 @@ import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/proto
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationV1Schema,
     SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, SessionMessageReplySourceTurnReleaseV1Schema,
     SessionMessageReplySourceTurnReleaseResultV1Schema,
-    SessionMessageReplyMutationResultV1Schema, SessionMessageExplicitReplyV1Schema, deriveSessionMessageReplyAnswerLocalIdV1,
+    SessionMessageReplyMutationResultV1Reader, SessionMessageExplicitReplyV1Schema, deriveSessionMessageReplyAnswerLocalIdV1,
     type SessionMessageReplyOperationV1, type SessionMessageExplicitReplyV1, type SessionMessageReplyMutationResultV1,
     type SessionMessageReplyOutcomeV1, type SessionMessageReplySourceTurnReleaseResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { readSessionMessageReply, readSessionMessageReplyCapability } from '@/session/services/sessionMessageReply';
@@ -408,7 +408,6 @@ const accountSettingsV2Answer = answerReader(AccountSettingsV2GetResponseSchema)
 const sessionPublisherAuthorityAnswer = answerReader(SessionPublisherAuthorityCheckAckSchema);
 const sessionRuntimeActivityCloseAnswer = answerReader(SessionRuntimeActivityCloseAckSchema);
 const sessionMessageReplySourceTurnReleaseAnswer = answerReader(SessionMessageReplySourceTurnReleaseResultV1Schema);
-const sessionMessageReplyMutationAnswer = answerReader(SessionMessageReplyMutationResultV1Schema);
 const sessionFollowObservePendingAnswer = answerReader(SessionFollowObservePendingResponseV1Schema);
 const sessionFollowAcknowledgeAnswer = answerReader(SessionFollowAcknowledgeResponseV1Schema);
 const accountVoiceFollowObservePendingAnswer = answerReader(AccountVoiceFollowObservePendingResponseV1Schema);
@@ -6818,7 +6817,7 @@ export class ApiSessionClient extends EventEmitter {
             signal,
             payload: SessionMessageReplyMutationV1Schema.parse({ ...input, v: 1, sessionId: this.sessionId }),
         });
-        return sessionMessageReplyMutationAnswer.parse(raw);
+        return SessionMessageReplyMutationResultV1Reader.parse(raw);
     }
 
     /** Observe content-free Follow progress for this authenticated destination Session. */

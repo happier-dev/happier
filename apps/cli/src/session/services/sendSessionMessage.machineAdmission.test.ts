@@ -1086,9 +1086,9 @@ describe('sendSessionMessage machine admission', () => {
     });
   });
 
-  it('preserves the supported predecessor exact requested-action conflict as a definite rejection', async () => {
+  it('preserves the supported predecessor requested-action conflict as a definite rejection', async () => {
     mocks.enqueuePendingQueueV2MessageViaHttp.mockRejectedValue({
-      response: { status: 409, data: { error: 'requested-action-conflict' } },
+      response: { status: 409, data: { error: 'requested-action-conflict', futureField: true } },
     });
 
     await expect(sendSessionMessage(
@@ -1105,8 +1105,8 @@ describe('sendSessionMessage machine admission', () => {
 
   it.each([
     { error: 'another-conflict' },
-    { error: 'requested-action-conflict', detail: 'not-the-supported-exact-shape' },
-  ])('keeps non-exact HTTP 409 responses outcome unknown', async (data) => {
+    { error: 'requested-action-conflict', code: 'different-rejection' },
+  ])('keeps unrecognized HTTP 409 responses outcome unknown', async (data) => {
     mocks.enqueuePendingQueueV2MessageViaHttp.mockRejectedValue({
       response: { status: 409, data },
     });

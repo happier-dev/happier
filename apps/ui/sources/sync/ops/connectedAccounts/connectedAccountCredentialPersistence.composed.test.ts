@@ -1158,7 +1158,7 @@ it.each(['e2ee', 'plain'] as const)('uses the exact Team credential through the 
                 if (!box) throw new Error('Expected the exact member input');
                 const opened = BrokerPersonJobInputV1Schema.parse(JSON.parse(new TextDecoder().decode(box)));
                 expect(opened.input).toEqual({ text: 'member input' });
-                return Response.json({ ok: true, result: { sealedAnswer: sealBrokerAnswerV1(
+                return Response.json({ ok: true, futureReceiptField: true, result: { sealedAnswer: sealBrokerAnswerV1(
                     decodeBase64(opened.answerKey, 'base64url'), operationId, BROKER_PERSON_JOB_ANSWER_KIND_V1,
                     { posted: ref.accountId }, getRandomBytes,
                 ) } });

@@ -633,6 +633,30 @@ it('preserves the raw callback acknowledgement convention when a long deadline b
   await expect(emitWithAckCancellable({ socket, event: 'rpc-call', payload: {}, timeoutMs: 30 * 24 * 60 * 60_000 }))
     .resolves.toEqual(response);
 });
+it('projects a retained native answer acknowledgement and rejects a conflicting result', async () => {
+  const socket = await setup();
+  server.sockets.sockets.forEach(remote => remote.on('rpc-call', (packet, acknowledge) => {
+    acknowledge({ ok: true, pendingAnswerLocalId: packet.pendingAnswerLocalId, futureField: true,
+      ...(packet.method === 's:ask-conflicting-result' ? { result: null } : {}) });
+  }));
+  const input = { socket, target: { kind: 'session', id: 's' }, params: {}, content: { mode: 'plain' },
+    retainNativeAnswer: true } as const;
+  await expect(callSocketRpc({ ...input, method: 'ask' })).resolves.toEqual({
+    ok: true, pendingAnswerLocalId: expect.any(String),
+  });
+  await expect(callSocketRpc({ ...input, method: 'ask-conflicting-result' }))
+    .rejects.toThrow('Invalid retained answer acknowledgement');
+});
+
+it('accepts additive fields on the empty Home Stop acknowledgement in E2EE mode', async () => {
+  const socket = await setup();
+  server.sockets.sockets.forEach(remote => remote.on('rpc-call', (_packet, acknowledge) => {
+    acknowledge({ ok: true, result: null, futureField: true });
+  }));
+  await expect(callSocketRpc({ socket, target: { kind: 'session', id: 's' }, method: 'abort', params: {},
+    content: cipher() })).resolves.toBeNull();
+});
+
 it('issues prefixed RPC with session-write authority and decodes the ack', async () => {
   const socket = await setup();
   server.sockets.sockets.forEach((remote) => remote.on('rpc-call', (payload, ack) => {

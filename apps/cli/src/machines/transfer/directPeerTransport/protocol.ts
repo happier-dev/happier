@@ -7,7 +7,7 @@ import type { TransferEndpointCandidate } from '@happier-dev/protocol';
 import { FINITE_TRANSFER_KEY_ENVELOPE_BASE64_LENGTH } from '@happier-dev/transfers';
 import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 
-export const DirectTransferImportFinalizeRecoveryFailureResponseSchema = lazyZodSchema(() => z.strictObject({
+export const DirectTransferImportFinalizeRecoveryFailureResponseSchema = lazyZodSchema(() => z.object({
     success: z.literal(false),
     error: z.string(),
     errorCode: z.literal(TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE),
@@ -23,7 +23,7 @@ export const DirectPeerTransferResponseSchema = lazyZodSchema(() => z.strictObje
     name: z.optional(z.string().check(z.minLength(1))),
   }));
 
-export const DirectPeerTransferFailureSchema = lazyZodSchema(() => z.strictObject({
+export const DirectPeerTransferFailureSchema = lazyZodSchema(() => z.object({
   ok: z.literal(false), error: z.string(), errorCode: z.optional(z.string()),
 }));
 

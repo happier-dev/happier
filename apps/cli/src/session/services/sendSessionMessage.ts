@@ -504,15 +504,14 @@ function readHttpAdmissionFailureCause(error: unknown) {
   return failure.success ? failure.data : undefined;
 }
 
-function isExactRequestedActionConflictHttpResponse(error: unknown): boolean {
+function isRequestedActionConflictHttpResponse(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const response = (error as { response?: unknown }).response;
   if (!response || typeof response !== 'object') return false;
   const data = (response as { data?: unknown }).data;
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const record = data as Record<string, unknown>;
-  return Object.keys(record).length === 1
-    && record.error === 'requested-action-conflict';
+  return record.error === 'requested-action-conflict' && !('code' in record);
 }
 
 function readProvenPreWriteHttpAdmissionRejectionCode(
@@ -524,7 +523,7 @@ function readProvenPreWriteHttpAdmissionRejectionCode(
   if (status === 401 || status === 403) return exactCode ?? 'session_input_unauthorized';
   if (status === 404) return exactCode ?? 'session_input_target_unavailable';
   if (status === 405 || status === 501) return exactCode;
-  if (status === 409 && isExactRequestedActionConflictHttpResponse(error)) {
+  if (status === 409 && isRequestedActionConflictHttpResponse(error)) {
     return 'session_input_idempotency_conflict';
   }
   return null;

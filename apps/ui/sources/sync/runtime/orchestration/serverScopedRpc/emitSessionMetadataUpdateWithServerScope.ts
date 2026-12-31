@@ -112,8 +112,7 @@ function isMetadataPrivacyUpgradeRequiredResponse(
     }
     const record = value as Record<string, unknown>;
     return (
-        Object.keys(record).length === 2
-        && record.error === 'Session metadata privacy upgrade required'
+        record.error === 'Session metadata privacy upgrade required'
         && record.code === 'metadata_privacy_upgrade_required'
     );
 }
@@ -248,7 +247,6 @@ export async function emitSessionMetadataTuplePatch(params: Readonly<{
         && body
         && typeof body === 'object'
         && !Array.isArray(body)
-        && Object.keys(body).length === 1
         && (body as Record<string, unknown>).error === 'Forbidden'
     ) {
         return { result: 'forbidden' };
@@ -343,7 +341,6 @@ async function emitInactiveModelIntentLegacyPatch(params: Readonly<{
         && body
         && typeof body === 'object'
         && !Array.isArray(body)
-        && Object.keys(body).length === 1
         && (body as Record<string, unknown>).error === 'Forbidden'
     ) {
         return { result: 'forbidden' };

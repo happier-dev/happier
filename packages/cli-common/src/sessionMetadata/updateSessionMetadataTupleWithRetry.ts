@@ -208,7 +208,7 @@ function isInvalidParametersRefusal(error: unknown): boolean {
   const response = error instanceof Error ? readMetadataRecord(error.cause) : null;
   const body = readMetadataRecord(response?.body);
   return response?.status === 400 && body !== null
-    && Object.keys(body).length === 1 && body.error === 'Invalid parameters';
+    && !('code' in body) && body.error === 'Invalid parameters';
 }
 
 type TupleMutationError = Error & {

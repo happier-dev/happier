@@ -5,14 +5,14 @@ import {
 } from '@happier-dev/plugins-social/broker-schedule';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import {
-    BROKER_BINARY_CONTENT_TYPE_V1, BrokerJobSuccessV1Schema, encodeBrokerBinaryHeaderV1,
+    BROKER_BINARY_CONTENT_TYPE_V1, encodeBrokerBinaryHeaderV1,
     HOME_BROKER_JOBS_PATH_V1, HOME_BROKER_SOCIAL_MEDIA_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { loadAppConfig } from '@/sync/runtime/appConfig';
 import { captureLazyActionAccountContext } from './actionAccountContext';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindUiBrokerAccount, brokerJobAnswer } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { enrollInstalledBrokerSchedule, withdrawInstalledBrokerSchedule } from './installedBrokerSchedule';
 import { prepareInstalledBrokerPress } from './actionAccountAutomationArming';
 
@@ -72,7 +72,7 @@ export function createUiCloudSocialScheduleBroker(
         } else {
             answer = await bound.post(HOME_BROKER_JOBS_PATH_V1, job);
         }
-        const response = BrokerJobSuccessV1Schema.safeParse(answer);
+        const response = brokerJobAnswer.safeParse(answer);
         const receipt = response.success ? brokerPublicationReceipt.safeParse(response.data.result) : undefined;
         if (!receipt?.success || receipt.data.operationId !== operationId || receipt.data.targets.length > entries.length
             || receipt.data.targets.some((target, index) => target.entryDigest !== entries[index]!.entryDigest)) {

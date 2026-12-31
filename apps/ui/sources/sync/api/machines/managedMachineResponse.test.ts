@@ -9,7 +9,9 @@ describe('CD31 development controller response transition', () => {
     it('retains scalar singleton launches and native facts without manufacturing object choices', () => {
         const retention = { supportedIntents: ['delete'] };
         const nativeFacts = { image: { id: 'linux', title: 'Linux' } };
-        const result = read({ choices: [{ id: 'guest', title: 'Reviewed guest', launch: 'native-token', retention, nativeFacts }] });
+        const result = read({ futureCatalogField: true, choices: [{
+            id: 'guest', title: 'Reviewed guest', launch: 'native-token', retention, nativeFacts, futureChoiceField: true,
+        }] });
         expect(result).toMatchObject({ success: true, data: { base: { launch: 'native-token' }, dimensions: {
             size: [{ id: 'guest', title: 'Reviewed guest', assignments: [], retention, nativeFacts }],
         } } });

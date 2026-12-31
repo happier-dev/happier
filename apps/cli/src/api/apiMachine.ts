@@ -206,7 +206,7 @@ import { RestrictedSessionBirthPublishedSchema } from '@happier-dev/protocol/dep
 import { SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, SessionPendingRequesterBootstrapRequestV1Schema,
     SessionPendingRequesterBootstrapResponseV1Schema, type SessionPendingRequesterBootstrapV1, type WaitingRequesterStartV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMachineMutationV1Schema,
-    SessionMessageReplyMutationResultV1Schema, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+    SessionMessageReplyMutationResultV1Reader, SessionMessageReplyPendingHintV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { recoverSessionMessageRepliesForMachine } from '@/session/services/sessionMessageReply';
 
 import { MachineMetadata, DaemonState, Machine, Update, UpdateMachineBody } from './types';
@@ -528,7 +528,6 @@ const sessionReplyPendingUpdate = answerReader(SessionMessageReplyPendingHintV1S
 const restrictedSessionBirthUpdate = answerReader(RestrictedSessionBirthPublishedSchema);
 const sessionFollowReceiverWakeUpdate = answerReader(SessionFollowReceiverWakeV1Schema);
 const pluginWebhookHeartbeatReceiptUpdate = answerReader(PluginWebhookHeartbeatReceiptEphemeralV1Schema);
-const sessionMessageReplyMutationAnswer = answerReader(SessionMessageReplyMutationResultV1Schema);
 const teamCredentialExternalProviderOperationRetireAnswer = answerReader(TeamCredentialExternalProviderOperationRetireResponseV1Schema);
 const discussionAgentApprovedReplayAnswer = answerReader(DiscussionAgentApprovedReplayResponseV1Schema);
 const timedPendingResetStartsReadAnswer = answerReader(TimedPendingResetStartsReadResponseV1Schema);
@@ -1945,7 +1944,7 @@ export class ApiMachineClient {
                                 const payload = SessionMessageReplyMachineMutationV1Schema.parse({ v: 1, machineId: this.machine.id,
                                     requestSessionId: request.requestSessionId, requestLocalId: request.requestLocalId,
                                     operation: { kind: 'returned', returnedInputLocalId: request.returnedInputLocalId } });
-                                return sessionMessageReplyMutationAnswer.parse(await emitSocketWithAck({ socket,
+                                return SessionMessageReplyMutationResultV1Reader.parse(await emitSocketWithAck({ socket,
                                     event: SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, payload, signal: active.controller.signal }));
                             },
                         }));

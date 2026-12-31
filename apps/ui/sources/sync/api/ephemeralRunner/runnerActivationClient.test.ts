@@ -137,7 +137,7 @@ describe('runner activation client', () => {
             accessKeyData: 'session-machine-control:key',
         };
         const request = vi.fn<ServerFetch>(async (path) => path.endsWith('/review')
-            ? jsonResponse(200, { status: 'stored', review })
+            ? jsonResponse(200, { status: 'stored', review, futureReceiptField: true })
             : jsonResponse(200, { status: 'materialized', result: { v: 1, activationId, sessionId: 'session-a', machineId: 'machine-a' } }));
         const client = createRunnerActivationClient(request);
 
@@ -215,7 +215,7 @@ describe('runner activation client', () => {
         };
         const request = vi.fn<ServerFetch>(async (_path, init) => init?.method === 'DELETE'
                 ? jsonResponse(200, { ...projection, state: 'closed', closeReason: 'canceled' })
-                : jsonResponse(200, { status: 'created', activation: projection }));
+                : jsonResponse(200, { status: 'created', activation: projection, futureReceiptField: true }));
         const client = createRunnerActivationClient(request);
 
         const created = await client.create(requestBody);

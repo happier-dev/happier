@@ -1,6 +1,6 @@
 import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { BrokerJobSuccessV1Schema, HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -17,7 +17,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { prepareInstalledBrokerEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal, publishInstalledPlainBrokerSigner, verifySelectedBrokerEntry,
     withInstalledBrokerJobSigningSeed, type InstalledBrokerJobAuthority } from '@/sync/ops/actions/actionAccountAutomationArming';
-import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { bindUiBrokerAccount, brokerJobAnswer } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 import { offerTeamComputeStartPermissions, prepareTeamComputeStartPermissions } from '@/sync/ops/teams/teamComputeBrokerPermissions';
 import { classifyHomeGovernanceRefusal, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 
@@ -187,8 +187,8 @@ export async function previewHomeComputeBrokerRemoval(scope: ServerAccountScope,
         if (!entry.withdrawn) return succeed({ kind: 'withdrawal' });
         const job = await prepareAbandonment(bound, authority, entry);
         if (!job) return brokerComputeUnavailable;
-        const response = BrokerJobSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
-        const preview = z.strictObject({ managedIds: z.array(z.uuid()) }).safeParse(response.success ? response.data.result : undefined);
+        const response = brokerJobAnswer.safeParse(await bound.post(HOME_BROKER_JOBS_PATH_V1, job));
+        const preview = z.object({ managedIds: z.array(z.uuid()) }).safeParse(response.success ? response.data.result : undefined);
         if (preview.success) return succeed({ kind: 'abandonment', managedIds: preview.data.managedIds });
     } catch (error) {
         const refusal = parseActionExecuteFailure(error);

@@ -41,7 +41,7 @@ import type { admitPluginSessionInputAttachmentsV1, buildPluginSessionInputAttac
 import type { notifyComposerAttachmentsAfterMessageAccepted } from '@/session/composer/notifyComposerAttachmentsAfterMessageAccepted';
 import type { sendSessionMessage, waitForSessionInputResult, SendSessionMessageResult } from '@/session/services/sendSessionMessage';
 import type { mutateSessionMessageReplyObservation } from '@/session/services/sessionMessageReply';
-import { SessionMessageReplyObservationRequestV1Schema, SessionMessageReplyMutationResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SessionMessageReplyObservationRequestV1Schema, SessionMessageReplyMutationResultV1Reader } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { findPersistedSessionUserMessageAdmission } from '@/api/session/client/transcript/sessionUserMessageAdmissionRejoin';
 import type { validateComposerAttachmentRejoinCorrespondenceV1 } from '@/session/services/admitSessionStructuredInputV1';
@@ -701,7 +701,7 @@ export function createCliMessageActionDeps(
             const input = SessionMessageReplyObservationRequestV1Schema.parse({
               requestSessionId: sent.sessionId, requestLocalId: admission.localId, operation,
             });
-            return SessionMessageReplyMutationResultV1Schema.parse(await callSessionActionRpc(sourceReplyTransport,
+            return SessionMessageReplyMutationResultV1Reader.parse(await callSessionActionRpc(sourceReplyTransport,
               SESSION_RPC_METHODS.SESSION_MESSAGE_REPLY_OBSERVE_V1, input,
               { ...sourceContext, ...(observationSignal ? { signal: observationSignal } : {}) }));
           }
@@ -1147,7 +1147,7 @@ export function createCliMessageActionDeps(
         // Session's existing publisher; only that owner can fulfill its input.
         const transport = await resolveTransportForSession(sessionId, signal, { context, actionId: 'session.message.reply' });
         if (!transport.ok) return { v: 1 as const, ok: false as const, error: 'unavailable' as const };
-        return SessionMessageReplyMutationResultV1Schema.parse(await callSessionActionRpc(transport,
+        return SessionMessageReplyMutationResultV1Reader.parse(await callSessionActionRpc(transport,
           'session.message.reply', { sessionId, requestLocalId, reply }, { ...context, ...(signal ? { signal } : {}) }));
       }
       if (sessionId !== params.sessionMessageReplyPublisher.sessionId) return { v: 1 as const, ok: false as const, error: 'forbidden' as const };

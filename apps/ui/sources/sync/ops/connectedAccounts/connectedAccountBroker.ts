@@ -25,6 +25,7 @@ import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialSh
 import { TeamCredentialResourceErrorV1Schema, TeamCredentialResourcePageV1Schema } from '@happier-dev/protocol/teams';
 import { prepareInstalledBrokerPersonPermissions, prepareInstalledBrokerPersonPress } from '@/sync/ops/actions/actionBrokerSchedulePermission';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -60,6 +61,8 @@ type Begin = Readonly<{
     expectedConfigurationRevision: QualifiedConnectedAccountCredentialSnapshotV4['configurationRevision'];
     stagedAccountConfigurationContent?: unknown;
 }>;
+
+export const brokerJobAnswer: ReturnType<typeof answerReader<typeof BrokerJobSuccessV1Schema>> = answerReader(BrokerJobSuccessV1Schema);
 
 export function connectedAccountBrokerFailure(code: string, failureCause?: ActionFailureCauseV1): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(failureCause ? { failureCause } : {}) });
@@ -478,7 +481,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
                     });
                     if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
                     try {
-                        const answer = BrokerJobSuccessV1Schema.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job.job));
+                        const answer = brokerJobAnswer.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job.job));
                         if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
                         const opened = job.openResult(answer.data.result);
                         if (!opened) return connectedAccountBrokerFailure('outcome_unknown');
@@ -580,7 +583,7 @@ export function createBoundUiConnectedAccountBroker(bound: Extract<ReturnType<ty
             input: Pick<Parameters<typeof prepareInstalledBrokerPress>[1], 'actionId' | 'input' | 'operationId' | 'sessionId'>) {
             const job = await prepareInstalledBrokerPress(await authority(), { ...input, entries: [entry], brokerId, proofLifetimeMs });
             if (!job) return connectedAccountBrokerFailure('broker_signer_unavailable');
-            const answer = BrokerJobSuccessV1Schema.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job));
+            const answer = brokerJobAnswer.safeParse(await post(HOME_BROKER_JOBS_PATH_V1, job));
             if (!answer.success) return connectedAccountBrokerFailure('broker_operation_unavailable');
             return answer.data.result;
         },

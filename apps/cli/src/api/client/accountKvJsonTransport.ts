@@ -329,7 +329,8 @@ export function createCliAccountKvCipher(
   });
 }
 
-const storedItem = z.strictObject({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
+const storedItem = z.object({ key: z.string(), value: z.string(), version: z.number().check(z.int(), z.nonnegative()) });
+const storedItemPage = z.object({ items: z.array(storedItem) });
 const mutationResponseAnswer = answerReader(z.discriminatedUnion('success', [
   z.strictObject({ success: z.literal(true), results: z.array(z.strictObject({ key: z.string(), version: z.number().check(z.int(), z.nonnegative()) })) }),
   z.strictObject({ success: z.literal(false), errors: z.array(z.strictObject({ key: z.string(), error: z.literal('version-mismatch'),
@@ -428,7 +429,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
           ...(params.signal ? { signal: params.signal } : {}) });
         check();
         if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV list failed');
-        const page = z.strictObject({ items: z.array(storedItem) }).parse(response.data).items;
+        const page = storedItemPage.parse(response.data).items;
         for (const row of page) {
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list returned invalid membership');
           seen.add(row.key);

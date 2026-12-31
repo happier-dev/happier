@@ -1,6 +1,6 @@
 import {
     SESSION_FOLLOW_RULES_ROUTE_V1, SESSION_FOLLOW_RULE_CIPHER_KIND_V1,
-    ListSessionFollowRulesResponseV1Schema,
+    listSessionFollowRulesAnswer,
     type ListSessionFollowRulesResponseV1,
 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -9,7 +9,7 @@ import type { OpenedSessionFollowRuleV1 } from '@happier-dev/protocol/sessions/f
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { classifyAccountStorageReadFailure, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { SESSION_FOLLOW_HTTP_PATHS_V1, SessionAutoFollowPreferencesResponseSchema } from '@happier-dev/protocol/sessions/follow/api';
+import { SESSION_FOLLOW_HTTP_PATHS_V1, sessionAutoFollowPreferencesAnswer } from '@happier-dev/protocol/sessions/follow/api';
 import type { SessionAutoFollowPreferencesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -174,14 +174,14 @@ export async function readSessionFollowRuleCensus(params: Readonly<{
         const response = await params.request(SESSION_FOLLOW_RULES_ROUTE_V1, { method: 'GET', signal: params.signal });
         params.assertCurrent();
         if (!response.ok) throw sessionFollowReadFailure(response.status);
-        value = ListSessionFollowRulesResponseV1Schema.parse(await response.json());
+        value = listSessionFollowRulesAnswer.parse(await response.json());
         params.assertCurrent();
     } else {
         const read = await readSessionFollowConditionalJson({ scope, path: SESSION_FOLLOW_RULES_ROUTE_V1,
             request: params.request, signal: params.signal });
         params.assertCurrent();
         if (!read.ok) throw sessionFollowReadFailure(read.status);
-        value = ListSessionFollowRulesResponseV1Schema.parse(read.payload);
+        value = listSessionFollowRulesAnswer.parse(read.payload);
     }
     const history = createAccountScopedStoredContentHistoryReader(params.readPredecessorHistory);
     try {
@@ -270,13 +270,13 @@ async function runAcquireSessionFollowRules(serverId: string, signal: AbortSigna
                     const response = await context.request(SESSION_FOLLOW_HTTP_PATHS_V1.preferences, { method: 'GET', signal });
                     context.assertCurrent();
                     if (!response.ok) throw sessionFollowReadFailure(response.status);
-                    return SessionAutoFollowPreferencesResponseSchema.parse(await response.json());
+                    return sessionAutoFollowPreferencesAnswer.parse(await response.json());
                 }
                 const read = await readSessionFollowConditionalJson({ scope: conditionalScope,
                     path: SESSION_FOLLOW_HTTP_PATHS_V1.preferences, request: context.request, signal });
                 context.assertCurrent();
                 if (!read.ok) throw sessionFollowReadFailure(read.status);
-                return SessionAutoFollowPreferencesResponseSchema.parse(read.payload);
+                return sessionAutoFollowPreferencesAnswer.parse(read.payload);
             };
             const censusScopeKey = JSON.stringify([
                 'session-follow-rule-census-v1',

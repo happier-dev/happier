@@ -1,5 +1,5 @@
 import axios from '@/api/client/credentialAxios';
-import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { MachinePublishedRowV1Reader, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { StoredCredentials } from '@/persistence';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -65,7 +65,7 @@ async function readPublishedMachineObservation(machineId: string, credentials: S
     );
     const raw: unknown = response.data.machine;
     const legacyOwnerOnly = qualifyLegacyOwnerOnly && isCompleteLegacyOwnerOnlyWire(raw);
-    const row = MachinePublishedRowV1Schema.parse(raw);
+    const row = MachinePublishedRowV1Reader.parse(raw);
     return { row, legacyOwnerOnly };
   } catch (error) {
     if (axios.isAxiosError(error) && error.response?.status === 404) return null;
