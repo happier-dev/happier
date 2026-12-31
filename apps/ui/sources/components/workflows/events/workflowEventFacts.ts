@@ -3,7 +3,7 @@ import { readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automa
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { McpUntrustedExternalEventEnvelopeV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { formatWorkflowFieldLabel } from '../presentation/workflowValuePresentation';
-import { readWorkflowFolderEventFacts } from './workflowFolderEventFacts';
+import { readWorkflowFolderEventFacts, readWorkflowFolderWatchProject } from './workflowFolderEventFacts';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -12,7 +12,6 @@ import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/aut
 import { deriveAutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1, type AutomationTriggerOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
 import type { WorkflowActivityFact } from '@/sync/domains/workflows/workflowActivityTypes';
 import { t } from '@/text';
@@ -203,16 +202,11 @@ export function readWorkflowPluginEventDraftIntent(
   }
   const trigger = buildConfiguredPluginEventAutomationTriggerInput({ ...seed, enabled: false, observationTransport: seed.observation });
   if (trigger === null) return null;
-  // The folder starter reads a relative path in its Workflow workspace. Start it in the observed folder.
-  const config = seed.source.sourceConfig;
-  const project = starter?.key === 'summarize-arrived-file' ? WorkflowProjectTargetV1Schema.safeParse({
-    machineId: seed.observation.watcherMaterializationRef.machineId,
-    directory: config !== null && typeof config === 'object' && 'directoryPath' in config ? config.directoryPath : undefined,
-  }) : null;
+  const project = starter ? readWorkflowFolderWatchProject(trigger) : null;
   return {
     ...retained,
     trigger,
-    ...(project?.success ? { project: project.data } : {}),
+    ...(project === null ? {} : { project }),
   };
 }
 

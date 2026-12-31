@@ -6551,6 +6551,52 @@ describe('WorkflowEditorHostScreen composition', () => {
         await reopened.unmount();
     });
 
+    it.each(['recent', 'explicit'] as const)('places a Folder Watch starter after setup with a %s Where', async (where) => {
+        const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+        const { buildConfiguredPluginEventAutomationTriggerInput } = await import('@/components/automations/editor/pluginEventAutomationDraft');
+        const { commitWorkflowTriggerWhen } = await import('../triggers/workflowTriggerStarts');
+        const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file')!;
+        const eventSeed = starter.eventSeed!;
+        const recent = { machineId: 'machine-a', directory: '/recent' };
+        const watched = { machineId: 'machine-b', directory: '/inbox' };
+        const explicit = { ...recent, directory: '/chosen' };
+        await serveMountedDraftActionHome(undefined, false, undefined, undefined, 'plain', [
+            { event: eventSeed.eventRef, payloadSchema: { type: 'object', properties: {} } },
+        ]);
+        setEditorMachines([recent, watched].map(({ machineId }) => createMachineFixture({ id: machineId, activeAt: Date.now() })));
+        getStorage().getState().applyAuthoringMemory({ recentMachinePaths: [{ machineId: recent.machineId, path: recent.directory }] });
+        const source = { kind: 'new', definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({
+            name: 'File summary', definition: starter.definition, eventSeed, initialView: 'sentence',
+        }) } as const;
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(recent));
+        if (where === 'explicit') await act(async () => readBodyProps()!.onChangeProjectTarget!(explicit));
+
+        const section = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing trigger editor');
+        const clientId = section.props.incomplete!.state.pending[0]!.clientId;
+        // The plugin setup RPC returns the canonical folder and the observer supplies its Machine.
+        const trigger = buildConfiguredPluginEventAutomationTriggerInput({ eventRef: eventSeed.eventRef, enabled: true,
+            source: { v: 1, sourceInstanceId: 'folder:inbox', sourceContractVersion: 1, displayLabel: 'Inbox',
+                sourceConfig: { v: 1, machineId: watched.machineId, directoryPath: watched.directory } },
+            filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull',
+                watcherMaterializationRef: { machineId: watched.machineId, pluginId: eventSeed.eventRef.pluginId, materializationId: 'watcher' } },
+        });
+        if (trigger === null) throw new Error('Expected configured Folder Watch');
+        const next = commitWorkflowTriggerWhen({ draft: section.props.draft, row: { kind: 'new', clientId },
+            enabled: true, when: { kind: 'pluginEvent', value: trigger } });
+        if (next === null) throw new Error('Expected completed Folder Watch');
+        await act(async () => section.props.onChangeDraft(next,
+            current => ({ ...current, pending: current.pending.filter(row => row.clientId !== clientId) })));
+        const expected = where === 'recent' ? watched : explicit;
+        expect(readBodyProps()!.projectTarget).toEqual(expected);
+        await screen.unmount();
+
+        const reopened = await renderScreen(<WorkflowEditorHostScreen source={source} />);
+        await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(expected));
+        await reopened.unmount();
+    });
+
     it.each(['schedule alone', 'schedule and private Folder Event'] as const)('recovers unsaved edits after abrupt editor loss (%s)', async (mode) => {
         const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
         const boundary = await serveMountedDraftActionHome(undefined, true, undefined, undefined, 'plain', [

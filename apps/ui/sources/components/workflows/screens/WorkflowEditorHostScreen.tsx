@@ -150,10 +150,11 @@ import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEnti
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
 import { WorkflowEditorCurrentContext, type WorkflowEditorAgentEdit } from './WorkflowEditorCurrentContext';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
+import { readWorkflowFolderWatchProject } from '../events/workflowFolderEventFacts';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
 import { useWorkflowApprovalStarts } from '../triggers/useWorkflowApprovalStarts';
-import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
+import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTriggerDraftDirty, moveWorkflowTriggersWithWhere, projectWorkflowTriggerEvents, projectWorkflowTriggerRows, readWorkflowTriggerAddPlacement, readWorkflowTriggerDispatch, WorkflowTriggerSnapshotRestoreError, type WorkflowTriggerSetContextDraft } from '../triggers/workflowTriggerDraft';
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
@@ -2667,9 +2668,24 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     ) => {
         const current = snapshotRef.current;
         if (current === null) return { status: 'unavailable' } as const;
+        const incompleteTriggers = update?.(current.incompleteTriggers);
+        const triggerSnapshot = triggers.captureSnapshot(next);
+        const starter = initialIncomplete?.pending[0];
+        let watchedProject = null;
+        if (editableDefinitionId === null && definitionDraftSeed?.project === undefined && !authoredProjectTargetRef.current
+            && starter?.eventSeed !== undefined && incompleteTriggers !== undefined
+            && current.incompleteTriggers.pending.some(row => row.clientId === starter.clientId && row.eventSeed !== undefined)
+            && !incompleteTriggers.pending.some(row => row.clientId === starter.clientId)) {
+            const trigger = next.adds.find(add => add.clientId === starter.clientId)?.trigger;
+            if (trigger?.kind === 'pluginEvent' && 'sourceInstanceId' in trigger) {
+                watchedProject = readWorkflowFolderWatchProject(trigger);
+            }
+        }
         return editMountedDraft({ expectedDraftRevision: history.getRevision(), settings: {
-            triggers: triggers.captureSnapshot(next),
-            ...(update === undefined ? {} : { incompleteTriggers: update(current.incompleteTriggers) }),
+            triggers: watchedProject === null ? triggerSnapshot
+                : moveWorkflowTriggersWithWhere(triggers.set, triggerSnapshot, current.projectTarget, watchedProject),
+            ...(incompleteTriggers === undefined ? {} : { incompleteTriggers }),
+            ...(watchedProject === null ? {} : { projectTarget: watchedProject }),
         } }, t('workflows.editor.history.triggers'));
     });
     const readLatestChange = history.readLatestChange;
