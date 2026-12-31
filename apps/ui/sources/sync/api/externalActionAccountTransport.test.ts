@@ -2758,7 +2758,7 @@ describe('captured Account Action response decoding', () => {
                 const { resolveSessionSpawnNewActionFailureMessage } = await import('@/sync/ops/actions/sessionSpawnFailurePresentation');
                 if (!refusal || refusal.ok) throw new Error('Expected the unopened Team model');
                 expect(resolveSessionSpawnNewActionFailureMessage(refusal)).toBe([t('session.startFailure.teamCredentialSessionCreated'),
-                    t('session.startFailure.teamCredentialTryAgain')].join(' '));
+                    t('session.startFailure.teamCredentialBinding.sharedSignInWaiting')].join(' '));
             } else if (caller === 'lost Team pick reply') {
                 await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
             } else if (otherMoved) {
