@@ -310,6 +310,7 @@ export type WorkflowsActionInputById = {
         limit?: number | undefined;
         starter?: 'current_account' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
+        occurrenceKey?: string | undefined;
         sourceArtifactId?: string | undefined;
         starterOrigin?: 'builtin:improve-through-experiments' | undefined;
         runIds?: string[] | undefined;
@@ -343,6 +344,7 @@ export type WorkflowsActionInputById = {
         underSessionId?: string | undefined;
         automationId?: string | undefined;
         triggerId?: string | undefined;
+        occurrenceKey?: string | undefined;
         includeTriggerDispositions?: true | undefined;
         machineId?: string | undefined;
         repositoryWorkflows?: undefined | ActionDtoShape_722029f2cdb66359[];
