@@ -52,6 +52,11 @@ import { decodeSessionStoredContent, withSessionContentSelect } from "@/storage/
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import { markAccountProjectionChanges, markAccountsChanged } from "@/app/changes/markAccountChanged";
+import {
+    projectSourceAudienceContainsAccountSql,
+    projectSourceOwnerAccountIdSql,
+    projectSourceOwnerIsAccountSql,
+} from "@/app/projects/sources/projectSourceQuery";
 
 /**
  * The canonical per-Session recipient data-key envelope collection.
@@ -153,6 +158,11 @@ async function readRecipientRepairAudienceInTx(tx: Tx, accountId: string): Promi
             UNION
             SELECT g.${id("sharedByUserId")} AS id FROM ${id("SessionShare")} g
             WHERE g.${id("sharedWithUserId")} = ${accountId} AND g.${id("principalKind")} = 'account'
+            UNION
+            SELECT ${projectSourceOwnerAccountIdSql()} AS id FROM ${id("ProjectSource")} s
+            WHERE s.${id("deletedAt")} IS NULL
+                AND ${projectSourceOwnerIsAccountSql()}
+                AND ${projectSourceAudienceContainsAccountSql(accountId)}
         ) affected
         JOIN ${id("Account")} sharer ON sharer.${id("id")} = affected.id
         WHERE sharer.${id("status")} = ${active} AND sharer.${id("id")} <> ${accountId}

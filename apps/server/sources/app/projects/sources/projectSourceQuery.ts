@@ -34,6 +34,28 @@ function contains(columnName: 'owner' | 'audience', principal: PrincipalRefV1): 
             WHERE ${match(prismaRuntime.raw("json_extract(grant_entry.value, '$.principal')"))})`;
 }
 
+/** Project Sources with an account audience grant are Session repair audiences. */
+export function projectSourceAudienceContainsAccountSql(accountId: string): Prisma.Sql {
+    return contains('audience', { kind: 'account', accountId });
+}
+
+/** Project Source owner account ids use the same JSON representation on every database provider. */
+export function projectSourceOwnerAccountIdSql(): Prisma.Sql {
+    const owner = column('owner');
+    const provider = dialect();
+    return provider === 'postgres' ? prismaRuntime.sql`${owner}->>'accountId'`
+        : provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(JSON_EXTRACT(${owner}, '$.accountId'))`
+        : prismaRuntime.sql`json_extract(${owner}, '$.accountId')`;
+}
+
+export function projectSourceOwnerIsAccountSql(): Prisma.Sql {
+    const owner = column('owner');
+    const provider = dialect();
+    return provider === 'postgres' ? prismaRuntime.sql`${owner}->>'kind' = 'account'`
+        : provider === 'mysql' ? prismaRuntime.sql`JSON_UNQUOTE(JSON_EXTRACT(${owner}, '$.kind')) = 'account'`
+        : prismaRuntime.sql`json_extract(${owner}, '$.kind') = 'account'`;
+}
+
 /** Use the same typed principal containment as the catalog across database providers. */
 export function readAccountOwnedProjectSourceIdsInTx(tx: Tx, accountId: string): Promise<Array<{ id: string }>> {
     return tx.$queryRaw`SELECT s.id FROM ${sourceTable()} s WHERE ${contains('owner', { kind: 'account', accountId })}`;
