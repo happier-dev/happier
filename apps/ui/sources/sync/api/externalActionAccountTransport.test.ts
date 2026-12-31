@@ -2235,13 +2235,14 @@ describe('captured Account Action response decoding', () => {
             const { sealProfileRecordContentV1 } = await import('@happier-dev/protocol/profiles/profileRecordV1');
             const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
             const ref = formatSharedSavedSecretRefV1('guest-preset-key');
+            const writePolicy = admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null });
             const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [], secretBindings: { RUN_TOKEN: ref },
                 definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest Preset',
                     createdAt: 1, updatedAt: 2, envVarRequirements: [{ name: 'RUN_TOKEN', kind: 'secret', required: true }] } },
             });
             homes.answer(serverId, 'POST ' + PROFILE_RECORD_READ_ROUTE_V1, { body: {
-                row: { status: 'present', revision: 4, content: sealProfileRecordContentV1({ mode: 'plain', material: null, record: profile }) },
-                transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ mode: 'plain', material: null,
+                row: { status: 'present', revision: 4, content: sealProfileRecordContentV1({ mode: 'plain', material: null, writePolicy, record: profile }) },
+                transferControl: { status: 'present', revision: 1, content: sealProfileTransferContentV1({ mode: 'plain', material: null, writePolicy,
                     record: { v: 1, phase: 'active', sourceSettingsVersion: 0, migratedLogicalRevision: 0,
                         inventory: [{ kind: 'account_row', id: presetId, revision: 4 }] } }) },
             } });
