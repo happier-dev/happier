@@ -699,7 +699,7 @@ export const readLazy = () => import('./lazy');
     });
     const isolatedRoot = await makeTempRepo();
     const isolatedPayload = join(isolatedRoot, 'payload');
-    await cp(payloadDir, isolatedPayload, { recursive: true });
+    await rename(payloadDir, isolatedPayload);
     await rm(join(isolatedPayload, 'node_modules'), { recursive: true, force: true });
     const executable = join(isolatedPayload, built.entrypoint);
     const result = spawnSync(executable, [], {
