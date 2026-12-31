@@ -1697,7 +1697,8 @@ it.each([
         await vi.waitFor(() => expect(reads).toBe(2));
         await expect(page.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
     }
-    expect(resolutionReads).toBe(step === 'resolve' ? 2 : 1);
+    // A pressed Retry resolves again, because the connection may have changed; readiness repeats only the failed step.
+    expect(resolutionReads).toBe(step === 'resolve' || recovery === 'Retry' ? 2 : 1);
 });
 
 it('recovers failed fix PR links in a resource preview through its mounted Retry', async () => {

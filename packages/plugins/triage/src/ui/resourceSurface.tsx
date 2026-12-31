@@ -120,7 +120,8 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const runOperation = React.useCallback(async (operation: TriageMountedUiOperationV1, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     if (signal.aborted) return { status: 'unavailable' };
     if (operation.kind === 'refresh') {
-      if (resolutionFailure != null && retryResolution) {
+      // Resolving again also picks the connection, which may be what the person just repaired.
+      if (unavailable && retryResolution) {
         retryResolution();
       } else if (readFailed || row !== null) {
         setRefreshGeneration(value => value + 1);
@@ -154,7 +155,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
       default: return { status: 'unavailable' };
     }
     return { status: 'applied' };
-  }, [completePostMutation, fixRetry, host, loadMore, readFailed, resource, resolutionFailure, retryResolution, row, sessions, tabs, unavailable]);
+  }, [completePostMutation, fixRetry, host, loadMore, readFailed, resource, retryResolution, row, sessions, tabs, unavailable]);
   const operationRef = React.useRef(runOperation);
   React.useLayoutEffect(() => { operationRef.current = runOperation; }, [runOperation]);
   React.useLayoutEffect(() => scope === null || !activity.active ? undefined : bindTriageMountedUiActions(
