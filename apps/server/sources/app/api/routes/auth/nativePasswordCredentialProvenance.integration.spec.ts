@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
-import { createKeyChallengeProofSigningInputV3 } from "@happier-dev/protocol/auth/keyChallenge";
+import { createKeyChallengeProofSigningInputV3, KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM } from "@happier-dev/protocol/auth/keyChallenge";
 import {
     encodePasswordCredentialFieldV1,
     KeyChallengeV2IssueResponseSchema,
@@ -124,18 +124,24 @@ describe("native password credential provenance through Key Challenge finalizati
     it.each([
         { address: "https://provenance.example.test", email: "provenance@example.test" },
         { address: "", email: "provenance-without-address@example.test" },
-    ])("stamps email_password only for the challenge the verified unlock issued at the address '$address'", async ({ address, email }) => {
-        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: address });
+        { address: "http://127.0.0.1:8080", publicAddress: "https://public-provenance.example.test", requestPublic: true,
+            email: "provenance-public@example.test" },
+        { address: "http://127.0.0.1:8080", publicAddress: "https://public-provenance.example.test",
+            email: "provenance-legacy-public@example.test" },
+    ])("stamps email_password only for the challenge the verified unlock issued for '$email'", async ({ address, publicAddress, requestPublic, email }) => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: address, HAPPIER_PUBLIC_SERVER_URL: publicAddress });
         const enrolled = await createEnrolledAccount(email);
         const app = createApp();
         await app.ready();
         try {
             const unlockResponse = await app.inject({ method: "POST", url: "/v1/auth/email/unlock",
+                ...(requestPublic && publicAddress ? { query: { [KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM]: publicAddress } } : {}),
+                ...(publicAddress ? { headers: { host: new URL(publicAddress).host } } : {}),
                 payload: { v: 1, email, authKey: encodePasswordCredentialFieldV1(authKey) } });
             expect(unlockResponse.statusCode, unlockResponse.body).toBe(200);
             const unlocked = NativeEmailPasswordUnlockResponseV1Schema.parse(unlockResponse.json());
             expect(unlocked.expectedAccountId).toBe(enrolled.account.id);
-            expect(unlocked.challenge.audience.origin).toBe(address || null);
+            expect(unlocked.challenge.audience.origin).toBe(requestPublic ? publicAddress : address || null);
 
             const redeemed = await app.inject({ method: "POST", url: "/v1/auth",
                 payload: redeemPayload(enrolled, unlocked.challenge, "terminal") });

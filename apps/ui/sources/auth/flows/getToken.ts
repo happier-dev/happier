@@ -1,7 +1,7 @@
 import { authChallengeProofV3 } from './challenge';
 import { createAuthenticationFailure, createHomeIdentityMismatchFailure, createKeySignInUnavailableFailure } from './authenticationFailure';
 import { discoverAccountProofSuite } from './discoverAccountProofSuite';
-import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
+import { confirmAlternateIssuedHomeAddress, readContactedHomeAddress, requestChallengeAtContactedHome } from './homeAddressTrust';
 import { encodeBase64 } from '@/encryption/base64';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
 import sodium from '@/encryption/libsodium.lib';
@@ -65,6 +65,7 @@ type AuthTokenCoreParams = Readonly<{
     proofSuite: KeyChallengeProofSuite | 'discover';
     credentialTarget: AuthCredentialTarget;
     confirmAlternateAddress?: false;
+    contactedAddress: string | null;
     onProofSent?: () => void;
     request: AuthRequest;
     probe: () => Promise<ServerFeaturesSnapshot>;
@@ -169,12 +170,18 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     }
 
     const expectedAudience = params.resolveAudience(serverFeaturesSnapshot);
+    const challengePath = requestChallengeAtContactedHome(
+        authPaths.challenge,
+        params.contactedAddress,
+        expectedAudience.origin,
+        serverFeaturesSnapshot.features.capabilities.server.canonicalServerUrl,
+    );
     // One sign-in can try two proofs, each with its own challenge: the person answers once per address.
     let confirmedAlternateOrigin: string | undefined;
     const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeV2AuthRequest> => {
         let issuedChallenge: KeyChallengeV2IssueResponse | undefined = params.issuedChallenge;
         if (!issuedChallenge) {
-            const issueResponse = await params.request(authPaths.challenge, {
+            const issueResponse = await params.request(challengePath, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -202,12 +209,13 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         }
         const { origin, serverIdentityId } = issuedChallenge.audience;
         const acceptAlternateOrigin =
-            params.confirmAlternateAddress !== false
-            && origin !== null
+            origin !== null
             && origin !== expectedAudience.origin
             && (origin === confirmedAlternateOrigin || await confirmAlternateIssuedHomeAddress({
                 issued: { origin },
                 expected: expectedAudience,
+                contactedAddress: params.contactedAddress,
+                confirm: params.confirmAlternateAddress,
             }));
         if (acceptAlternateOrigin) confirmedAlternateOrigin = origin;
         const credentialKind = params.credentialTarget === 'account_directory' ? 'account_directory' : 'account';
@@ -280,7 +288,7 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
 
 export type AuthGetTokenAtEndpointParams = Readonly<{
     endpointUrl: string;
-    /** Ephemeral request address; never used as the signed auth audience. */
+    /** Routes the request. A direct origin can be requested as an audience, excluding a carrier or substituted native tunnel. */
     runtimeOrigin?: string;
     /**
      * Address fact this flow did not receive from `endpointUrl` itself — a scanned
@@ -349,8 +357,8 @@ function isStaleCapabilityAuthFailure(error: unknown): boolean {
 
 /**
  * Authenticate against an explicitly selected Home/Account Service endpoint.
- * `canonicalServerUrl` is the stable v2 audience; any runtime transport origin
- * belongs only to the request factory and is never used for signing.
+ * The selected address anchors the proof. A directly contacted address may be
+ * requested as the challenge audience when the Home serves several addresses.
  */
 export async function authGetTokenAtEndpoint(
     params: AuthGetTokenAtEndpointParams,
@@ -420,6 +428,8 @@ export async function authGetTokenAtEndpoint(
         proofSuite,
         credentialTarget,
         confirmAlternateAddress: params.confirmAlternateAddress,
+        contactedAddress: credentialTarget === 'ordinary_home'
+            ? readContactedHomeAddress(endpointRequest, params.homeCarrier) : null,
         onProofSent: params.onProofSent,
         request,
         probe,

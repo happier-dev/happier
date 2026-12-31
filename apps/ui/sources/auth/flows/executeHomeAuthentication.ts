@@ -4,6 +4,8 @@ import { log } from '@/log';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
+import { readReportedHomeAddress } from '@/auth/flows/challenge';
+import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { withApprovedHomeCertificateDispatch } from '@/sync/runtime/homeCarrierPolicy';
@@ -844,6 +846,10 @@ async function runExecutableHomeAuthentication(
                 home: { canonicalServerUrl: resolvedTarget.canonicalServerUrl, audience: expectedAudience },
                 target: persistenceTarget,
                 endpoint: { ...resolvedTarget, ...ordinaryTransport },
+                contactedAddress: readContactedHomeAddress(requestOrdinaryHome, ordinaryTransport.homeCarrier),
+                readReportedAddress: () => readReportedHomeAddress((path, init, requestOptions) => requestOrdinaryHome(
+                    path, { ...init, signal: options.signal, redirect: 'error' }, requestOptions,
+                )),
                 current: targetIsCurrent,
                 confirmTeamInvitation: options.teamAdmission?.invitationToken !== undefined,
                 post,

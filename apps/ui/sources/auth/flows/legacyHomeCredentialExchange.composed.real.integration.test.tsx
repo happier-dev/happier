@@ -9,7 +9,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
@@ -24,6 +24,7 @@ import { installProductionPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { createPendingMachineContentRootState } from '@/dev/testkit/fixtures/pendingMachineContentRoot';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
@@ -38,13 +39,19 @@ import { accountRoutes } from '../../../../server/sources/app/api/routes/account
 import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
 import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
+import { registerHomeSettingsRoutes } from '../../../../server/sources/app/api/routes/home/homeSettingsRoutes';
 import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
 import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
 import { createInferredTailscaleAddress } from '../../../../server/sources/testkit/inferredTailscaleAddress';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
+import { enableMonitoring } from '../../../../server/sources/app/api/utils/enableMonitoring';
 import type { Fastify as HomeApp } from '../../../../server/sources/app/api/types';
 import { db as homeDb } from '../../../../server/sources/storage/db';
 import { hashPasswordMaterial } from '../../../../server/sources/app/auth/password/passwordMaterialVerifier';
+import { persistTerminalEnrollmentCredential } from '../../../../cli/src/auth/persistTerminalEnrollmentCredential';
+import { renewStoredCredentialsForActiveHome } from '../../../../cli/src/auth/refreshStoredCredentials';
+import { applyTerminalAuthRequestExpiry, createTerminalPairingAuthentication, openTerminalProvisioningResponse } from '../../../../cli/src/auth/terminalProvisioningResponse';
+import { claimTerminalAuthRequest, createTerminalAuthRequest } from '../../../../cli/src/auth/terminalAuthEnrollmentClient';
 import { fetchAccountEncryptionCurrentnessFromServer } from '../../../../cli/src/api/client/accountEncryptionCurrentness';
 import { encodeBase64 as encodeCliBase64, encryptLegacy } from '../../../../cli/src/api/encryption';
 import { configuration as cliConfiguration } from '../../../../cli/src/configuration';
@@ -63,9 +70,12 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { adoptHomeProfile, setActiveServerId } =
   await import('@/sync/domains/server/serverProfiles');
 const { authGetTokenAtEndpoint } = await import('@/auth/flows/getToken');
+const { approveTerminalPairing } = await import('@/auth/terminal/approveTerminalPairing');
+const { buildEstablishedHomeTransportDescriptor, resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+const { Modal } = await import('@/modal');
 const { createServerFetchAtEndpoint, serverFetch } =
   await import('@/sync/http/client');
-const { encodeBase64 } = await import('@/encryption/base64');
+const { decodeBase64, encodeBase64 } = await import('@/encryption/base64');
 const { Encryption } = await import('@/sync/encryption/encryption');
 const { parseToken, parseTokenPayload } =
   await import('@/utils/auth/parseToken');
@@ -133,9 +143,14 @@ beforeAll(async () => {
     },
   });
   app = createAuthenticatedTestApp({ authentication: 'real' });
+  enableMonitoring(app);
   authRoutes(app);
   featuresRoutes(app);
   accountRoutes(app);
+  registerHomeSettingsRoutes(app, { authEmailDelivery: {
+    async isReady() { return false; },
+    async deliver() { return { status: 'failed', reason: 'not_configured', detail: 'No mail transport in this fixture' }; },
+  } });
   registerTeamRoutes(app, process.env);
   machinesRoutes(app);
   sessionRoutes(app);
@@ -156,7 +171,7 @@ beforeEach(() => {
   otherDeviceToken = null;
   setRuntimeFetch(async (input, init) => {
     const url = new URL(String(input));
-    if (url.origin !== homeUrl && url.origin !== movedUrl) {
+    if (url.origin !== homeUrl && url.origin !== movedUrl && url.origin !== listeningUrl) {
       requests.push({ path: `${url.origin}${url.pathname}`, status: 503 });
       return Response.json({ error: 'unavailable' }, { status: 503 });
     }
@@ -173,7 +188,7 @@ beforeEach(() => {
     const result = await app.inject({
       method: (init?.method ?? 'GET') as 'GET' | 'POST',
       url: url.pathname + url.search,
-      headers: Object.fromEntries(new Headers(init?.headers)),
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), host: url.host },
       ...(init?.body ? { payload: String(init.body) } : {}),
     });
     requests.push({ path: url.pathname, status: result.statusCode });
@@ -379,6 +394,168 @@ async function captureMachineRead(homeId: string, accountId: string, credentials
   expect(context.isCurrent()).toBe(true);
   return context;
 }
+
+describe('stored sign-ins through public address changes', () => {
+  beforeEach(() => {
+    database.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: listeningUrl, HAPPIER_PUBLIC_SERVER_URL: '' });
+  });
+
+  async function changePublicAddress(token: string, address: string | null) {
+    const post = (action: 'home.settings.get' | 'home.settings.set', payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url: homeDomainActionPathForMethod(action, 'POST'),
+        headers: { authorization: `Bearer ${token}` }, payload });
+    const read = await post('home.settings.get', {});
+    expect(read.statusCode, 'read Home settings').toBe(200);
+    const { revision } = HomeSettingsProjectionV1Schema.parse(read.json());
+    const changed = await post('home.settings.set', { expectedRevision: revision, values: { HAPPIER_PUBLIC_SERVER_URL: address } });
+    expect(changed.statusCode, 'save the Home public address').toBe(200);
+    expect(HomeSettingsProjectionV1Schema.parse(changed.json()).entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'HAPPIER_CANONICAL_SERVER_URL', value: listeningUrl, fixed: true }),
+      expect.objectContaining({ key: 'HAPPIER_PUBLIC_SERVER_URL', value: address }),
+    ]));
+  }
+
+  async function signInFromAddress(serverId: string, endpointUrl: string, secret: Uint8Array, requireExistingAccount = false) {
+    const issued = await authGetTokenAtEndpoint({ endpointUrl, serverId, serverIdentityId: homeIdentity, secret, requireExistingAccount });
+    const credentials = { token: issued.token, secret: encodeBase64(secret, 'base64url') };
+    expect(await TokenStorage.setCredentialsForServerUrl(endpointUrl, { serverId }, credentials)).toBe(true);
+    return credentials;
+  }
+
+  async function verifyAppRenewal(
+    serverId: string, endpointUrl: string, control: { sub: string; sid: string }, runtimeOrigin = endpointUrl,
+  ) {
+    const current = await TokenStorage.getCredentialsForServerUrl(endpointUrl, { serverId });
+    if (!current) throw new Error('The App lost the stored sign-in');
+    const renewed = await refreshStoredCredentialsForServer({ serverUrl: endpointUrl, serverId, credentials: current, runtimeOrigin, force: true });
+    const reopened = await TokenStorage.getCredentialsForServerUrl(endpointUrl, { serverId });
+    if (!renewed || !reopened) throw new Error('The App did not reopen its renewed sign-in');
+    expect(reopened.token === renewed.token && renewed.token !== current.token, 'the App persisted a new bearer').toBe(true);
+    expect({ sub: parseToken(renewed.token), sid: parseTokenPayload(renewed.token).sid }).toEqual(control);
+    const request = createServerFetchAtEndpoint({ endpointUrl, serverId, credentials: reopened, runtimeOrigin });
+    expect((await request('/v1/account/encryption', { method: 'GET' }, { retry: 'none' })).status).toBe(200);
+  }
+
+  async function connectToKnownLoopbackHome() {
+    const descriptor = buildEstablishedHomeTransportDescriptor({ canonicalServerUrl: listeningUrl, homeServerIdentityId: homeIdentity });
+    if (!descriptor) throw new Error('The local Home had no established transport descriptor');
+    const selected = await resolveHomeEnrollmentTransport(descriptor);
+    if (!selected.ok) throw new Error(`The App could not reach the local Home: ${selected.reason}`);
+    return selected.transport;
+  }
+
+  it('renews the App and paired computer at loopback after a save, change and removal', async () => {
+    const home = await focusHome(homeIdentity, listeningUrl);
+    const secret = nacl.randomBytes(32);
+    const credentials = await signInFromAddress(home.id, listeningUrl, secret);
+    const accountId = parseToken(credentials.token);
+    const appSignInId = parseTokenPayload(credentials.token).sid;
+    if (typeof appSignInId !== 'string') throw new Error('Expected the App to have a sign-in');
+    await homeDb.account.update({ where: { id: accountId }, data: { homeRole: 'owner' } });
+
+    await withConfiguredDaemonTestHome({ prefix: 'public-address-renewal-cli-',
+      env: { HAPPIER_SERVER_URL: listeningUrl, HAPPIER_WEBAPP_URL: listeningUrl } }, async () => {
+      const runtime = { runtimeOrigin: listeningUrl, carrier: 'https', authenticatedCredentialDestination: null } as const;
+      const keys = nacl.box.keyPair();
+      const publicKey = encodeBase64(keys.publicKey, 'base64');
+      const started = createTerminalPairingAuthentication({ nowMs: Date.now(), randomBytes: nacl.randomBytes });
+      const claimSecret = encodeBase64(started.secret, 'base64url');
+      const claimSecretHash = createHash('sha256').update(started.secret).digest('base64url');
+      const pending = await createTerminalAuthRequest({ runtime, publicKey, supportsV2: true, claimSecretHash })
+        .catch(() => { throw new Error('Computer could not request pairing'); });
+      const pairing = applyTerminalAuthRequestExpiry(started, pending);
+      const transport = await connectToKnownLoopbackHome();
+      try {
+        expect(await approveTerminalPairing({ target: transport, requesterPublicKey: keys.publicKey,
+          pairingContext: pairing, targetCredentials: credentials, supportsTokenOnly: true })).toBe('approved');
+      } finally {
+        await transport.close();
+      }
+      const claim = await claimTerminalAuthRequest({ runtime, publicKey, claimSecret })
+        .catch(() => { throw new Error('Computer could not claim pairing'); });
+      if (typeof claim !== 'object' || claim === null || !('state' in claim) || claim.state !== 'authorized'
+        || !('token' in claim) || typeof claim.token !== 'string' || !('response' in claim) || typeof claim.response !== 'string') {
+        throw new Error('The Home did not authorize the paired computer');
+      }
+      const opened = openTerminalProvisioningResponse({ payload: decodeBase64(claim.response, 'base64'),
+        terminalSecretKey: keys.secretKey, terminalPublicKey: keys.publicKey, pairing, nowMs: Date.now() });
+      if (opened.type === 'failure') throw new Error(opened.code);
+      const { credentials: terminal } = await persistTerminalEnrollmentCredential({
+        token: claim.token, opened, runtimeOrigin: listeningUrl, httpHomeIdentityId: homeIdentity,
+      });
+      const terminalSignInId = parseTokenPayload(terminal.token).sid;
+      expect(typeof terminalSignInId === 'string' && terminalSignInId !== appSignInId).toBe(true);
+      expect(Boolean(terminal.refreshCredential), 'terminal pairing left a renewable sign-in').toBe(true);
+
+      const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+      try {
+        for (const address of [homeUrl, movedUrl, null]) {
+          const owner = await TokenStorage.getCredentialsForServerUrl(listeningUrl, { serverId: home.id });
+          if (!owner) throw new Error('Expected the Home owner to stay signed in');
+          await changePublicAddress(owner.token, address);
+          await verifyAppRenewal(home.id, listeningUrl, { sub: accountId, sid: appSignInId });
+
+          const before = await readStoredCredentials();
+          if (!before) throw new Error('The computer lost its stored sign-in');
+          const expiration = parseTokenPayload(before.token).exp;
+          if (typeof expiration !== 'number') throw new Error('Expected a renewable computer bearer');
+          vi.useFakeTimers({ toFake: ['Date'] });
+          try {
+            vi.setSystemTime(new Date((expiration + 60) * 1_000));
+            const renewed = await renewStoredCredentialsForActiveHome({ throwOnSignInRefusal: true });
+            const reopened = await readStoredCredentials();
+            if (!renewed || !reopened) throw new Error('The computer did not reopen its renewed sign-in');
+            expect(reopened.token === renewed.token && renewed.token !== before.token, 'the computer persisted a new bearer').toBe(true);
+            expect({ sub: parseToken(renewed.token), sid: parseTokenPayload(renewed.token).sid }).toEqual({ sub: accountId, sid: terminalSignInId });
+            await expect(fetchAccountEncryptionCurrentnessFromServer({ token: reopened.token, serverBaseUrl: listeningUrl }))
+              .resolves.toMatchObject({ mode: 'e2ee' });
+          } finally {
+            vi.useRealTimers();
+          }
+        }
+        expect(confirm).not.toHaveBeenCalled();
+      } finally {
+        confirm.mockRestore();
+      }
+    });
+  }, integrationTimeout);
+
+  it('renews a sign-in first made at the public address after the address changes or is removed', async () => {
+    const secret = nacl.randomBytes(32);
+    const owner = await authGetTokenAtEndpoint({ endpointUrl: listeningUrl, serverIdentityId: homeIdentity, secret });
+    const accountId = parseToken(owner.token);
+    await homeDb.account.update({ where: { id: accountId }, data: { homeRole: 'owner' } });
+    await changePublicAddress(owner.token, homeUrl);
+    // The local owner authenticated without writing this device's credential vault.
+    const home = await focusHome();
+    expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: home.id }) === null).toBe(true);
+    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+    try {
+      const credentials = await signInFromAddress(home.id, homeUrl, secret, true);
+      // Let the unchanged Home's confirmation complete so its later renewal behavior is also checked.
+      expect.soft(confirm.mock.calls.length, 'first sign-in at the configured public address').toBe(0);
+      confirm.mockClear();
+      const sid = parseTokenPayload(credentials.token).sid;
+      if (typeof sid !== 'string') throw new Error('Expected the App to have a sign-in');
+      expect(sid !== parseTokenPayload(owner.token).sid).toBe(true);
+      await changePublicAddress(owner.token, movedUrl);
+      // The former ingress continues serving this Home after its advertised address changes.
+      await verifyAppRenewal(home.id, homeUrl, { sub: accountId, sid });
+      await changePublicAddress(owner.token, null);
+      const transport = await connectToKnownLoopbackHome();
+      try {
+        expect(transport.runtimeOrigin).toBe(listeningUrl);
+        // Reach the same Home locally while reopening the original saved sign-in.
+        await verifyAppRenewal(home.id, homeUrl, { sub: accountId, sid }, listeningUrl);
+      } finally {
+        await transport.close();
+      }
+      expect(confirm.mock.calls.length, 'renewal after an address change must ask no new question').toBe(0);
+    } finally {
+      confirm.mockRestore();
+    }
+  }, integrationTimeout);
+});
 
 it.each(['on', 'off'] as const)('renews an unenrolled Account without replacing its sign-in with key sign-in %s', async (keySignIn) => {
   const home = await focusHome();

@@ -13,6 +13,7 @@ import {
     type NativeEmailPasswordUnlockRequestV1,
 } from '@happier-dev/protocol/auth/nativeAuthEmailRoutes';
 
+import { requestChallengeAtContactedHome } from '@/auth/flows/homeAddressTrust';
 import type { ServerFetch } from '@/sync/http/client';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -45,8 +46,15 @@ export async function authenticatePlainPassword(request: ServerFetch, input: Nat
     ));
 }
 
-export async function unlockEmailPassword(request: ServerFetch, input: NativeEmailPasswordUnlockRequestV1) {
-    return NativeEmailPasswordUnlockResponseV1Schema.parse(await post(
-        request, NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, NativeEmailPasswordUnlockRequestV1Schema.parse(input),
-    ));
+export async function unlockEmailPassword(request: ServerFetch, input: NativeEmailPasswordUnlockRequestV1, homeAddress?: Readonly<{
+    contactedAddress: string;
+    anchorAddress: string;
+    reportedCanonicalAddress?: string | null;
+}>) {
+    const path = homeAddress && input.credentialTarget !== 'account_directory'
+        ? requestChallengeAtContactedHome(
+            NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1, homeAddress.contactedAddress, homeAddress.anchorAddress, homeAddress.reportedCanonicalAddress,
+        )
+        : NATIVE_AUTH_EMAIL_UNLOCK_PATH_V1;
+    return NativeEmailPasswordUnlockResponseV1Schema.parse(await post(request, path, NativeEmailPasswordUnlockRequestV1Schema.parse(input)));
 }

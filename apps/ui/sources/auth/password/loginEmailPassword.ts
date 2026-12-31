@@ -1,15 +1,17 @@
 import { readAccountSignInCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { acceptPasswordTextV1, decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { admitReportedAccountMode } from '@happier-dev/sync-client';
 import { authenticatePlainPassword, preloginEmailPassword, unlockEmailPassword } from '@/sync/api/auth/emailPassword';
+import { readHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { bufferResponse } from '@/sync/http/bufferResponse';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { HappyError } from '@/utils/errors/errors';
-import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { probeServerFeaturesAtUrl, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 /** Signing in by password reads no certificate destination: a prepared endpoint carries the certificate. */
 export type EmailPasswordLoginTarget = Omit<ResolvedHomeAuthenticationTarget, 'certificateTarget'> & Readonly<{
@@ -99,10 +101,25 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
     let secret: Uint8Array | undefined;
     try {
         assertCurrent();
+        const contactedAddress = input.credentialTarget === 'account_directory' ? null
+            : readContactedHomeAddress(endpointRequest, input.target.homeCarrier);
+        // Unlock issues the challenge, so observe the Home's canonical address before it does.
+        const featuresSnapshot = input.verifiedServerFeaturesSnapshot ?? (contactedAddress ? await probeServerFeaturesAtUrl({
+            ...input.target,
+            runtimeOrigin: readHttpConditionalTransportScope(endpointRequest)?.runtimeOrigin,
+            signal: input.signal,
+            force: true,
+        }) : undefined);
+        const verifiedServerFeaturesSnapshot = featuresSnapshot?.status === 'ready' ? featuresSnapshot : undefined;
+        assertCurrent();
         const unlocked = await unlockEmailPassword(request, {
             v: 1, email: input.email, authKey: encodePasswordCredentialFieldV1(keys.authKey),
             ...(input.credentialTarget ? { credentialTarget: input.credentialTarget } : {}),
-        });
+        }, contactedAddress ? {
+            contactedAddress,
+            anchorAddress: input.target.addressAnchorUrl,
+            reportedCanonicalAddress: verifiedServerFeaturesSnapshot?.features.capabilities.server.canonicalServerUrl,
+        } : undefined);
         keys.authKey.fill(0);
         assertCurrent();
         if (!arePasswordEnvelopeKdfsEqual(prelogin.kdf, unlocked.envelope.kdf)) {
@@ -129,6 +146,9 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
         // only one carrying this Home's server-owned record that the password was
         // verified, so issuing a fresh one here would silently downgrade the
         // resulting credential to plain key-challenge provenance.
+        // An addressless answer still needs the existing post-issue canonical address check.
+        const redeemFeaturesSnapshot = issuedChallenge.audience.origin === null
+            ? input.verifiedServerFeaturesSnapshot : verifiedServerFeaturesSnapshot;
         const authenticated = await authGetTokenAtEndpoint({
             ...input.target,
             signal: input.signal,
@@ -138,14 +158,9 @@ export async function loginEmailPassword(input: EmailPasswordLoginInput): Promis
             expectedAccountId: unlocked.expectedAccountId,
             issuedChallenge,
             ...(unlocked.proofSuite ? { proofSuite: unlocked.proofSuite } : {}),
+            ...(redeemFeaturesSnapshot ? { verifiedServerFeaturesSnapshot: redeemFeaturesSnapshot } : {}),
             ...(input.credentialTarget === 'account_directory'
-                ? {
-                    credentialTarget: 'account_directory' as const,
-                    requireExistingAccount: true as const,
-                    ...(input.verifiedServerFeaturesSnapshot
-                        ? { verifiedServerFeaturesSnapshot: input.verifiedServerFeaturesSnapshot }
-                        : {}),
-                }
+                ? { credentialTarget: 'account_directory' as const, requireExistingAccount: true as const }
                 : {}),
         });
         assertCurrent();

@@ -7,7 +7,7 @@ import type { ServerFetch, ServerResponseRequest } from '@/sync/http/client';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { authChallengeProofV3, readReportedHomeAddress } from './challenge';
 import { discoverAccountProofSuite } from './discoverAccountProofSuite';
-import { confirmAlternateIssuedHomeAddress } from './homeAddressTrust';
+import { confirmAlternateIssuedHomeAddress, requestChallengeAtContactedHome } from './homeAddressTrust';
 import { signInWithUnansweredKey, type UnansweredKeySignInEndpoint } from './signInWithUnansweredKey';
 
 export async function finalizeKeyedExternalOAuth(input: Readonly<{
@@ -18,6 +18,8 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
     credentialKind: 'account' | 'account_directory';
     bootstrapping: boolean;
     request: ServerFetch;
+    contactedAddress?: string | null;
+    reportedCanonicalAddress?: string | null;
     /** Provisioning can commit after the screen closes, so read its answer on a request independent of that screen. */
     provisioningFinalize?: Readonly<{
         request: ServerResponseRequest;
@@ -39,15 +41,23 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
         if (!await input.ownsCustody()) throw new DOMException('Authentication cancelled', 'AbortError');
         input.signal?.throwIfAborted();
     };
+    const contactedAddress = input.credentialKind === 'account' ? input.contactedAddress : null;
+    const challengePath = requestChallengeAtContactedHome(
+        '/v1/auth/challenge', contactedAddress, input.expectedAudience.origin, input.reportedCanonicalAddress,
+    );
     const redeem = async (proofSuite: KeyChallengeProofSuite) => {
         await requireCustody();
-        const issue = await post('/v1/auth/challenge', { continuation: operation });
+        const issue = await post(challengePath, { continuation: operation });
         if (!issue.ok) throw new Error('OAuth Key Challenge is unavailable');
         const challenge = KeyChallengeV2IssueResponseSchema.parse(await issue.json());
         await requireCustody();
         const acceptAlternateOrigin = challenge.audience.serverIdentityId === input.expectedAudience.serverIdentityId
             && challenge.audience.origin !== input.expectedAudience.origin
-            && await confirmAlternateIssuedHomeAddress({ issued: challenge.audience, expected: input.expectedAudience });
+            && await confirmAlternateIssuedHomeAddress({
+                issued: challenge.audience,
+                expected: input.expectedAudience,
+                contactedAddress,
+            });
         await requireCustody();
         const proof = await authChallengeProofV3(input.secret, {
             proofSuite, purpose: operation.kind, credentialKind: input.credentialKind,

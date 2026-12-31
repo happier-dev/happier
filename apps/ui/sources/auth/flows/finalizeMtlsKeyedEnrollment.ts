@@ -9,7 +9,7 @@ import {
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { createAuthenticationFailure } from '@/auth/flows/authenticationFailure';
 import { signInWithUnansweredKey, type UnansweredKeySignInEndpoint } from '@/auth/flows/signInWithUnansweredKey';
-import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
+import { confirmAlternateIssuedHomeAddress, prepareHomeChallengePath } from '@/auth/flows/homeAddressTrust';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
@@ -48,6 +48,8 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         | Readonly<{ kind: 'account_service'; serverIdentityId: string }>;
     /** Where this Home's ordinary sign-in is asked, over the same connection as `post`. */
     endpoint: UnansweredKeySignInEndpoint;
+    contactedAddress?: string | null;
+    readReportedAddress?: () => Promise<string | null | undefined>;
     current: () => boolean | Promise<boolean>;
     post: (path: string, body: object, signal?: AbortSignal) => Promise<Response>;
     signal?: AbortSignal;
@@ -82,14 +84,24 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
     }
 
     const operation = createMtlsAccountEnrollmentContinuationV1(input.claim.code);
-    const issued = await input.post('/v1/auth/challenge', { continuation: operation }, input.signal);
+    const { audience } = input.home;
+    const readReportedAddress = input.readReportedAddress ?? (() => readReportedHomeAddress(createServerFetchAtEndpoint({
+        ...input.endpoint, credentials: null, signal: input.signal,
+    })));
+    let challengePath = '/v1/auth/challenge';
+    if (!directory && input.contactedAddress) {
+        challengePath = await prepareHomeChallengePath(challengePath, input.contactedAddress, audience.origin, readReportedAddress);
+        if (input.signal?.aborted || !await input.current()) return null;
+    }
+    const issued = await input.post(challengePath, { continuation: operation }, input.signal);
     if (!issued.ok) throw createAuthenticationFailure(issued.status, await issued.json().catch(() => null));
     const challenge = KeyChallengeV2IssueResponseSchema.parse(await issued.json());
     input.signal?.throwIfAborted();
-    const { audience } = input.home;
     const acceptAlternateOrigin = !directory && challenge.audience.serverIdentityId === audience.serverIdentityId
         && challenge.audience.origin !== audience.origin
-        && await confirmAlternateIssuedHomeAddress({ issued: challenge.audience, expected: audience });
+        && await confirmAlternateIssuedHomeAddress({
+            issued: challenge.audience, expected: audience, contactedAddress: input.contactedAddress,
+        });
     input.signal?.throwIfAborted();
 
     const secret = await getRandomBytesAsync(32);
@@ -97,9 +109,7 @@ export async function finalizeMtlsKeyedEnrollment(input: Readonly<{
         const assertion = await authChallengeProofV3(secret, {
             challenge, expectedAudience: audience, proofSuite: 'ed25519', purpose: operation.kind, credentialKind,
             continuation: { operation, credentialKind },
-            readReportedAddress: () => readReportedHomeAddress(createServerFetchAtEndpoint({
-                ...input.endpoint, credentials: null, signal: input.signal,
-            })),
+            readReportedAddress,
             ...(acceptAlternateOrigin ? { acceptAlternateOrigin: true } : {}),
         });
         const contentBinding = await buildContentKeyBinding(secret);

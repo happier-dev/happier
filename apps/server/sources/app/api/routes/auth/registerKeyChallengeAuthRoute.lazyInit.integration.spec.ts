@@ -1,4 +1,5 @@
-import type { KeyChallengeV2IssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
+import { createMtlsAccountEnrollmentContinuationV1, KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM, KeyChallengeV2IssueResponseSchema, type KeyChallengeV2IssueRequest, type KeyChallengeV2IssueResponse } from "@happier-dev/protocol/auth/keyChallenge";
+import { createExternalOAuthFinalizeContinuationV1 } from "@happier-dev/protocol/auth/externalOAuth";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
@@ -35,8 +36,8 @@ function ownedBytes(
     return copy;
 }
 
-function createTestApp() {
-    const app = Fastify({ logger: false });
+function createTestApp({ trustProxy = false } = {}) {
+    const app = Fastify({ logger: false, trustProxy });
     // The production API admission: native Zod request parsing and admitted response encoding.
     enableSchemaValidation(app);
     return app.withTypeProvider<ZodTypeProvider>() as any;
@@ -1099,7 +1100,10 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             // Each sign-in is issued under one inferred address and redeemed under the next.
             for (const [issuedUnder, redeemedUnder] of [[null, first], [first, first], [first, second], [second, null]] as const) {
                 await tailscale.infer(issuedUnder);
-                const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+                const issued = await app.inject({
+                    method: "POST", url: "/v1/auth/challenge", payload: {},
+                    ...(issuedUnder ? { query: { [KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM]: new URL(issuedUnder).origin } } : {}),
+                });
                 expect(issued.statusCode, issued.body).toBe(200);
                 const challenge = issued.json() as KeyChallengeV2IssueResponse;
                 expect(challenge.audience.origin).toBeNull();
@@ -1185,6 +1189,85 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
             const challenge = issued.json() as KeyChallengeV2IssueResponse;
             expect(challenge.audience.origin).toBe(address);
             expect((await redeem(signHomeKeyChallenge(challenge, { signing }))).statusCode).toBe(200);
+        } finally {
+            await app.close();
+            await db.homeSettings.deleteMany({});
+            harness.resetEnv();
+        }
+    });
+
+    it.each([
+        { name: "public origin requested through a proxy", host: "127.0.0.1:8080", requested: ["https://home.example.test"], purpose: "account", publicAudience: true },
+        { name: "legacy client on public ingress", host: "home.example.test", requested: [], purpose: "account", publicAudience: false },
+        { name: "legacy client on loopback", host: "127.0.0.1:8080", requested: [], purpose: "account", publicAudience: false },
+        { name: "foreign origin requested", host: "home.example.test", requested: ["https://other.example.test"], purpose: "account", publicAudience: false },
+        { name: "LAN origin requested", host: "192.168.1.5:8080", requested: ["http://192.168.1.5:8080"], purpose: "account", publicAudience: false },
+        { name: "malformed origin requested", host: "home.example.test", requested: ["https://home.example.test/install"], purpose: "account", publicAudience: false },
+        { name: "repeated origin requested", host: "home.example.test", requested: ["https://home.example.test", "https://home.example.test"], purpose: "account", publicAudience: false },
+        { name: "Directory challenge", host: "home.example.test", requested: ["https://home.example.test"], purpose: "account_directory", publicAudience: false },
+    ] as const)("issues an address-bound challenge for $name", async ({ host, requested, purpose, publicAudience }) => {
+        const canonical = "http://127.0.0.1:8080";
+        const publicAddress = "https://home.example.test";
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: canonical, HAPPIER_PUBLIC_SERVER_URL: undefined });
+        const app = createTestApp({ trustProxy: true });
+        enableAuthentication(app);
+        registerKeyChallengeAuthRoute(app);
+        registerHomeSettingsRoutes(app, { authEmailDelivery: createDisabledAuthEmailDelivery() });
+        await app.ready();
+        try {
+            const signing = tweetnacl.sign.keyPair();
+            await db.account.create({ data: {
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain", homeRole: "owner",
+            } });
+            const ownerLogin = await app.inject({
+                method: "POST", url: "/v1/auth", payload: await createHomeKeySignIn(app, { signing }),
+            });
+            expect(ownerLogin.statusCode).toBe(200);
+            const saveAddress = (expectedRevision: number, address: string | null) => app.inject({
+                method: "POST", url: homeDomainActionPathForMethod("home.settings.set", "POST"),
+                headers: { authorization: `Bearer ${ownerLogin.json().token}` },
+                payload: { expectedRevision, values: { HAPPIER_PUBLIC_SERVER_URL: address } },
+            });
+            expect((await saveAddress(0, publicAddress)).statusCode).toBe(200);
+
+            const path = purpose === "account_directory" ? "/v1/auth/account-directory" : "/v1/auth";
+            const headers = { host, "x-forwarded-host": "home.example.test", forwarded: "host=home.example.test" };
+            const issue = async (payload: KeyChallengeV2IssueRequest = {}) => {
+                const query = new URLSearchParams();
+                for (const origin of requested) query.append(KEY_CHALLENGE_REQUESTED_AUDIENCE_ORIGIN_QUERY_PARAM, origin);
+                const suffix = query.size ? `?${query}` : "";
+                const response = await app.inject({ method: "POST", url: `${path}/challenge${suffix}`, headers, payload });
+                expect(response.statusCode).toBe(200);
+                return KeyChallengeV2IssueResponseSchema.parse(response.json());
+            };
+            const redeem = async (challenge: KeyChallengeV2IssueResponse) => app.inject({
+                method: "POST", url: path, headers, payload: signHomeKeyChallenge(challenge, { signing, purpose }),
+            });
+
+            const challenge = await issue();
+            expect(challenge.audience.origin).toBe(publicAudience ? publicAddress : canonical);
+            expect((await redeem(challenge)).statusCode).toBe(200);
+
+            if (purpose === "account" && host === "home.example.test" && requested.length === 0) {
+                for (const continuation of [
+                    createMtlsAccountEnrollmentContinuationV1("pending-directory"),
+                    createExternalOAuthFinalizeContinuationV1({ providerId: "example", pending: "pending-directory" }),
+                ]) {
+                    expect((await issue({ continuation })).audience.origin).toBe(canonical);
+                }
+            }
+
+            if (publicAudience) {
+                const beforeChange = await issue();
+                expect((await saveAddress(1, "https://new.example.test")).statusCode).toBe(200);
+                expect((await redeem(beforeChange)).statusCode).toBe(401);
+
+                expect((await saveAddress(2, publicAddress)).statusCode).toBe(200);
+                const beforeRemoval = await issue();
+                expect((await saveAddress(3, null)).statusCode).toBe(200);
+                expect((await redeem(beforeRemoval)).statusCode).toBe(401);
+                expect((await redeem(await issue())).statusCode).toBe(200);
+            }
         } finally {
             await app.close();
             await db.homeSettings.deleteMany({});

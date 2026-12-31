@@ -838,13 +838,21 @@ challenge material:
      must resolve to one exact E2EE Account).
    - Response:
      `{ "challengeId", "nonce", "issuedAt", "expiresAt", "audience": { "origin", "serverIdentityId" } }`.
-   - The challenge is valid for 5 minutes, is bound to the canonical server
-     origin and the server identity, and can be redeemed exactly once.
-   - A Home without a configured address says so: `audience.origin` is `null`,
-     never an address taken from the request, Tailscale or saved settings. Only
-     the Account directory needs one: without a canonical URL its challenge, and
-     without a server identity every challenge, returns
-     `503 { "error": "key_challenge_v2_unavailable" }`.
+   - In 0.3 development, the App can send the optional `audienceOrigin` query
+     parameter on Home Account sign-in and on native email unlock. It sends its
+     direct contact origin when that differs from its address anchor or the
+     Home's reported canonical origin. The Home honors it when it exactly
+     matches its explicitly configured public HTTP(S) origin. Absent,
+     malformed, or foreign values keep the canonical audience. Earlier Homes
+     ignore the parameter, and Account Directory sign-in uses the canonical
+     audience.
+   - The challenge is valid for 5 minutes, is bound to the issued origin and
+     server identity, and can be redeemed exactly once.
+   - A Home without a configured address returns `audience.origin: null`.
+     Addresses inferred by Tailscale and request Host headers cannot set the
+     audience. A missing canonical URL makes an Account Directory challenge
+     unavailable. A missing server identity makes every challenge unavailable.
+     Both return `503 { "error": "key_challenge_v2_unavailable" }`.
 
 2. **Sign** — the client builds the canonical signing input from the issued
    facts (domain `happier:key-challenge-proof:v3`, `challengeId`, `nonce`,
@@ -865,17 +873,23 @@ challenge material:
      `challenge` of the client's own gets
      `426 { "error": "key_challenge_v2_required" }`.
 
-**Audience trust model.** The server owns the binding: it stores the challenge
-with its own canonical origin and server identity and rebuilds the signing
-input from that stored record, so a client can neither widen nor retarget a
-proof. What a client refuses depends on what it already knows about the Home:
+**Audience trust model.** The server stores its chosen audience and identity
+with the challenge and rebuilds the signing input from that record. On
+redemption the audience must still be the canonical origin or, for a Home
+Account challenge, the explicitly configured public origin. Changing or
+removing the public address invalidates a challenge whose origin is no longer
+configured. What a client refuses depends on what it already knows about the
+Home:
 
 - **First contact** — no completed authentication with that server identity on
   this device — is address-bound: the issued `audience.origin` must equal an
   address the contacted endpoint could not have supplied in band. That anchor is
-  either the address the person selected and this device is contacting, or a
-  canonical URL that arrived out of band with a scanned or pasted Home
-  descriptor; a canonical URL read back from profile state is not one. At first
+  either the address the person selected and this device is contacting directly
+  (never a carrier or a substituted native tunnel), or a canonical URL that
+  arrived out of band with a scanned or pasted Home descriptor; a canonical URL
+  read back from profile state is not one. A directly contacted address is safe
+  because the proof signs that address, so a forwarder elsewhere cannot redeem it.
+  At first
   contact the server identity is itself learned through that endpoint, so an
   endpoint that proxies the real Home's `/v1/features` and `/v1/auth/challenge`
   could otherwise collect a signed proof and redeem it at the real Home. A
@@ -899,9 +913,11 @@ proof. What a client refuses depends on what it already knows about the Home:
   feature answer reports `capabilities.server.canonicalServerUrl`. Home sign-in
   invariant I1 uses the deployment’s canonical URL, then its public URL, then the
   first eligible public HTTPS URL an administrator saves under Administration > Reach.
-  The Home stores that URL once with the settings revision. Later ingress changes,
-  addresses inferred by the hosting computer, and addresses saved in a client
-  profile cannot move the sign-in audience. Startup keeps a previously saved eligible
+  The Home stores that URL once with the settings revision. Later ingress
+  changes leave the canonical origin fixed. The App can request the current
+  configured public origin on a Home Account challenge as described above.
+  Inferred addresses and client profile changes cannot set either origin.
+  Startup keeps a previously saved eligible
   Reach address when no deployment override exists. An existing Account token
   remains valid. A challenge opened before the address was fixed needs a new attempt.
   With no sign-in address, a dishonest Home could pass on a sign-in while it happens.

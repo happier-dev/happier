@@ -30,6 +30,7 @@ import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirec
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { ProviderResetConfirmationRequiredSchema, type ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { discloseUnconfirmedProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -618,6 +619,9 @@ function OAuthProviderReturnBody() {
                             // This Home return uses a fresh key generated for this attempt.
                             credentialKind: 'account', bootstrapping: true,
                             request, ownsCustody: ownsContinuation, signal,
+                            contactedAddress: readContactedHomeAddress(request, acquired?.transport.homeCarrier),
+                            reportedCanonicalAddress: features.status === 'ready'
+                                ? features.features.capabilities.server.canonicalServerUrl : null,
                             ...(!reset || typeof resetConfirmation === 'number' ? { provisioningFinalize: {
                                 request: createServerFetchAtEndpoint({ ...provisioningEndpoint, credentials: null }),
                                 endpoint: provisioningEndpoint,

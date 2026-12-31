@@ -8,6 +8,8 @@ import { useAuth, type HomeCredentialTarget } from '@/auth/context/AuthContext';
 import { confirmCertificateAccountCreation, readCertificateAccountCreationChallenge } from '@/auth/flows/homeCertificateSignIn';
 import { completeMtlsTeamConnect } from '@/auth/flows/completeMtlsTeamConnect';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
+import { readReportedHomeAddress } from '@/auth/flows/challenge';
+import { readContactedHomeAddress } from '@/auth/flows/homeAddressTrust';
 import { completeMtlsIdentityBrowserReturn, MTLS_IDENTITY_BROWSER_RETURN_PARAM } from '@/auth/flows/mtlsBrowserHandoff';
 import { resolveHomeAuthenticationTarget, resolveHomeKeyChallengeExpectedAudience } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { completeHomeCredentialAuthentication, discloseProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
@@ -446,6 +448,10 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                             ...acquired.transport,
                             runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
                         },
+                        contactedAddress: readContactedHomeAddress(requestAtTarget, acquired.transport.homeCarrier),
+                        readReportedAddress: () => readReportedHomeAddress((path, init, requestOptions) => requestAtTarget(
+                            path, { ...init, signal: controller.signal, redirect: 'error' }, requestOptions,
+                        )),
                         current: async () => currentProfileAddress() === address && await ownsContinuation(),
                         confirmTeamInvitation: json.teamInvitation === true,
                         onDeclined: async () => {
