@@ -7732,6 +7732,87 @@ it.each(['view', 'edit'] as const)('shows Task Session controls only when the re
     } finally { await graph.kit.dispose(); }
 });
 
+it('refreshes shared Task access once per grant change while keeping the open draft', async () => {
+    let access: 'view' | 'edit' = 'edit';
+    const graph = await graphFixture({ childOnly: true, get access() { return access; } });
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), notes: 'Stored notes.' };
+        const page = await openGraphPage(graph, 'old', { query: 'Existing task', taskInventory: true });
+        await measureFillRegion(1440);
+        await pressGraphButton(page, 'Existing task');
+        const scope = currentHarness!.ephemeralSharedScope;
+        const row = () => readTriageListWindowSnapshot(page.context.hostApi, scope).window?.rows
+            .find(item => item.entryRef.entryId === 'old');
+        const exactReads = () => graph.requests.filter(request => request === 'GET /v1/tasks/account/old').length;
+        const refreshList = async () => {
+            await act(async () => { await refreshTriageListWindow('manual', page.context.hostApi, scope); });
+        };
+        const assertRowAccess = (viewOnly: boolean) => {
+            const snapshot = row()?.content?.outcome.snapshot;
+            expect(snapshot?.version).toBe(1);
+            expect(snapshot?.taskCapabilities !== undefined).toBe(viewOnly);
+        };
+        const editable = 'Shared with you · You can edit';
+        const viewOnly = 'Shared with you · View only';
+        const expectWorkControls = async (mayEdit: boolean) => {
+            for (const name of ['Start a Session', 'Send to a Session…']) {
+                await vi.waitFor(async () => expect((await page.queryByRole('button', { name })) !== undefined).toBe(mayEdit));
+            }
+        };
+        const expectAccess = async (mayEdit: boolean) => {
+            await vi.waitFor(() => expect(document.body.textContent).toContain(mayEdit ? editable : viewOnly));
+            await expectWorkControls(mayEdit);
+        };
+        await expectAccess(true);
+        await vi.waitFor(() => assertRowAccess(false));
+        const openingReads = exactReads();
+        const changeAccess = async (next: typeof access, expectedReads: number) => {
+            access = next;
+            await refreshList();
+            assertRowAccess(next === 'view');
+            await vi.waitFor(() => expect(exactReads()).toBe(expectedReads));
+        };
+
+        await refreshList();
+        expect(exactReads()).toBe(openingReads);
+        await changeAccess('view', openingReads + 1);
+        await expectAccess(false);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 1);
+        await changeAccess('edit', openingReads + 2);
+        await expectAccess(true);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 2);
+
+        await pressGraphButton(page, 'Edit title and notes');
+        const title = () => document.querySelector<HTMLInputElement>('input[aria-label="Title"]');
+        const notes = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+        const typedTitle = 'Unsaved title';
+        const typedNotes = 'Unsaved **notes**.  \n';
+        await act(async () => {
+            for (const [field, draft, prototype] of [
+                [title(), typedTitle, HTMLInputElement.prototype],
+                [notes(), typedNotes, HTMLTextAreaElement.prototype],
+            ] as const) {
+                expect(field).not.toBeNull();
+                Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(field, draft);
+                field!.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        });
+
+        await changeAccess('view', openingReads + 3);
+        await expectWorkControls(false);
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+        await changeAccess('edit', openingReads + 4);
+        await expectWorkControls(true);
+        expect(title()?.value).toBe(typedTitle);
+        expect(notes()?.value).toBe(typedNotes);
+        await refreshList();
+        expect(exactReads()).toBe(openingReads + 4);
+    } finally { await graph.kit.dispose(); }
+});
+
 it('shows a reader who may only view the Task what came back, without a button', async () => {
     const graph = await graphFixture({ childOnly: true, access: 'view' });
     try {

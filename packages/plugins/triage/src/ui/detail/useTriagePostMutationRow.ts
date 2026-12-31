@@ -2,6 +2,8 @@ import * as React from 'react';
 import { isPluginError, type PluginError } from '@happier-dev/plugin-sdk';
 import { usePluginHostApi, usePluginUiEphemeralSharedScope, useSurfaceContext } from '@happier-dev/plugin-ui';
 
+import type { TriageDetailSurfaceInputV1 } from '@happier-dev/triage-protocol/v1';
+
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { deriveTriageDetailMountInstanceKey } from './mountKey.js';
@@ -27,6 +29,11 @@ function readInventoryRevision(list: TaskList | undefined, entryRef: TriageListR
   return task === undefined ? undefined : { version: task.version, readiness: JSON.stringify(task.readiness) };
 }
 
+// The internal Task source supplies this override only for a view-only grant.
+function readTaskViewOnly(snapshot: TriageDetailSurfaceInputV1['observation']['snapshot'] | undefined): boolean | undefined {
+  return snapshot === undefined ? undefined : snapshot.taskCapabilities !== undefined;
+}
+
 export type TriageDetailRefresh = (reason?: 'notesSaved') => Promise<void>;
 
 /** Acquired entries publish to the retained owner; exact-only opens keep their separate read scope. */
@@ -49,6 +56,7 @@ export function useTriagePostMutationRow(
     [windowRow],
   );
   const entryRef = windowRow?.entryRef ?? selection?.entryRef;
+  const internalTask = entryRef !== undefined && isInternalTaskReferenceV1(entryRef);
   const selectedSource = selectedFromWindow?.sourceInstanceId;
   const selectedByShell = selection !== null && selection !== undefined
     && entryRef !== undefined && sameTriageEntryRefV1(selection.entryRef, entryRef)
@@ -72,7 +80,7 @@ export function useTriagePostMutationRow(
   }
   const reobservation = React.useRef<AbortController | null>(null);
   const readObservation = React.useRef<Readonly<{
-    ownerKey: string | null; observedAtMs?: number; sourceUpdatedAtMs?: number; nativeRevision?: string;
+    ownerKey: string | null; observedAtMs?: number; sourceUpdatedAtMs?: number; nativeRevision?: string; taskViewOnly?: boolean;
   }> | null>(null);
   const row = state.ownerKey === ownerKey ? state.row ?? windowRow : windowRow;
   const reobserveRow = React.useCallback(async (
@@ -85,7 +93,8 @@ export function useTriagePostMutationRow(
     const requested = candidate === null ? null : readTriageSelectedObservationV1(candidate);
     // A failed read still spends this publication's demand; Retry remains explicit.
     readObservation.current = { ownerKey, observedAtMs: requested?.observation.observedAtMs,
-      sourceUpdatedAtMs: requested?.observation.sourceUpdatedAtMs, nativeRevision: requested?.observation.nativeRevision };
+      sourceUpdatedAtMs: requested?.observation.sourceUpdatedAtMs, nativeRevision: requested?.observation.nativeRevision,
+      taskViewOnly: internalTask ? readTaskViewOnly(requested?.observation.snapshot) : undefined };
     reobservation.current?.abort();
     const controller = new AbortController();
     reobservation.current = controller;
@@ -108,9 +117,8 @@ export function useTriagePostMutationRow(
       onExactRead: (read, observation) => {
         exactRead = read;
         if (observation.outcome.kind === 'present') {
-          const internal = isInternalTaskReferenceV1(entryRef);
-          taskRead = internal || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
-          if (internal) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
+          taskRead = internalTask || observation.outcome.snapshot.taskCapabilities !== undefined || capabilities !== undefined;
+          if (internalTask) taskRevision = { version: read.taskVersion, readiness: JSON.stringify(observation.outcome.snapshot.taskReadiness) };
         }
         // Record before publishing, so this read's own row cannot reopen it.
         const prior = readObservation.current;
@@ -118,7 +126,8 @@ export function useTriagePostMutationRow(
           && (prior?.sourceUpdatedAtMs === undefined || observation.outcome.sourceUpdatedAtMs === undefined
             || observation.outcome.sourceUpdatedAtMs >= prior.sourceUpdatedAtMs)) {
           readObservation.current = { ownerKey, observedAtMs: observation.observedAtMs,
-            sourceUpdatedAtMs: observation.outcome.sourceUpdatedAtMs, nativeRevision: observation.outcome.nativeRevision };
+            sourceUpdatedAtMs: observation.outcome.sourceUpdatedAtMs, nativeRevision: observation.outcome.nativeRevision,
+            taskViewOnly: internalTask ? readTaskViewOnly(observation.outcome.snapshot) : undefined };
         }
       },
       ...(publication == null ? {} : { publishObservation: (observation: CorpusQualifiedObservationV1, preserveViewerFacts?: boolean) =>
@@ -137,7 +146,7 @@ export function useTriagePostMutationRow(
           readFailed: next === null, failure });
     }
     if (reobservation.current === controller) reobservation.current = null;
-  }, [entryRef, hostApi, includeTaskFieldChoices, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
+  }, [entryRef, hostApi, includeTaskFieldChoices, internalTask, lanes, ownerKey, publication, sharedScope, sourceInstanceId, sourceInstanceRowId, state.generation, targetedContributions, windowRow]);
   const completePostMutation = React.useCallback<TriageDetailRefresh>(reason => {
     if (reason === 'notesSaved') {
       setState(current => current.ownerKey === ownerKey && current.generation === state.generation
@@ -176,7 +185,7 @@ export function useTriagePostMutationRow(
     if (reobservation.current === null) void reobserveRow(row, true);
   });
   const taskInventory = useTriageTaskInventory(
-    observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? sourceInstanceId ?? null : null,
+    observeTaskInventory && internalTask ? sourceInstanceId ?? null : null,
     true,
     () => {
       // A Home wake has invalidated read joins. Bypass the old opening lease,
@@ -201,6 +210,7 @@ export function useTriagePostMutationRow(
   const sourceUpdatedAtMs = selectedFromWindow?.observation.sourceUpdatedAtMs;
   const nativeRevision = selectedFromWindow?.observation.nativeRevision;
   const observedAtMs = selectedFromWindow?.observation.observedAtMs;
+  const taskViewOnly = internalTask ? readTaskViewOnly(selectedFromWindow?.observation.snapshot) : undefined;
   React.useEffect(() => {
     const read = readObservation.current;
     if (ownerKey === null || read?.ownerKey !== ownerKey) return;
@@ -218,14 +228,16 @@ export function useTriagePostMutationRow(
           || (exact.version === inventoryRevision.version && exact.readiness !== inventoryRevision.readiness);
       }
     }
+    // Grant changes can leave the Task version and source timestamp untouched.
+    const taskAccessChanged = taskViewOnly !== undefined && read.taskViewOnly !== undefined && taskViewOnly !== read.taskViewOnly;
     // Source changes refresh full fields through this same owner.
     // A later read stamp alone is merely a retained publication, not new demand.
-    if (taskChanged || (sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
+    if (taskChanged || taskAccessChanged || (sourceUpdatedAtMs !== undefined && (read.sourceUpdatedAtMs === undefined || sourceUpdatedAtMs > read.sourceUpdatedAtMs))
       || (nativeRevision !== undefined && nativeRevision !== read.nativeRevision
         && observedAtMs !== undefined && (read.observedAtMs === undefined || observedAtMs > read.observedAtMs))) {
       void reobserveSelection(false);
     }
-  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, state, inventoryRevision, taskInventory.authority]);
+  }, [ownerKey, sourceUpdatedAtMs, nativeRevision, observedAtMs, taskViewOnly, state, inventoryRevision, taskInventory.authority]);
   return { row, taskInventory, completePostMutation, exactRead: state.ownerKey === ownerKey ? state.exactRead : null,
     readFailed: state.ownerKey === ownerKey && state.readFailed,
     failure: state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined };
