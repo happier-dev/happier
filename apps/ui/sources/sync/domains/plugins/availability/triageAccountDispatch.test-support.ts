@@ -9,6 +9,8 @@ import type { BundledPluginUiDeclaration } from '../../../../../../cli/scripts/b
 import type { PluginHostBundledUiDeclaration } from './reader';
 import type { BundledPluginUiArtifactsModule } from './bundledPluginUiArtifactsLoader';
 
+// The Machine transport carries unvalidated JSON; each test narrows the request it answers.
+type MachineRpcRequest = Readonly<{ method: string; payload: any }>;
 type PackagedTriageAssets = {
     bytes: Uint8Array<ArrayBufferLike>;
     githubBytes: Uint8Array<ArrayBufferLike>;
@@ -20,7 +22,7 @@ type PackagedTriageAssets = {
     pageBytes: Uint8Array<ArrayBufferLike>;
     sessionEntriesBytes: Uint8Array<ArrayBufferLike>;
     mountedBytes: Uint8Array<ArrayBufferLike>;
-    machineRpc: ReturnType<typeof vi.fn>;
+    machineRpc: ReturnType<typeof vi.fn<(request: MachineRpcRequest) => unknown>>;
     readTriageDeclarationBytes: ReturnType<typeof vi.fn<() => Promise<void>>>;
     investigationHostModules: string[];
     nativeTaskSurfaceHostModules: string[];
@@ -32,7 +34,7 @@ type PackagedTriageAssets = {
 
 const packaged = vi.hoisted((): PackagedTriageAssets => ({ bytes: new Uint8Array(), githubBytes: new Uint8Array(), githubAccountBytes: new Uint8Array(),
     channelsAccountBytes: new Uint8Array(), channelsGlanceBytes: new Uint8Array(), channelsGlanceHostModules: [] as string[], detailBytes: new Uint8Array(), pageBytes: new Uint8Array(), sessionEntriesBytes: new Uint8Array(), mountedBytes: new Uint8Array(),
-    machineRpc: vi.fn(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
+    machineRpc: vi.fn<(request: MachineRpcRequest) => unknown>(), readTriageDeclarationBytes: vi.fn(async () => {}), investigationHostModules: [] as string[],
     nativeTaskSurfaceHostModules: [] as string[], tasksWidgetBytes: new Uint8Array(), latestWidgetBytes: new Uint8Array(), readTriageLatestWidgetBytes: vi.fn(async () => {}), latestWidgetHostModules: [] as string[] }));
 export { packaged };
 

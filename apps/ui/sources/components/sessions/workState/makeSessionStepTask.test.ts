@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
-import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { JsonValue, PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { INTERNAL_TASK_DELETE_ACTION_ID_V1, INTERNAL_TASK_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
@@ -153,7 +153,7 @@ it.each<Fault>(['none', 'refused-link', 'lost-link-reply', 'lost-create-reply'])
             const snapshot = kit.readTargetedContributionFixture(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1);
             return { ...snapshot, contributions: snapshot.contributions.map(entry => ({ ...entry,
                 descriptor: TriageSourceDescriptorV1Schema.parse(PLUGIN_MANIFEST.contributes.targetedPluginContributions
-                    .find(candidate => candidate.id === entry.contributor.contributionId)?.descriptor), surfaces: {},
+                    ?.find(candidate => candidate.id === entry.contributor.contributionId)?.descriptor), surfaces: {},
             })) };
         }, dispose: () => {} }) } as unknown as PluginServices['targetedContributions'];
         const invocation = { surface: 'ui' as const, accountScope: scope, services: { targetedContributions } };
@@ -200,7 +200,7 @@ it.each<Fault>(['none', 'refused-link', 'lost-link-reply', 'lost-create-reply'])
                             expect(action).toEqual({ pluginId: PLUGIN_MANIFEST.id, localId: TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 });
                             return invokeLink(payload);
                         },
-                        executeAdmittedTargetedOperation: async (handle: unknown, payload: unknown) => {
+                        executeAdmittedTargetedOperation: async (handle: unknown, payload: JsonValue) => {
                             const snapshot = await targetedContributions.observeForSelf(TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1, { onInvalidated: () => {} }).readCurrent();
                             const internal = snapshot.contributions.find(({ contributor }) => contributor.contributionId === INTERNAL_TASK_SOURCE_V1.localId);
                             expect(handle).toBeDefined();
