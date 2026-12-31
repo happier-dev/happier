@@ -131,7 +131,8 @@ export type HomeCommandDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<HomeUnlinkAccountResult>;
   createRelocationOperationId?: () => string;
-  readRelocationSourceProfile?: () => Promise<Readonly<{
+  /** The Home named for this command, or the active one. */
+  readRelocationSourceProfile?: (profileId?: string) => Promise<Readonly<{
     profileId: string;
     name: string;
     descriptor: HomeConnectionDescriptorV1;
@@ -201,11 +202,11 @@ const DEFAULT_DEPS: HomeCommandDeps = {
     await import('@/auth/accountService/linkCliHomeToAccountService')
   ).unlinkCliHomeFromAccountService(...args),
   createRelocationOperationId: () => `relocation-${randomUUID()}`,
-  readRelocationSourceProfile: async () => {
-    const { getActiveServerProfile } = await import('@/server/serverProfiles');
-    const profile = await getActiveServerProfile();
+  readRelocationSourceProfile: async (profileId) => {
+    const { getActiveServerProfile, getServerProfile } = await import('@/server/serverProfiles');
+    const profile = await (profileId ? getServerProfile(profileId) : getActiveServerProfile());
     if (!profile.homeConnectionDescriptor || profile.homeConnectionDescriptorAuthority !== 'exact') {
-      throw Object.assign(new Error('The active Home profile has no exact connection descriptor for relocation.'), { code: 'home_profile_unavailable' });
+      throw Object.assign(new Error('The selected Home profile has no exact connection descriptor for relocation.'), { code: 'home_profile_unavailable' });
     }
     return { profileId: profile.id, name: profile.name, descriptor: profile.homeConnectionDescriptor };
   },
@@ -1223,7 +1224,7 @@ export async function handleHomeCommand(
     if (recovery.status === 'ambiguous') {
       throw Object.assign(new Error('Personal Home relocation recovery state is ambiguous; repair is required before another move.'), { code: 'relocation_recovery_ambiguous' });
     }
-    const source = await deps.readRelocationSourceProfile();
+    const source = await deps.readRelocationSourceProfile(invocationHomeProfileId);
     const sourceDescriptor = HomeConnectionDescriptorV1Schema.parse(source.descriptor);
     const inspectedHomeServerIdentityId = isRecord(inspectionRecord?.identity)
       && typeof inspectionRecord.identity.homeServerIdentityId === 'string'
@@ -1233,10 +1234,10 @@ export async function handleHomeCommand(
       throw Object.assign(new Error('Personal Home inspection did not return the managed Home identity.'), { code: 'personal_home_inspection_incomplete' });
     }
     if (inspectedHomeServerIdentityId !== sourceDescriptor.homeServerIdentityId) {
-      throw Object.assign(new Error('The active Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
+      throw Object.assign(new Error('The selected Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
     }
     if (recovery.status === 'none' && sourceDescriptor.canonicalServerUrl !== purpose.canonicalServerUrl) {
-      throw Object.assign(new Error('The active Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
+      throw Object.assign(new Error('The selected Home profile does not match this computer\'s managed Personal Home.'), { code: 'home_profile_mismatch' });
     }
     const requestedRecoveryAction = parseRelocationRecoveryAction(recoveryActionFlag.value);
     let recoveryAction: 'finish_move' | 'return_to_source' | undefined;

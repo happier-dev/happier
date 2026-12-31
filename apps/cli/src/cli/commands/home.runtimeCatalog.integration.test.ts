@@ -1383,6 +1383,23 @@ describe('handleHomeCommand', () => {
     expect(respond).toHaveBeenNthCalledWith(2, { taskId: 'relocation-task', answer: { descriptor: destinationDescriptor } });
   });
 
+  it('never moves the active Home when the command names another one', async () => {
+    const descriptorOf = (homeServerIdentityId: string) => ({
+      v: 1 as const, homeServerIdentityId, canonicalServerUrl: 'http://127.0.0.1:53288', revision: 4,
+      endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+    });
+    const { deps, start } = createDeps([homeStatus, relocationInspectionNone, failure('move', 'moved', 'The move started.')], {
+      createRelocationOperationId: () => 'relocation-fixed',
+      readRelocationSourceProfile: async profileId => ({ profileId: profileId ?? 'active', name: 'Home',
+        descriptor: descriptorOf(profileId === 'named' ? 'srv_named_home' : 'srv_home1') }),
+      publishRelocationDescriptor: async ({ descriptor }) => descriptor,
+      readRelocationDescriptor: async () => descriptorOf('srv_home1'),
+    });
+    await expect(handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], deps, undefined, 'named'))
+      .rejects.toMatchObject({ code: 'home_profile_mismatch' });
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['committed', 'returned'] as const)('reports a %s relocation as successful JSON', async (status) => {
     const output = captureStdoutJsonOutput<{
       ok: boolean;
