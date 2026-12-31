@@ -16,8 +16,8 @@ type ClientActionRequest = Parameters<ClientActionExecute>[0];
 type ReverseClient = Readonly<{
     hasConnectedClientRpcHandler(method: string): boolean;
     callConnectedClientRpc(method: string, payload: unknown,
-        options?: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
-            answeringClient?: SocketRpcAnsweringClientV1 }>): Promise<
+        options: Readonly<{ timeoutMs?: number | null; signal?: AbortSignal; onIssued?: () => void;
+            answeringClient?: SocketRpcAnsweringClientV1; principalAccountId: string | undefined }>): Promise<
             Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; error?: string; errorCode?: string }>>;
 }>;
 

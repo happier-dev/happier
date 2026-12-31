@@ -6161,7 +6161,7 @@ describe('ApprovalDetailScreen', () => {
       save: async () => { throw new Error('The page never saves by itself'); },
       resolve: async () => { throw new Error('The page never resolves by itself'); },
       review: {
-        read: () => ({ path: 'src/main.ts', draft, base: { text: 'disk text', hash: 'disk' } }),
+        read: () => ({ path: 'src/main.ts', draft, base: { text: 'disk text', hash: 'disk' }, conflict: null }),
         subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         execute: async () => { throw new Error('Nothing is approved here'); },
         refuseStale: () => {},

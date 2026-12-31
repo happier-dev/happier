@@ -297,7 +297,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
             },
             sessionSendMessage: async ({ sessionId, message, authoredInput }) => {
                 agentMessages.push({ sessionId, message });
-                if (!authoredInput?.localId) throw new Error('Expected an authored approval result');
+                if (!authoredInput || !('localId' in authoredInput) || !authoredInput.localId) throw new Error('Expected an authored approval result');
                 return { status: 'accepted', localId: authoredInput.localId };
             },
             clientActionExecute: createClientActionReverseDispatcher(() => ({
