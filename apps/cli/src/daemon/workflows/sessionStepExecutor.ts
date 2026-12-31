@@ -861,7 +861,7 @@ ${targets.flatMap(target => describeTryItViewCalls({
     : target.viewport ? { kind: 'custom', width: target.viewport.width, height: target.viewport.height } : undefined,
 }, true)).join('\n')}
 ${tryIt.signIn ? "Follow the Browser's ordinary sign-in and approval controls.\n" : ''}Keep the Browser open until you return the report and keep workspace files read-only.
-Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time.
+Every browser.automation call except status and cancelActive also takes ${JSON.stringify(TRY_IT_AUTOMATION_FIELDS)}, with actionKind the last part of its Action ID and a new automationRequestId each time. Pass input as an object, never as a string.
 What a step acts on or enters goes inside its payload, never beside it: {"payload":{"locator":"<selector>"}} for tap, with "value" for select and setValue and "text" for type.
 A browser.automation.check payload looks like {"locator":"<selector>","expect":{"kind":"text","match":"contains","value":"<text the page shows>"}}. To load the page again use browser.automation.reload with the payload {}.
 A freshly opened page has navigationGeneration 0. Afterwards use the number in the latest answer, also for navigationGenerationEnd.

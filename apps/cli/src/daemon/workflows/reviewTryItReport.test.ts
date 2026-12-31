@@ -173,6 +173,24 @@ describe('Try it report', () => {
     expect([...evidence.keys()]).toEqual(['checked']);
   });
 
+  it('keeps a failed step and its finding when another expectation cites the same look at the page', () => {
+    const { tryIt: report, evidence } = joinReviewTryItReport({ round, reviewerId, machineId: 'machine', tryIt, views: new Map([['desktop', {
+      actions: [{ requestId: 'reload-page', actionId: 'browser.automation.reload', status: 'succeeded', timelineEntryId: 'reloaded' },
+        { requestId: 'snap-after-reload', actionId: 'browser.automation.snapshot', status: 'succeeded' }],
+      recordings: [{ recordingId: 'film', chapters: [{ chapterId: 'reloaded', startMs: 1, endMs: 2 }] }] } as unknown as ReviewTryItViewFacts]]),
+      answer: { findings: [{ id: 'lost', tryItStep: { scenarioId: 'filter', stepId: 'reload', targetId: 'desktop' } }], tryIt: { notCovered: [], scenarios: [
+        { scenarioId: 'filter', title: 'Saved filter survives a reload', steps: [
+          { stepId: 'reload', targetId: 'desktop', title: 'Reload', verdict: 'failed', requestIds: ['reload-page', 'snap-after-reload'] }] },
+        { scenarioId: 'add', title: 'The page shows Add invoice', steps: [
+          { stepId: 'see-add', targetId: 'desktop', title: 'Add invoice is there', verdict: 'passed', requestIds: ['snap-after-reload'] }] },
+      ] } } });
+    expect(report.steps).toMatchObject([
+      { stepId: 'reload', verdict: 'failed', moments: [{ recordingId: 'film', chapterId: 'reloaded' }] },
+      { stepId: 'see-add', verdict: 'passed' },
+    ]);
+    expect(evidence.get('lost')).toMatchObject({ scenarioId: 'filter', stepId: 'reload' });
+  });
+
   it('joins only the step’s view, keeps recorder moments, and uses the host check', () => {
     const round = { reviewId: 'ledger-review', roundOrdinal: 2 };
     const address = { scenarioId: 'saved-filters', stepId: 'reload', targetId: 'phone', row: 'open', occurrence: 2, attempt: 3 };

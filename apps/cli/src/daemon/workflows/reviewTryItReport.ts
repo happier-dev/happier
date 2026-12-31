@@ -93,7 +93,9 @@ export function joinReviewTryItReport(input: Readonly<{
     let pageUrl: string | undefined;
     for (const id of requestIds) {
       const fact = visibleActions?.get(id);
-      if (claimsByRequest.get(id) === null || fact?.ambiguousRequestId) {
+      // A look at the page does nothing to it, so several steps may cite the same one.
+      const isLook = fact !== undefined && readBrowserVoiceActionBindingV1(fact.actionId)?.kind === 'snapshot';
+      if ((claimsByRequest.get(id) === null && !isLook) || fact?.ambiguousRequestId) {
         ambiguous = true;
         continue;
       }
