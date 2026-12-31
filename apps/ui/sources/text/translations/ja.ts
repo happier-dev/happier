@@ -13430,7 +13430,7 @@ localTailscale: {
       composerOfflineRetry: '回答を送信できませんでした。もう一度送信してください。',
       sendAnswer: '回答を送信',
       anotherAnswerFirst: '別の回答が先に届きました',
-      replyInOwnWords: 'または自分の言葉で返信…',
+      replyInOwnWords: 'または自分の言葉で伝える',
       trayAsks: ({ name }: { name: string }) => `${name} が回答を待っています`,
       trayWaits: '回答を待っています',
       tellLeadAsk: ({ name }: { name: string }) => `${name} にも伝えますか？`,

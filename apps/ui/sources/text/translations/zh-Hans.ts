@@ -12848,7 +12848,7 @@ export const zhHans: TranslationStructure = {
       composerOfflineRetry: '你的答案没有发出去。请再发送一次。',
       sendAnswer: '发送答案',
       anotherAnswerFirst: '另一个回答先到了',
-      replyInOwnWords: '或用你自己的话回复…',
+      replyInOwnWords: '或者用你自己的话说',
       trayAsks: ({ name }: { name: string }) => `${name} 正在等你回答`,
       trayWaits: '正在等你回答',
       tellLeadAsk: ({ name }: { name: string }) => `也要告诉 ${name} 吗？`,

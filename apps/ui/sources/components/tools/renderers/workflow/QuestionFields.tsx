@@ -54,6 +54,8 @@ type QuestionFieldsProps = Readonly<{
   prominent?: boolean;
   /** One question among several in a window (Answer together): its asker stands above it, its choices two a line. */
   listed?: boolean;
+  /** The "…" of a card without a head: at the end of the question's own line. */
+  titleAction?: React.ReactNode;
   renderAfterFields?(questionIndex: number): React.ReactNode;
   /** Draws a kept picture; without it a question keeps its words and choices. */
   renderPicture?(picture: QuestionArtifactReference, role: 'choice' | 'subject' | 'evidence', testID: string): React.ReactNode;
@@ -185,6 +187,9 @@ export function QuestionFields(props: QuestionFieldsProps) {
             </View>
         );
         const prompt = <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-prompt`} text={question.question} style={[styles.questionText, question.page && styles.questionTextOverPage, props.prominent && styles.questionTextProminent, props.listed && styles.questionTextListed]} />;
+        const withAction = (title: React.ReactNode) => qIndex === 0 && props.titleAction ? (
+          <View style={styles.titleRow}><View style={styles.titleWords}>{title}</View><View style={styles.titleAction}>{props.titleAction}</View></View>
+        ) : title;
         const picture = question.picture ? renderPicture?.(question.picture, evidence ? 'evidence' : 'subject', `ask-user-question.picture:${qIndex}`) : null;
         return (
           <View
@@ -199,8 +204,8 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 <ToolFindText messageId={messageId} blockId={`tool-question-${qIndex}-header`} text={question.header} style={styles.headerText} />
               </View>
             ) : null}
-            {evidence && !titleAbove ? prompt : null}
-            <View style={evidence ? styles.evidence : question.picture ? styles.wordsBesidePicture : null}>
+            {evidence && !titleAbove ? withAction(prompt) : null}
+            {(evidence ? (words: React.ReactNode) => words : withAction)(<View style={evidence ? styles.evidence : question.picture ? styles.wordsBesidePicture : null}>
               {evidence ? picture : null}
               <View style={evidence ? styles.evidenceWords : question.picture ? styles.words : styles.wordsAlone}>
                 {titleAbove || evidence ? null : prompt}
@@ -210,7 +215,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                 {qIndex === 0 && props.leftToYou ? <Text testID="ask-user-question.left-to-you" style={styles.description}>{props.leftToYou}</Text> : null}
               </View>
               {evidence ? null : picture}
-            </View>
+            </View>)}
             {question.page && !recorded ? (
               <>
                 {props.renderPage?.(question, qIndex)}
@@ -342,6 +347,10 @@ const styles = StyleSheet.create((theme) => ({
     // Two short lines instead of one long line and a last word (lab story 6).
     ...(Platform.OS === 'web' ? ({ textWrap: 'balance' } as object) : null),
   },
+  titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+  titleWords: { flex: 1, minWidth: 0 },
+  // The button's room reaches past the line it stands on.
+  titleAction: { marginTop: -theme.space.s6, marginRight: -theme.space.s8, marginBottom: -theme.space.s6 },
   wordsAlone: {
     gap: theme.space.s8,
   },

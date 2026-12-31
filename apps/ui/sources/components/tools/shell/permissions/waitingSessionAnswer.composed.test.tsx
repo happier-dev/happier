@@ -952,12 +952,10 @@ describe('an answer the Home keeps until the computer is back', () => {
         const asleep = { state: 'asleep', nativeReady: false, wakeState: 'asleep' } as const;
         const wakes = t('session.pendingMessages.answerWakesComputer');
         const waits = t('session.pendingMessages.answerWaitsForSleepingComputer');
-        const nextStep = t('tools.askUserQuestion.hintNextStep');
 
         await machine(false, { ...asleep, asleepWake: 'onSend' });
         const screen = await render(card);
         expect(screen.getTextContent()).toContain(wakes);
-        expect(screen.getTextContent()).not.toContain(nextStep);
         expect(buttons(screen).length).toBeGreaterThan(0);
 
         // Its owner switched that off, only its managing computer can start it, or an older Home doesn't say.
@@ -965,14 +963,12 @@ describe('an answer the Home keeps until the computer is back', () => {
             await machine(false, { ...asleep, wakeState: asleepWake === 'waitsForController' ? 'asleep' : null, ...(asleepWake ? { asleepWake } : {}) });
             expect(screen.getTextContent()).toContain(waits);
             expect(screen.getTextContent()).not.toContain(wakes);
-            expect(screen.getTextContent()).not.toContain(nextStep);
         }
 
-        // Awake again: neither line stands, and the agent does pick the answer up at its next step.
+        // Awake again: neither line stands.
         await machine(true, { state: null, nativeReady: true, wakeState: null });
         expect(screen.getTextContent()).not.toContain(waits);
         expect(screen.getTextContent()).not.toContain(wakes);
-        if (card === 'question') expect(screen.getTextContent()).toContain(nextStep);
 
         // Answered: only the kept answer speaks.
         await machine(false, { ...asleep, asleepWake: 'onSend' });

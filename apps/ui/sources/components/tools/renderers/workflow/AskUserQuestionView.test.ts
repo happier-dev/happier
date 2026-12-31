@@ -2661,7 +2661,10 @@ describe('AskUserQuestionView', () => {
         // The daemon stores the Agent's own question tool with the same `wait` defaults; its turn is still open.
         const { source: _happierAsk, ...native } = pendingQuestion({});
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: native } } };
-        const screen = await renderView(makeTool());
+        const { PresentedQuestionRequest } = await import('./useQuestionForm');
+        const screen = await renderScreen(React.createElement(PresentedQuestionRequest.Provider, {
+            value: { request: { id: 'toolu_1', turnId: 'turn-1', createdAt: 1 }, presentation: 'surface' },
+        }, React.createElement(AskUserQuestionView, makeToolViewProps(makeTool(), { sessionId: 's1' }))));
         expect(screen.getTextContent()).toContain('tools.askUserQuestion.hintNextStep');
     });
 

@@ -14063,7 +14063,7 @@ const enTools = {
     composerOfflineRetry: 'Your answer didn\'t go out. Send it again.',
     sendAnswer: 'Send answer',
     anotherAnswerFirst: 'Another answer came first',
-    replyInOwnWords: 'Or reply in your own words…',
+    replyInOwnWords: 'Or say it in your own words',
     trayAsks: ({ name }: { name: string }) => `${name} is waiting for your answer`,
     trayWaits: 'Waiting for your answer',
     tellLeadAsk: ({ name }: { name: string }) => `Should ${name} know this too?`,

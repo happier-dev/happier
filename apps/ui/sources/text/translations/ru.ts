@@ -13041,7 +13041,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       composerOfflineRetry: 'Ваш ответ не отправлен. Отправьте его ещё раз.',
       sendAnswer: 'Отправить ответ',
       anotherAnswerFirst: 'Другой ответ пришёл раньше',
-      replyInOwnWords: 'Или ответьте своими словами…',
+      replyInOwnWords: 'Или скажите своими словами',
       trayAsks: ({ name }: { name: string }) => `${name} ждёт вашего ответа`,
       trayWaits: 'Ждёт вашего ответа',
       tellLeadAsk: ({ name }: { name: string }) => `${name} тоже нужно об этом знать?`,

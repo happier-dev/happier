@@ -55,7 +55,8 @@ type ToolInlineBodyProps = {
     /** The person's own answer to this question, plan or confirmation never reached the agent. */
     answerNotSent?: boolean;
     sectionSpacing?: 'default' | 'compact';
-    setHeaderActions: (node: React.ReactNode | null) => void;
+    /** Missing where the card has no head: the tool then places its actions itself. */
+    setHeaderActions?: (node: React.ReactNode | null) => void;
 };
 
 export const ToolInlineBody = React.memo(function ToolInlineBody(props: ToolInlineBodyProps) {
@@ -85,7 +86,7 @@ function ToolInlineBodyContent(props: ToolInlineBodyProps) {
     const historicalAgentId = useHistoricalTranscriptAgentId();
     const sectionSpacing = props.sectionSpacing ?? 'default';
     const headerActionsContextValue = React.useMemo(
-        () => ({ setHeaderActions: props.setHeaderActions }),
+        () => props.setHeaderActions ? { setHeaderActions: props.setHeaderActions } : null,
         [props.setHeaderActions],
     );
 

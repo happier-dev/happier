@@ -374,6 +374,10 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s10,
         marginTop: -theme.space.s10,
     },
+    // Lab `.bcf`: below a field of its own the buttons keep 14 from it.
+    footerBelowField: {
+        marginTop: -theme.space.s2,
+    },
     footerWithPage: {
         marginTop: 0,
     },
@@ -479,9 +483,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s8,
         // Its words stand on the card's text edge.
         marginLeft: -theme.space.s8,
-    },
-    menuAlone: {
-        alignSelf: 'flex-end',
     },
     submitButtonDisabled: {
         opacity: 0.5,
@@ -972,7 +973,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const questionMenu = React.useMemo(() => offersMenu
         ? <QuestionMenu onAsk={mayAsk ? askFromMenu : undefined} onDismiss={dismissFromMenu} disabled={answerOff} />
         : null, [offersMenu, mayAsk, askFromMenu, dismissFromMenu, answerOff]);
-    // A question on a page of its own has no card head.
+    // A question in the conversation, or on a page of its own, has no card head.
     const hasCardHead = React.useContext(ToolHeaderActionsContext) !== null;
     useToolHeaderActions(questionMenu);
     const dismissAction = React.useMemo(() => showActions ? (
@@ -1270,8 +1271,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     }).length;
     const footerHint = resolveAskUserQuestionFooterHint({ total: questions.length, answered: answeredCount });
     // A grouped question goes out with the set's one Send, so its own line would describe a button it lacks; while
-    // the computer is away the agent has no next step.
-    const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || !computerAway && (!grouped || sendFooter?.single === true));
+    // the computer is away the agent has no next step. In the conversation the next step is what is read below.
+    const showsFooterHint = !pageAlone && (footerHint.kind === 'progress' || presentation !== 'transcript' && !computerAway && (!grouped || sendFooter?.single === true));
     // The person's own words always have a field in sight: the message field (the tray's one question), the foot, or below
     // the choices where the foot has no room for it (a phone, several questions) or it needs its own line of help.
     const answerFieldInFoot = showActions
@@ -1326,7 +1327,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     return (
         <ToolSectionView>
             <View testID="ask-user-question" style={styles.container}>
-                {!hasCardHead && questionMenu ? <View style={styles.menuAlone}>{questionMenu}</View> : null}
                 {input?.title ? (
                     <View style={styles.headerChip}>
                         <ToolFindText messageId={messageId} blockId="tool-question-title" text={input.title} style={styles.headerText} />
@@ -1422,6 +1422,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     }}
                     ownAnswer={ownAnswer}
                     noteInFoot={noteInFoot}
+                    titleAction={hasCardHead ? null : questionMenu}
                     onSubmitKey={submitFromKeyboard}
                     primaryAnswerRef={primaryAnswerRef}
                     renderAfterFields={index => {
@@ -1439,7 +1440,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     />
                 ) : null}
                 {showActions && (showsFooterHint || !dismissInBar) && (
-                    <View style={[styles.footer, pageAlone && styles.footerWithPage]}>
+                    <View style={[styles.footer, !answerFieldInFoot && !showsFooterHint && styles.footerBelowField, pageAlone && styles.footerWithPage]}>
                         {showsFooterHint ? (
                             <Text testID="ask-user-question.hint" style={styles.footerHint}>{formatFooterHint(footerHint)}</Text>
                         ) : null}
