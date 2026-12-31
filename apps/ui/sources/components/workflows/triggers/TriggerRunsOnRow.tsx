@@ -89,7 +89,10 @@ export function TriggerRunsOnRow(props: Readonly<{
     onChange: (next: WorkflowRunsOnTargetV1) => void;
     description: string;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
-    presentation?: 'field' | 'value';
+    /** `sentence`: the host draws the computer and its folder (`renderChip`). */
+    presentation?: 'field' | 'value' | 'sentence';
+    renderChip?: React.ComponentProps<typeof WorkflowProjectTargetControl>['renderChip'];
+    waitsForOwnComputer?: boolean;
     onUseSame?: () => void;
     cloudPlacement?: Readonly<{ selected: boolean; onChange: (selected: boolean) => void }>;
     copyOnceScheduleWarning?: boolean;
@@ -209,14 +212,16 @@ function MachineTriggerRunsOnFields(props: Omit<React.ComponentProps<typeof Trig
             accountLifetime={props.accountLifetime}
             purpose="trigger"
             allowRestrictedSchedule={props.allowRestrictedSchedule}
-            presentation="field"
+            waitsForOwnComputer={props.waitsForOwnComputer}
+            // Such a host says itself what its place means, so the computer's outcome line stays out of it.
+            {...(props.presentation === 'sentence' ? { presentation: 'sentence' as const, part: 'machine' as const, renderChip: props.renderChip } : { presentation: 'field' as const })}
             accessoryLayout={viewportClass === 'compact' ? 'stacked' : 'inline'}
             title={t(props.showTitle ? 'workflows.triggers.editor.runsOn' : 'contextBar.machine')}
             subtitle={props.description}
             machineNote={poolNote}
             target={target}
             pool={pool}
-            onChangePool={props.onChange}
+            {...(props.waitsForOwnComputer ? {} : { onChangePool: props.onChange })}
             machineName={props.target?.machineId === undefined ? null : machineLabel ?? t('machine.unnamedMachine')}
             machineEditable
             onChange={(next) => { if (isWorkflowTriggerProject(next)) props.onChange(next); }}

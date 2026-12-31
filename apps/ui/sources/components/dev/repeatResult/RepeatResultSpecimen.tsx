@@ -37,6 +37,7 @@ const KINDS: Readonly<Record<string, RepeatResultCard>> = {
 const EXAMPLE: RepeatResultCard = { title: 'Marketing so far', fact: 'Today', picture: drawn(report('Marketing<br>1 to 5 March')) };
 const FORM = {
     enabled: true,
+    project: null,
     when: { kind: 'schedule', schedule: { repeat: 'monthlyWeekday', ordinal: 'first', day: 1, hour: 9, minute: 0 }, expression: '', timezone: ZONE },
     then: { kind: 'sendPrompt', prompt: 'Tell me how our marketing went last month: the newsletter, Instagram and Google Ads, with orders and cost for each.' },
 } as unknown as RepeatResultForm;
@@ -99,7 +100,7 @@ function SpecimenWindow({ scene, result, ...chrome }: Readonly<{ scene: Scene; r
     return <RepeatResultView {...chrome} step={step} onStep={setStep} result={result} form={form} onChange={setForm}
         onChangeWhen={when => setForm(current => ({ ...current, when }))} dates={scene.dates ?? (readRepeatWord(form.when) === 'month' ? MONTHLY_DATES : WEEKLY_DATES)}
         datesProblem={scene.problem ?? null} trial={trial} onMakeNow={() => setTrial({ kind: 'making', period: PERIOD, onStop: () => setTrial(null) })}
-        sources={SOURCES} sessionTitle="Marketing report" machineName="Nora’s laptop" machineWaits facts={facts} pending={null} problem={scene.status ?? null} status={null}
+        sources={SOURCES} sessionTitle="Marketing report" chatProject={null} machineName="Nora’s laptop" machineWaits facts={facts} pending={null} problem={scene.status ?? null} status={null}
         canSave={!scene.problem} onSave={() => setStep('on')} onTurnOff={chrome.onClose} />;
 }
 

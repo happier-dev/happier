@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useShallow } from 'zustand/react/shallow';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerListRequestV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -75,6 +76,12 @@ export function useRepeatSessionReader(serverId: string, sessionId: string): () 
     return React.useCallback(() => readRepeatSession(serverId, sessionId), [loaded, serverId, sessionId]);
 }
 
+/** The computer and folder the conversation works in: where its results are made while nothing else is chosen. */
+export function useRepeatChatProject(serverId: string, sessionId: string): WorkflowProjectTargetV1 | null {
+    return useSessionSelector(sessionId, serverId, useShallow(session =>
+        readSessionTriggerProject(session ? readSessionOwnerMetadataView(session) : null) ?? null));
+}
+
 type SheetProps = Readonly<{ row: ReturnedResultRow; sessionId: string }>;
 
 /** The schedules of one conversation that make its result again: the ordinary trigger read, nothing of its own. */
@@ -113,12 +120,13 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     const { row, sessionId, existing, waiting, onExisting, acknowledge, onClose } = props;
     const router = useRouter();
     const sessionTitle = useConversationName(row.serverId, sessionId) ?? '';
-    const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId);
     const [step, setStep] = React.useState<RepeatResultStep>(existing && isRepeatResultOn(existing) ? 'change' : 'ask');
     const readSession = useRepeatSessionReader(row.serverId, sessionId);
     // Turning it on is what both answers of this window do, so what was turned off comes back on.
     const [form, setForm] = React.useState<RepeatResultForm>(() => ({ ...(existing ? readRepeatResultForm(existing) : null)
         ?? createRepeatResultForm({ result: row, session: readSession(), timezone: readDeviceTimeZone() ?? 'UTC' }), enabled: true }));
+    const chatProject = useRepeatChatProject(row.serverId, sessionId);
+    const { facts, machineName, machineWaits } = useRepeatResultFacts(row.serverId, sessionId, form.project);
     const { sources, prompt } = useRepeatResultOrigin(row, readSession);
     // Words read after the window opened fill an empty field; they never replace what stands there.
     React.useEffect(() => { if (prompt) setForm(current => current.then.prompt ? current : { ...current, then: { ...current.then, prompt } }); }, [prompt]);
@@ -135,10 +143,8 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
         : preview.status === 'failed' ? preview.message : null;
     const dates = datesProblem === null ? lastDates.current : NO_DATES;
 
-    const originProject = useSessionSelector(sessionId, row.serverId, useShallow(session =>
-        readSessionTriggerProject(session ? readSessionOwnerMetadataView(session) : null)));
-    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined, originProject),
-        [form, row, sessionId, existing, originProject]);
+    const write = React.useMemo(() => buildRepeatResultWrite(form, row, sessionId, existing ?? undefined, chatProject ?? undefined),
+        [form, row, sessionId, existing, chatProject]);
     const act = React.useCallback(async (kind: 'save' | 'off', run: () => Promise<void>) => {
         setPending(kind);
         setStatus(null);
@@ -177,7 +183,7 @@ function RepeatResultForm(props: SheetProps & CustomModalInjectedProps & Readonl
     return <RepeatResultView {...props} step={step} onStep={setStep} result={result} form={form} dates={dates} datesProblem={datesProblem}
         onChange={(next) => { setStatus(null); setForm(next); }}
         onChangeWhen={(when) => { setStatus(null); setForm(current => followRepeatResultSchedule(current, when)); }}
-        trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} machineName={machineName} machineWaits={machineWaits}
+        trial={trial.trial} onMakeNow={waiting ? null : trial.make} sources={sources} sessionTitle={sessionTitle} chatProject={chatProject} machineName={machineName} machineWaits={machineWaits}
         facts={facts} pending={pending} problem={status} status={missingPrompt && step !== 'on' ? t('repeatResult.needsPrompt') : null}
         canSave={!waiting && write !== null && datesProblem === null} onSave={onSave} onTurnOff={onTurnOff} />;
 }

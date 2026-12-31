@@ -219,6 +219,8 @@ type WorkflowProjectTargetControlProps = Readonly<{
     accountLifetime?: ServerAccountScopeLifetime | null;
     purpose?: 'workflow' | 'trigger' | 'background';
     allowRestrictedSchedule?: boolean;
+    /** The work waits for a computer of the person: one that is off can be chosen, and nothing that is made for a Run is offered. */
+    waitsForOwnComputer?: boolean;
     target: WorkflowAuthoringTarget | null | undefined;
     /** With `onChangePool`: the host can start on a Machine Pool, so Pools are offered; `pool` is the one it holds instead of `target`. */
     pool?: WorkflowPoolProject | null;
@@ -298,6 +300,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
             accountLifetime={props.accountLifetime}
             purpose={props.purpose}
             allowRestrictedSchedule={props.allowRestrictedSchedule}
+            waitsForOwnComputer={props.waitsForOwnComputer}
             target={target ?? null}
             pool={props.pool}
             onChangePool={props.onChangePool}
@@ -479,6 +482,7 @@ type WorkflowWhereInput = Readonly<{
     /** `workflow` and `trigger`: the place may be a saved cloud computer alone; every other place starts from a Machine. */
     purpose?: 'workflow' | 'trigger' | 'background';
     allowRestrictedSchedule?: boolean;
+    waitsForOwnComputer?: boolean;
     target: WorkflowAuthoringTarget | null;
     /** The host's eligible Machines; absent with `machineEditable`: this Home's Machines resolved when opened. */
     machines?: readonly Machine[];
@@ -628,10 +632,11 @@ function useWorkflowWhereChoices(props: WorkflowWhereOrPoolInput) {
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: selectMachine,
             ...(props.purpose === 'workflow' || detachedPress || (props.purpose === 'trigger' && props.allowRestrictedSchedule)
-                ? {} : { resolveMachineAvailability: workflowMachineAvailability }),
+                ? {} : { resolveMachineAvailability: props.waitsForOwnComputer ? waitingMachineAvailability : workflowMachineAvailability }),
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-            ...(!detachedPress ? { managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project } : {}),
-            ...(!detachedPress && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
+            ...(!detachedPress ? { managedPlacementPreset: presetPlacement,
+                ...(props.waitsForOwnComputer ? {} : { onSelectManagedPreset: selectManagedPreset, project }) } : {}),
+            ...(!detachedPress && !props.waitsForOwnComputer && serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
                 workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
             } } : {}) } : {}),
         onSelectPath: selectPath,
@@ -814,6 +819,8 @@ const EMPTY_RECENT_PATHS: readonly string[] = [];
 /** Placement for work that requires a computer with Full access. */
 const workflowMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = machine => machine.accessClass === 'restricted'
     ? { selectable: false, detail: t('errors.restrictedMachineOperationUnsupported') } : undefined;
+const waitingMachineAvailability: SessionPlacementChoiceProps['resolveMachineAvailability'] = (machine, serverId) =>
+    workflowMachineAvailability?.(machine, serverId) ?? { selectable: true };
 const NO_POOL_GROUPS: ReturnType<typeof useMachinePoolGroups> = [];
 
 /** The canonical checkout picker for the selected project folder, when it is a Git repository. */

@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { WorkflowProjectTargetV1, WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -10,7 +12,8 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
-import { ScheduleRows, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { BesideField, ScheduleRows, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
@@ -45,6 +48,8 @@ export type RepeatResultViewProps = Readonly<{
     /** What one is made from, as the last Run recorded it: for the line and the marks on each sheet. */
     sources: readonly RepeatResultSource[];
     sessionTitle: string;
+    /** Where the conversation itself works; null while this device doesn't know it, and then nothing else is offered. */
+    chatProject: WorkflowProjectTargetV1 | null;
     machineName: string | null;
     /** Its next ones wait while that computer is off. */
     machineWaits: boolean;
@@ -117,7 +122,7 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
                         workflowFields={NO_OPTIONS} nextRunAt={next?.at ?? null} rawInputText={NO_INPUT_TEXT} onChangeInputText={ignore} onChangeInputValue={ignore}
                         pending={pending !== null} />
                     <Item testID="repeat-result.session" mode="info" title={t('workflows.triggers.then.session')} detail={props.sessionTitle} showChevron={false} />
-                    {props.machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.editor.runsOn')} detail={props.machineName} showChevron={false} /> : null}
+                    <RunsOn {...props} />
                     {props.machineName && props.machineWaits ? <View style={styles.onlyWhile}><OutcomeRow testID="repeat-result.only-while" glyph="laptop" link={null}
                         text={t('repeatResult.onlyWhile', { computer: props.machineName })} /></View> : null}
                 </ItemGroup>
@@ -125,6 +130,19 @@ export function RepeatResultView(props: RepeatResultViewProps & CustomModalInjec
             <RepeatResultOptions sources={props.sources} testID="repeat-result" facts={props.facts} more={props.limit} moreSummary={props.limitText ?? null} />
         </>}
     </View>;
+}
+
+/** The chat's own computer, or another of the person's: then its folder is asked for too. What it brings back comes to the chat all the same. */
+function RunsOn({ form, chatProject, machineName, onChange }: RepeatResultViewProps) {
+    const place = form.project ?? chatProject;
+    // On the chat's own computer they are made where the chat is.
+    const choose = (next: WorkflowRunsOnTargetV1) => onChange({ ...form, project: next.machineId === chatProject?.machineId ? null : next });
+    if (place === null) return machineName ? <Item testID="repeat-result.runs-on" mode="info" title={t('workflows.triggers.editor.runsOn')} detail={machineName} showChevron={false} /> : null;
+    return <TriggerRunsOnRow testID="repeat-result.runs-on" presentation="sentence" waitsForOwnComputer scheduledRuns description="" target={place} onChange={choose}
+        renderChip={({ field, title, value, placeholder, ...trigger }) => field === 'folder' && form.project === null ? null
+            : <BesideField testID={field === 'machine' ? 'repeat-result.runs-on' : 'repeat-result.folder'} title={field === 'machine' ? t('workflows.triggers.editor.runsOn') : title}>
+                <SessionAuthoringFieldSelectTrigger {...trigger} title={title} label={value ?? placeholder} span="column" />
+            </BesideField>} />;
 }
 
 /** Nobody else gets what these windows make: it stands beside their answer. */

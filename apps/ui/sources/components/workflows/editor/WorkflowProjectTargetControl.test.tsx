@@ -8,7 +8,7 @@ import { ScmWorkingSnapshotSchema, createScmCapabilities } from '@happier-dev/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DaemonFilesystemListDirectoryRequestSchema, DaemonFilesystemListDirectoryResponseSchema, DaemonFilesystemListRootsResponseSchema } from '@happier-dev/protocol/machines/fileBrowser';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePathBrowserView } from '@/components/ui/pathBrowser/MachinePathBrowserModal';
 import { PathSelectionList } from '@/components/ui/pathPicker/PathSelectionList';
@@ -941,6 +941,26 @@ describe('workflow project target control', () => {
         expect(screen.getTextContent()).toContain(t('errors.restrictedMachineOperationUnsupported'));
         expect(screen.findHostByTestId('workflow-editor-machine-option:machine-1')?.props.accessibilityState?.disabled).not.toBe(true);
         expect(onChange).not.toHaveBeenCalled();
+    });
+
+    it('offers a computer that is off, and no computer made for the Run, to work that waits for the person\'s own', async () => {
+        presetRows.push(cloudPreset());
+        storage.getState().applyMachines([MACHINES[0]!, createAnsweredMachineFixture({ ...MACHINES[1]!, active: false, activeAt: 1 })], true, { sourceServerId: account!.home.id });
+        const place = { purpose: 'trigger', machines: undefined, machineEditable: true, target: { machineId: 'machine-1', directory: '/repo/payments' } };
+        const preset = `workflow-editor-machine-managed-machine:${HOME_ID}:preset:cloud:1`;
+        const ordinary = await renderControl({ ...place, onChange: vi.fn() });
+        await ordinary.pressByTestIdAsync('agent-input-machine-chip');
+        await vi.waitFor(() => expect(ordinary.findByTestId(preset)).not.toBeNull());
+        expect(ordinary.findHostByTestId('workflow-editor-machine-option:machine-2')?.props.accessibilityState?.disabled).toBe(true);
+        await ordinary.unmount();
+
+        const onChange = vi.fn();
+        const waiting = await renderControl({ ...place, waitsForOwnComputer: true, onChange });
+        await waiting.pressByTestIdAsync('agent-input-machine-chip');
+        await vi.waitFor(() => expect(waiting.findHostByTestId('workflow-editor-machine-option:machine-2')).not.toBeNull());
+        expect(waiting.findByTestId(preset)).toBeNull();
+        await waiting.pressByTestIdAsync('workflow-editor-machine-option:machine-2');
+        expect(onChange).toHaveBeenLastCalledWith({ machineId: 'machine-2', directory: '/home/me/service' });
     });
 
     it('can select an existing Restricted Machine for an Account schedule', async () => {

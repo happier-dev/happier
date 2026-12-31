@@ -10,10 +10,15 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Text } from '@/components/ui/text/Text';
+import { useWorkflowPlace } from '@/components/workflows/editor/WorkflowProjectTargetControl';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { useSession } from '@/sync/domains/state/storage';
+import { useServerScopedMachine, useSession } from '@/sync/domains/state/storage';
+import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import type { RepeatResultForm } from './repeatResult';
 import type { RepeatResultSource } from './repeatResultSources';
 
 export type RepeatResultFact = Readonly<{
@@ -27,17 +32,26 @@ export type RepeatResultFact = Readonly<{
     link?: Readonly<{ label: string; onPress: () => void }>;
 }>;
 
-/** Where the next one is made and what pays for it, as the conversation has it now. */
-export function useRepeatResultFacts(serverId: string, sessionId: string): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null; machineWaits: boolean }> {
+/** Where the next one is made and what pays for it: the place chosen for it, else the chat's own as it is now. */
+export function useRepeatResultFacts(serverId: string, sessionId: string, project: RepeatResultForm['project']): Readonly<{ facts: readonly RepeatResultFact[]; machineName: string | null; machineWaits: boolean }> {
     const { theme } = useUnistyles();
     const session = useSession(sessionId, serverId);
-    const { name: machineName, waits: machineWaits } = useSessionComputer(sessionId, serverId);
+    const { name: chatMachineName, waits: chatMachineWaits } = useSessionComputer(sessionId, serverId);
+    const chosenLabel = useServerScopedMachineLabel(serverId, project?.machineId);
+    const { machineName: chosenName } = useWorkflowPlace({ target: project, machineName: chosenLabel });
+    const machineName = project ? chosenName : chatMachineName;
+    // A computer somebody turns on is waited for; a cloud computer is woken for the work.
+    const made = project !== null && (isWorkflowPoolProject(project) || project.sessionPlacement?.kind === 'preset');
+    const chosenMachineWaits = useServerScopedMachine(serverId, made ? null : project?.machineId, isTurnedOnByHand);
+    const machineWaits = project ? chosenMachineWaits : chatMachineWaits;
     const agent = session ? readSessionAgentLabel(session) : null;
     const agentId = session ? readSessionPresentationAgentId(session) : null;
     const facts = React.useMemo((): RepeatResultFact[] => describeRepeatResultFacts({ machineName, machineWaits, agent, agentId, color: theme.colors.text.secondary }),
         [agent, agentId, machineName, machineWaits, theme]);
     return { facts, machineName, machineWaits };
 }
+
+const isTurnedOnByHand = (machine: Machine | null): boolean => machine !== null && !machine.managedMachineRef;
 
 export function describeRepeatResultFacts(input: Readonly<{ machineName: string | null; machineWaits: boolean; agent: string | null; agentId: string | null; color: string }>): RepeatResultFact[] {
     const { machineName, agent } = input;

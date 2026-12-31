@@ -14,7 +14,7 @@ const UNKNOWN: RepeatResultOrigin = Object.freeze({ sources: Object.freeze([]), 
  * What made this result, as its own record says it: the words, files and connections it was given, and the month it is about.
  * A Run is read once, also when it worked in the conversation; a turn somebody asked for is what this device already holds. Nothing recorded stays unsaid.
  */
-export function useRepeatResultOrigin(row: ReturnedResultRow, readSession: () => RepeatResultSession): RepeatResultOrigin {
+export function useRepeatResultOrigin(row: ReturnedResultRow, readSession: () => RepeatResultSession): RepeatResultOrigin & Readonly<{ runId: string | null }> {
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const { runId, held } = React.useMemo((): Readonly<{ runId: string | null; held: RepeatResultOrigin }> => {
         const { by } = row.returned;
@@ -36,16 +36,16 @@ export function useRepeatResultOrigin(row: ReturnedResultRow, readSession: () =>
         }).catch(() => {});
         return () => asking.abort();
     }, [accountLifetime, runId]);
-    return runId === null ? held : read;
+    return { ...(runId === null ? held : read), runId };
 }
 
-/** The months this conversation has made already, as each Run's own dates say. Read once when somebody asks for another. */
-export function useRepeatMadeMonths(readSession: () => RepeatResultSession): readonly string[] {
+/** The other months this conversation has made, as each Run's own dates say. */
+export function useRepeatMadeMonths(readSession: () => RepeatResultSession, openedRunId: string | null): readonly string[] {
     const accountLifetime = useActiveServerAccountScopeLifetime();
     const session = React.useMemo(() => readSession(), [readSession]);
     const { serverId, sessionId } = session;
     const { rows } = useReturnedResults({ kind: 'session', serverId, sessionId }, { enabled: true });
-    const runIds = React.useMemo(() => readRepeatMadeRunIds(session, rows), [session, rows]);
+    const runIds = React.useMemo(() => readRepeatMadeRunIds(session, rows).filter(id => id !== openedRunId), [session, rows, openedRunId]);
     const [months, setMonths] = React.useState<readonly string[]>(NO_MONTHS);
     React.useEffect(() => {
         if (runIds.length === 0) {
