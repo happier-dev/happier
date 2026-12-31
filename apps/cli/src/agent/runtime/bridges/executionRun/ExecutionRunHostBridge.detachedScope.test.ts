@@ -424,7 +424,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
       if (lifecycle === 'reopened') {
         const retainedRunId = conversation.basis!.runId;
         publish?.({ kind: 'runtime-ended', cause: 'processExited', retryable: true, diagnostic: { code: 'native_process_exited', severity: 'error' } });
-        await expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(manager.stop(retainedRunId)).resolves.toMatchObject({ ok: true }));
         // The Run is gone while the Workflow's admitted provider witness
         // survives. Send must get a real not-found before the Workflow resumes it.
         await expect(manager.deleteForRequest(retainedRunId, requester, undefined)).resolves.toEqual({ success: true });
@@ -1015,6 +1015,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
         retentionPolicy: 'resumable',
         runClass: 'long_lived',
         ioMode: 'request_response',
+        workflowRunId: 'workflow-run',
         getPermissionRequestStore: () => storeA as never,
       });
       await vi.waitFor(() => expect(releaseA).toHaveBeenCalledOnce());
