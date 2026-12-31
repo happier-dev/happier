@@ -5,17 +5,15 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+import { createTempDirHandle } from './fs/tempDir';
 import { createTestAuth, type TestAuth } from './auth';
 import { startHttpRequestRecordingProxy } from './httpRequestRecordingProxy';
 import { seedCliAuthForTestAccount } from './cliAuth';
-import { writeCliSessionAttachFile } from './cliAttachFile';
-import { resolveDaemonStartupPhaseTimeoutMs, startTestDaemon } from './daemon/daemon';
+import { startAttachedCli } from './startAttachedCli.js';
+import { resolveDaemonStartupPhaseTimeoutMs } from './daemon/daemon';
 import { writeTestManifestForServer } from './manifestForServer';
 import { encryptLegacyBase64 } from './messageCrypto';
-import { repoRootDir } from './paths';
 import { startServerLight, type StartedServer } from './process/serverLight';
-import { spawnLoggedProcess, type SpawnedProcess } from './process/spawnProcess';
-import { resolveCliTestLaunchSpec } from './process/cliLaunchSpec';
 import { createSessionWithCiphertexts, fetchSessionV2, type SessionV2 } from './sessions';
 import { waitFor } from './timing';
 
@@ -771,6 +769,7 @@ export type StartedCodexAppServerRemoteHarness = Readonly<{
   waitForProviderStartup: () => Promise<void>;
   stopSession: () => Promise<void>;
   stopRuntime: () => Promise<void>;
+  resumeSession: (resumeId: string) => Promise<void>;
   stop: () => Promise<void>;
 }>;
 
@@ -783,6 +782,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   manifestEnv?: Record<string, string>;
   metadataOverrides?: Record<string, unknown>;
   waitForPublishedMetadata?: boolean;
+  holdTurn?: Readonly<{ text: string; untilFile: string }>;
   serverRequestProxy?: Omit<Parameters<typeof startHttpRequestRecordingProxy>[0], 'targetBaseUrl'>;
 }>): Promise<StartedCodexAppServerRemoteHarness> {
   const startedAt = new Date().toISOString();
@@ -801,9 +801,10 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
   const serverBaseUrl = serverProxy?.baseUrl ?? server.baseUrl;
   const auth = await createTestAuth(serverBaseUrl);
   const cliHome = resolve(join(params.testDir, 'cli-home'));
-  const workspaceDir = resolve(join(params.testDir, 'workspace'));
+  // Keep the first turn's repository checkpoint out of the checkout that holds the run logs.
+  const workspace = await createTempDirHandle({ prefix: 'happier-e2e-session-' });
+  const workspaceDir = workspace.path;
   await mkdir(cliHome, { recursive: true });
-  await mkdir(workspaceDir, { recursive: true });
 
   const secret = auth.accountSigningSeed;
   await seedCliAuthForTestAccount({ cliHome, serverUrl: serverBaseUrl, auth, mode: 'legacy' });
@@ -829,12 +830,12 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     agentStateCiphertextBase64: null,
   });
 
-  const attachFile = await writeCliSessionAttachFile({ cliHome, sessionId, secret });
   const requestLogPath = resolve(join(params.testDir, 'fake-codex-app-server.requests.jsonl'));
   const fakeAppServer = await writeFakeCodexAppServerScript({
     dir: params.testDir,
     requestLogPath,
     goalSetBehavior: params.goalSetBehavior,
+    holdTurn: params.holdTurn,
   });
 
   writeTestManifestForServer({
@@ -854,41 +855,21 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     HAPPIER_HOME_DIR: cliHome,
     HAPPIER_SERVER_URL: serverBaseUrl,
     HAPPIER_WEBAPP_URL: serverBaseUrl,
-    HAPPIER_SESSION_ATTACH_FILE: attachFile,
     HAPPIER_CODEX_PATH: fakeAppServer,
     HAPPIER_CODEX_APP_SERVER_BIN: fakeAppServer,
     HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
     ...params.cliEnvOverrides,
   };
 
-  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env: cliEnv }, {
-    snapshotDir: resolve(params.testDir, 'cli-launch'),
-    skipDistIntegrityCheck: true,
-    skipSourceFreshnessCheck: true,
+  const start = (resumeId?: string) => startAttachedCli({
+    resumeId,
+    testDir: params.testDir, cliHome, env: cliEnv, agent: 'codex', sessionId, secret, workspaceDir,
   });
-  const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: cliHome, env: cliEnv }).catch(async error => {
-    await launch.cleanup?.();
+  let { proc, daemon } = await start().catch(async error => {
+    await workspace.cleanup();
     await serverProxy?.stop();
     await server.stop();
     throw error;
-  });
-  const proc: SpawnedProcess = spawnLoggedProcess({
-    command: launch.command,
-    args: [
-      ...launch.args,
-      'codex',
-      '--existing-session',
-      sessionId,
-      '--started-by',
-      'terminal',
-      '--happy-starting-mode',
-      'remote',
-    ],
-    cwd: launch.cwd ?? repoRootDir(),
-    env: { ...cliEnv, ...launch.env },
-    cleanup: launch.cleanup,
-    stdoutPath: resolve(join(params.testDir, 'cli.stdout.log')),
-    stderrPath: resolve(join(params.testDir, 'cli.stderr.log')),
   });
 
   const stopSession = () => proc.stop();
@@ -906,6 +887,7 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
     } finally {
       await serverProxy?.stop();
       await server.stop().catch(() => {});
+      await workspace.cleanup();
     }
   };
 
@@ -930,6 +912,11 @@ export async function startCodexAppServerRemoteHarness(params: Readonly<{
         context: 'native Codex provider initialize request' }),
       stopSession,
       stopRuntime,
+      resumeSession: async resumeId => {
+        await stopRuntime();
+        ({ proc, daemon } = await start(resumeId));
+        runtimeStopped = false;
+      },
       stop,
     };
   } catch (error) {
