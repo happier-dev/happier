@@ -7,13 +7,28 @@ import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@h
 import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { createRuntimeTurnFailureAlreadySurfacedError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { projectSessionRuntimeFailureCause, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 describe('Run startup failure redaction', () => {
+    it('retains a native workspace refusal through a Claude stream failure', () => {
+        const failureCause = { phase: 'project.launch', errorClass: 'Error' as const, errorCode: 'access_denied',
+            nativeErrorReason: 'outside_root', httpStatus: null };
+        const pluginError = new PluginError({ code: 'outside_root', failureCause });
+        const failure = createRuntimeTurnFailureAlreadySurfacedError({
+            message: 'Provider stream failed',
+            event: { kind: 'turn-failed', sessionId: 'run', turnId: 'turn', sequence: 1, emittedAtMs: 1,
+                diagnostic: { code: 'claude_sdk_stream_error', severity: 'error', message: 'Provider stream failed',
+                    details: { failureCause: projectSessionRuntimeFailureCause(pluginError, 'turn', 'agent.turn')! } } },
+        });
+        expect(ExecutionRunErrorSchema.parse(projectExecutionRunError(sanitizeExecutionRunError(failure, value => value))))
+            .toMatchObject({ code: 'claude_sdk_stream_error', failureCause });
+    });
+
     it('shows the HTTP 404 from a Codex turn on the public Run result', () => {
         const failure = createCodexAppServerTurnFailure({
             providerConnectionId: 'pc_fixture',

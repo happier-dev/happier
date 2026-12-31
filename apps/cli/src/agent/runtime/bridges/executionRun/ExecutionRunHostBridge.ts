@@ -13,6 +13,8 @@ import { createHelperQuietDeadline, type HelperQuietEvidence } from '@/agent/run
 import { composeExecutionRunQuietWorkerUpdate } from './executionRunWorkerUpdate';
 import { readMachineIsolationPolicyV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
+import { expandHomeDirPath, isHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import type { ExecutionRunNativeOperation } from '@/daemon/agentRuntime/executionRunNativeOperation';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { readAdmittedHelperQuietInterval, resolveAttachedRunQuietInterval } from './resolveHelperQuietInterval';
 import { evaluateNativeForkEligibility } from '@happier-dev/agents/session/controls/nativeForkEligibility';
@@ -5326,6 +5328,33 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     try {
       let connectedServicesDefaultWarning: ExecutionRunState['connectedServicesDefaultWarning'];
       if (params.intent === 'voice_agent') params.signal?.throwIfAborted();
+      if (params.sessionId === null) {
+        const homeIntent = params.cwd !== undefined && isHomeDirPath(params.cwd) ? params.cwd : undefined;
+        const launch = params.projectLaunchContext;
+        let native: ExecutionRunNativeOperation | undefined;
+        if ((params.cwd === undefined || homeIntent !== undefined) && launch?.prepareNativeOperation) {
+          const identity = resolveExecutionRunStartIdentity(params);
+          if (identity.requestBoundRunId) {
+            if (!retained && identity.requestBoundRunId !== recoveredRunId) {
+              await this.recoverRetainedRun(identity.requestBoundRunId);
+              recoveredRunId = identity.requestBoundRunId;
+            }
+            const existing = this.runs.get(identity.requestBoundRunId);
+            if (existing) return projectExistingExecutionRunStartResult(existing);
+          }
+          nativeStart = { identity, operation: launch.prepareNativeOperation(
+            params.cwd ?? this.cwd, params.signal ?? new AbortController().signal, identity.runId) };
+          native = await nativeStart.operation;
+        }
+        // Profiles and the Run use the same folder selected for the requester's native identity.
+        if (homeIntent !== undefined) {
+          const memberHome = native?.memberIdentity?.home;
+          const environment = memberHome ? { HOME: memberHome, USERPROFILE: memberHome } : undefined;
+          params = { ...params, cwd: expandHomeDirPath(homeIntent, environment) };
+        } else if (nativeStart) {
+          params = { ...params, cwd: native?.memberIdentity ? native.workingDirectory : this.cwd };
+        }
+      }
       const roleSessionMetadata = this.sessionInteractionHost?.session.getMetadataSnapshot();
       // A Run may use what its Session's tool list and its own list both allow.
       if (params.sessionId !== null && roleSessionMetadata?.unlistedTools === 'deny') {
@@ -5448,23 +5477,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         }
       } catch (error) {
         throw markExecutionRunStartPreparationFailure(error, 'execution_run_profile_preparation_failed');
-      }
-      const launch = params.projectLaunchContext;
-      if (params.sessionId === null && params.cwd === undefined && launch?.prepareNativeOperation) {
-        const identity = resolveExecutionRunStartIdentity(params);
-        if (identity.requestBoundRunId) {
-          if (!retained && identity.requestBoundRunId !== recoveredRunId) {
-            await this.recoverRetainedRun(identity.requestBoundRunId);
-            recoveredRunId = identity.requestBoundRunId;
-          }
-          const existing = this.runs.get(identity.requestBoundRunId);
-          if (existing) return projectExistingExecutionRunStartResult(existing);
-        }
-        // Profiles and the Run must share the workspace selected by native placement.
-        nativeStart = { identity, operation: launch.prepareNativeOperation(
-          this.cwd, params.signal ?? new AbortController().signal, identity.runId) };
-        const native = await nativeStart.operation;
-        params = { ...params, cwd: native?.memberIdentity ? native.workingDirectory : this.cwd };
       }
       const cwd = params.cwd ?? this.cwd;
       let reviewedFingerprint: Awaited<ReturnType<typeof readWorktreeChangeFingerprint>> | undefined;

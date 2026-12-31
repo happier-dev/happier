@@ -2,6 +2,7 @@ import { registerSessionClientRuntimeHandlers } from '@/api/session/client/execu
 import { deriveScopedWorkProofKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { encrypt } from '@/api/encryption';
+import { resolveDefaultDirectoryForMachine } from '../../../../ui/sources/utils/sessions/machineDefaultDirectory';
 import { signMachineInstallationXWingKeyV1 } from '@happier-dev/protocol/machines/identity/installationXWingKeySignatureV1';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { deleteRetainedExecutionRunHistory, retainExecutionRunState } from '@/daemon/executionRunRegistry';
@@ -186,6 +187,7 @@ type ReviewRequest = Readonly<{
   installedAccountId?: string;
   encrypted?: boolean;
   detachedEngine?: boolean;
+  useAppDefaultFolder?: true;
   /** Home cancels the caller's request before the Run exists, with its start answered, or with that answer lost. */
   cancelReviewAt?: 'readiness' | 'started' | 'answer lost';
   /** This computer stops being the installed host in the same moment. */
@@ -272,6 +274,11 @@ async function startReview(request: ReviewRequest = {}) {
       [HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY]: undefined } }, async ({ homeDir }) => {
     resetServerFeaturesClientForTests();
     const cwd = join(homeDir, 'review-repository');
+    if (request.useAppDefaultFolder) {
+      vi.stubEnv('HOME', cwd);
+      vi.stubEnv('USERPROFILE', cwd);
+      onTestFinished(() => vi.unstubAllEnvs());
+    }
     const nativeEngine = request.detachedEngine || request.attachedEngine;
     if (nativeEngine) {
       mkdirSync(cwd);
@@ -342,7 +349,11 @@ async function startReview(request: ReviewRequest = {}) {
             ...(request.twoReviewers ? [{ kind: 'engine' as const, engineId: 'codex',
               connectedServices: secondReviewSignInSelection }] : [])] }
         : request.detachedEngine
-        ? { ...review, target: { kind: 'detached' as const }, cwd,
+        ? { ...review, target: { kind: 'detached' as const },
+          cwd: request.useAppDefaultFolder ? resolveDefaultDirectoryForMachine({
+            machineId, machines: [], recentPaths: [],
+            ownStatus: { protection: 'setup_pending', status: { kind: 'member_not_prepared' } },
+          }) : cwd,
           ...(request.encrypted ? { scope: 'changes' as const,
             reviewers: [{ kind: 'engine' as const, engineId: 'roborev', connectedServices: reviewSignInSelection, options: { panel: 'none' },
               runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
@@ -1277,6 +1288,13 @@ async function startReview(request: ReviewRequest = {}) {
         ]);
       }
     }
+    if (request.useAppDefaultFolder) {
+      expect(execution, JSON.stringify({ execution, receiverStages, machineRequests })).toMatchObject({
+        ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] },
+      });
+      const run = executionRuns?.listPublic()[0];
+      expect(run && executionRuns?.get(run.runId)?.launch?.cwd).toBe(cwd);
+    }
     const runOwnerEntered = receiverStages.includes('Run owner entered');
     const publicRuns = executionRuns?.listPublic() ?? [];
     const runs = publicRuns.map(run => ({
@@ -1636,6 +1654,11 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.homeVerifications.ingress).toBe(1);
     expect(review.artifacts.size).toBe(0);
     expect(review.runOwnerEntered).toBe(false);
+  });
+
+  it.each(['plain', 'e2ee'] as const)('starts a detached Review with the App’s default folder for an Account in %s mode', async mode => {
+    await startReview({ detachedEngine: true, encrypted: mode === 'e2ee', useAppDefaultFolder: true,
+      installedAccountId: 'machine-custodian' });
   });
 
   it('creates a signed detached native Run for the requester with one passive readiness read', async () => {

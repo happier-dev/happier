@@ -618,7 +618,7 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
         ?? (issue.code === 'credential_scope_denied' ? t('errors.permissionDenied') : null);
 }
 
-type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure' | 'poolName'>>;
+type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure' | 'poolName' | 'failureCause'>>;
 
 export function presentSharedPoolSignInRefusal(code: unknown, poolName: unknown): string | null {
     return code === 'connected_account_not_lendable' && typeof poolName === 'string' && poolName.length > 0
@@ -657,6 +657,13 @@ export function readExecutionRunTeamCredentialRejection(code: unknown, reason: u
     return SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({ code, reason }).data;
 }
 
+export function presentProjectLaunchWorkspaceRefusal(code: string | undefined, cause?: ActionFailureCauseV1): string | null {
+    if (code === 'outside_root' || (cause?.phase === 'project.launch' && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'outside_root')) {
+        return t('session.startFailure.cause.workspace_access_denied');
+    }
+    return null;
+}
+
 export function presentExecutionRunTeamCredentialFailure(error: ExecutionRunFailureInput): string | null {
     if (error.code !== 'session_team_credential_binding_rejected') return null;
     const refusal = readExecutionRunTeamCredentialRejection(error.code, error.details?.reason)
@@ -677,6 +684,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     providerKeyError?: ProviderErrorV1;
 }> | null {
     if (!error) return null;
+    const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
+    if (workspaceRefusal) return { message: workspaceRefusal, reset: null, recovery: null };
     const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
     if (credentialFailure) return { message: credentialFailure, reset: null, recovery: null };
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
@@ -729,6 +738,8 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
     if (!error) return null;
     if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
+        const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(error.code, error.failureCause);
+        if (workspaceRefusal) return { summary: workspaceRefusal, reset: null };
         const credentialFailure = presentSharedPoolSignInRefusal(error.code, error.poolName) ?? presentExecutionRunTeamCredentialFailure(error);
         if (credentialFailure) return { summary: credentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });

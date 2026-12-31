@@ -16,7 +16,7 @@ import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog
 import { isWorkflowQuestionHold } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { createSessionAgentSignInRoute, presentSessionAgentAuthRequired } from '@/components/sessions/presentation/sessionAgentAuthRequiredPresentation';
-import { isUnexplainedProgramStartFailure, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUnexplainedProgramStartFailure, isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectLaunchWorkspaceRefusal, presentProviderRuntimeRefusal, presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isUncausedFailureCode, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { t } from '@/text';
@@ -195,6 +195,8 @@ export function reviewRoundReviewerReasonWords(reason: ReviewerReason | undefine
   if (!reason) return null;
   // Stopping a round withdraws its reviewers' own work, so the code saved beside it is how, not a cause.
   if (reason.run === 'cancelled') return t('reviewWalkthrough.detail.reasonStopped');
+  const workspaceRefusal = presentProjectLaunchWorkspaceRefusal(reason.errorCode, reason.failureCause);
+  if (workspaceRefusal) return workspaceRefusal;
   const issue = readReviewerRuntimeIssue(reason, agentId);
   const signedOut = presentSessionAgentAuthRequired(issue);
   if (signedOut) return signedOut.title;

@@ -222,11 +222,21 @@ export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1
   return parsed.success ? parsed.data : undefined;
 }
 
-function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
+function readExecutionRunFailureCause(
+  error: unknown,
+  providerError?: ProviderErrorV1,
+  issue?: NonNullable<ExecutionRunState['error']>['runtimeIssueV1'],
+) {
+  const nativeCause = issue?.failureCause?.actionCause;
+  // A native Run can fail inside a generic Agent stream error. Publish the folder refusal
+  // on the Run before the runtime issue is reduced to server-visible metadata.
+  const workspaceRefusal = nativeCause?.phase === 'project.launch' && 'nativeErrorReason' in nativeCause
+    && nativeCause.nativeErrorReason === 'outside_root' ? nativeCause : undefined;
   return ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
       ? error.failureCause : undefined).data
     ?? providerError?.failureCause
-    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
+    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined)
+    ?? workspaceRefusal;
 }
 
 export function readTeamCredentialRefusal(error: unknown) {
@@ -281,7 +291,7 @@ export function projectExecutionRunError(
   const teamCredentialRefusal = readTeamCredentialRefusal(error);
   const reason = teamCredentialRefusal?.reason ?? readExecutionRunContextRefusalReason(error);
   const providerError = readExecutionRunProviderRefusal(error);
-  const cause = readExecutionRunFailureCause(error, providerError);
+  const cause = readExecutionRunFailureCause(error, providerError, issue);
   const defaultInputRefusal = context?.inputRejected ? INPUT_REFUSED_PREVIEW : undefined;
   const teamModelPolicyRefusal = teamCredentialRefusal?.reason === 'model_not_allowed'
     ? describeTeamCredentialRefusal(teamCredentialRefusal.code, teamCredentialRefusal)
@@ -369,7 +379,7 @@ export function sanitizeExecutionRunError(
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;
-  const failureCause = readExecutionRunFailureCause(error, providerError);
+  const failureCause = readExecutionRunFailureCause(error, providerError, runtimeIssueV1);
   const safeFailureCause = failureCause
     ? ActionFailureCauseV1Schema.safeParse(redactPluginInvocationResultData(failureCause, sanitize)).data : undefined;
   const startupDetails = readAgentStartupFailureDetails(error);

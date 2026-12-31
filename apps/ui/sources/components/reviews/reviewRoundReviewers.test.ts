@@ -104,6 +104,18 @@ const settledReviewer = (run: ReturnType<typeof brokenStart>) => {
     { outcome: 'failed', reviewerOutcomes: [receipt] })] }, undefined)[0]!;
 };
 
+it('shows the native folder refusal on the settled Review', async () => {
+  const { t } = await import('@/text');
+  const error = {
+    ...brokenStart('Provider stream failed').error,
+    failureCause: { phase: 'project.launch', errorClass: 'Error' as const, errorCode: 'access_denied',
+      nativeErrorReason: 'outside_root', httpStatus: null },
+  };
+  const reviewer = settledReviewer({ status: 'failed', error });
+  expect(reviewer.reason).toBe(t('session.startFailure.cause.workspace_access_denied'));
+  expect(reviewer.failure?.failureCause).toMatchObject(error.failureCause);
+});
+
 it('says that a reviewer whose program broke at its start stopped, and keeps all the program printed for Details', async () => {
   const { t } = await import('@/text');
   const reviewer = settledReviewer(brokenStart(programOutput));

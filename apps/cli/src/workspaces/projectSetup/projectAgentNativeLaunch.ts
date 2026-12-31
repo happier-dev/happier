@@ -107,7 +107,12 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                         resolvePaths: async (target, root) => (await member()).resolvePaths(target, root) })
                     : validatePath(targetPath, input.cwd);
                 signal.throwIfAborted();
-                if (!validation.valid) fail('outside_root');
+                if (!validation.valid) {
+                    fail('outside_root', undefined, undefined, {
+                        phase: 'project.launch', errorClass: 'Error', errorCode: validation.errorCode,
+                        nativeErrorReason: 'outside_root', httpStatus: null,
+                    });
+                }
             }
             let leavesSetupOut = false;
             let setupLeftOut = false;

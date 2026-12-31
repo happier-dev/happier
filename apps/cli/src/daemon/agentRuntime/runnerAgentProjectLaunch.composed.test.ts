@@ -74,6 +74,7 @@ import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { workspaceCheckoutNativeBoundary as checkout } from '@/workspaces/activation/workspaceCheckoutNative.testkit';
 import { runWorkspaceEffectWorker } from '@/workspaces/activation/workspaceEffectWorker';
+import { resolveDefaultDirectoryForMachine } from '../../../../ui/sources/utils/sessions/machineDefaultDirectory';
 
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof fs>();
@@ -876,7 +877,10 @@ it.skipIf(process.platform !== 'linux')('confines an isolated native launch with
     return execFileWithDeadline(...request);
   });
 
-  await expect(h.launch(sibling, isolation)).rejects.toMatchObject({ code: 'outside_root' });
+  await expect(h.launch(sibling, isolation)).rejects.toMatchObject({
+    code: 'outside_root',
+    data: { failureCause: { phase: 'project.launch', errorCode: 'access_denied', nativeErrorReason: 'outside_root' } },
+  });
   const manifest = join(h.cwd, '.happier/project.json');
   const outsideManifest = join(sibling, 'project.json');
   await rename(manifest, outsideManifest);
@@ -1672,7 +1676,13 @@ it.skipIf(process.platform !== 'linux').each([
   { provider: 'codex', intent: 'agent' },
   { provider: 'codex', intent: 'scm_commit_message' },
   { provider: 'codex', intent: 'review' },
-] as const)('opens a folderless $provider $intent Run in the member’s workspace', async ({ provider, intent }) => {
+  { provider: 'codex', intent: 'review', folder: 'appDefault' },
+  { provider: 'codex', intent: 'agent', folder: 'appDefault' },
+  { provider: 'codex', intent: 'agent', folder: '~/child' },
+  { provider: 'codex', intent: 'agent', folder: '~\\child' },
+] as const)('opens a detached $provider $intent Run in the member’s folder ($folder)', async scenario => {
+  const { provider, intent } = scenario;
+  const folder = 'folder' in scenario ? scenario.folder : undefined;
   const [{ createAuthoredAdmittedPluginRuntimeFixture }, { resolveCliEngineRegistry }, { ExecutionRunHostBridge }, { runWithScmAccountScope }] = await Promise.all([
     import('@/plugins/testkit/admittedRuntime'), import('@/agent/runtime/registry/engineRegistry'),
     import('@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge'), import('@/scm/accountScope'),
@@ -1681,6 +1691,11 @@ it.skipIf(process.platform !== 'linux').each([
   const h = await harness({ machineAccess, hostToolchain: true });
   const daemonCwd = join(h.cwd, '..', 'daemon-cwd');
   await mkdir(daemonCwd);
+  vi.stubEnv('HOME', daemonCwd);
+  onTestFinished(() => vi.unstubAllEnvs());
+  const usesChild = folder === '~/child' || folder === '~\\child';
+  const expectedDirectory = usesChild ? join(h.cwd, 'child') : h.cwd;
+  if (usesChild) await mkdir(expectedDirectory);
   if (intent !== 'agent') {
     for (const [cwd, marker] of [[daemonCwd, 'host-fixture'], [h.cwd, 'member-fixture']] as const) {
       const file = marker + '.txt';
@@ -1694,12 +1709,18 @@ it.skipIf(process.platform !== 'linux').each([
   const { bootstrap } = h.projectLaunchContext.requester;
   const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, requester: bootstrap.attribution };
   const homeServerIdentityId = bootstrap.homeServerIdentityId!;
-  const home = join(h.cwd, '..');
+  const home = folder ? h.cwd : join(h.cwd, '..');
+  const workspaceRoot = folder ? join(h.cwd, '..', 'member-workspace') : h.cwd;
+  if (folder) {
+    await mkdir(workspaceRoot);
+    // The member's home is a launch folder, separate from a registered Project workspace.
+    h.removeWorkspaceAssociation();
+  }
   const runtimeHome = join(home, 'runtime');
   const memberIdentity = { ...deriveAgentIsolationMemberIdentity({ ...requesterIdentity, homeServerIdentityId }),
-    home, workspaceRoot: h.cwd, agentUid: process.getuid!(), agentGid: process.getgid!() };
+    home, workspaceRoot, agentUid: process.getuid!(), agentGid: process.getgid!() };
   const isolation: HostAgentIsolationLaunchContext = { requesterIdentity, managedHappierBinaryPath: '/managed/happier', read: () => ({
-    enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [h.cwd], memberIdentity,
+    enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [workspaceRoot], memberIdentity,
     localTransport: { agentUid: memberIdentity.agentUid, agentGid: memberIdentity.agentGid },
     launch: { managedHappierBinaryPath: '/managed/happier', runtimeHome, selectedEnvironmentKeys: [], selectedMaterials: [],
       sessionMcpContext: { v: 1, socketPath: join(home, 'mcp.sock'), bearerToken: 'fixture-token' } },
@@ -1803,6 +1824,10 @@ it.skipIf(process.platform !== 'linux').each([
   let nativePreparation: Promise<import('@/daemon/agentRuntime/executionRunNativeOperation').ExecutionRunNativeOperation> | undefined;
   const started = await runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => true }),
     () => runWithScmAccountScope('guest', () => bridge.start({ sessionId: null, intent, backendTarget: { kind: 'builtInAgent', agentId },
+    ...(folder ? { cwd: folder === 'appDefault' ? resolveDefaultDirectoryForMachine({
+      machineId: bootstrap.attribution.machineId, machines: [], recentPaths: [],
+      ownStatus: { protection: 'setup_pending', status: { kind: 'member_not_prepared' } },
+    }) : folder } : {}),
     instructions: 'Open the native Agent.', modelSelection: null, connectedServices: null, permissionMode: 'read_only',
     ...(intent === 'agent' ? { retentionPolicy: 'resumable', runClass: 'long_lived' } as const
       : { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const),
@@ -1812,7 +1837,7 @@ it.skipIf(process.platform !== 'linux').each([
       prepareNativeOperation(_directory, signal, runId) {
         return nativePreparation ??= (async () => {
           preparedRunIds.push(runId);
-          return { requesterIdentity, homeServerIdentityId, memberIdentity, workingDirectory: h.cwd, agentIsolation: isolation,
+          return { requesterIdentity, homeServerIdentityId, memberIdentity, workingDirectory: workspaceRoot, agentIsolation: isolation,
             signal, materialTarget: { runtimeHome, memberIdentity }, async dispose() {} };
         })();
       },
@@ -1825,12 +1850,13 @@ it.skipIf(process.platform !== 'linux').each([
     } else {
       expect(prompts, JSON.stringify(liveRun?.error)).toHaveLength(1);
     }
-    expect(resolvedFolders).toEqual([h.cwd]);
+    expect(resolvedFolders).toEqual([expectedDirectory]);
   });
   if (intent !== 'agent') {
     expect(prompts[0]).not.toContain('host-fixture');
     expect(prompts[0]).toContain(intent === 'scm_commit_message' ? 'member-fixture-change' : 'member-fixture.txt');
   }
+  if (folder) expect(bridge.get(started.runId)?.launch?.cwd).toBe(expectedDirectory);
   expect(preparedRunIds).toEqual([started.runId]);
 });
 
@@ -1910,8 +1936,15 @@ it.each(['ensure', 'send'] as const)('uses fresh captured Project custody when %
     happyHomeDir: fixture.happyHomeDir, sendAcp: async () => {},
     resolveExecutionRunProfileCatalog: () => ({ engineRegistry, profileCatalog }) });
   onTestFinished(() => bridge.dispose());
+  const machineHome = h.cwd;
+  vi.stubEnv('HOME', machineHome);
+  vi.stubEnv('USERPROFILE', machineHome);
+  onTestFinished(() => vi.unstubAllEnvs());
+  const appDefault = resolveDefaultDirectoryForMachine({ machineId: bootstrap.attribution.machineId,
+    machines: [], recentPaths: [], ownStatus: { protection: 'setup_pending', status: { kind: 'member_not_prepared' } } });
   let initialCurrent = true;
   const started = await bridge.start({ sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId },
+    ...(method === 'ensure' ? { cwd: appDefault } : {}),
     instructions: 'Open the native Project Agent.', modelSelection: null, connectedServices: null, permissionMode: 'read_only',
     retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     projectLaunchContext: { ...h.projectLaunchContext, isCurrent: () => initialCurrent } });
