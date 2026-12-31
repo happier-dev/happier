@@ -8198,6 +8198,8 @@ const zhHans: typeof en = {
         scriptSays: ({ name }) => `脚本：${name}`,
         commandSays: ({ name }) => `命令：${name}`,
         serviceSays: ({ name }) => `读取自 ${name}`,
+        reviewSays: ({ name }) => `审查：${name}`,
+        whichRound: '哪一轮',
         savedNumber: '已保存的数字…',
         readNow: '立即读取',
         readingNow: '正在读取…',

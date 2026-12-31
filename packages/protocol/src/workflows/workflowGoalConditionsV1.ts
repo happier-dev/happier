@@ -44,6 +44,10 @@ const commonCondition = {
   caseIds: z.optional(uniqueNames),
 };
 const qualitativeCondition = z.strictObject({ kind: z.literal('qualitative'), ...commonCondition, words: name });
+const reviewCondition = lazyZodSchema(() => z.extend(qualitativeCondition, {
+  proof: z.literal('independent'),
+  source: z.strictObject({ kind: z.literal('review'), round: ReviewRoundBindingV1Schema }),
+}));
 const measurementCriterion = z.strictObject({
   kind: z.literal('measure'),
   ...commonCondition,
@@ -56,8 +60,12 @@ const measurementCriterion = z.strictObject({
 });
 
 export const WorkflowGoalCriterionV1Schema = lazyZodSchema(() =>
-  z.discriminatedUnion('kind', [qualitativeCondition, measurementCriterion]));
+  z.union([reviewCondition, qualitativeCondition, measurementCriterion]));
 export type WorkflowGoalCriterionV1 = z.infer<typeof WorkflowGoalCriterionV1Schema>;
+
+export function readWorkflowGoalReviewSourceV1(condition: WorkflowGoalCriterionV1) {
+  return condition.kind === 'qualitative' && 'source' in condition ? condition.source : undefined;
+}
 
 const namedMeasurementCriterion = z.extend(measurementCriterion, { measure: name, subject: name });
 
@@ -67,11 +75,13 @@ export const WorkflowGoalConditionWithoutSourceV1Schema = lazyZodSchema(() =>
 
 /** A named Script or Command can supply labels on its first report. */
 export const WorkflowGoalConditionV1Schema = lazyZodSchema(() => z.union([
-  qualitativeCondition,
+  // Before the plain words: a stored read passes over keys it doesn't know, and would lose the Review.
+  reviewCondition,
   z.extend(namedMeasurementCriterion, { source: z.optional(catalogReadingSource) }),
   z.extend(measurementCriterion, {
     source: z.discriminatedUnion('kind', [commandSource, projectScriptSource]),
   }),
+  qualitativeCondition,
 ]));
 export type WorkflowGoalConditionV1 = z.infer<typeof WorkflowGoalConditionV1Schema>;
 
@@ -112,7 +122,7 @@ export const WorkflowGoalCheckConditionAnswerV1Schema = lazyZodSchema(() => z.st
 const reason = lazyZodSchema(() => z.union([WorkflowReadingUnavailableReasonV1Schema, z.enum([
   'reading_missing', 'reading_partial', 'reading_truncated', 'selection_missing', 'revision_changed',
   'source_changed', 'basis_changed', 'check_missing', 'proof_missing', 'proof_changed', 'skipped', 'cancelled',
-  'target_missed', 'check_failed', 'opinion_disagreed', 'review_requested_changes', 'person_answered_no', 'source_failed',
+  'no_access', 'target_missed', 'check_failed', 'opinion_disagreed', 'review_requested_changes', 'person_answered_no', 'source_failed',
 ])]));
 
 const outcome = {

@@ -758,7 +758,7 @@ function createSessionStateActionSpecs() {
     sideEffectClass: 'write', changesAccount: goalChangesAccount,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Set Session goal',
-    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start.',
+    description: 'Save or update a session goal. Saving leaves an idle session idle. Set resumeInactiveWithInitialGoal to true only when explicitly asked to start. For a qualitative condition answered by a Review, use proof "independent" and conditions[].source { kind: "review", round: { reviewId, roundOrdinal } }.',
     safety: 'safe',
         placements: [],
     bindings: { mcpToolName: 'session_goal_set', rpcMethod: SESSION_RPC_METHODS.SESSION_GOAL_SET },

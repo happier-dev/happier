@@ -12,6 +12,7 @@ import type { AgentMessage } from '../../../../cli/src/agent/core/AgentMessage';
 import { createNativeAgentExecutionRunHostRuntime } from '../../../../cli/src/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { readSavedReviewDocument } from '../../../../cli/src/agent/executionRuns/profiles/review/savedReviewDocument';
 import { computeReviewContentArtifactTagV1, projectReviewResultEvidenceV1, ReviewListResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { evaluateWorkflowGoalV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { decodeArtifactKindV1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
@@ -43,6 +44,7 @@ import { resolveExecutionRunRuntimeBackendTarget, resolveExecutionRunRuntimeBack
 import type { ExecutionRunState } from '../../../../cli/src/agent/runtime/bridges/executionRun/executionRunTypes';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { createCliActionDeps } from '../../../../cli/src/session/actions/createCliActionDeps';
+import { registerMachineSessionGoalRpcHandlers } from '../../../../cli/src/api/machine/rpcHandlers.sessionGoals';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerSessionOrganizationRoutes } from '@/app/api/routes/session/registerSessionOrganizationRoutes';
@@ -112,6 +114,31 @@ import { registerAutomationActionIndexRoutes } from '@/app/api/routes/automation
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createTrustedMachineInstallation, createSignedPluginInstallationPublisherHeader } from '@/testkit/pluginInstallationPublisherTestkit';
 import * as machineRpc from '../../../../cli/src/session/transport/rpc/machineRpc';
+import * as machineRegistration from '../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { createWorkflowGoalReviewReader, nameWorkflowGoalAccount } from '../../../../cli/src/daemon/workflows/workflowGoalChecks';
+import { registerSessionControlHandlers } from '../../../../cli/src/rpc/handlers/sessionControls';
+import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
+import { createLiveGoalReviewReader } from '../../../../cli/src/session/goalControls/liveGoalReviewReader';
+import type { RpcHandlerContext } from '../../../../cli/src/api/rpc/types';
+import { completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, decodeBase64 } from '@happier-dev/protocol';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import { Server, type Socket } from 'socket.io';
+import { createSessionRpcAuthorization } from '../../../../cli/src/api/session/client/sessionRpcAuthorization';
+import { RpcHandlerManager } from '../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
+import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
+import { registerSocketRpcHandlers } from '@/app/api/socket/rpc/registerSocketRpcHandlers';
+import { resolveSessionScopedSocketBinding } from '@/app/api/socket/sessionScopedBinding';
+import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
+import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
+import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
 import { ScmComparisonSchema } from '@happier-dev/protocol/scm/comparison';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -153,6 +180,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         projectSourceRoutes(app);
         registerTeamRoutes(app);
         registerSessionListingRoutes(app);
+        registerSessionPatchRoute(app);
         registerSessionOrganizationRoutes(app);
         registerReviewHumanRoutes(app);
         registerWorkflowRunStorageRoutes(app);
@@ -1988,6 +2016,342 @@ describe('Review read Actions through authenticated HTTP', () => {
         expect(artifactReads).toHaveLength(2);
     });
 
+    it('settles an addressed Goal condition from freshly admitted Review round evidence', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const tokenFor = (id: string) => auth.createToken(id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const token = await tokenFor(owner.id);
+        const outsiderToken = await tokenFor(outsider.id);
+        const reviewId = randomUUID();
+        const round = { reviewId, roundOrdinal: 1 };
+        const head = 'c'.repeat(40);
+        const comparisonId = 'a'.repeat(64);
+        const locator = { providerId: 'github', repository: 'example/original', number: 17 };
+        const initial = {
+            reviewId, title: 'Review evidence', subjectKind: 'repository' as const, sourceKind: 'direct' as const,
+            reviewerIds: ['reviewer'], initialState: 'completed' as const, startedAt: 1, reviewedHead: head, comparisonId,
+            comparisonCapture: { target: { kind: 'machine' as const, machineId: 'machine' },
+                input: { cwd: harness.baseDir, comparisonId, source: { kind: 'pullRequest' as const, locator } } },
+        };
+        const start = (input: Parameters<ReturnType<typeof createReviewRecordPortV1>['start']>[0]) =>
+            runWithServerHttpBaseUrl(origin, () => createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+                createCredentialedAccountArtifactStore({ token, encryption: null }))).start(input));
+        await start(initial);
+        const condition = { kind: 'qualitative', id: 'review', name: 'Review', words: 'Review is clear',
+            mustStay: true, proof: 'independent', source: { kind: 'review', round } } as const;
+        const read = async (readerToken = token, observedHead: string | null = head) => {
+            const response = await app.inject({ method: 'POST', url: '/v1/reviews/list',
+                headers: { authorization: `Bearer ${readerToken}` },
+                payload: { reviewIds: [reviewId], includeRoundEvidence: [round] } });
+            expect(response.statusCode, response.body).toBe(200);
+            const page = ReviewListResponseV1Schema.parse(response.json());
+            const opened = page.items[0]?.roundEvidence;
+            const envelope = opened?.contentArtifact;
+            const body = envelope && decodePlainArtifactStoredContent(envelope.body);
+            const record = envelope && body && typeof body === 'object' && 'body' in body && typeof body.body === 'string'
+                ? openReviewArtifactV1({ artifactId: envelope.id, body: body.body,
+                    header: ReviewArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(envelope.header)) })
+                : null;
+            const subject = observedHead === null ? undefined : {
+                source: { kind: 'pullRequest' as const, locator: { ...locator, headOid: observedHead } },
+            };
+            const reviewRound = !opened ? { admitted: false as const, address: round, reason: 'review_not_found' }
+                : { admitted: true as const, address: round, record, facts: opened.rounds[0], subject };
+            const revision = 'goal-revision';
+            const evidence = [{ conditionId: condition.id, revision, reviewRound }];
+            return evaluateWorkflowGoalV1({ conditions: [condition], evidence,
+                expected: { revision, basis: { revision, environment: 'workspace', runner: 'worker' }, selections: [] },
+            }).conditions[0];
+        };
+        const reference = [{ kind: 'review', round }];
+        expect.soft(await read()).toMatchObject({ status: 'met', evidence: reference });
+        expect.soft(await read(token, 'd'.repeat(40))).toMatchObject({ status: 'not_known', reason: 'source_changed' });
+        expect.soft(await read(token, null)).toMatchObject({ status: 'not_known' });
+        expect.soft(await read(outsiderToken)).toEqual({ conditionId: condition.id, status: 'not_known', reason: 'no_access', detail: 'review_not_found' });
+
+        await db.reviewRequestedReviewer.create({ data: { ...round,
+            principalKey: `account:${owner.id}`, principal: { kind: 'account', accountId: owner.id }, required: true,
+            eligibleAccounts: { create: { accountId: owner.id } } } });
+        expect.soft(await read()).toMatchObject({ status: 'not_known' });
+        await db.reviewVerdict.create({ data: { ...round, accountId: owner.id, verdict: 'request_changes' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', reason: 'review_requested_changes' });
+        await db.reviewVerdict.updateMany({ where: round, data: { verdict: 'approve' } });
+
+        const findingId = randomUUID();
+        await db.reviewComment.create({ data: { ...round, id: findingId, threadId: findingId, accountId: owner.id,
+            findingIdentity: 'finding', findingSeverity: 'blocker', state: 'open', reviewTriageStatus: 'accept',
+            flagsJson: '{}', anchorJson: '{}', snapshotEnvelopeJson: '{}', bodyEnvelopeJson: '{}', bodyVersion: 1,
+            authorJson: '{}', editsJson: '[]', dispositionsJson: '{}', transitionsJson: '[]',
+            serverRevision: 1, createdAt: 1n, updatedAt: 1n } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', evidence: reference });
+        await db.reviewComment.update({ where: { id: findingId }, data: { state: 'resolved' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_known', evidence: reference });
+        await db.reviewComment.update({ where: { id: findingId }, data: { state: 'open' } });
+        expect.soft(await read()).toMatchObject({ status: 'not_met', evidence: reference });
+
+        await db.reviewComment.delete({ where: { id: findingId } });
+        await start({ ...initial, newRound: true, startedAt: 3, initialState: 'running' });
+        expect.soft(await read()).toMatchObject({ status: 'met', evidence: reference });
+    });
+
+    it('finishes a Goal on its Review only for the person who asked, wherever the Goal is finished', async () => {
+        const person = async () => {
+            const { id } = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const token = await auth.createToken(id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            return { id, credentials: { token, encryption: null } };
+        };
+        // The requester's Session runs on a computer that is signed in as somebody else.
+        const [installed, requester, stranger] = [await person(), await person(), await person()];
+        const machineId = randomUUID();
+        const head = 'c'.repeat(40), comparisonId = 'a'.repeat(64);
+        const locator = { providerId: 'github', repository: 'example/original', number: 17 };
+        const round = { reviewId: randomUUID(), roundOrdinal: 1 };
+        const condition = { kind: 'qualitative', id: 'review', name: 'Review', words: 'Review is clear',
+            mustStay: true, proof: 'independent', source: { kind: 'review', round } } as const;
+        const metadata = { path: harness.baseDir, machineId, host: 'fixture', sessionWorkStateV1: { v: 1, backendId: 'happier', updatedAt: 1,
+            items: [{ id: 'goal:happier', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship checkout',
+                updatedAt: 1, revision: 'goal-1', conditions: [condition] }] } };
+        const createSession = async (active: boolean) => {
+            const owned = createSessionOwnerMetadataV1({ metadata });
+            if (!owned.ok) throw new Error('Expected canonical Session owner metadata');
+            return await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', active,
+                metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata })),
+                ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owned.ownerMetadata)) } });
+        };
+        const goalNow = async (sessionId: string) => JSON.stringify(await db.session.findUnique({ where: { id: sessionId },
+            select: { metadata: true, ownerMetadata: true } }));
+        // The computer that reads the pull request, and this computer's own registration, are outside Home.
+        const capture = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) throw new Error(`unexpected_machine_effect:${request.method}`);
+            return { success: true, observation: { kind: 'pullRequestHead', locator, headOid: head } };
+        });
+        const registration = vi.spyOn(machineRegistration, 'readMachineRegistration')
+            .mockResolvedValue({ machineId, accountId: installed.id });
+        onTestFinished(() => { capture.mockRestore(); registration.mockRestore(); });
+
+        const turnOf = (accountId: string, sessionId: string) => ({ requestRef: 'turn', origin: null,
+            requester: { serverId: 'home', accountId }, persona: { serverId: 'home', sessionId } });
+        const refused = (reason: string) => ({ ok: false, errorCode: 'goal_conditions_open', error: expect.stringContaining(reason) });
+        const unnamed = 'action_account_scope_changed', anotherPerson = 'permission_denied';
+        const finish = { status: 'complete' as const, expectedRevision: 'goal-1' };
+
+        await runWithServerHttpBaseUrl(origin, async () => {
+            await createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(createCredentialedAccountArtifactStore(requester.credentials)))
+                .start({ reviewId: round.reviewId, title: 'Requested review', subjectKind: 'repository', sourceKind: 'direct',
+                    reviewerIds: ['reviewer'], initialState: 'completed', startedAt: 1, reviewedHead: head, comparisonId,
+                    comparisonCapture: { target: { kind: 'machine', machineId },
+                        input: { cwd: harness.baseDir, comparisonId, source: { kind: 'pullRequest', locator } } } });
+            const executorFor = (who: typeof requester) => createCliActionExecutorFromCredentials({ credentials: who.credentials,
+                serverId: 'home', serverApiUrl: origin });
+
+            // A Workflow check, whose context of an ordinary Run names no Account.
+            const runContext = (cause?: string) => {
+                const runOrigin = { originSessionId: 'origin', ...(cause ? { actionRequestAttributionV1: turnOf(cause, 'origin') } : {}) };
+                return { runOrigin, context: { ...buildWorkflowActionContext({ runId: 'run', origin: runOrigin,
+                    authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' } }), serverId: 'home' } };
+            };
+            const workflowCheck = (who: typeof requester, cause?: string) => {
+                const { runOrigin, context: runAction } = runContext(cause);
+                const read = createWorkflowGoalReviewReader({ accountId: who.id, token: who.credentials.token, credentials: who.credentials,
+                    origin: runOrigin, serverHttpBaseUrl: origin,
+                    execute: (actionId, input, context) => executorFor(who).execute(actionId, input, context),
+                    buildActionContext: () => runAction });
+                return read(round, { originSessionId: 'origin' } as Parameters<typeof read>[1]);
+            };
+            expect.soft(await workflowCheck(requester)).toMatchObject({ admitted: true, facts: { roundOrdinal: 1 } });
+            expect.soft(await workflowCheck(requester, requester.id)).toMatchObject({ admitted: true });
+            expect.soft(await workflowCheck(requester, stranger.id)).toMatchObject({ admitted: false, reason: unnamed });
+            expect.soft(await workflowCheck(installed)).toMatchObject({ admitted: false, reason: 'review_not_found' });
+
+            // A stopped Session's Goal, finished by an Agent Session.
+            const stopped = await createSession(false), kept = await createSession(false);
+            const stored = await goalNow(stopped.id), keptGoal = await goalNow(kept.id);
+            const agent = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
+                actionCaller: { kind: 'session' as const, sessionId: stopped.id, starterDepth: 0, turnDepth: 1 } };
+            const finishStopped = (context: Record<string, unknown>, sessionId = stopped.id) => createCliActionDeps({ token: requester.credentials.token,
+                credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: origin,
+                stageWorkStateMutation: async () => {},
+            }).sessionGoalSet({ sessionId, ...finish, context: { ...agent, ...context } });
+            expect.soft(await finishStopped({})).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped({ runtimeAccountId: installed.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, stopped.id) }))
+                .toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(stopped.id)).toBe(stored);
+            expect.soft(await finishStopped({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(requester.id, stopped.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            expect.soft(await goalNow(stopped.id)).not.toBe(stored);
+
+            // The same Goal, finished by the last step of a Keep going Run.
+            const lastStep = (cause?: string) => nameWorkflowGoalAccount(runContext(cause).context, requester.id);
+            expect.soft(await finishStopped({ ...runContext().context }, kept.id)).toMatchObject(refused(unnamed));
+            expect.soft(await finishStopped(lastStep(stranger.id), kept.id)).toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(kept.id)).toBe(keptGoal);
+            expect.soft(await finishStopped(lastStep(requester.id), kept.id)).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+
+            // A stopped Session on the requester's other computer. Only the delivery between the two is left out.
+            const elsewhere = randomUUID(), farMetadata = { ...metadata, machineId: elsewhere, host: 'elsewhere', homeDir: '/home/elsewhere' };
+            const farSession = async () => {
+                const owned = createSessionOwnerMetadataV1({ metadata: farMetadata });
+                if (!owned.ok) throw new Error('Expected canonical Session owner metadata');
+                return await db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', active: false,
+                    metadataLayoutVersion: 1, metadata: JSON.stringify(projectSessionSharedMetadataV1({ metadata: farMetadata })),
+                    ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1(owned.ownerMetadata)) } });
+            };
+            const farHandlers = new Map<string, (request: unknown, context: unknown) => Promise<unknown>>();
+            registerMachineSessionGoalRpcHandlers({
+                rpcHandlerManager: { registerHandler: (method: string, handler: never) => { farHandlers.set(method, handler); } } as never,
+                deps: { currentMachineId: elsewhere, readStoredCredentials: async () => requester.credentials, stageWorkStateMutation: async () => {},
+                    createCliActionDeps: params => createCliActionDeps({ ...params, serverId: 'home', serverHttpBaseUrl: origin }) },
+            });
+            const relay = vi.spyOn(machineRpc, 'callMachineRpc').mockImplementation(async call => {
+                registration.mockResolvedValue({ machineId: elsewhere, accountId: requester.id });
+                try {
+                    // Home says whose sign-in calls, and that is the requester's for every turn.
+                    return await farHandlers.get(call.method)!(call.request, { signal: new AbortController().signal, callerAuthority: 'account_automation',
+                        machineAdmission: { actorAccountId: requester.id, custodianAccountId: requester.id, machineId: elsewhere,
+                            installationId: 'installation', role: 'manage', encryptionMode: 'plain' } });
+                } finally { registration.mockResolvedValue({ machineId, accountId: installed.id }); }
+            });
+            const far = await farSession(), farGoal = await goalNow(far.id);
+            const finishFar = async (context: Record<string, unknown>) => await createCliActionDeps({ token: requester.credentials.token,
+                credentials: requester.credentials, sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: origin,
+            }).sessionGoalSet({ sessionId: far.id, ...finish, context: { ...agent, ...context } });
+            expect.soft(await finishFar({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(stranger.id, far.id) }))
+                .toMatchObject(refused(anotherPerson));
+            expect.soft(await finishFar({ runtimeAccountId: requester.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishFar({ actionRequestAttributionV1: turnOf(requester.id, far.id) })).toMatchObject({ ok: false });
+            expect.soft(await finishFar(lastStep(stranger.id))).toMatchObject(refused(anotherPerson));
+            expect.soft(await goalNow(far.id)).toBe(farGoal);
+            expect.soft(await finishFar({ runtimeAccountId: requester.id, actionRequestAttributionV1: turnOf(requester.id, far.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            const farRun = await farSession();
+            expect.soft(await createCliActionDeps({ token: requester.credentials.token, credentials: requester.credentials, sessionId: '', mode: 'plain',
+                ctx: null, serverId: 'home', serverHttpBaseUrl: origin }).sessionGoalSet({ sessionId: farRun.id, ...finish, context: lastStep(requester.id) }))
+                .toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+            relay.mockRestore();
+
+            // A running Session: its own Goal handlers and Review reader, with the write to Home left out.
+            const openRunning = (sessionId: string, initial: Record<string, unknown>, rpc?: RpcHandlerManager) => {
+                let live = initial;
+                const handlers = new Map<string, (request: unknown, context: RpcHandlerContext) => unknown>();
+                const readLive = (accountId: string | undefined) => createLiveGoalReviewReader({ sessionId, accountId,
+                    serverId: 'home', serverHttpBaseUrl: origin, readServerIdentityId: () => undefined,
+                    readAccountCredentials: async () => requester.credentials });
+                registerSessionControlHandlers(rpc ?? { registerHandler: (method: string, handler: never) => { handlers.set(method, handler); } } as never, {
+                    getSessionMetadata: () => live as never,
+                    sessionRuntimeControls: { setGoal: async () => {}, clearGoal: async () => {} },
+                    readGoalReviewRound: readLive(requester.id),
+                    goalConditionWriter: { canWriteOwnerMetadata: () => true, canWriteGoalConditions: () => true,
+                        updateGoalConditions: async request => {
+                            const saved = 'metReviewConditionIds' in request
+                                ? completeSessionGoalWithReviewsV1(live, request.expectedRevision, request.metReviewConditionIds, 2)
+                                : 'conditions' in request ? writeSessionGoalConditionFieldsV1(live, request, 2) : null;
+                            if (!saved) throw new Error('Unexpected Goal write');
+                            if (!saved.ok) return saved;
+                            live = saved.metadata;
+                            return { workState: saved.workState };
+                        } },
+                });
+                return { handlers, readLive, current: () => live };
+            };
+
+            // Its Goal, finished by its own Agent.
+            const running = await createSession(true);
+            const { handlers, readLive, current } = openRunning(running.id, metadata);
+            const finishLive = (context: Partial<RpcHandlerContext>) => handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!(finish,
+                { signal: new AbortController().signal, callerAuthority: 'account_automation', ...context } as RpcHandlerContext);
+            const turn = (accountId?: string, sessionId = running.id) => ({ sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 1 }, sourceTurnId: 'turn', callerPermissionMode: 'read-only',
+                requestId: randomUUID(), causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+                ...(accountId ? { actionRequestAttributionV1: turnOf(accountId, sessionId) } : {}) }) });
+            expect.soft(await finishLive({})).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive(turn(undefined, stopped.id))).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive({ actingAccountId: stranger.id })).toMatchObject(refused(unnamed));
+            expect.soft(await finishLive(turn(stranger.id))).toMatchObject(refused(anotherPerson));
+            expect.soft(current()).toBe(metadata);
+            expect.soft(await readLive(undefined)(round, { signal: new AbortController().signal }))
+                .toMatchObject({ admitted: false, reason: 'not_authenticated' });
+            expect.soft(await finishLive(turn(requester.id))).toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+
+            // Another one, reached through Home by its owner and by somebody it is shared with.
+            const shared = await createSession(true);
+            const machine = await db.machine.create({ data: { id: machineId, accountId: installed.id, installationId: randomUUID(), active: true,
+                metadata: encodePlainMachineStoredContent({ host: 'fixture', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2, 3] } } } });
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: installed.id, machineId,
+                principal: { kind: 'account', accountId: requester.id }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: requester.id, machineId, sessionId: shared.id, data: 'opaque-session-key' })))
+                .toMatchObject({ ok: true });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: shared.id, createdByAccountId: requester.id, accountId: stranger.id, accessLevel: 'edit' } });
+            const rpc = new RpcHandlerManager({ scopePrefix: shared.id, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain', logger: () => {},
+                authorizeRequest: createSessionRpcAuthorization({ sessionId: shared.id, localMachineId: machineId, serverUrl: origin,
+                    isClosed: () => false, readHomeServerIdentityId: () => undefined }) });
+            const { conditions: _none, ...plainGoal } = metadata.sessionWorkStateV1.items[0]!;
+            const sharedGoal = openRunning(shared.id, { ...metadata, sessionWorkStateV1: { ...metadata.sessionWorkStateV1, items: [plainGoal] } }, rpc);
+            // Socket.IO's delivery is left out; what Home sends goes to the Session's own receiver.
+            const binding = await resolveSessionScopedSocketBinding({ userId: requester.id, machineId, sessionId: shared.id });
+            if (!binding.ok) throw new Error('Session binding refused');
+            const accountStoredContentCompatibility = evaluateAccountStoredContentSocketCompatibility(
+                buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION)).evaluation;
+            const sent: Record<string, unknown>[] = [];
+            const target = createAuthenticatedFakeSocket({ id: randomUUID(), data: { clientType: 'session-scoped', userId: requester.id,
+                accountStoredContentCompatibility, sessionScopedBinding: binding.binding }, timeout: () => ({ emitWithAck: async (_event: string, request: Record<string, unknown>) => {
+                    sent.push(request);
+                    return await rpc.handleRequest(request as never, undefined, 'authenticated_home_socket');
+                } }) });
+            const io = new Server(), presence = createSessionPublisherPresence();
+            onTestFinished(() => { io.sockets.sockets.clear(); });
+            io.sockets.sockets.set(target.id, target as unknown as Socket);
+            io.sockets.adapter.rooms.set(getAccountSessionSocketRoom(requester.id, shared.id), new Set([target.id]));
+            expect(await presence.registerPublisher({ socket: target, binding: { accountId: requester.id, machineId: machine.id, sessionId: shared.id },
+                completeActivitySnapshot: { state: 'unknown', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            const through = async (who: typeof requester, authority: 'present_user' | 'account_automation') => {
+                const kind = authority === 'present_user' ? 'account' : 'terminal';
+                const token = await auth.createToken(who.id, undefined, { signIn: { none: 'readiness' }, kind, authority });
+                const caller = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: { userId: who.id, clientType: 'user-scoped', authTokenKind: kind,
+                    authAuthority: authority, accountStoredContentCompatibility } }), { handshake: { auth: { token } } });
+                registerSocketRpcHandlers({ userId: who.id, socket: caller as unknown as Socket, io, sessionPublisherPresence: presence });
+                return async (rpcMethod: string, params: Record<string, unknown>) => {
+                    const method = `${shared.id}:${rpcMethod}`;
+                    io.sockets.adapter.rooms.set(buildRpcMethodRoom({ userId: requester.id, method }), new Set([target.id]));
+                    const callback = vi.fn();
+                    const expectedRevision = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(sharedGoal.current()))?.revision;
+                    await triggerSocketHandler(caller, SOCKET_RPC_EVENTS.CALL, { method, params: { ...params, expectedRevision } }, callback);
+                    return callback.mock.calls[0]?.[0] as unknown;
+                };
+            };
+            const save = SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, end = SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT;
+            const ownerStamp = { kind: 'session.write', sessionId: shared.id, authority: 'sessionOwner' };
+            const saved = (conditions: unknown[]) => ({ ok: true, result: { workState: { items: [{ conditions }] } } });
+            const accountChange = { ok: true, result: { ok: false, errorCode: 'permission_denied' } };
+            const [guest, owner] = [await through(stranger, 'present_user'), await through(requester, 'present_user')];
+            // What the Review says would be read with the owner's sign-in, so only the owner names one.
+            const untouched = sharedGoal.current();
+            expect.soft(await guest(save, { conditions: [condition] })).toMatchObject(accountChange);
+            expect.soft(sent.at(-1)).toMatchObject({ authorization: { kind: 'session.write', sessionId: shared.id } });
+            expect.soft(sent.at(-1)).not.toHaveProperty('authorization.authority');
+            expect.soft(sharedGoal.current()).toBe(untouched);
+            expect.soft(await owner(save, { conditions: [condition] })).toMatchObject(saved([condition]));
+            const otherRound = { ...condition, source: { kind: 'review', round: { ...round, roundOrdinal: 2 } } };
+            expect.soft(await guest(save, { conditions: [otherRound] })).toMatchObject(accountChange);
+            expect.soft(await guest(save, { conditions: [{ ...condition, id: 'copied' }] })).toMatchObject(accountChange);
+            const reworded = { ...condition, words: 'Nothing is open' };
+            expect.soft(await guest(save, { conditions: [reworded] })).toMatchObject(saved([reworded]));
+
+            // Finished by a program: Home says which call is the owner's, and only that one reads the Review.
+            const beforeEnd = sharedGoal.current();
+            expect.soft(await (await through(stranger, 'account_automation'))(end, { status: 'complete' })).toMatchObject({ ok: true, result: refused(unnamed) });
+            expect.soft(sent.at(-1)).not.toHaveProperty('authorization.authority');
+            expect.soft(sharedGoal.current()).toBe(beforeEnd);
+            expect.soft(await (await through(requester, 'account_automation'))(end, { status: 'complete' }))
+                .toMatchObject({ ok: true, result: { workState: { items: [{ status: 'complete' }] } } });
+            expect.soft(sent.at(-1)).toMatchObject({ callerAuthority: 'account_automation', authorization: ownerStamp });
+        });
+    });
+
     it('reads persisted findings beyond one page and only the current requested-person verdict', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reviewId = randomUUID();
@@ -2051,10 +2415,10 @@ describe('Review read Actions through authenticated HTTP', () => {
             { roundOrdinal: 1, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: false },
             { roundOrdinal: 2, hasOpenFinding: null, requiredRepliesSettled: true, changesRequested: true },
         ]));
-        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
+        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: origin }));
         const read = (roundOrdinal?: number) => executor.execute('review.get',
             { reviewId, ...(roundOrdinal === undefined ? {} : { roundOrdinal }) },
-            { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
+            { surface: 'cli', authority: 'present_user', serverId: 'home', bypassApprovals: true });
         const opened = await read();
         expect(opened).toMatchObject({ ok: true, result: {
             review: { state: 'completed', currentRoundOrdinal: 2, counts: {
@@ -2098,8 +2462,8 @@ describe('Review read Actions through authenticated HTTP', () => {
         const current = await make(owner.id, 2);
         const hidden = await make(outsider.id, 3);
         const token = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: origin, serverHttpBaseUrl: origin }));
-        const context = { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true } as const;
+        const executor = createActionExecutor(createAccountServerActionDeps({ token, serverId: 'home', serverHttpBaseUrl: origin }));
+        const context = { surface: 'cli', authority: 'present_user', serverId: 'home', bypassApprovals: true } as const;
         const first = await executor.execute('reviews.list', { limit: 1, workflowId }, context);
         expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { items: [{ reviewId: current, counts: { total: 0, needsDecision: 0 } }], cursor: expect.any(String) } });
         if (!first.ok) throw new Error('Expected owner read');

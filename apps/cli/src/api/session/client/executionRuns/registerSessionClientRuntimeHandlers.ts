@@ -84,6 +84,7 @@ import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/man
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createLiveGoalReviewReader } from '@/session/goalControls/liveGoalReviewReader';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
     createRestrictedCurrentSessionListActionDependency,
@@ -1372,6 +1373,11 @@ export function registerSessionClientRuntimeHandlers(
             : {}),
         getSessionMetadata: () => params.getSessionMetadata(),
         goalConditionWriter: params.session,
+        readGoalReviewRound: createLiveGoalReviewReader({
+            sessionId: params.sessionId, accountId: runtimeAccountId, serverId: approvalServerId,
+            serverHttpBaseUrl: approvalServerApiUrl, readServerIdentityId: () => params.session?.getServerIdentityId?.(),
+            readAccountCredentials: readOwnerAccountCredentials,
+        }),
         isUsageLimitRecoveryEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: params.serverUrl }),
         sessionRuntimeControls: params.sessionRuntimeControls ?? null,
         revalidateExplicitUserRequest: params.revalidateExplicitUserRequest,

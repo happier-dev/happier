@@ -18,6 +18,9 @@ import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/cont
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ReviewArtifactBodyV1Schema, ReviewArtifactHeaderV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { WorkflowRunReadingsRequestV1Schema, WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -1281,4 +1284,53 @@ it.each(['report', 'number page'] as const)('opens an editable experiment from t
     await app.until(() => starts.length === 1 && !app.find('experiment-start-window'));
     expect(starts[0]?.inputs).toMatchObject({ measurement: './measure-orders', goodEnough: { comparator: 'gt', target: '55' }, objective: 'Orders', note: evidence });
     expect(automations.rows.size).toBe(1);
+});
+
+it('lets a round of a Review from this Session answer a Goal condition, and another answer take its place', async () => {
+    await restoreOrders([60]);
+    const { scope } = captureActiveServerAccountScopeLifetime()!;
+    const reviewId = 'checkout-review';
+    const range = { kind: 'revisionRange' as const, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) };
+    const round = (ordinal: number) => ({ ordinal, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['reviewer'], runs: [], comparisonId: 'b'.repeat(64),
+        comparisonCapture: { target: { kind: 'machine', machineId: MACHINE }, input: { comparisonId: 'b'.repeat(64), cwd: '/repo', source: range } } });
+    const stored = account.home.artifacts(scope.serverId);
+    stored.replaceStoredRow(createPlainArtifactHttpFixture({ id: reviewId, title: 'Checkout on phones', isDecrypted: true, ownerAccountId: scope.accountId, access: 'owner',
+        header: ReviewArtifactHeaderV1Schema.parse({ kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId, title: 'Checkout on phones' }),
+        body: JSON.stringify(ReviewArtifactBodyV1Schema.parse({ v: 1, rounds: [round(1), round(2)] })),
+        storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, scope.accountId));
+    // The list sends the content only, without the store's own columns.
+    const { approvalState: _state, approvalSessionId: _session, ...content } = stored.read(reviewId)!;
+    const asked: unknown[] = [];
+    account.home.answer(scope.serverId, 'POST /v1/reviews/list', { select: body => {
+        asked.push(body);
+        return { body: { cursor: null, items: [{ reviewId, projectSourceId: null, workflowId: null, workflowRunId: null, subjectKind: 'comparison', sourceKind: 'direct', sourceSessionId: 'this-session',
+            state: 'completed', currentRoundOrdinal: 2, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+            needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false, requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
+            roundEvidence: { contentArtifact: ArtifactHttpReadV1Schema.parse(content),
+                rounds: [1, 2].map(roundOrdinal => ({ roundOrdinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false })) } }] } };
+    } });
+    let drafts: React.ComponentProps<typeof SessionGoalScriptConditions>['drafts'] = [{ id: 'ok', name: '', target: '', proof: 'self' }];
+    function Goal() {
+        const [value, setValue] = React.useState(drafts);
+        drafts = value;
+        return <SessionGoalScriptConditions sessionId="this-session" serverId={scope.serverId} drafts={value} onChange={setValue} />;
+    }
+    const app = await openApp(<Goal />);
+    await app.until(() => asked.length > 0);
+    expect(JSON.stringify(asked[0])).toContain('this-session');
+    await app.press('session-goal-condition-edit-ok-proof');
+    await app.press(`session-goal-condition-edit-ok-review-${reviewId}`);
+    // The person sees which Review it is. What everybody in the Session reads doesn't say it.
+    expect(app.text()).toContain('Checkout on phones');
+    expect(drafts[0]).toMatchObject({ proof: 'independent', review: { reviewId, roundOrdinal: 2 } });
+    expect(drafts[0]!.name).not.toBe('');
+    expect(JSON.stringify(drafts)).not.toContain('Checkout on phones');
+    await app.press('session-goal-condition-edit-ok-round');
+    await app.press('session-goal-condition-edit-ok-round-1');
+    expect(drafts[0]!.review).toEqual({ reviewId, roundOrdinal: 1 });
+    await app.press('session-goal-condition-edit-ok-proof');
+    await app.press('session-goal-condition-edit-ok-person');
+    expect(drafts[0]).toMatchObject({ proof: 'person' });
+    expect(drafts[0]!.review).toBeUndefined();
+    expect(app.find('session-goal-condition-edit-ok-round')).toBeNull();
 });

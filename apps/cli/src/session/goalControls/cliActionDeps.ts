@@ -1,3 +1,4 @@
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import type { logger } from '@/ui/logger';
@@ -69,6 +70,19 @@ export function createCliGoalActionDeps(
         { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, { sessionId });
     }
 
+    // Whoever admitted this call named its Account. A call that names nobody reads no Review: the reader refuses it.
+    const actorAccountId = context?.runtimeAccountId ?? context?.machineAdmission?.actorAccountId ?? context?.actingAccountId;
+    const credentials = params.credentials;
+    const readReviewRound: Parameters<typeof routeSessionGoalControl>[0]['readReviewRound'] = async round => {
+      const [{ readCliReviewRoundEvidence }, { openGoalReviewHost }] = await Promise.all([
+        import('@/agent/reviews/readReviewRoundEvidence'), import('./goalReviewCompletion')]);
+      return await readCliReviewRoundEvidence(round, {
+        ...await openGoalReviewHost({ credentials, serverId: params.serverId, serverHttpBaseUrl: params.serverHttpBaseUrl,
+          serverIdentityId: params.serverIdentityId }),
+        context: { serverIdentityId: params.serverIdentityId, ...context, ...(signal ? { signal } : {}),
+          ...(actorAccountId ? { runtimeAccountId: actorAccountId } : {}) },
+      });
+    };
     const relayGoal: NonNullable<Parameters<typeof routeSessionGoalControl>[0]['callMachineGoalRpc']> = async ({ machineId,
       operation: machineOperation, request: goalRequest, resumeInactiveWithInitialGoal }) => await callMachineAction({
         machineId, timeoutMs: null,
@@ -84,6 +98,9 @@ export function createCliGoalActionDeps(
       });
     const agentGoalContext = operation === 'set' && options?.context?.actionCaller?.kind === 'session'
       ? options.context : undefined;
+    const actsForAnotherPerson = isUnapprovedWorkForAnotherPersonV1({ ...context, runtimeAccountId: actorAccountId });
+    const actsForNobody = authority !== 'present_user' && (!actorAccountId || agentGoalContext !== undefined
+      && !agentGoalContext.actionRequestAttributionV1?.requester && agentGoalContext.presentUserApproval?.decidingAccountId !== actorAccountId);
     const method = operation === 'get' ? SESSION_RPC_METHODS.SESSION_GOAL_GET
       : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR
         : request && hasSessionGoalConditionMutationV1(request) ? SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
@@ -102,7 +119,7 @@ export function createCliGoalActionDeps(
         currentMachineId: normalizeStringValue(params.rawSession?.machineId)
           ?? normalizeStringValue(metadata?.machineId),
         operation,
-        ...(operation === 'set' ? { request } : {}),
+        ...(operation === 'set' ? { request, readReviewRound, actsForAnotherPerson, actsForNobody } : {}),
         signal,
         ...(authority ? { executionAuthority: authority } : {}),
         stageWorkStateMutation: params.stageWorkStateMutation,
@@ -161,7 +178,7 @@ export function createCliGoalActionDeps(
         objective: request.objective, resumeInactiveWithInitialGoal: options?.resumeInactiveWithInitialGoal,
       }),
       stageWorkStateMutation: params.stageWorkStateMutation,
-      ...(operation === 'set' ? { request } : {}),
+      ...(operation === 'set' ? { request, readReviewRound, actsForAnotherPerson, actsForNobody } : {}),
       // Goal preparation, native confirmation and inactive resume share the
       // admitted caller's lifetime; transport setup keeps its own existing bound.
       callLiveSessionRpc: async () => agentGoalContext

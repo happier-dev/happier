@@ -61,6 +61,20 @@ describe('the conditions of a Goal', () => {
         expect(projectSessionGoalHeadline(at('r1', 'r1')).coverage).toBeUndefined();
     });
 
+    it('preserves the selected Review round when editing a condition’s words', () => {
+        const linked = { ...words, proof: 'independent' as const,
+            source: { kind: 'review' as const, round: { reviewId: 'review-1', roundOrdinal: 2 } } };
+        const drafts = goalConditionDrafts({ ...goal, conditions: [linked] });
+        expect(goalConditionsFromDrafts([linked], drafts.map(draft => ({ ...draft, target: 'All findings resolved' }))))
+            .toEqual([{ ...linked, words: 'All findings resolved' }]);
+        expect(goalConditionsFromDrafts([linked], drafts)).toBeNull();
+        expect(goalConditionsFromDrafts([linked], drafts.map(draft => ({ ...draft, review: { reviewId: 'review-1', roundOrdinal: 3 } }))))
+            .toEqual([{ ...linked, source: { kind: 'review', round: { reviewId: 'review-1', roundOrdinal: 3 } } }]);
+        // Somebody else says so now: the round goes with the Review.
+        expect(goalConditionsFromDrafts([linked], drafts.map(({ review: _review, ...draft }) => ({ ...draft, proof: 'person' as const }))))
+            .toEqual([{ ...words, proof: 'person' }]);
+    });
+
     it('counts only an answer to the Goal as it reads now', () => {
         const open = vi.fn();
         const answer = { conditionId: 'offer', invocation, verdict: 'met' as const, condition: { kind: 'qualitative' as const, name: words.name, words: words.words } };
@@ -101,6 +115,24 @@ describe('the conditions of a Goal', () => {
         views.past[0]?.onOpen?.();
         expect(openReview.mock.calls).toEqual([[currentRound], [earlierRound]]);
         expect(openRun).not.toHaveBeenCalled();
+    });
+
+    it('lets only a Review that was just read settle its condition, and says why it could not be read', () => {
+        const round = { reviewId: 'payments-review', roundOrdinal: 1 };
+        const reviewed: WorkflowGoalConditionV1 = { ...words, id: 'reviewed', kind: 'qualitative', words: 'Review is clear', proof: 'independent', source: { kind: 'review', round } };
+        const answer = { conditionId: 'reviewed', invocation, revision: 'r2', verdict: 'met' as const,
+            condition: { kind: 'qualitative' as const, name: reviewed.name, words: 'Review is clear' } };
+        const openReview = vi.fn();
+        const line = (conditionAnswers: SessionWorkStateItem['conditionAnswers'], ...read: Parameters<typeof buildSessionGoalConditionViews>[4][]) =>
+            buildSessionGoalConditionViews({ ...goal, conditions: [reviewed], conditionAnswers }, () => {}, undefined, openReview, ...read).items[0]!;
+        expect(line([answer])).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
+        expect(line([answer], [{ conditionId: 'reviewed', status: 'met' }])).not.toHaveProperty('open');
+        expect(line([answer], [{ conditionId: 'reviewed', status: 'not_met', reason: 'review_requested_changes' }])).toMatchObject({ state: { kind: 'notMet' }, open: 'missing' });
+        const unread = line(undefined, [{ conditionId: 'reviewed', status: 'not_known', reason: 'no_access', detail: 'permission_denied' }]);
+        expect(unread).toMatchObject({ open: 'missing', stuck: true, state: { kind: 'notKnown', detail: t('errors.permissionDenied') } });
+        expect(unread).not.toHaveProperty('unanswered');
+        unread.onOpen?.();
+        expect(openReview.mock.calls).toEqual([[round]]);
     });
 
     it('says what is missing for an answer, and how much of a list holds, instead of the host\'s own reasons', () => {

@@ -8258,6 +8258,8 @@ const ja: typeof en = {
         scriptSays: ({ name }) => `スクリプト: ${name}`,
         commandSays: ({ name }) => `コマンド: ${name}`,
         serviceSays: ({ name }) => `${name} から読み取り`,
+        reviewSays: ({ name }) => `レビュー: ${name}`,
+        whichRound: 'どのラウンドか',
         savedNumber: '保存した数値…',
         readNow: '今すぐ読み取る',
         readingNow: '読み取り中…',

@@ -476,7 +476,7 @@ describe('registerSessionHandlers session controls', () => {
 
   it('refuses automated completion of a live Goal without the current evidence and revision', async () => {
     const { registerSessionControlHandlers } = await import('./sessionControls');
-    const { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
     const { handlers, registrar } = createRegistrar();
     const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
       words: 'Checkout works.', mustStay: false, proof: 'self' };
@@ -494,7 +494,9 @@ describe('registerSessionHandlers session controls', () => {
         canWriteOwnerMetadata: () => true,
         canWriteGoalConditions: () => true,
         updateGoalConditions: async request => {
-          const saved = 'completeByPerson' in request
+          const saved = 'metReviewConditionIds' in request
+              ? completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, 2)
+            : 'completeByPerson' in request
               ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
               : writeSessionGoalConditionFieldsV1(metadata, request, 2);
           if (!saved.ok) return saved;
@@ -541,6 +543,15 @@ describe('registerSessionHandlers session controls', () => {
     metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [looked] }] } };
     await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
     expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+
+    // An Agent can finish a Goal that only its Review held open, and the Agent's own Goal ends with it. A host that
+    // can't read Reviews leaves it open.
+    clearGoal.mockClear();
+    const reviewed = { ...condition, id: 'reviewed', proof: 'independent', source: { kind: 'review', round: { reviewId: 'review', roundOrdinal: 1 } } };
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [reviewed] }] } };
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({ status: 'complete', expectedRevision: 'goal-1' }, automate))
+      .resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    expect(clearGoal).not.toHaveBeenCalled();
   });
 
   it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {

@@ -6,6 +6,9 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
+import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
+import { useReviewListItems } from '@/components/reviews/useReviewList';
 import { openProjectScriptPicker } from '@/components/projects/projectSetup/ProjectScriptPicker';
 import { readProjectManifestInEffect } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
@@ -22,7 +25,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 
-import { SessionGoalConditionsEditor, type SessionGoalCatalogSource, type SessionGoalReadingMeaning, type SessionGoalScriptSource } from './SessionGoalConditions';
+import { SessionGoalConditionsEditor, type SessionGoalCatalogSource, type SessionGoalReadingMeaning, type SessionGoalReview, type SessionGoalScriptSource } from './SessionGoalConditions';
 import { describeGoalNumber, describeGoalReadingProblem } from './sessionGoalConditionViews';
 
 /** The Goal's conditions while they are edited, with the project's reporting scripts as a place a number can come from. */
@@ -39,10 +42,19 @@ export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: 
         .map((name): SessionGoalScriptSource => ({
             kind: 'project_script', input: { workspace, selection: { kind: 'named', name } }, report: { kind: 'reading' },
         })), [manifest, workspace]);
+    // A Home without Reviews, or a Session without one, offers none.
+    const rows = useReviewListItems({ sourceSessionIds: [sessionId], includeRoundEvidence: true, limit: REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 },
+        { scope: binding?.scope ?? null, enabled: binding !== null });
+    const reviews = React.useMemo(() => (rows ?? []).map((row): SessionGoalReview => ({
+        id: row.reviewId, title: row.openedTitle || t('detailsSurface.review.title'),
+        rounds: (row.rounds ?? [{ ordinal: row.currentRoundOrdinal, state: row.state }]).map(({ ordinal, state }) => ({ ordinal, state: reviewStateLabel(state) }))
+            .sort((left, right) => left.ordinal - right.ordinal),
+    })), [rows]);
     return (
         <SessionGoalConditionsEditor
             {...editor}
             scripts={scripts}
+            reviews={reviews}
             pickSavedNumber={binding ? onPick => fireAndForget(import('@/components/workflows/checks/CheckNumberPickSheet')
                 .then(({ showCheckNumberPickSheet }) => showCheckNumberPickSheet({ lifetime: binding, onPickReading: onPick }))) : undefined}
             renderReading={({ source, ...line }) => source.kind === 'reading' ? (

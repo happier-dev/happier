@@ -4,9 +4,10 @@ import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewR
 import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, readCurrentSessionGoalConditionAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { SessionGoalCheckAnswerV1, SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { atWorkflowDecimalPrecision, formatWorkflowDecimal, parseWorkflowMeasurementDecimal, type WorkflowExactDecimal } from '@happier-dev/protocol/workflows/workflowDecimalV1';
-import type { WorkflowGoalConditionV1, WorkflowGoalEvidenceReasonV1, WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { readWorkflowGoalReviewSourceV1, type WorkflowGoalConditionV1, type WorkflowGoalConditionVerdictV1, type WorkflowGoalEvidenceReasonV1, type WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
+import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -199,6 +200,14 @@ function answerState(
     };
 }
 
+/** What the named Review says; one that couldn't be read isn't known, with its owner's reason. */
+function reviewState({ status, detail }: Pick<WorkflowGoalConditionVerdictV1, 'status' | 'detail'>): GoalConditionLineState {
+    if (status === 'met') return { kind: 'met', label: t('goalControl.conditions.met') };
+    if (status === 'not_met') return { kind: 'notMet', label: t('goalControl.conditions.notMet') };
+    const why = detail && resolveActionExecutionFailureMessage({ ok: false, errorCode: detail, error: detail }, t('common.requestFailed'));
+    return { kind: 'notKnown', label: t('goalControl.conditions.notKnown'), ...(why ? { detail: why } : {}) };
+}
+
 /** Who answered, as the reader knows them, and the moment the ages are told from. */
 export type ConditionPeople = Readonly<{ nameOf: (accountId: string) => string | null; isYou?: (accountId: string) => boolean; now: number }>;
 
@@ -239,17 +248,19 @@ export function readGoalConditionPeople(goal: SessionWorkStateItem | null): read
 
 /**
  * The Goal's conditions as lines. Only an answer to the Goal as it reads now counts; what an earlier wording was
- * told stands below, newest first.
+ * told stands below, newest first. `reviews` is what the named Reviews say now: only that settles their conditions.
  */
 export function buildSessionGoalConditionViews(
     goal: SessionWorkStateItem,
     openInvocation: (invocation: WorkflowAcceptedInvocationAddressV1) => void,
     people: ConditionPeople = { nameOf: () => null, now: Date.now() },
     openReview?: (round: ReviewRoundBindingV1) => void,
+    reviews: readonly WorkflowGoalConditionVerdictV1[] = [],
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
     const currentAnswers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
-    const reached = areSessionGoalConditionsMetV1(goal);
+    const metReviews = reviews.filter(review => review.status === 'met').map(review => review.conditionId);
+    const reached = areSessionGoalConditionsMetV1(goal, metReviews);
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
         const check = answers.find(isGoalCheckAnswer);
@@ -265,20 +276,24 @@ export function buildSessionGoalConditionViews(
             const scope = entry.answer === undefined ? entry.condition : entry.answer.condition;
             return id === condition.id && entry.reason && hasRemovedSessionGoalCasesV1(scope.caseIds, condition.caseIds);
         });
-        const state = answerState(answer, condition.kind, people, condition.proof, fewerCases);
-        const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }) ? undefined
+        const reviewSource = readWorkflowGoalReviewSourceV1(condition);
+        const review = reviews.find(candidate => candidate.conditionId === condition.id);
+        const verdict = review?.status ?? answer?.verdict;
+        const state = reviewSource ? reviewState(review ?? { status: verdict ?? 'not_known' })
+            : answerState(answer, condition.kind, people, condition.proof, fewerCases);
+        const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }, metReviews) ? undefined
             : state.kind === 'met' && condition.proof !== 'person' ? 'checkedAgain' as const : 'missing' as const;
         return {
             id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition),
             state: state.kind === 'met' && open === 'missing' && !said ? { ...state, needsYou: true } : state,
             ...(open ? { open } : {}),
-            ...(answer ? {} : { unanswered: true as const }),
+            ...(answer || review ? {} : { unanswered: true as const }),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
-            ...goalAnswerLink(answer, openInvocation, openReview),
+            ...(reviewSource && openReview ? { onOpen: () => openReview(reviewSource.round) } : goalAnswerLink(answer, openInvocation, openReview)),
             // A reached Goal has nothing left to confirm, but a yes too many can still be taken back.
             ...(condition.proof === 'person' && (goal.status !== 'complete' || reached) ? { personAnswer: said?.person.answer ?? null } : {}),
             // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
-            ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
+            ...(verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
         };
     });
     const current = new Set((goal.conditions ?? []).map(condition => condition.id));
@@ -313,6 +328,7 @@ export function buildSessionGoalConditionViews(
 export function goalConditionDrafts(goal: SessionWorkStateItem | null): readonly SessionGoalConditionDraft[] {
     return (goal?.conditions ?? []).map(condition => ({
         id: condition.id, name: condition.name, proof: condition.proof,
+        ...(condition.kind === 'qualitative' && 'source' in condition ? { review: condition.source.round } : {}),
         ...(condition.kind === 'measure' && condition.source ? {
             target: condition.source.kind === 'reading' ? shownGoalNumber(condition.target, condition.unit) : condition.target,
             source: { from: condition.source, comparator: condition.comparator, unit: condition.unit,
@@ -356,7 +372,14 @@ export function goalConditionsFromDrafts(
                 : { ...criterion, ...measures, source: from };
             return [before && sameStrictJsonValue(before, next) ? before : next];
         }
-        const sourceTaken = before?.kind === 'measure' && before.source !== undefined;
+        if (draft.review) {
+            if (!name && !target) return [];
+            const next: WorkflowGoalConditionV1 = { id: draft.id, name: name || target, kind: 'qualitative', words: target || name,
+                mustStay: before?.mustStay ?? false, proof: 'independent', ...(before?.caseIds ? { caseIds: before.caseIds } : {}),
+                source: { kind: 'review', round: draft.review } };
+            return [before && sameStrictJsonValue(before, next) ? before : next];
+        }
+        const sourceTaken = before !== undefined && 'source' in before && before.source !== undefined;
         if (before && !sourceTaken && before.name === name && describeGoalConditionTarget(before) === target) {
             return [before.proof === draft.proof ? before : { ...before, proof: draft.proof }];
         }

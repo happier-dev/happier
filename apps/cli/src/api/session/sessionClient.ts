@@ -50,7 +50,7 @@ import type { SessionActivityChangedResult } from '@/daemon/sessions/sessionActi
 import type { SessionPersonalFollowCommit, SessionProviderInputConsumer } from './sessionClientPort';
 import type { CommittedTranscriptOriginal } from './transcriptPort';
 import { captureSessionFollowRuleSourceEvidence, captureSemanticSessionFollowRuleSourceEvidence, readSessionFollowSemanticSourceEvent } from '@/agent/runtime/session/follow/sessionFollowRuleSourceEvidence';
-import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { hasEffectiveSessionGoalChange } from '@/session/goalControls/commitGoalFollowOccurrence';
 import { projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -3424,6 +3424,8 @@ export class ApiSessionClient extends EventEmitter {
                 signal?.throwIfAborted();
                 const result = 'completeByPerson' in request
                     ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, now)
+                    : 'metReviewConditionIds' in request
+                    ? completeSessionGoalWithReviewsV1(metadata, request.expectedRevision, request.metReviewConditionIds, now)
                     : writeSessionGoalConditionFieldsV1(metadata, request, now);
                 reply = result.ok ? { workState: result.workState } : result;
                 return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;

@@ -8219,6 +8219,8 @@ const zhHant: typeof en = {
         scriptSays: ({ name }) => `指令碼：${name}`,
         commandSays: ({ name }) => `命令：${name}`,
         serviceSays: ({ name }) => `讀取自 ${name}`,
+        reviewSays: ({ name }) => `審查：${name}`,
+        whichRound: '哪一輪',
         savedNumber: '已儲存的數字…',
         readNow: '立即讀取',
         readingNow: '正在讀取…',

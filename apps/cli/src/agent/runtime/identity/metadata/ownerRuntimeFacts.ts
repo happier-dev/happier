@@ -4,7 +4,7 @@ import { z } from 'zod/mini';
 import { refuseDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
 
 import { SessionGoalConditionMutationV1Schema, SessionGoalExpectedRevisionV1Schema, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { SESSION_GOAL_CONDITIONS_OPEN, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionModesMetadata, SessionOwnerModeCatalogV2Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { applySessionRuntimeModes } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { applySessionControlsMetadata } from '@/agent/runtime/controls/publishSessionControlsMetadataBestEffort';
@@ -88,7 +88,7 @@ import {
 const runtime = SessionOwnerMetadataV1Schema.shape.runtime._zod.def.innerType.shape;
 export const SessionGoalConditionsWriteResultSchema = z.union([
   asHostProtocolZod(SessionWorkStateGetResponseV1Schema),
-  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, 'goal_objective_required', 'invalid_parameters']) }),
+  z.strictObject({ ok: z.literal(false), errorCode: z.enum([SESSION_GOAL_REVISION_CONFLICT, SESSION_GOAL_CONDITIONS_OPEN, 'goal_objective_required', 'invalid_parameters']) }),
 ]);
 export type SessionGoalConditionsWriteResult = z.infer<typeof SessionGoalConditionsWriteResultSchema>;
 
@@ -96,6 +96,11 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   goalConditions: z.optional(z.union([
     z.strictObject({
       completeByPerson: z.literal(true),
+      expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
+    }),
+    z.strictObject({
+      /** Review conditions the Session has just read as met for the person this completion acts for. */
+      metReviewConditionIds: z.array(z.string().check(z.minLength(1))),
       expectedRevision: asHostProtocolZod(SessionGoalExpectedRevisionV1Schema),
     }),
     z.strictObject({ conditionAnswer: asHostProtocolZod(SessionGoalAdmittedPersonAnswerV1Schema) }),

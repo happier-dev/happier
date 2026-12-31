@@ -37,7 +37,8 @@ import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/pro
 
 import type { Metadata } from '@/api/types';
 import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { admitGoalMutationWithReviews, type ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -278,6 +279,8 @@ export function registerSessionControlHandlers(
     sessionId?: string;
     getSessionMetadata?: (() => Metadata | null) | null;
     goalConditionWriter?: Pick<ApiSessionClient, 'canWriteGoalConditions' | 'canWriteOwnerMetadata' | 'updateGoalConditions'>;
+    /** Reads a Review round for the caller of this request. Without it a Review condition stays open. */
+    readGoalReviewRound?: (round: Parameters<ReadGoalReviewRound>[0], context: RpcHandlerContext) => ReturnType<ReadGoalReviewRound>;
     sessionRuntimeControls?: SessionRuntimeControls | null;
     waitForSessionRuntimeControls?: (signal?: AbortSignal) => Promise<boolean>;
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
@@ -563,15 +566,21 @@ export function registerSessionControlHandlers(
       );
       if (parsed.data.status === 'complete') {
         const workState = readWorkState(opts.getSessionMetadata);
-        const refusal = readSessionGoalMutationRefusalV1(workState, expectedRevision, parsed.data, presentPerson);
-        if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+        const readRound = opts.readGoalReviewRound;
+        const { refusal, metReviewConditionIds } = await admitGoalMutationWithReviews(workState, parsed.data, {
+          expectedRevision, presentPerson,
+          ...(readRound && context && opts.goalConditionWriter?.canWriteGoalConditions()
+            ? { readRound: round => readRound(round, context) } : {}),
+        });
+        if (refusal) return refusal;
+        context?.signal.throwIfAborted();
         const goal = readSessionWorkStatePrimaryGoalV1(workState);
         if (isSessionGoalCompletionAlreadyAppliedV1(goal, parsed.data)) return goalAnswer(undefined, workState);
-        if (presentPerson && goal && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions())) {
+        if (goal && (metReviewConditionIds || presentPerson && (goal.conditions?.length || opts.goalConditionWriter?.canWriteGoalConditions()))) {
           if (parsed.data.tokenBudget !== undefined && parsed.data.tokenBudget !== goal.tokenBudget) return invalidInput();
           if (!opts.goalConditionWriter?.canWriteGoalConditions()) return unsupported(method);
           const answer = await opts.goalConditionWriter.updateGoalConditions({
-            completeByPerson: true, expectedRevision: goal.revision ?? null,
+            ...(metReviewConditionIds ? { metReviewConditionIds: [...metReviewConditionIds] } : { completeByPerson: true as const }), expectedRevision: goal.revision ?? null,
           }, context.signal);
           if (!answer) return unsupported(method);
           if (answer.ok === false) return { ...answer, error: answer.errorCode };

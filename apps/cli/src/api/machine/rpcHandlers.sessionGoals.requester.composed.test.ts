@@ -408,8 +408,11 @@ describe('Machine Session controls requested by someone other than the installed
       selection: { kind: 'named', name: 'measure' } }, report: { kind: 'reading' } }],
     ['an app reading', { kind: 'reading', binding: { action: { pluginId: 'fixture.metrics', localId: 'latency' }, inputs: {}, rangeInput: 'period',
       granularity: 'hour', measure: 'p95', unit: 's', subject: 'checkout' }, range: { from: 0, to: 1 } }],
+    ['a Review', { kind: 'review', round: { reviewId: 'review', roundOrdinal: 1 } }],
   ])('refuses %s as a new Goal source from the Session editor on the Machine route', async (_name, source) => {
-    const condition = {
+    const condition = source.kind === 'review' ? {
+      id: 'report', name: 'Report', kind: 'qualitative', words: 'The Review is clear', mustStay: false, proof: 'independent', source,
+    } : {
       id: 'report', name: 'Report', kind: 'measure', unit: 's', target: '2', comparator: 'lt',
       precision: 1, mustStay: false, proof: 'self', measure: 'p95', subject: 'checkout', source,
     };

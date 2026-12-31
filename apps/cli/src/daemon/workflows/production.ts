@@ -201,6 +201,7 @@ import {
   type WorkflowStepExecutor,
   type WorkflowStepPreparer,
 } from './coordinator';
+import { SESSION_GOAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { publishWorkflowTestFilm, takeWorkflowTestStill } from './workflowRunFilms';
 import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
@@ -218,9 +219,8 @@ import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
-import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
+import { createWorkflowGoalCheckSettlement, createWorkflowGoalReviewReader, isWorkflowGoalAccount, nameWorkflowGoalAccount, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
 import { createDeclaredWorkflowStepReportPublication, createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
-import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { getAutomationDefinition } from '@/api/automations';
 import { publishWorkflowGoalCheck } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { createProductionWorkflowDiscussionContextReader, resolveWorkflowDiscussionOrigin } from './workflowDiscussion';
@@ -5303,9 +5303,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             : await params.execution.action!.executor.prepare(actionId, input, context, options));
     };
     const actionVisibleTeamId = readAdmittedWorkflowRunVisibleTeamIdV1(encryption.runCrypto.mode, accepted, initial.keyCensus);
+    const nameGoalCaller = (prepare: WorkflowActionExecutor['executor']['prepare']): WorkflowActionExecutor['executor']['prepare'] =>
+      (actionId, input, context, options) => prepare(actionId, input,
+        actionId === SESSION_GOAL_ACTION_IDS_V1.set && context ? nameWorkflowGoalAccount(context, params.accountId) : context, options);
     const action = params.execution.action && { ...params.execution.action,
+      executor: { ...params.execution.action.executor, prepare: nameGoalCaller(params.execution.action.executor.prepare) },
       ...(params.execution.enrolledRunAdmission?.pressed || (sessionStartup && params.execution.credentials.heldWorkflowRun) ? {
-        executor: { ...params.execution.action.executor, prepare: (...args) => prepareHeldAction(args) },
+        executor: { ...params.execution.action.executor, prepare: nameGoalCaller((...args) => prepareHeldAction(args)) },
         ...(params.execution.enrolledRunAdmission?.pressed ? {
           openCodeModeMcpBroker: undefined,
           prepareCodeStep: async (input, context, review) => {
@@ -5355,12 +5359,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       logPrefix: `[WORKFLOW ${claim.runId}]`,
     });
     const reviewDocument = readAdmittedReviewWorkflowDocumentV1(accepted);
+    const goalAccount = { accountId: params.accountId, token: params.token,
+      credentials: params.execution.credentials, origin: accepted.origin };
     const settleGoalCheck = createWorkflowGoalCheckSettlement(async input => {
-      if (input.originSessionId !== accepted.origin?.originSessionId || params.execution.credentials.token !== params.token) {
-        return 'unavailable';
-      }
-      const requester = readWorkflowOriginRequester(accepted.origin)?.requester;
-      if (requester && requester.accountId !== params.accountId) return 'unavailable';
+      if (!isWorkflowGoalAccount(goalAccount, input.originSessionId)) return 'unavailable';
       const cause = automationOrigin?.cause;
       const scopeSessionId = initial.run.automationScopeSessionId;
       const batch = automationOrigin && cause?.kind === 'trigger' && scopeSessionId === input.originSessionId
@@ -5373,7 +5375,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       return await publishWorkflowGoalCheck({
         ...input, batch, credentials: params.execution.credentials, machineId: params.machineId,
       });
-    }, durableStore);
+    }, durableStore, createWorkflowGoalReviewReader({ ...goalAccount, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      execute: (actionId, input, context) => params.execution.detachedRun.actionExecutor.execute(actionId, input, context),
+      buildActionContext: execution => params.execution.detachedRun.buildActionContext({ ...execution, workDepth: accepted.workDepth }),
+    }));
     const reportAccount = {
       accountId: params.accountId,
       credentials: params.execution.credentials,

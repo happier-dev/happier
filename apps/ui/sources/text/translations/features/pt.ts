@@ -8295,6 +8295,8 @@ const pt: typeof en = {
         scriptSays: ({ name }) => `Um script: ${name}`,
         commandSays: ({ name }) => `Um comando: ${name}`,
         serviceSays: ({ name }) => `Lido de ${name}`,
+        reviewSays: ({ name }) => `Uma revisão: ${name}`,
+        whichRound: 'Qual rodada',
         savedNumber: 'Um número salvo…',
         readNow: 'Ler agora',
         readingNow: 'Lendo…',

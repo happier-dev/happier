@@ -186,6 +186,7 @@ import { createWorkflowDetachedExecutionRunStepExecutor, createWorkflowStepExecu
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
+import type { ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import {
   mergeSessionWorkStateMetadataV1, rebaseSessionWorkStateGoalConditionsV1, settleSessionGoalEditV1,
   writeSessionGoalCheckAnswersV1, type SessionGoalCheckBatchV1,
@@ -324,6 +325,8 @@ type Fixtures = {
   machineMaterialization?: ReturnType<typeof createWorkflowMaterializationHostV1>;
   beforeInvocationCommit?: (fact: Parameters<ReturnType<typeof createInMemoryWorkflowCoordinatorStore>['commitFact']>[0]) => void;
   beforeGoalCheckPublish?: (batch: SessionGoalCheckBatchV1) => void | Promise<void>;
+  /** Home's Reviews: outside this recipe, and read with their real owner in the Server's Review tests. */
+  readGoalReviewRound?: ReadGoalReviewRound;
   goalCheckTrigger?: Readonly<{
     firing: Parameters<typeof readWorkflowGoalCheckBatchForTrigger>[1];
     read: Parameters<typeof readWorkflowGoalCheckBatchForTrigger>[2];
@@ -600,6 +603,8 @@ function harness(fixtures: Fixtures = {}) {
   let goalMetadata: Record<string, unknown> = { machineId: 'machine', path: '/repo',
     runtimeDescriptorV1: { v: 1, agentId: 'custom-acp', agent: { definitionId: 'configured-test' } },
     acpConfiguredBackendV1: { v: 1, updatedAt: 1, backendId: 'configured-test', title: 'Configured Agent' } };
+  const readReviewRound: ReadGoalReviewRound = fixtures.readGoalReviewRound
+    ?? (async address => ({ address, admitted: false, reason: 'review_not_found' }));
   const goalControl = async (
     operation: 'get' | 'set',
     request?: SessionGoalSetRequestV1,
@@ -632,7 +637,7 @@ function harness(fixtures: Fixtures = {}) {
         rawSession: createSessionRecordFixture({ id: 'origin', active: false, machineId: 'machine', path: '/repo',
           encryptionMode: 'plain', metadata: JSON.stringify(goalMetadata), metadataVersion: 1 }),
         metadata: goalMetadata, currentMachineId: 'machine', operation, executionAuthority,
-        ...(request ? { request } : {}), ...(request?.conditionAnswer ? { conditionAnswerAccountId: 'person' } : {}), callLiveSessionRpc: async () => { throw new Error('inactive Session has no RPC'); },
+        ...(request ? { request, readReviewRound } : {}), ...(request?.conditionAnswer ? { conditionAnswerAccountId: 'person' } : {}), callLiveSessionRpc: async () => { throw new Error('inactive Session has no RPC'); },
         stageWorkStateMutation: async ({ op }) => {
           if (op.kind === 'set' && op.goalEdit) {
             const candidate = SessionWorkStateV1Schema.parse(op.value);
@@ -1079,7 +1084,7 @@ function harness(fixtures: Fixtures = {}) {
       }
       if (!saved.current) return 'changed';
       return readSessionWorkStatePrimaryGoalV1(saved.workState)?.status === 'complete' ? 'reached' : 'current';
-    }, { readCurrent: params => store.readCurrent(params) }),
+    }, { readCurrent: params => store.readCurrent(params) }, readReviewRound),
     resolveWorkspace: createCoordinatorWorkspaceResolver({ store, projectWorkspace,
       originalCommittedRevision: fixtures.originalCommittedRevision, scm: {
       inspectLocation: async () => ({ inspection: { rootPath: workspace.checkoutRootPath } }),
@@ -6854,6 +6859,38 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     expect(h.goalReceiptWrites).toBe(1);
     expect(run).toMatchObject({ state: 'succeeded', finalOutput: verdict === 'met'
       ? { kind: 'stop_condition', arm: 0 } : { kind: 'exhausted', rounds: 1 } });
+  });
+
+  it('keeps going until the Review its Goal names holds too, whatever the check says', async () => {
+    const round = { reviewId: 'review', roundOrdinal: 1 };
+    const reviewed = { id: 'reviewed', name: 'Reviewed', kind: 'qualitative', words: 'The Review is clear.', mustStay: true,
+      proof: 'independent', source: { kind: 'review', round } } as const;
+    const conditions = [goalConditions[0]!, reviewed];
+    const source = { kind: 'pullRequest' as const, locator: { providerId: 'github', repository: 'acme/repo', number: 7, headOid: 'head' } };
+    const reviewRound = (facts: Readonly<{ changesRequested: boolean }>): Awaited<ReturnType<ReadGoalReviewRound>> => ({
+      address: round, admitted: true, subject: { source }, record: { reviewId: round.reviewId, rounds: [{ ordinal: 1, state: 'completed',
+        reviewedHead: 'head', reviewerOutcomes: [], comparisonId: 'a'.repeat(64), comparisonCapture: {
+          target: { kind: 'machine', machineId: 'machine' }, input: { cwd: '/repo', comparisonId: 'a'.repeat(64), source } } }] },
+      facts: { roundOrdinal: 1, requiredRepliesSettled: true, hasOpenFinding: false, ...facts } });
+    const readGoalReviewRound = vi.fn<ReadGoalReviewRound>()
+      .mockResolvedValueOnce({ address: round, admitted: false, reason: 'permission_denied' })
+      .mockResolvedValueOnce(reviewRound({ changesRequested: true }))
+      .mockResolvedValue(reviewRound({ changesRequested: false }));
+    // The Agent that checks claims the Review as well. Its word never counts for it.
+    const check = { verdict: 'done', conditionAnswers: conditions.map(({ id }) => ({ conditionId: id, verdict: 'met', reason: 'Looks good.' })) };
+    const publish = vi.fn<(batch: SessionGoalCheckBatchV1) => void>();
+    const h = harness({ happierGoal: true, goalConditions: conditions, checks: [check, check, check],
+      rawAgentOutput: value => JSON.stringify(value), beforeGoalCheckPublish: publish, readGoalReviewRound });
+    await expect(h.run(builtin('keep-going'), { maxRounds: 4 })).resolves.toMatchObject({
+      state: 'succeeded', finalOutput: { kind: 'stop_condition', arm: 0 },
+    });
+    expect(h.events).toEqual(['check', 'continue', 'check', 'continue', 'check']);
+    expect(publish.mock.calls.map(([batch]) => batch.metReviewConditionIds)).toEqual([undefined, undefined, [reviewed.id]]);
+    expect(h.goals).toEqual([{ sessionId: 'origin', status: 'complete' }]);
+    const goal = SessionGoalGetResponseV1Schema.parse(await h.readGoal()).workState?.items[0];
+    expect(goal).toMatchObject({ status: 'complete', conditions, conditionAnswers: [{ conditionId: goalConditions[0]!.id }] });
+    // Only the round is read again; what it said is never kept as an answer.
+    expect(goal?.conditionAnswers).toHaveLength(1);
   });
 
   it('retains the paid Goal check as progress when publication fails and publishes the next round', async () => {

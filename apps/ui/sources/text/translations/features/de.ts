@@ -8310,6 +8310,8 @@ const de: typeof en = {
         scriptSays: ({ name }) => `Ein Skript: ${name}`,
         commandSays: ({ name }) => `Ein Befehl: ${name}`,
         serviceSays: ({ name }) => `Gelesen aus ${name}`,
+        reviewSays: ({ name }) => `Ein Review: ${name}`,
+        whichRound: 'Welche Runde',
         savedNumber: 'Eine gespeicherte Zahl…',
         readNow: 'Jetzt lesen',
         readingNow: 'Wird gelesen…',

@@ -4,16 +4,21 @@ import {
   KEEP_GOING_CHECK_STEP_ID, KEEP_GOING_OPINION_PENDING, KEEP_GOING_SCOPE_CHANGED_FIELD, KEEP_GOING_GOAL_SOURCES_BLOCK_ID,
   isKeepGoingCheckStepV1, isKeepGoingOpinionStepV1, KeepGoingGoalSourceSnapshotV1Schema,
 } from '@happier-dev/protocol/workflows/builtins/keepGoing';
-import { WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
-import { evaluateWorkflowGoalV1, type WorkflowGoalEvaluationInputV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
+import { readWorkflowGoalReviewSourceV1, WorkflowGoalCheckConditionAnswerV1Schema } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { evaluateWorkflowGoalV1, readWorkflowGoalReviewEvidenceV1, type WorkflowGoalEvaluationInputV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 import { withCheckedCondition, type SessionGoalCheckBatchV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { isKeepGoingTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import { WorkflowSessionContextV1Schema } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { readCliReviewRoundEvidence } from '@/agent/reviews/readReviewRoundEvidence';
+import type { ReadGoalReviewRound } from '@/session/goalControls/goalReviewCompletion';
 import type { WorkflowGoalCheckPublication } from '@/session/goalControls/publishWorkflowGoalCheck';
 import { logger } from '@/ui/logger';
 import { WorkflowMetricPeriodV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { resolveWorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
-import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
+import type { WorkflowCoordinatorDependencies, WorkflowCoordinatorInvocation, WorkflowCoordinatorStore, WorkflowStepExecutor } from './coordinator';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { isWorkflowJsonObject, type WorkflowJsonValue } from './workflowValues';
 
 export type PublishWorkflowGoalCheck = (input: Readonly<{
@@ -21,6 +26,50 @@ export type PublishWorkflowGoalCheck = (input: Readonly<{
   batch: SessionGoalCheckBatchV1;
   signal?: AbortSignal;
 }>) => Promise<WorkflowGoalCheckPublication>;
+
+type WorkflowGoalStepExecution = Parameters<WorkflowStepExecutor>[0];
+
+/** Reads a Review round the Goal names, for the person this check works for. */
+export type ReadWorkflowGoalReviewRound = (
+  round: Parameters<ReadGoalReviewRound>[0], execution: WorkflowGoalStepExecution,
+) => ReturnType<ReadGoalReviewRound>;
+
+type WorkflowGoalAccount = Readonly<{
+  accountId: string;
+  token: string;
+  credentials: Parameters<typeof readCliReviewRoundEvidence>[1]['credentials'];
+  origin: WorkflowAcceptedOriginV1 | undefined;
+}>;
+
+/** A Run touches its origin Session's Goal, and what that Goal names, only as the Account it was asked for by. */
+export function isWorkflowGoalAccount({ accountId, token, credentials, origin }: WorkflowGoalAccount, originSessionId: string | undefined): boolean {
+  if (originSessionId === undefined || originSessionId !== origin?.originSessionId || credentials.token !== token) return false;
+  const requester = readWorkflowOriginRequester(origin)?.requester;
+  return !requester || requester.accountId === accountId;
+}
+
+/** Names the Run's Account for its own Goal call. Work asked for by somebody else, or by nobody known, stays unnamed. */
+export function nameWorkflowGoalAccount(context: ActionExecutorContext, accountId: string): ActionExecutorContext {
+  const cause = context.actionRequestAttributionV1;
+  return context.runtimeAccountId || cause && cause.requester?.accountId !== accountId
+    ? context : { ...context, runtimeAccountId: accountId };
+}
+
+export function createWorkflowGoalReviewReader(params: WorkflowGoalAccount & Readonly<{
+  serverHttpBaseUrl: string;
+  execute: Parameters<typeof readCliReviewRoundEvidence>[1]['execute'];
+  buildActionContext: (execution: WorkflowGoalStepExecution) => ActionExecutorContext | Promise<ActionExecutorContext>;
+}>): ReadWorkflowGoalReviewRound {
+  return async (address, execution) => {
+    if (!isWorkflowGoalAccount(params, execution.originSessionId)) {
+      return { address, admitted: false, reason: 'action_account_scope_changed' };
+    }
+    // An ordinary Run's context can lack its Account, and the reader refuses work that names nobody.
+    const context = { ...await params.buildActionContext(execution), runtimeAccountId: params.accountId };
+    return await readCliReviewRoundEvidence(address, { credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl,
+      execute: params.execute, context: execution.signal ? { ...context, signal: execution.signal } : context });
+  };
+}
 
 export async function readWorkflowGoalCheckBatchForTrigger(
   batch: SessionGoalCheckBatchV1,
@@ -77,6 +126,7 @@ function readAnswers(value: WorkflowJsonValue | undefined) {
 export function createWorkflowGoalCheckSettlement(
   publish: PublishWorkflowGoalCheck,
   store: Pick<WorkflowCoordinatorStore, 'readCurrent'>,
+  readReviewRound: ReadWorkflowGoalReviewRound,
 ): NonNullable<WorkflowCoordinatorDependencies['settleStepResult']> {
   return async ({ step, invocation, execution, result }) => {
     const checker = isKeepGoingCheckStepV1(step);
@@ -139,6 +189,7 @@ export function createWorkflowGoalCheckSettlement(
     type Selection = WorkflowGoalEvaluationInputV1['expected']['selections'][number];
     const periodByCondition = new Map<string, NonNullable<Selection['period']>>();
     const selections = goal.conditions.flatMap(condition => {
+      if (readWorkflowGoalReviewSourceV1(condition)) return [];
       const receipt = goal.conditionAnswers?.find(item =>
         'person' in item && item.conditionId === condition.id && item.revision === revision);
       const person = receipt && 'person' in receipt ? receipt.person : undefined;
@@ -209,20 +260,24 @@ export function createWorkflowGoalCheckSettlement(
         return { ...selected, readingBasis: { revision: sourceRevision, environment, runner } };
       });
     });
+    evidence.push(...await readWorkflowGoalReviewEvidenceV1({ revision, conditions: goal.conditions },
+      round => readReviewRound(round, execution)));
     const judged = evaluateWorkflowGoalV1({ conditions: goal.conditions,
       expected: { revision, basis, selections }, evidence });
-    const awaitsIndependent = checker && output.verdict === 'done' && goal.conditions.some(condition => condition.proof === 'independent')
+    const awaitsIndependent = checker && output.verdict === 'done' && goal.conditions.some(condition =>
+      condition.proof === 'independent' && !readWorkflowGoalReviewSourceV1(condition))
       && judged.conditions.every((verdict, index) => {
         const condition = goal.conditions![index]!;
         if (verdict.status === 'met') return true;
-        if (condition.proof !== 'independent') return false;
+        if (condition.proof !== 'independent' || readWorkflowGoalReviewSourceV1(condition)) return false;
         return (verdict.cases ?? [verdict]).every(item => condition.kind === 'measure'
           ? item.reason === 'proof_missing' && item.value !== undefined
           : answers.get(answerKey(condition.id, 'caseId' in item ? item.caseId : undefined))?.verdict === 'met');
       });
     if (awaitsIndependent) return { ...output, verdict: KEEP_GOING_OPINION_PENDING };
-    const receipts = judged.conditions.map((verdict, index) => {
+    const receipts = judged.conditions.flatMap((verdict, index) => {
       const condition = goal.conditions![index]!;
+      if (readWorkflowGoalReviewSourceV1(condition)) return [];
       const period = periodByCondition.get(condition.id);
       const reason = condition.kind === 'qualitative' && condition.proof === 'self' && !condition.caseIds
         ? answers.get(answerKey(condition.id))?.reason ?? 'The check could not establish this condition.'
@@ -235,7 +290,7 @@ export function createWorkflowGoalCheckSettlement(
             : condition.proof === 'independent' && second && opinionAddress ? (verdict.status === 'met'
               ? 'The separate checker independently agreed.' : 'The separate checker did not establish this condition.')
               : 'The available check did not establish all the required evidence.';
-      return withCheckedCondition({ conditionId: condition.id, revision, invocation: checkAddress,
+      return [withCheckedCondition({ conditionId: condition.id, revision, invocation: checkAddress,
         verdict: verdict.status, reason,
         ...(verdict.reason ? { evidenceReason: verdict.reason } : {}),
         ...(verdict.sourceFailure ? { sourceFailure: verdict.sourceFailure } : {}),
@@ -245,12 +300,15 @@ export function createWorkflowGoalCheckSettlement(
         ...(verdict.evidence ? { evidence: condition.caseIds
           ? [...new Map(verdict.evidence.map(reference => [JSON.stringify(reference), reference])).values()]
           : verdict.evidence } : {}),
-      }, condition);
+      }, condition)];
     });
+    const metReviewConditionIds = goal.conditions.flatMap((condition, index) =>
+      readWorkflowGoalReviewSourceV1(condition) && judged.conditions[index]?.status === 'met' ? [condition.id] : []);
     let publication: WorkflowGoalCheckPublication = 'unavailable';
     try {
       publication = await publish({ originSessionId, signal: execution.signal, batch: {
         goalId: goal.id, revision, answers: receipts,
+        ...(metReviewConditionIds.length ? { metReviewConditionIds } : {}),
       } });
     } catch (error) {
       if (execution.signal?.aborted) throw error;

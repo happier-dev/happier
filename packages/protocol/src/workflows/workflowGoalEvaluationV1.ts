@@ -1,12 +1,13 @@
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { projectReviewResultEvidenceV1, reviewRoundEvidenceKeyV1, type ReviewRoundEvidenceFactsV1 } from '../reviews/reviewListV1.js';
 import type { ReviewVerdictKindV1 } from '../reviews/reviewHumanV1.js';
 import type { ReviewRoundBindingV1 } from '../reviews/reviewRoundBindingV1.js';
 import type { WorkflowAddressedReadingV1 } from './workflowReadingV1.js';
 import { atWorkflowDecimalPrecision, compareWorkflowDecimal, parseWorkflowMeasurementDecimal,
   type WorkflowExactDecimal } from './workflowDecimalV1.js';
 import { readCompleteWorkflowMetricWindowV1, type CompleteMetricPeriod } from './workflowMetricAnomalyV1.js';
-import type { WorkflowGoalCriterionV1, WorkflowGoalConditionVerdictV1, WorkflowGoalEvidenceReasonV1,
-  WorkflowGoalEvidenceReferenceV1, WorkflowGoalSourceFailureV1, WorkflowGoalVerdictV1 } from './workflowGoalConditionsV1.js';
+import { readWorkflowGoalReviewSourceV1, type WorkflowGoalCriterionV1, type WorkflowGoalConditionVerdictV1, type WorkflowGoalEvidenceReasonV1,
+  type WorkflowGoalEvidenceReferenceV1, type WorkflowGoalSourceFailureV1, type WorkflowGoalVerdictV1 } from './workflowGoalConditionsV1.js';
 
 export * from './workflowGoalConditionsV1.js';
 
@@ -30,6 +31,12 @@ type Selection = CriterionAddress & Readonly<{
   reviewerId?: string;
 }>;
 
+/** A fresh read by the requester's Reviews reader. A refusal carries only the supplied address and the reader's reason. */
+export type WorkflowGoalReviewRoundReadV1 =
+  | Readonly<{ address: ReviewRoundBindingV1; admitted: false; reason: string }>
+  | (Pick<Parameters<typeof projectReviewResultEvidenceV1>[0], 'address' | 'record' | 'subject' | 'observedPullRequest'>
+    & Readonly<{ admitted: true; facts?: ReviewRoundEvidenceFactsV1 | undefined }>);
+
 export type WorkflowGoalEvidenceV1 = CriterionAddress & Readonly<{ revision: string }> & (
   | Readonly<{ reading: WorkflowAddressedReadingV1 }>
   | Readonly<{ observation: { source: Source; passed: boolean } }>
@@ -37,6 +44,7 @@ export type WorkflowGoalEvidenceV1 = CriterionAddress & Readonly<{ revision: str
   | Readonly<{ independentCheck: { invocation: InvocationAddress; revision: string;
       status: WorkflowGoalConditionVerdictV1['status']; detail: string } }>
   | Readonly<{ review: { round: ReviewRoundBindingV1; reviewedHead: string; reviewerId: string; verdict: ReviewVerdictKindV1 } }>
+  | Readonly<{ reviewRound: WorkflowGoalReviewRoundReadV1 }>
   | Readonly<{ person: Person & Readonly<{ answer: 'yes' | 'no' }> }>
   | Readonly<{ sourceFailure: WorkflowGoalSourceFailureV1 }>
   | Readonly<{ disposition: 'skipped' | 'cancelled' }>
@@ -196,6 +204,52 @@ function evaluateSelectedProof(
   return unknown(evidence.some(item => 'review' in item || 'opinion' in item || 'independentCheck' in item) ? 'proof_changed' : 'proof_missing');
 }
 
+function evaluateReviewRound(round: ReviewRoundBindingV1, evidence: readonly WorkflowGoalEvidenceV1[]): Outcome {
+  const key = reviewRoundEvidenceKeyV1(round);
+  const read = evidence.find(item => 'reviewRound' in item && reviewRoundEvidenceKeyV1(item.reviewRound.address) === key);
+  if (!read || !('reviewRound' in read)) return unknown('proof_missing');
+  if (!read.reviewRound.admitted) return { ...unknown('no_access'), detail: read.reviewRound.reason };
+
+  const result = projectReviewResultEvidenceV1({ ...read.reviewRound, requireCurrentSubject: true });
+  if (result.kind === 'changed') return unknown('source_changed');
+  if (result.kind === 'unknown' || result.kind === 'reported') return unknown('proof_missing');
+
+  const { facts } = read.reviewRound;
+  const reference = [{ kind: 'review', round }] satisfies WorkflowGoalEvidenceReferenceV1[];
+  if (facts?.roundOrdinal !== round.roundOrdinal) return unknown('proof_missing');
+  if (facts.changesRequested) return { status: 'not_met', reason: 'review_requested_changes', evidence: reference };
+  if (facts.hasOpenFinding === true) return { status: 'not_met', reason: 'check_failed', evidence: reference };
+  return facts.requiredRepliesSettled && facts.hasOpenFinding === false
+    ? { status: 'met', evidence: reference }
+    : { ...unknown('proof_missing'), evidence: reference };
+}
+
+type ReviewedGoal = Readonly<{ revision: string; conditions: readonly WorkflowGoalCriterionV1[] }>;
+type ReadReviewRound = (round: ReviewRoundBindingV1) => Promise<WorkflowGoalReviewRoundReadV1>;
+
+/** Reads every named Review round once, through the reader the host bound to the requester. */
+export async function readWorkflowGoalReviewEvidenceV1(
+  { revision, conditions }: ReviewedGoal, readRound: ReadReviewRound,
+): Promise<Extract<WorkflowGoalEvidenceV1, { reviewRound: unknown }>[]> {
+  const reads = new Map<string, Promise<WorkflowGoalReviewRoundReadV1>>();
+  return Promise.all(conditions.flatMap(condition => {
+    const round = readWorkflowGoalReviewSourceV1(condition)?.round;
+    if (!round) return [];
+    const key = reviewRoundEvidenceKeyV1(round);
+    const read = reads.get(key) ?? readRound(round);
+    reads.set(key, read);
+    return [read.then(reviewRound => ({ conditionId: condition.id, revision, reviewRound }))];
+  }));
+}
+
+/** What the addressed Reviews say about their conditions now. */
+export async function readWorkflowGoalReviewVerdictsV1(
+  goal: ReviewedGoal, readRound: ReadReviewRound,
+): Promise<WorkflowGoalConditionVerdictV1[]> {
+  const evidence = await readWorkflowGoalReviewEvidenceV1(goal, readRound);
+  return evidence.map(item => ({ conditionId: item.conditionId, ...evaluateReviewRound(item.reviewRound.address, [item]) }));
+}
+
 function evaluateSelection(
   condition: WorkflowGoalCriterionV1,
   selection: Selection,
@@ -255,6 +309,8 @@ function evaluateScope(
 ): Assessment[] {
   const current = historical.filter(item => item.revision === expected.revision);
   if (current.length === 0 && historical.length > 0) return [{ outcome: unknown('revision_changed') }];
+  const review = readWorkflowGoalReviewSourceV1(condition);
+  if (review) return [{ outcome: evaluateReviewRound(review.round, current) }];
   const skipped = current.find(item => 'disposition' in item);
   if (skipped && 'disposition' in skipped) return [{ outcome: unknown(skipped.disposition) }];
   if (selections.length === 0) return [{ outcome: unknown('selection_missing') }];
@@ -270,7 +326,7 @@ export function assessWorkflowGoalV1({ conditions, expected, evidence }: Workflo
     const conditionSelections = selections.get(conditionKey({ conditionId: condition.id }));
     const personAnswersCondition = condition.kind === 'qualitative' && condition.proof === 'person'
       && conditionSelections?.some(selection => selection.person !== undefined);
-    const cases = personAnswersCondition ? [undefined] : condition.caseIds ?? [undefined];
+    const cases = readWorkflowGoalReviewSourceV1(condition) || personAnswersCondition ? [undefined] : condition.caseIds ?? [undefined];
     return cases.map(caseId => {
       const key = conditionKey({ conditionId: condition.id, caseId });
       return { condition, caseId, target, assessments: evaluateScope(condition,

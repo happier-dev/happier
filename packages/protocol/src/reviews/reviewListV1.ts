@@ -67,6 +67,8 @@ export function projectReviewResultEvidenceV1(input: Readonly<{
   facts?: ReviewRoundEvidenceFactsV1 | undefined;
   subject?: ReviewComparisonSubjectV1;
   observedPullRequest?: ScmPullRequestSummary;
+  /** A checked round alone does not establish that it still matches the subject. */
+  requireCurrentSubject?: true;
 }>): ReviewResultEvidenceV1 {
   const { address, record, facts } = input;
   if (!input.admitted) return { ...address, kind: 'no_access' };
@@ -90,6 +92,7 @@ export function projectReviewResultEvidenceV1(input: Readonly<{
         repository, number: observation.number, headOid: observation.headSha } } };
     }
   }
+  if (input.requireCurrentSubject && !subject) return { ...address, kind: 'unknown' };
   let matches = false;
   let changed = false;
   if (subject) {

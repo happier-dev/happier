@@ -8333,6 +8333,8 @@ const ru: typeof en = {
         scriptSays: ({ name }) => `Скрипт: ${name}`,
         commandSays: ({ name }) => `Команда: ${name}`,
         serviceSays: ({ name }) => `Данные из ${name}`,
+        reviewSays: ({ name }) => `Проверка: ${name}`,
+        whichRound: 'Какой раунд',
         savedNumber: 'Сохранённое число…',
         readNow: 'Прочитать сейчас',
         readingNow: 'Чтение…',

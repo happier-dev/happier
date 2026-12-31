@@ -68,6 +68,8 @@ export const en = {
         scriptSays: ({ name }: { name: string }) => `A script: ${name}`,
         commandSays: ({ name }: { name: string }) => `A command: ${name}`,
         serviceSays: ({ name }: { name: string }) => `Read from ${name}`,
+        reviewSays: ({ name }: { name: string }) => `A Review: ${name}`,
+        whichRound: 'Which round',
         savedNumber: 'A saved number…',
         readNow: 'Read it now',
         readingNow: 'Reading…',

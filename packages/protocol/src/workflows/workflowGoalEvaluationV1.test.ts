@@ -1,5 +1,6 @@
+import { getActionSpec } from '../actions/actionSpecs.js';
 import { describe, expect, it } from 'vitest';
-import { evaluateWorkflowGoalV1, WorkflowGoalConditionV1Schema, WorkflowGoalVerdictV1Schema,
+import { evaluateWorkflowGoalV1, readWorkflowGoalReviewVerdictsV1, WorkflowGoalConditionV1Schema, WorkflowGoalVerdictV1Schema,
   type WorkflowGoalConditionV1, type WorkflowGoalEvaluationInputV1, type WorkflowGoalEvidenceV1 } from './workflowGoalEvaluationV1.js';
 import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from './workflowGoalComparisonV1.js';
 import { SessionGoalSetRequestV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
@@ -54,6 +55,35 @@ describe('workflow Goal evaluation', () => {
     expect(WorkflowGoalVerdictV1Schema.parse(verdict)).toMatchObject({
       revision: 'goal-2', status, conditions: [{ conditionId: 'speed', status, value }],
     });
+  });
+
+  it('accepts and retains an exact Review round as the source of a qualitative Session Goal condition', () => {
+    const source = { kind: 'review', round: { reviewId: 'review-1', roundOrdinal: 2 } } as const;
+    const request = { sessionId: 'session', objective: 'Ship checkout',
+      conditions: [{ ...payments, proof: 'independent', source }] };
+    expect(getActionSpec('session.goal.set').inputSchema.safeParse(request)).toMatchObject({
+      success: true, data: { conditions: [{ source }] },
+    });
+  });
+
+  it('counts a Review round that cannot be read as not checked, with the reason of its owner, and reads a round once', async () => {
+    const round = { reviewId: 'review-1', roundOrdinal: 2 };
+    const reviewed = (id: string, ordinal: number) => ({ ...payments, id, proof: 'independent' as const,
+      source: { kind: 'review' as const, round: { ...round, roundOrdinal: ordinal } } });
+    const reads: number[] = [];
+    const verdicts = await readWorkflowGoalReviewVerdictsV1(
+      { revision: 'goal-2', conditions: [reviewed('first', 2), payments, reviewed('same', 2), reviewed('other', 3)] },
+      async address => {
+        reads.push(address.roundOrdinal);
+        return { address, admitted: false, reason: address.roundOrdinal === 2 ? 'review_not_found' : 'permission_denied' };
+      });
+    expect(verdicts).toEqual([
+      { conditionId: 'first', status: 'not_known', reason: 'no_access', detail: 'review_not_found' },
+      { conditionId: 'same', status: 'not_known', reason: 'no_access', detail: 'review_not_found' },
+      { conditionId: 'other', status: 'not_known', reason: 'no_access', detail: 'permission_denied' },
+    ]);
+    expect(reads).toEqual([2, 3]);
+    expect(WorkflowGoalVerdictV1Schema.safeParse({ revision: 'goal-2', status: 'not_known', conditions: verdicts }).success).toBe(true);
   });
 
   describe('saving an unread Goal source', () => {

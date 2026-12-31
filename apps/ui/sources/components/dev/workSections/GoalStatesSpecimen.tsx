@@ -6,7 +6,7 @@ import { SessionGoalControlContent } from '@/components/sessions/workState/Sessi
 import { SessionGoalCardView } from '@/components/sessions/workState/SessionGoalInConversation';
 import { SessionGoalNotStartedView } from '@/components/sessions/workState/SessionGoalNotStarted';
 import { KEEP_GOING_DEFAULT_INPUTS } from '@/components/sessions/workState/sessionGoalContinuation';
-import { SessionGoalConditionsEditor, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView, type SessionGoalScriptSource } from '@/components/sessions/workState/SessionGoalConditions';
+import { SessionGoalConditionsEditor, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView, type SessionGoalReview, type SessionGoalScriptSource } from '@/components/sessions/workState/SessionGoalConditions';
 import { SessionGoalScriptReadingLine, type SessionGoalScriptReadingState } from '@/components/sessions/workState/SessionGoalScriptConditions';
 import type { SessionGoalStanding } from '@/components/sessions/workState/useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from '@/components/sessions/workState/useSessionKeepGoingTrigger';
@@ -88,6 +88,15 @@ const SAVED_NUMBERS: readonly SessionGoalConditionDraft[] = [
   saved('signups', 'Signups per week', 'conversionFromStart', 'ratio', '5'), saved('visits', 'Visits to the shop', 'visits', 'count', ''),
   saved('orders', 'Orders started', 'events', 'count', '120'),
 ];
+const REVIEWS: readonly SessionGoalReview[] = [
+  { id: 'checkout', title: 'Checkout on phones', rounds: [{ ordinal: 1, state: 'Finished' }, { ordinal: 2, state: 'Finished' }, { ordinal: 3, state: 'Running' }] },
+  { id: 'copy', title: 'Words of the emails', rounds: [{ ordinal: 1, state: 'Finished' }] },
+];
+const REVIEWED: readonly SessionGoalConditionDraft[] = [
+  { id: 'rounds', name: 'Checkout on phones', target: 'Nothing left to fix', proof: 'independent', review: { reviewId: 'checkout', roundOrdinal: 3 } },
+  { id: 'one', name: 'Words of the emails', target: 'I would send them myself', proof: 'independent', review: { reviewId: 'copy', roundOrdinal: 1 } },
+  { id: 'gone', name: 'Prices', target: 'Fair next to last spring', proof: 'independent', review: { reviewId: 'older', roundOrdinal: 2 } },
+];
 const READINGS: Readonly<Record<string, SessionGoalScriptReadingState>> = {
   read: { kind: 'read', value: '3.4 s', at: Date.now() - 120_000 }, unread: { kind: 'unread', again: false }, busy: { kind: 'reading' },
   signups: { kind: 'read', value: '4.24% (21 Dec – 27 Dec)', at: Date.now() - 20_000 }, orders: { kind: 'problem', reason: 'You can’t open this Environment.' },
@@ -114,7 +123,7 @@ function ConversationCard({ card }: Readonly<{ card: (typeof CARDS)[number] }>) 
 
 function NumbersCard({ initial }: Readonly<{ initial: readonly SessionGoalConditionDraft[] }>) {
   const [drafts, setDrafts] = React.useState(initial);
-  return <SessionGoalConditionsEditor drafts={drafts} onChange={setDrafts} scripts={[script('bench'), script('size')]} pickSavedNumber={noop}
+  return <SessionGoalConditionsEditor drafts={drafts} onChange={setDrafts} scripts={[script('bench'), script('size')]} reviews={REVIEWS} pickSavedNumber={noop}
     renderReading={({ conditionId, source }) => <SessionGoalScriptReadingLine state={READINGS[conditionId] ?? { kind: 'unread', again: false }}
       disabled={false} onRead={noop} onOpenScripts={source.kind === 'project_script' ? noop : undefined} />} />;
 }
@@ -129,6 +138,7 @@ export function GoalStatesSpecimen() {
       ))}
       <View testID="specimen-goal-state-numbers" style={styles.card}><NumbersCard initial={NUMBERS} /></View>
       <View testID="specimen-goal-state-saved-numbers" style={styles.card}><NumbersCard initial={SAVED_NUMBERS} /></View>
+      <View testID="specimen-goal-state-reviewed" style={styles.card}><NumbersCard initial={REVIEWED} /></View>
       {CARDS.map(card => <View key={card.id} testID={`specimen-goal-card-${card.id}`} style={styles.transcript}><ConversationCard card={card} /></View>)}
       {[goal(), goal({ status: 'paused' }), goal({ title: 'Keep going until every checkout test passes on Safari, Chrome and Firefox, with the page loading in under two seconds on a slow phone and no payment lost' })].map((item, index) => (
         <View key={index} testID={`specimen-goal-empty-${index}`} style={styles.conversation}>

@@ -8301,6 +8301,8 @@ const ca: typeof en = {
         scriptSays: ({ name }) => `Un script: ${name}`,
         commandSays: ({ name }) => `Una ordre: ${name}`,
         serviceSays: ({ name }) => `Llegit de ${name}`,
+        reviewSays: ({ name }) => `Una revisió: ${name}`,
+        whichRound: 'Quina ronda',
         savedNumber: 'Un nombre desat…',
         readNow: 'Llegeix-ho ara',
         readingNow: 'S’està llegint…',

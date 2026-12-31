@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -75,15 +76,24 @@ export type SessionGoalConditionDraft = Readonly<{
         /** What the person knows the chosen number by. The Goal keeps only what it reads. */
         called?: string;
     }>;
+    /** The round of a Review that answers it, in words. */
+    review?: ReviewRoundBindingV1;
 }>;
 
 export type SessionGoalReadingMeaning = Readonly<{ measure: string; subject: string; unit: string }>;
 export type SessionGoalScriptSource = Extract<WorkflowGoalMeasurementSourceV1, { kind: 'project_script' }>;
 export type SessionGoalCatalogSource = Extract<WorkflowGoalMeasurementSourceV1, { kind: 'reading' }>;
+export type SessionGoalReview = Readonly<{
+    id: string;
+    title: string;
+    /** Oldest first. */
+    rounds: readonly Readonly<{ ordinal: number; state: string }>[];
+}>;
 export type SessionGoalSavedNumber = Readonly<{ title: string; binding: SessionGoalCatalogSource['binding'] }>;
 
 const SCRIPT_ITEM = 'script:';
 const SAVED_NUMBER_ITEM = 'saved-number';
+const REVIEW_ITEM = 'review:';
 
 const SOURCE_WORDS = {
     command: 'goalControl.conditions.commandSays', reading: 'goalControl.conditions.serviceSays', project_script: 'goalControl.conditions.scriptSays',
@@ -279,6 +289,8 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     plain?: boolean;
     /** Scripts of this Session's project that report a number. */
     scripts?: readonly SessionGoalScriptSource[];
+    /** Reviews started from this Session. */
+    reviews?: readonly SessionGoalReview[];
     /** Opens the person's saved numbers; the chosen one comes back. */
     pickSavedNumber?: (onPick: (number: SessionGoalSavedNumber) => void) => void;
     /** The source's last number and the way to read it; what a script measures goes to the condition. */
@@ -313,6 +325,7 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                         disabled={props.disabled === true}
                         plain={props.plain === true}
                         scripts={props.scripts ?? []}
+                        reviews={props.reviews ?? []}
                         pickSavedNumber={props.pickSavedNumber}
                         renderReading={props.renderReading}
                         onChange={patch => change(draft.id, patch)}
@@ -340,32 +353,37 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     );
 }
 
-function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, pickSavedNumber, renderReading, onChange, onRemove }: Readonly<{
+function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, reviews, pickSavedNumber, renderReading, onChange, onRemove }: Readonly<{
     draft: SessionGoalConditionDraft;
     autoFocus: boolean;
     disabled: boolean;
     plain: boolean;
     scripts: readonly SessionGoalScriptSource[];
+    reviews: readonly SessionGoalReview[];
     pickSavedNumber: React.ComponentProps<typeof SessionGoalConditionsEditor>['pickSavedNumber'];
     renderReading: React.ComponentProps<typeof SessionGoalConditionsEditor>['renderReading'];
     onChange: (patch: Partial<SessionGoalConditionDraft>) => void;
     onRemove: () => void;
 }>) {
     const { source } = draft;
+    const review = draft.review && reviews.find(({ id }) => id === draft.review!.reviewId);
+    const round = (ordinal: number) => t('reviewWalkthrough.detail.round', { round: ordinal });
     const testID = `session-goal-condition-edit-${draft.id}`;
-    const chosen = source ? describeSource(source.from, source.called) : t(PROOF_WORDS[draft.proof]);
-    const chosenId = !source ? draft.proof : source.from.kind === 'project_script' ? `${SCRIPT_ITEM}${describeGoalSourceName(source.from)}` : 'source';
+    const chosen = draft.review ? t('goalControl.conditions.reviewSays', { name: review?.title ?? round(draft.review.roundOrdinal) })
+        : source ? describeSource(source.from, source.called) : t(PROOF_WORDS[draft.proof]);
+    const chosenId = draft.review ? `${REVIEW_ITEM}${draft.review.reviewId}` : !source ? draft.proof : source.from.kind === 'project_script' ? `${SCRIPT_ITEM}${describeGoalSourceName(source.from)}` : 'source';
     const items: DropdownMenuItem[] = [
         // A second agent is chosen where Keep going is; a condition that already asks for one keeps it.
-        ...(['self', ...(draft.proof === 'independent' ? ['independent'] as const : []), 'person'] as const)
-            .map(id => ({ id: id as string, title: t(PROOF_WORDS[id]) })),
+        ...(['self', ...(draft.proof === 'independent' && !draft.review ? ['independent'] as const : []), 'person'] as const)
+            .map(id => ({ id, title: t(PROOF_WORDS[id]), testID: `${testID}-${id}` })),
         ...scripts.map(script => ({ id: `${SCRIPT_ITEM}${describeGoalSourceName(script)}`, title: describeSource(script) })),
+        ...reviews.map(({ id, title }) => ({ id: `${REVIEW_ITEM}${id}`, title: t('goalControl.conditions.reviewSays', { name: title }), testID: `${testID}-review-${id}` })),
     ];
     // What an agent chose, or a script the project no longer has, stays until somebody chooses another.
     if (!items.some(item => item.id === chosenId)) items.push({ id: chosenId, title: chosen });
     if (pickSavedNumber) items.push({ id: SAVED_NUMBER_ITEM, title: t('goalControl.conditions.savedNumber'), testID: `${testID}-saved-number` });
     const takeSavedNumber = ({ title, binding }: SessionGoalSavedNumber) => onChange({
-        proof: 'self',
+        proof: 'self', review: undefined,
         source: { from: { kind: 'reading', binding }, comparator: source?.comparator ?? 'gte', unit: binding.unit,
             measures: { measure: binding.measure, subject: binding.subject }, chosen: true, called: title },
         // A number in another unit isn't the same number.
@@ -376,11 +394,15 @@ function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, pickSavedN
         if (id === SAVED_NUMBER_ITEM) return pickSavedNumber?.(takeSavedNumber);
         if (id === chosenId) return;
         const script = scripts.find(candidate => `${SCRIPT_ITEM}${describeGoalSourceName(candidate)}` === id);
-        if (script) return onChange({ proof: 'self', source: { from: script, comparator: source?.comparator ?? 'lte', unit: source?.from.kind === 'reading' ? '' : source?.unit ?? '', measures: null, chosen: true },
+        if (script) return onChange({ proof: 'self', review: undefined, source: { from: script, comparator: source?.comparator ?? 'lte', unit: source?.from.kind === 'reading' ? '' : source?.unit ?? '', measures: null, chosen: true },
             ...(source ? source.from.kind === 'reading' ? { target: '' } : {} : { target: readGoalTargetNumber(draft.target) ?? '' }) });
-        if (!isProof(id)) return;
+        const picked = reviews.find(candidate => `${REVIEW_ITEM}${candidate.id}` === id);
+        const newest = picked?.rounds.at(-1);
+        if (!isProof(id) && !(picked && newest)) return;
         const number = source && readGoalTargetNumber(draft.target);
-        onChange({ proof: id, ...(source ? { source: undefined,
+        onChange({ ...(isProof(id) ? { proof: id, review: undefined } : { proof: 'independent', review: { reviewId: picked!.id, roundOrdinal: newest!.ordinal },
+            // Everybody in the Session reads the name, and not everybody can see this Review.
+            ...(draft.name.trim() ? {} : { name: t('detailsSurface.review.title') }) }), ...(source ? { source: undefined,
             target: number ? describeGoalComparison(source.comparator, source.from.kind === 'reading' ? writeGoalAmount(number, source.unit)
                 : [number, source.unit.trim()].filter(Boolean).join(' ')) : '' } : {}) });
     };
@@ -429,12 +451,23 @@ function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, pickSavedN
                 <SentenceChoice
                     testID={`${testID}-proof`}
                     title={t('goalControl.conditions.whoSays')}
-                    label={source && draft.proof !== 'self' ? `${chosen}, ${t(PROOF_WORDS[draft.proof])}` : chosen}
+                    label={source && !draft.review && draft.proof !== 'self' ? `${chosen}, ${t(PROOF_WORDS[draft.proof])}` : chosen}
                     items={items}
                     selectedId={chosenId}
                     disabled={disabled}
                     onSelect={choose}
                 />
+                {draft.review && review && review.rounds.length > 1 ? (
+                    <SentenceChoice
+                        testID={`${testID}-round`}
+                        title={t('goalControl.conditions.whichRound')}
+                        label={round(draft.review.roundOrdinal)}
+                        items={review.rounds.map(({ ordinal, state }) => ({ id: String(ordinal), title: round(ordinal), subtitle: state, testID: `${testID}-round-${ordinal}` }))}
+                        selectedId={String(draft.review.roundOrdinal)}
+                        disabled={disabled}
+                        onSelect={ordinal => onChange({ review: { reviewId: review.id, roundOrdinal: Number(ordinal) } })}
+                    />
+                ) : null}
             </View>}
             {!plain && source && source.from.kind !== 'command'
                 ? renderReading?.({ conditionId: draft.id, source: source.from, unit: source.unit.trim(), measures: source.measures, chosen: source.chosen === true, disabled,
@@ -481,7 +514,7 @@ const styles = StyleSheet.create((theme) => ({
     ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     link: { alignSelf: 'flex-start' },
     drafts: { gap: theme.space.s16 },
-    source: { flexDirection: 'row', minWidth: 0 },
+    source: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6, minWidth: 0 },
     draft: { gap: theme.space.s4, alignItems: 'stretch' },
     comparison: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6 },
     number: { width: 104 },

@@ -4,7 +4,7 @@ import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadat
 import type { ExternalSessionsSource } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { applySessionProviderBindingMetadataV1, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { completeSessionGoalByPersonV1, completeSessionGoalWithReviewsV1, writeSessionGoalConditionFieldsV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { getAgentNativeSessionLogPathMetadataKey, readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
@@ -131,6 +131,8 @@ export async function persistProtectedRunnerOwnerMetadata(input: Readonly<{
             const goal = publication.facts.goalConditions;
             const result = 'completeByPerson' in goal
                 ? completeSessionGoalByPersonV1(metadata, goal.expectedRevision, now)
+                : 'metReviewConditionIds' in goal
+                ? completeSessionGoalWithReviewsV1(metadata, goal.expectedRevision, goal.metReviewConditionIds, now)
                 : writeSessionGoalConditionFieldsV1(metadata, goal, now);
             goalConditions = result.ok ? { workState: result.workState } : result;
             return result.ok && result.metadata !== metadata ? { ...metadata, ...result.metadata } : metadata;

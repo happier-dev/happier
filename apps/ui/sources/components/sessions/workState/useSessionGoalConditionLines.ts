@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { readWorkflowGoalReviewSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { readWorkflowGoalReviewVerdictsV1 } from '@happier-dev/protocol/workflows/workflowGoalEvaluationV1';
 
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
+import { readAppReviewRoundEvidence } from '@/sync/api/reviews/detail';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 import { createWorkflowInvocationRoute } from '@/sync/domains/workflows/workflowRunRoute';
@@ -16,6 +19,28 @@ import { buildSessionGoalConditionViews, readGoalConditionPeople } from './sessi
 import type { SessionWorkStateGoalOperationResult, SessionWorkStateGoalSetRequest } from './sessionGoalMutationModel';
 
 const NONE: ReturnType<typeof buildSessionGoalConditionViews> = { items: [], past: [] };
+
+type ReviewVerdicts = Awaited<ReturnType<typeof readWorkflowGoalReviewVerdictsV1>>;
+
+/** What the Reviews a Goal names say to whoever looks, read when the lines show and again when the Goal changes. */
+function useGoalReviewVerdicts(goal: SessionWorkStateItem | null, serverId: string | null, accountId: string | undefined): ReviewVerdicts | undefined {
+    const [read, setRead] = React.useState<Readonly<{ asked: string; verdicts: ReviewVerdicts }> | null>(null);
+    const conditions = goal?.conditions?.filter(condition => readWorkflowGoalReviewSourceV1(condition)) ?? [];
+    const asked = goal?.revision && serverId && accountId && conditions.length > 0
+        ? JSON.stringify([serverId, accountId, goal.revision, goal.status, conditions]) : null;
+    React.useEffect(() => {
+        if (asked === null || !goal?.revision || !serverId || !accountId) return;
+        const controller = new AbortController();
+        void readWorkflowGoalReviewVerdictsV1({ revision: goal.revision, conditions },
+            round => readAppReviewRoundEvidence({ serverId, accountId }, round, controller.signal)
+        ).then(verdicts => { if (!controller.signal.aborted) setRead({ asked, verdicts }); }, () => {
+            // The reader settles its own refusals. Without its answer the lines keep saying that it isn't known.
+        });
+        return () => controller.abort();
+        // `asked` holds everything the read depends on.
+    }, [asked]);
+    return read?.asked === asked ? read?.verdicts : undefined;
+}
 
 /** A Goal's conditions as the Goal control and the conversation show them, with the names of who answered. */
 export function useSessionGoalConditionLines(params: Readonly<{
@@ -31,6 +56,7 @@ export function useSessionGoalConditionLines(params: Readonly<{
     const others = React.useMemo(
         () => readGoalConditionPeople(goal).filter(accountId => accountId !== viewerAccountId), [goal, viewerAccountId]);
     const people = useHomeAccountProfiles(serverId, others, viewerAccountId);
+    const reviews = useGoalReviewVerdicts(goal, serverId, viewerAccountId);
     if (goal === null) return NONE;
     return buildSessionGoalConditionViews(goal, invocation => {
         onOpening?.();
@@ -46,7 +72,7 @@ export function useSessionGoalConditionLines(params: Readonly<{
         router.push(reviewViewRoute(round.reviewId, {
             roundOrdinal: round.roundOrdinal, ...(serverId === null ? {} : { serverId }),
         }) as Href);
-    });
+    }, reviews);
 }
 
 /** A press on one line changes that line where it stands: the person's answer, or taking the condition out. */
