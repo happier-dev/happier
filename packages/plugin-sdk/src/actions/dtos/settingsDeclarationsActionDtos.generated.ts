@@ -333,7 +333,16 @@ export type SettingsDeclarationsActionInputById = {
         mode: 'allowed' | 'ask_first' | 'default' | 'off';
         actionId: string;
         audience: 'agent' | 'api' | 'cli' | 'foreign_session_html' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
-    } | ActionDtoShape_6451a390514e51aa | {
+    } | {
+        mode: 'allowed' | 'ask_first' | 'default';
+        actionId: string;
+        audience: 'agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
+        session: {
+            sessionId: string;
+        };
+        instruction?: string | undefined;
+        scope?: ActionDtoShape_70540fd649e45bec;
+    } | {
         mode: 'allowed' | 'ask_first' | 'default';
         audience: 'agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
         scope: ActionDtoShape_b783485f8f2010f3;
@@ -452,6 +461,7 @@ export type SettingsDeclarationsActionResultById = {
             audience: 'agent' | 'api' | 'cli' | 'mcp' | 'plugin' | 'rpc' | 'ui' | 'voice';
             mode: 'allowed' | 'ask_first';
             scope?: ActionDtoShape_70540fd649e45bec;
+            instruction?: string | undefined;
         }[];
     };
     readonly "actions.policy.set": {
