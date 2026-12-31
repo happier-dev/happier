@@ -264,6 +264,11 @@ function prepareInvocationInput(progress: WorkflowProgressEnvelopeV1 | null, dis
     return onlyRepeatedPrompt ? undefined : input;
 }
 
+function isBareRefusal(value: unknown): boolean {
+    return value !== null && typeof value === 'object' && 'ok' in value && value.ok === false
+        && Object.keys(value).every(key => key === 'ok' || key === 'error' || key === 'errorCode');
+}
+
 /** What a check expected and what the page showed, one under the other as in a tester's report. */
 function WorkflowCheckAnswers({ check, testIDPrefix }: Readonly<{ check: WorkflowCheckReading; testIDPrefix: string }>): React.ReactElement {
     return (
@@ -456,7 +461,8 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
     // A failed step's own result is the detail of what went wrong; it waits one quiet tap away in its card.
     const failureDetails = props.lifecycle === 'failed' && props.finalResult == null && props.waitPrompt == null
         ? props.progress?.result : undefined;
-    const readableFailureDetails = actionStep === null ? failureDetails : failureDetails === undefined ? undefined : actionStep.result;
+    // A refusal that carries nothing but its code is already said by the card and kept under Technical details.
+    const readableFailureDetails = isBareRefusal(failureDetails) ? undefined : actionStep === null ? failureDetails : failureDetails === undefined ? undefined : actionStep.result;
     // An interruption needs you; only a reported failure reads as failed (lab run-A_failed / _interrupted).
     // With nothing to choose yet nothing needs you, so the card stays quiet (DESIGN-18 R1b).
     const recoveryTone = !choiceOffered ? 'neutral' as const

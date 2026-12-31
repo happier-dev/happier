@@ -27647,6 +27647,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         answerCameTooLate: 'Questa risposta è arrivata troppo tardi ed è stata saltata: la sua domanda non era più aperta. Se una nuova domanda l’ha sostituita, quella attende ancora una risposta.',
         stepAnswerWrongFormat: 'La risposta dell’agente non era nel formato richiesto da questo passaggio.',
         selfTarget: 'Questo flusso di lavoro continuerebbe la sessione che lo ha avviato e potrebbe quindi riavviarsi da solo.',
+        deploymentVersionsChanged: 'Nel frattempo le versioni di questo ambiente sono cambiate e questo passaggio ha bisogno di quelle attuali. Esegui di nuovo il flusso di lavoro per usarle.',
         starterAccessEnded: 'L’accesso o il token API che ha avviato questa esecuzione non può eseguire questo passaggio. Avvia l’esecuzione con uno che può farlo oppure modifica il passaggio.',
         agentTimedOut: 'Impossibile raggiungere l’Agente in tempo',
         replySecretMasked: 'La risposta dell’agente corrispondeva a uno dei tuoi segreti salvati, quindi Happier l’ha nascosta e non ha potuto leggerne il risultato. Cambia le opzioni di risposta di questo passaggio o usa un altro valore per quel segreto.',

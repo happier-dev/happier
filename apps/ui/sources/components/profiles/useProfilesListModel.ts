@@ -137,8 +137,9 @@ export function useProfilesListModel(params: Readonly<{
         });
         return { profile, enabledAgentIds, backendEntries: resolvedBackendEntries, strings,
             // A Role without its own Agent is named itself: what it starts as is what tells this Preset apart.
-            preferredAgentTitle: startTargetTitle
-                || title || (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null) };
+            // A fixed Machine stands after who does the work; a Crew is that itself.
+            preferredAgentTitle: joinHappierFacts(profile.startsAs?.kind === 'crew' ? null
+                : title || (role ? roleDisplayName(role) : !preferred && profile.startsAs ? t('crews.roleDefault') : null), startTargetTitle) || null };
     }, [crewCatalog.pending, crewNamesById, enabledAgentIds, machineNamesById, resolvedBackendEntries, rolesById, strings]);
     const describeProfile = React.useCallback((profile: PresentedProfile) => profile.id === DEFAULT_SESSION_PRESET_ID
         ? t('profilesPage.builtInCodeDescription')

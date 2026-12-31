@@ -27675,6 +27675,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         answerCameTooLate: 'Ta odpowiedź przyszła za późno i została pominięta: jej pytanie nie było już otwarte. Jeśli zastąpiło je nowe pytanie, nadal czeka ono na odpowiedź.',
         stepAnswerWrongFormat: 'Odpowiedź agenta nie była w formacie wymaganym w tym kroku.',
         selfTarget: 'Ten przepływ pracy kontynuowałby sesję, która go uruchomiła, więc mógłby sam uruchomić się ponownie.',
+        deploymentVersionsChanged: 'Wersje tego środowiska w międzyczasie się zmieniły, a ten krok wymaga aktualnych. Uruchom przepływ pracy ponownie, aby ich użyć.',
         starterAccessEnded: 'Logowanie lub token API, który uruchomił to wykonanie, nie ma uprawnień do tego kroku. Uruchom wykonanie z takim, który je ma, albo zmień krok.',
         agentTimedOut: 'Nie udało się połączyć z agentem na czas',
         replySecretMasked: 'Odpowiedź agenta pasowała do jednego z Twoich zapisanych sekretów, więc Happier ją ukrył i nie mógł odczytać wyniku. Zmień opcje odpowiedzi w tym kroku lub użyj innej wartości tego sekretu.',

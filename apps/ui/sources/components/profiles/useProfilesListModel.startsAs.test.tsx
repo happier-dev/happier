@@ -64,5 +64,8 @@ describe('useProfilesListModel', () => {
         }));
         const model = getCurrent();
         expect(model.describeProfile(preset)).toBe(joinHappierFacts('Release crew', 'Build box'));
+        // A fixed Machine never takes the place of who does the work.
+        expect(model.describeProfile({ ...preset, startsAs: { kind: 'role', roleId: 'assistant' } }))
+            .toBe(joinHappierFacts(roleDisplayName({ roleId: 'assistant', name: 'Assistant' }), 'Build box'));
     });
 });

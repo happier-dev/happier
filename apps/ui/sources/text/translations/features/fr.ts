@@ -27724,6 +27724,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         answerCameTooLate: 'Cette réponse est arrivée trop tard et a été ignorée : sa question n’était plus ouverte. Si une nouvelle question l’a remplacée, celle-ci attend toujours une réponse.',
         stepAnswerWrongFormat: 'La réponse de l’agent n’était pas dans le format attendu pour cette étape.',
         selfTarget: 'Ce workflow continuerait la session qui l’a lancé et pourrait ainsi se relancer tout seul.',
+        deploymentVersionsChanged: 'Entre-temps, les versions de cet environnement ont changé et cette étape a besoin des versions actuelles. Relance le workflow pour les utiliser.',
         starterAccessEnded: 'La connexion ou le jeton d’API qui a lancé cette exécution n’a pas le droit d’effectuer cette étape. Lance l’exécution avec un accès qui l’autorise ou modifie l’étape.',
         agentTimedOut: 'Impossible de joindre l’Agent à temps',
         replySecretMasked: 'La réponse de l’agent correspondait à l’un de vos secrets enregistrés : Happier l’a masquée et n’a pas pu lire le résultat. Modifiez les choix de réponse de cette étape ou utilisez une autre valeur pour ce secret.',

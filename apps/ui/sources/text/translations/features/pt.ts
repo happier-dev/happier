@@ -27632,6 +27632,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         answerCameTooLate: 'Esta resposta chegou tarde demais e foi ignorada: a pergunta já não estava aberta. Se uma nova pergunta a substituiu, essa ainda aguarda uma resposta.',
         stepAnswerWrongFormat: 'A resposta do agente não estava no formato exigido por esta etapa.',
         selfTarget: 'Este fluxo de trabalho continuaria a sessão que o iniciou e, por isso, poderia voltar a iniciar-se sozinho.',
+        deploymentVersionsChanged: 'Entretanto, as versões deste ambiente mudaram e este passo precisa das atuais. Execute o fluxo de trabalho novamente para usá-las.',
         starterAccessEnded: 'O início de sessão ou o token de API que iniciou esta execução não tem permissão para este passo. Inicie a execução com um que tenha ou altere o passo.',
         agentTimedOut: 'Não foi possível contactar o Agente a tempo',
         replySecretMasked: 'A resposta do agente correspondia a um dos seus segredos guardados, por isso o Happier ocultou-a e não conseguiu ler o resultado. Altere as opções de resposta deste passo ou use outro valor para esse segredo.',

@@ -1290,6 +1290,7 @@ export const en = {
         answerCameTooLate: 'This answer came too late and was skipped: its question was no longer open. If a new question replaced it, that one is still waiting for an answer.',
         stepAnswerWrongFormat: 'The Agent’s answer wasn’t in the format this step asks for.',
         selfTarget: 'This Workflow would continue the Session that started it, so it could start itself again.',
+        deploymentVersionsChanged: 'This Environment’s versions changed in the meantime, and this step needs the current ones. Run the workflow again to use them.',
         starterAccessEnded: 'The sign-in or API token that started this Run isn’t allowed to do this step. Start the Run with one that is, or change the step.',
         agentTimedOut: 'Couldn’t reach the Agent in time',
         replySecretMasked: 'The agent’s answer matched one of your saved secrets, so Happier hid it and couldn’t read the result. Change this step’s answer choices, or use a different value for that secret.',

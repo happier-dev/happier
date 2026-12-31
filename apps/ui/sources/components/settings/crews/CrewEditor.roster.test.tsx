@@ -447,3 +447,27 @@ it('offers the first Session of a leadless Crew as a parent without offering the
     expect(labels).toContain(t('crews.underRow', { name: 'First' }));
     expect(labels.some(label => label?.includes('Branch') || label?.includes('Child'))).toBe(false);
 });
+
+it('makes a Session a Subagent and back from its menu; the lead and a Crew inside the Crew stay Sessions', async () => {
+    const saved = { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 } };
+    const update = vi.fn(async (_crewId: string, _revision: unknown, _crew: CrewArtifactV1) => ({ ok: true, value: saved }));
+    const api = { create: vi.fn(), update, remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api as never} roleEntries={ROLES} rolesStatus="ready" depthLimit={4} onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { name: 'Release', lead: { rowId: 'lead', as: 'session', label: 'Lead', job: '' }, members: [
+            { rowId: 'builder', as: 'session', label: 'Builder', job: 'Fix blockers' },
+            { rowId: 'inner', as: 'session', label: 'Inner', job: '', setup: { kind: 'crew', crewId: 'web', crewName: 'Web' } },
+        ] }, saved: { ...saved, access: 'owner' } }} />);
+    const row = (rowId: string) => view.findAllByType(CrewRosterRow).find(node => node.props.row.rowId === rowId)!;
+    const menu = (rowId: string) => row(rowId).findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'delete'))!;
+    const entry = (rowId: string) => menu(rowId).props.items.find((item: { id: string }) => item.id === 'toggle-as');
+
+    expect(entry('lead')).toBeUndefined();
+    expect(entry('inner')).toBeUndefined();
+    expect(entry('builder')).toMatchObject({ title: t('crews.makeSubagent'), subtitle: t('crews.makeSubagentHint') });
+    await act(async () => { menu('builder').props.onSelect('toggle-as'); });
+    await vi.waitFor(() => expect(row('builder').props.row).toMatchObject({ as: 'subagent', job: 'Fix blockers' }));
+    expect(update.mock.lastCall![2].members[0]).toMatchObject({ rowId: 'builder', as: 'subagent' });
+    expect(entry('builder')).toMatchObject({ title: t('crews.makeSession'), subtitle: t('crews.makeSessionHint') });
+    await act(async () => { menu('builder').props.onSelect('toggle-as'); });
+    await vi.waitFor(() => expect(row('builder').props.row).toMatchObject({ as: 'session' }));
+});

@@ -144,6 +144,9 @@ export function CrewRosterRow(props: Readonly<{
     ].filter(Boolean).join(' · ');
     const [addUnder, setAddUnder] = React.useState(false);
     const canNest = !lead && acceptsCrewChildren(row);
+    const otherAs = row.as === 'session' ? 'subagent' : 'session';
+    // The lead and a Crew inside this one stay Sessions; the list of standard Subagents holds nothing else.
+    const canToggleAs = !lead && !props.defaultSubagents && !(row.as === 'session' && row.setup?.kind === 'crew');
     const move = t('crews.moveTo');
     const drag = useCrewRowDrag(props.dragContext, row.rowId, title, lead, editable);
     const place = drag.pointerPlace ?? props.stagedPlace;
@@ -272,6 +275,12 @@ export function CrewRosterRow(props: Readonly<{
                     }] : []),
                     ...(props.onCopyRole ? [{ id: 'copy-role', category: 'save', icon: menuGlyph('copy'), title: t('crews.copyRole') }] : []),
                     ...(canNest && hasChildren && props.onSaveBranch ? [{ id: 'branch', category: 'save', icon: menuGlyph('users'), title: t('crews.saveBranch') }] : []),
+                    ...(canToggleAs ? [{ id: 'toggle-as', category: 'delete', icon: menuGlyph(otherAs === 'subagent' ? 'git-branch' : STORE_KIND_GLYPHS.role),
+                        title: t(otherAs === 'subagent' ? 'crews.makeSubagent' : 'crews.makeSession'),
+                        subtitle: t(otherAs === 'subagent' ? 'crews.makeSubagentHint' : 'crews.makeSessionHint'),
+                        // A Role that only runs in the background can't be a Session of its own.
+                        ...(role && role.role.enabled && !acceptsCrewRole(role, otherAs) ? { disabled: true,
+                            disabledReason: `${roleDisplayName(role.role)} · ${t('roles.settings.runsAsBackgroundDescription')}` } : {}) }] : []),
                     { id: 'delete', category: 'delete', icon: menuGlyph('trash', theme.colors.state.danger.foreground), title: t('crews.removeFromCrew'), destructive: true },
                 ]} onSelect={item => {
                     setMenu(false);
@@ -282,6 +291,7 @@ export function CrewRosterRow(props: Readonly<{
                     if (item === 'save-role') props.onSaveRole?.();
                     if (item === 'copy-role') props.onCopyRole?.();
                     if (item === 'branch') props.onSaveBranch?.();
+                    if (item === 'toggle-as') void model.toggleRowAs(row.rowId);
                     if (item === 'delete') props.onDelete();
                 }} trigger={({ toggle }) => <IconButton
                     accessibilityLabel={t('crews.rowActions')} testID={`${id}.menu`}

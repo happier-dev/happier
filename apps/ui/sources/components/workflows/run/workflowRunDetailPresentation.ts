@@ -1,4 +1,7 @@
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { isDeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { workflowWaitDateSettlementReasonV1, type WorkflowLoopOutcomeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { describeWorkflowRunUnboundedLoopProgress } from '../presentation/workflowRunProgress';
@@ -263,6 +266,15 @@ export function formatWorkflowWorkspaceSourceLabel(
         : `${blockLabel} · ${invocationRecordId}`;
 }
 
+/** A step on an Environment's versions that was refused because somebody changed them since it read them. */
+function describeDeploymentVersionConflict(actionId: string, code: string, result: unknown): string | null {
+    if (code !== 'deployment_conflict' || !isDeploymentVersionWriteActionIdV1(actionId)) return null;
+    // A running test or a step check that isn't set up refuses with the same code, though nothing changed.
+    const { reason } = readRecord(readRecord(result).details);
+    return reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 || reason === DEPLOYMENT_VERSION_STEP_CHECK_UNAVAILABLE_REASON_V1
+        ? null : t('workflows.recovery.deploymentVersionsChanged');
+}
+
 /**
  * Fail-closed Run-detail recovery projection for one exact selected row.
  *
@@ -418,6 +430,7 @@ export function projectWorkflowInvocationRecovery(input: Readonly<{
                 || execution?.kind === 'action' && (execution.actionId === 'discussion.post' || execution.actionId === 'discussion.reply')
                 ? describeRunPublicationFailure(params.progress.reason.code) : null)
             ?? describeDeploymentMoveStorageFailure(params.progress.reason.code, params.progress.result)
+            ?? (execution?.kind === 'action' ? describeDeploymentVersionConflict(execution.actionId, params.progress.reason.code, params.progress.result) : null)
             ?? describeMachineRestartBlockedFailure(params.progress.reason.code, params.progress.result)
             // The recorded code says the Machine didn't answer; its known name says which one, offline or back since.
             ?? (params.machine !== undefined && isMachineUnreachableFailureCode(params.progress.reason.code)

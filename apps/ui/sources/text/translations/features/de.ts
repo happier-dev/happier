@@ -27155,6 +27155,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         answerCameTooLate: 'Diese Antwort kam zu spät und wurde übersprungen: Ihre Frage war nicht mehr offen. Falls eine neue Frage sie ersetzt hat, wartet diese noch auf eine Antwort.',
         stepAnswerWrongFormat: 'Die Antwort des Agenten hatte nicht das für diesen Schritt erforderliche Format.',
         selfTarget: 'Dieser Workflow würde die Sitzung fortsetzen, die ihn gestartet hat, und könnte sich dadurch erneut auslösen.',
+        deploymentVersionsChanged: 'Die Versionen dieser Umgebung haben sich inzwischen geändert, und dieser Schritt braucht die aktuellen. Führe den Workflow erneut aus, um sie zu verwenden.',
         starterAccessEnded: 'Die Anmeldung oder das API-Token, mit dem dieser Lauf gestartet wurde, darf diesen Schritt nicht ausführen. Starte den Lauf mit einem Zugang, der das darf, oder ändere den Schritt.',
         agentTimedOut: 'Der Agent war nicht rechtzeitig erreichbar',
         replySecretMasked: 'Die Antwort des Agenten entsprach einem deiner gespeicherten Secrets, daher hat Happier sie verborgen und konnte das Ergebnis nicht lesen. Ändere die Antwortoptionen dieses Schritts oder verwende einen anderen Wert für dieses Secret.',

@@ -297,6 +297,21 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expect(screen.findByTestId('workflow-run-runtime-issue-reset') !== null).toBe(resetAtMs !== null);
         if (resetAtMs !== null) expect(screen.getTextContent()).toContain('2030');
     });
+    it.each([[{}, false], [{ details: { service: 'web' } }, true]] as const)(
+        'opens a refused step’s result only when it holds more than its code (%j)', async (more, shown) => {
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+            invocationPath: { blockId: 'open', scope: [] }, attempt: '0', logicalInvocationRecordId: 'open',
+            execution: { kind: 'action', actionId: 'deployment.version.start', actionRequestId: 'request-1', localInputId: 'input-1', input: {} },
+            result: { ok: false, error: 'deployment_conflict', ...more }, reason: { code: 'deployment_conflict' } };
+        const screen = await renderDetail({ progress, lifecycle: 'failed', recovery: projectWorkflowInvocationRecovery({
+            run: createWorkflowRunSummaryFixture({ state: 'failed' }),
+            invocation: createWorkflowInvocationIndexFixture({ lifecycle: 'failed' }), progress, machineHomeDirectory: null,
+        }), onRunAgain: vi.fn(), noChoicesNext: 'run_again' });
+        expect(screen.getTextContent()).toContain('workflows.recovery.deploymentVersionsChanged');
+        expect(screen.findByTestId('workflow-run-recovery-run-again')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-recovery-what-went-wrong') !== null).toBe(shown);
+        expect(screen.findByTestId('workflow-run-invocation-result')).toBeNull();
+    });
     it('shows the stored safe storage cause in the interrupted root technical details', async () => {
         const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'root',
             invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: 'root',

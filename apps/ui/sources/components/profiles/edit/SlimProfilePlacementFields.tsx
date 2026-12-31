@@ -192,8 +192,9 @@ export function SlimProfilePlacementFields(props: Readonly<{
                 itemProps: { testID: 'profile-slim-placement' },
             }}
         />
-        <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
-            icon={lead(<Icon name="folder" />)} subtitle={folderNote} inputTestID="profile-slim-placement-directory" />
+        {/* Without a chosen Machine there is no folder row, so the Machine's row is the last and draws no line. */}
+        {pinned ? <SetupPlacementDirectoryField placement={props.placement} onChange={props.onPlacementChange}
+            icon={lead(<Icon name="folder" />)} subtitle={folderNote} inputTestID="profile-slim-placement-directory" /> : null}
         </> : null}
         {props.checkoutShown ? <SegmentedChoiceItem
             testID="profile-slim-checkout"

@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { describe, expect, it } from 'vitest';
 import { WorkflowProgressEnvelopeV1Schema, WorkflowRunOriginV1Schema, WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1, WORKFLOW_CODE_TIMEOUT_PHASE_V1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_STATES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -484,6 +485,27 @@ describe('managed workflow Run presentation', () => {
         expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('errors.workflowAuthorshipRequired'));
         expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
             .toMatchObject({ headline: t('common.requestFailed') });
+    });
+
+    it.each([
+        ['deployment.version.start', undefined, true],
+        ['deployment.version.stop', DEPLOYMENT_VERSION_ALLOCATION_CHANGED_REASON_V1, true],
+        // The same code, though nothing changed meanwhile.
+        ['deployment.version.start', DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, false],
+        ['session.message.send', undefined, false],
+    ] as const)('says that the versions changed meanwhile when %s is refused for it (%s)', (actionId, detail, changed) => {
+        const code = 'deployment_conflict';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'open', scope: [] },
+            execution: { kind: 'action', actionId, actionRequestId: 'request-1', localInputId: 'input-1', input: {} },
+            result: { ok: false, error: code, ...(detail ? { details: { reason: detail } } : {}) }, reason: { code } });
+        const cause = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause;
+        const headline = cause?.kind === 'reported_failure' ? cause.headline : undefined;
+        if (changed) expect(headline).toBe(t('workflows.recovery.deploymentVersionsChanged'));
+        else expect(headline).not.toBe(t('workflows.recovery.deploymentVersionsChanged'));
     });
 
     it('explains a refused Deploy using only the visible Run Machine name', () => {
