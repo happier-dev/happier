@@ -62,7 +62,7 @@ import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as collectionSharingPaths,
 import { readHomeLoginEligibilityEnv } from '@/app/home/settings/homeSettings';
 import { isDiscussionRecipientPreparationActionId } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import {
     digestReviewCommentPublicationSelectionV1,
     REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
@@ -6219,6 +6219,33 @@ async function isReviewCommentHttpPurpose(actionId: string, proof: ExternalActio
     return change.success && change.data.mutation.actionId === actionId;
 }
 
+/**
+ * What a Review kept on a Restricted computer does with its own comments after its first round: it reads them, answers
+ * a question about one and reopens one it found again. Comments of any other Review stay out of reach.
+ */
+function isKeptReviewCommentHttpPurpose(accountId: string, reviewId: string, proof: ExternalActionExecutionRequestProof): boolean {
+    const { pathname, searchParams } = new URL(proof.path, 'http://home.invalid');
+    if (proof.method.toUpperCase() === 'GET') {
+        const named = searchParams.getAll('reviewId');
+        return proof.body === undefined && /^\/v1\/reviews\/comments(?:\/[^/]+)?$/u.test(pathname)
+            && named.length === 1 && named[0] === reviewId;
+    }
+    if (proof.method.toUpperCase() !== 'POST') return false;
+    let mutation: ReviewCommentPrepareMutationRequestV1['mutation'];
+    if (proof.path === '/v1/reviews/comments/mutations/prepare') {
+        const prepare = ReviewCommentPrepareMutationRequestV1Schema.safeParse(proof.body);
+        if (!prepare.success) return false;
+        mutation = prepare.data.mutation;
+    } else if (proof.path === '/v1/reviews/comments/mutations/commit') {
+        const commit = ReviewCommentCommitMutationRequestV1Schema.safeParse(proof.body);
+        if (!commit.success) return false;
+        try { mutation = readReviewCommentPreparationReceipt(accountId, commit.data.receipt).request.mutation; } catch { return false; }
+    } else return false;
+    return (mutation.actionId === 'reviews.comments.reply'
+        || mutation.actionId === 'reviews.comments.transition' && mutation.input.expectedState === 'resolved' && mutation.input.toState === 'open')
+        && mutation.input.reviewId === reviewId;
+}
+
 async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof, snapshotBatch: SessionReadBatchRequestV1 | null):
     Promise<boolean | NonNullable<VerifiedExternalActionExecutionRequest['reviewFindingsInstallation']> | null> {
@@ -6723,7 +6750,9 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && (scopedFirst || signedNewRound || isPlainSharedReviewStartBindingV1(verified.binding))) {
             const { accountId, machineId, installationId } = verified.binding;
             const scopedReviewId = signedNewRound?.reviewId ?? deriveAdmittedDetachedReviewIdV1(verified.binding);
-            const roundOrdinal = signedNewRound?.roundOrdinal ?? 1;
+            // A Restricted computer keeps a guest's Review with its Run, so later rounds of it are written under its start too.
+            const roundOrdinal = signedNewRound?.roundOrdinal
+                ?? (scopedFirst && verified.binding.restrictedTarget === true ? undefined : 1);
             if (!verified.boundMachineSigned || !installationId) return false;
             const batch = ReviewCommentMutationBatchRequestV1Schema.safeParse(proof.body);
             if (!batch.success) return false;
@@ -6744,7 +6773,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
                 }
             }
             const activeRound = await db.reviewMetadata.findFirst({ where: {
-                artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', currentRoundOrdinal: roundOrdinal, state: 'running',
+                artifactId: scopedReviewId, artifact: { accountId }, sourceKind: 'direct', ...(roundOrdinal === undefined ? {} : { currentRoundOrdinal: roundOrdinal }), state: 'running',
             }, select: { artifactId: true } });
             return activeRound ? { machineId, installationId } : false;
         }
@@ -6753,6 +6782,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         if (scopedFirst) {
             const scopedReviewId = deriveAdmittedDetachedReviewIdV1(verified.binding);
             const scopedArtifactPath = `/v1/artifacts/${encodeURIComponent(scopedReviewId)}`;
+            if (verified.binding.restrictedTarget === true && verified.boundMachineSigned
+                && isKeptReviewCommentHttpPurpose(verified.binding.accountId, scopedReviewId, proof)) return true;
             if (proof.method.toUpperCase() === 'GET' && proof.body === undefined && proof.path === scopedArtifactPath) return true;
             // An attached Review works in the requester's own Session on this installation; its input, and so its Session, is sealed.
             const sessionPath = proof.method.toUpperCase() === 'GET' && proof.body === undefined ? /^\/v2\/sessions\/([^/?#%]+)(?:\?accessProjectionVersion=1)?$/u.exec(proof.path) : null;

@@ -867,6 +867,20 @@ the Session left behind. The Run holds the key in memory until its round is writ
 and the next round brings its own. An ordinary Session on that Machine cannot open
 the encrypted Review.
 
+On a Restricted computer the person's sign-in never goes along, so a later request can't
+bring the key as a full start does. For a Review a guest started in their own Session
+there, the Session host keeps the start's admission in memory after the round: the signed
+start, the Review's key and the lent sign-ins (the daemon holds those). Only that guest's own
+follow-up or next round in the same Session uses it, and the Home checks their access
+again on each of its requests. Nothing of it is written to disk. It ends with the Session
+host; after that the person starts a new Review.
+The lent sign-ins are the copies sealed into the start, and the Home keeps no record of
+them. Disconnecting an account at the Home doesn't withdraw its copy: later follow-ups and
+rounds can use it until the Session host ends.
+
+A Workflow such a guest starts for a Review takes the Review's key in its own sealed start.
+Its prepare, read and settle steps sign as that start, which names the one Review they may open.
+
 When the Review starts, the App seals the person's start choices in
 `sealRunStartChoicesReceiptV1`, bound to their Home, Account, the target installation,
 and the Run. The Workflow stores the opaque receipt with its accepted snapshot. When

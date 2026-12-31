@@ -10,7 +10,7 @@ type PendingRunProvider = RunHost & Readonly<{
   modelId: string;
   provider: SelectedProviderConnectionV1;
 }>;
-type ReviewSignIns = RunHost & Readonly<{ signIns: WorkflowRunSignInsV1 | undefined }>;
+type ReviewSignIns = RunHost & Readonly<{ reviewId: string; signIns: WorkflowRunSignInsV1 | undefined }>;
 type RunHandover = { teamAccount?: PendingRunTeamAccount; provider?: PendingRunProvider; reviewSignIns?: ReviewSignIns };
 
 /** The daemon admits starts and prepares their accounts across the Session host handoff. */
@@ -49,14 +49,19 @@ export async function withPendingRunProvider<T>({ requestId, ...pending }: Pendi
   return await withHandover(requestId, 'provider', pending, start);
 }
 
-/** Reading or preparing one Review's accounts leaves them available for that Run's next preparation. */
+/** Reading or preparing one Review's accounts leaves them available for that Run's next preparation and the Review's next round. */
 export async function withPendingRunReviewSignIns<T>({ requestId, ...pending }: ReviewSignIns & Readonly<{ requestId: string }>, start: () => Promise<T>): Promise<T> {
   return await withHandover(requestId, 'reviewSignIns', pending, start);
 }
 
-export function readPendingRunReviewSignIns(input: RunHost & Readonly<{ runId: string }>): ReviewSignIns | undefined {
-  const held = pendingByRunId.get(input.runId)?.reviewSignIns;
-  return held && matchesRunHost(held, input) ? held : undefined;
+export function readPendingRunReviewSignIns(input: RunHost & Readonly<{ runId: string; reviewId: string | undefined }>): ReviewSignIns | undefined {
+  const own = pendingByRunId.get(input.runId)?.reviewSignIns;
+  if (own) return matchesRunHost(own, input) ? own : undefined;
+  // Another round is a Run of its own. It opens what the first start of its Review lent.
+  for (const { reviewSignIns } of input.reviewId === undefined ? [] : pendingByRunId.values()) {
+    if (reviewSignIns?.reviewId === input.reviewId && matchesRunHost(reviewSignIns, input)) return reviewSignIns;
+  }
+  return undefined;
 }
 
 export function takePendingRunProvider(input: Omit<PendingRunProvider, 'provider'> & Readonly<{

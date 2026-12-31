@@ -24,6 +24,7 @@ import { flushHookEffects, renderHook } from '@/dev/testkit';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const machineMethods: string[] = [];
+const sessionRunActions: unknown[] = [];
 const guestStartSessionId = 'guest-start-session';
 let guestStartCipher: NonNullable<ReturnType<import('@/sync/encryption/encryption').Encryption['getSessionEncryption']>> | undefined;
 const attachedReadBoundary: { code: string; result?: unknown; beforeReply?: () => Promise<void> } = { code: 'target_unavailable' };
@@ -52,6 +53,13 @@ installDisconnectedServerSocketBoundary(socket => {
             return { ok: true, result: await socketRpcCodec.encodeResponse(
                 content, refuseActionOnSessionWithoutRequesterSignInV1(), request.callId,
             ) };
+        }
+        if (payload.method === `${guestStartSessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`) {
+            if (!guestStartCipher) throw new Error('Missing guest Session cipher');
+            const content = { mode: 'e2ee' as const, cipher: guestStartCipher };
+            const request = await socketRpcCodec.decodeRequestParams(content, payload.params, payload.method);
+            sessionRunActions.push(request.params);
+            return { ok: true, result: await socketRpcCodec.encodeResponse(content, { ok: true, result: { runId: 'next-run' } }, request.callId) };
         }
         if (payload.method.startsWith('retained-session:execution.run.')) {
             await attachedReadBoundary.beforeReply?.();
@@ -85,7 +93,7 @@ const { captureLazyActionAccountContext } = await import('./actionAccountContext
 const { createUiExecutionRunActionDeps } = await import('./executionRunActionDeps');
 const { sessionExecutionRunGet, sessionExecutionRunList, sessionExecutionRunWait } = await import('../sessionExecutionRuns');
 
-beforeEach(async () => { await homes.reset(); machineMethods.length = 0;
+beforeEach(async () => { await homes.reset(); machineMethods.length = 0; sessionRunActions.length = 0;
     attachedReadBoundary.code = 'target_unavailable'; attachedReadBoundary.result = undefined; attachedReadBoundary.beforeReply = undefined; });
 afterEach(() => { guestStartCipher = undefined; return standardCleanup(); });
 
@@ -833,6 +841,55 @@ it.each(['review.new_round', 'review.follow_up'] as const)('starts %s with the s
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: childActionId === 'review.new_round' ? next : { ok: true, result: next } });
     expect(homes.requestsFor(`/v1/actions/${rootActionId}`)).toHaveLength(1);
     expect(machineMethods).not.toContain('machine:execution.run.action');
+});
+
+it.each(['review.new_round', 'review.follow_up'] as const)('asks for %s of an encrypted guest Review in the Session on a Restricted computer', async reviewActionId => {
+    await loadSyncSingletonForTests();
+    const secret = new Uint8Array(32).fill(19);
+    const serverId = await homes.addHome({
+        name: 'Restricted Review', serverUrl: 'https://restricted-review.test',
+        serverIdentityId: 'srv_restricted_review', accountId: 'requester', currentAccount: true, accountEncryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests('requester', { currentAccount: true }), secret: encodeBase64(secret).replace(/=+$/, '') },
+    });
+    homes.answer(serverId, '/v1/account/encryption/currentness', { body: { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({
+        secret, homeId: 'srv_restricted_review', accountId: 'requester' }), pqEnrollmentAvailable: true } });
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const encryption = await Encryption.create(secret);
+    const sessionId = guestStartSessionId;
+    const dataKey = new Uint8Array(32).fill(29);
+    await encryption.initializeSessions(new Map([[sessionId, dataKey]]));
+    guestStartCipher = encryption.getSessionEncryption(sessionId)!;
+    const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+    const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+    const metadata = { machineId: 'machine', path: '/repo', host: 'restricted-review.test', homeDir: '/home/test', flavor: 'codex' };
+    homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: { session: {
+        ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }), encryptionMode: 'e2ee',
+        metadata: await guestStartCipher.encryptRaw(metadata),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+            contentRoot: deriveAccountContentRootV2(secret), dataKey, randomBytes: nacl.randomBytes })),
+    } } });
+    const boundary = await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine', sessionId, actionId: 'execution.run.action', tokenEpoch: 0,
+        custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
+        sharedMachineRole: 'use', accessClass: 'restricted', sessionStart: 'scoped', execute: () => ({}),
+    });
+    homes.answer(serverId, 'GET /v1/machines', { body: [boundary.machine] });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const previousStorage = storage.getState();
+    onTestFinished(() => storage.setState(previousStorage, true));
+    storage.getState().applyMachines([createMachineFixture({ id: 'machine', access: boundary.machine.access, accessClass: 'restricted' })],
+        true, { sourceServerId: serverId });
+    storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId, metadata, active: true, encryptionMode: 'e2ee' })]);
+
+    const input = reviewActionId === 'review.new_round' ? { fresh: true } : { messageMarkdown: 'Where is it checked?', findingIds: ['finding'] };
+    const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('execution.run.action', {
+        sessionId, runId: 'finished-review', actionId: reviewActionId, input: { ...input, continuedReviewId: 'review' },
+    }, { surface: 'ui', serverId, expectedAccountId: 'requester', actionCaller: { kind: 'host' } });
+
+    expect(sessionRunActions, JSON.stringify({ result, machineMethods }))
+        .toMatchObject([{ runId: 'finished-review', actionId: reviewActionId, input }]);
+    expect(homes.requestsFor('/v1/actions/execution.run.action/execution-authorization')).toHaveLength(0);
 });
 
 it('refuses non-JSON detached input before issuing an Action and reports no Run created', async () => {

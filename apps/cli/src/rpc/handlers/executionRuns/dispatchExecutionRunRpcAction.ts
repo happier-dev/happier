@@ -25,7 +25,7 @@ import { readReviewDocumentEditionV1 } from '@happier-dev/protocol/actions/execu
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { ReviewNativeNewRoundInputV1Schema } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewIdV1, type ReviewEngineReviewerSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ACTION_ACTION_ID_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_GET_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunObservationActionIdV1, isKeptRunContinuationActionIdV1, isReviewRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { readAdmittedAgentStarterV1 } from '@happier-dev/protocol/actions';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -68,6 +68,7 @@ import { ScmDiffSummaryErrorCodeSchema } from '@happier-dev/protocol/scm/diffSum
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteResult, RuntimeActionIdV1, SessionInputCausalPermissionAuthorityV1, RequiredSessionTeamCredentialV1 } from '@happier-dev/protocol';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isRuntimeActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { AGENT_START_REFUSAL_CODES_V1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -344,6 +345,8 @@ type RunInvocation = Pick<ExecutionRunRpcActionContext, 'projectLaunchContext' |
   admittedGuestStart?: boolean;
   brokeredSessionRequesterAccountId?: string;
   admittedScopedReviewAccountId?: string;
+  /** The admission this guest's Review started with. A follow-up or another round of it goes on under it. */
+  keptReviewAdmission?: ExternalActionExecutionAuthorizationV1;
   admittedRestrictedStart?: ActionExecutorContext['admittedRestrictedSessionRunStart'];
   appliedSessionSelection?: ExecutionRunStartCaller['appliedSessionSelection'];
 }>;
@@ -1054,6 +1057,10 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           isRecord(reviewRound) ? reviewRound : undefined));
       const requesterReviewPorts = reviewAuthorization ? bindAdmittedReviewRunPorts(reviewAuthorization)
         : invocation?.heldReviewRunKey ? bindRequesterReviewRunPorts({ held: invocation.heldReviewRunKey }) : undefined;
+      // A round of a guest's Review comes with what its first start was admitted for.
+      if (params.context.guestSessionRequesterAccountId && parsed.data.intent === 'review' && reviewRound !== undefined && !requesterReviewPorts) {
+        return beforeStart({ ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' });
+      }
       // Somebody the Session is shared with, whom the Home can't name now, must not start as its owner.
       const contributorReceipt = readRunSessionWriteReceipt(sessionId, caller?.rpcSessionAuthorization);
       if (requestedBy === 'not_named' && contributorReceipt && contributorReceipt.authority !== 'sessionOwner') {
@@ -1839,7 +1846,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ?? opts?.externalActionExecutionAuthorization) : null;
       const bringsScopedReviewer = scopedRoundRequester?.reviewRoles !== undefined
         && (runState?.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')) === resolveExecutionRunImplicitRoleIdV1('review');
-      const childContext = runState && startsReview && !bringsScopedReviewer
+      const keptReview = readRunInvocation(opts?.runtimeAccountContext)?.keptReviewAdmission;
+      const childContext = runState && startsReview && !bringsScopedReviewer && !keptReview
         // The Role is prepared for the request that asked for this Run, as a start's is.
         ? await prepareRoleStartContext({ ...opts, ...opts?.runtimeAccountContext }, {
             roleId: runState.roleId, intent: runState.intent, sessionId: runState.sessionId,
@@ -1866,6 +1874,16 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           requesterWorkAttributionV1: callingRunRequester.requesterWorkAttributionV1,
           admittedAccountId: callingRunRequester.admittedAccountId,
           admittedWithoutAccount: callingRunRequester.admittedWithoutAccount,
+        };
+      } else if (startsReview && keptReview) {
+        reviewRoundCustody = {
+          requesterReviewPorts: bindAdmittedReviewRunPorts(keptReview),
+          installedReviewCustody: 'refused',
+          requesterExecutionAuthorization: keptReview,
+          ...(runState?.guestWorkKey ? { guestWorkKey: runState.guestWorkKey } : {}),
+          requesterWorkAttributionV1: runState?.requesterWorkAttributionV1,
+          admittedAccountId: runState?.admittedAccountId,
+          admittedWithoutAccount: runState?.admittedWithoutAccount,
         };
       } else if (startsReview) {
         const requesterReviewPorts = bindRequesterReviewRunPorts({
@@ -2135,6 +2153,41 @@ function readAdmittedWorkflowOriginSessionId(sessionId: string | null,
     ? actionOptions.runtimeAccountContext?.executionRunWorkflowOriginSessionId : undefined;
 }
 
+/**
+ * A guest's own follow-up or another round of the Review they started in their Session. It goes on under the
+ * admission that Review started with; the computer's own Account never stands in for it.
+ */
+async function readKeptGuestReview(
+  host: ExecutionRunRpcActionContext,
+  manager: ExecutionRunRpcActionDepsParams['manager'],
+  actionId: string,
+  input: unknown,
+  caller: RpcActionExecutorContext | undefined,
+): Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1 }> | ExecutionRunRpcFailure | null> {
+  const guestAccountId = host.guestSessionRequesterAccountId;
+  const { sessionId } = host;
+  const request = readRecord(input);
+  if (!guestAccountId || sessionId === null || actionId !== EXECUTION_RUN_ACTION_ACTION_ID_V1
+    || typeof request.actionId !== 'string' || !isReviewRunStartActionIdV1(request.actionId) || typeof request.runId !== 'string'
+    || !isPresentSessionOwnerRunRequest(host, caller) || caller.agentAuthoredContent || caller.contentFromAnotherPerson
+    || caller.actionRequestAttributionV1 || caller.runtimeRunId) return null;
+  const run = await manager.getForRequest(request.runId.trim(), sessionId, caller.requesterWorkAttributionV1,
+    { protectedObservationAccountId: guestAccountId, scopedWorkProof: undefined });
+  if (run?.intent !== 'review' || run.requesterWorkAttributionV1?.accountId !== guestAccountId) return null;
+  const authorization = run.executionAuthorization;
+  if (authorization?.binding.accountId !== guestAccountId) {
+    return { ok: false, errorCode: 'review_record_unavailable',
+      error: 'This computer no longer has its record of this Review. Start a new Review.' };
+  }
+  try {
+    // Home answers with this person's access to the computer and the Review as it is now.
+    await bindAdmittedReviewRunPorts(authorization).reviewRecords.read(deriveAdmittedDetachedReviewIdV1(authorization.binding));
+  } catch (error) {
+    return carryActionFailureDiagnostic(parseActionExecuteFailure(error) ?? executionRunSetupFailure(error), error);
+  }
+  return { authorization };
+}
+
 export function createExecutionRunRpcActionExecutor(
   inputParams: ExecutionRunRpcActionDepsParams,
 ): RpcActionExecutor {
@@ -2322,7 +2375,10 @@ export function createExecutionRunRpcActionExecutor(
           callerInputAuthorization: callerContext.externalActionExecutionAuthorization,
         }) };
       }
-      let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview
+      const keptReview = await readKeptGuestReview(host, params.manager, actionId, input, callerContext);
+      if (keptReview && 'ok' in keptReview) return keptReview;
+      const keptReviewAdmission = keptReview?.authorization;
+      let protectedSettings: RunInvocation['protectedSettings'] = admittedScopedReview || keptReviewAdmission
         ? projectProtectedSessionRunSettings({ settings: accountSettingsParse({}), settingsWithheld: true })
         : undefined;
       let heldReviewRunKey: RunInvocation['heldReviewRunKey'];
@@ -2354,7 +2410,7 @@ export function createExecutionRunRpcActionExecutor(
         && resumesKeptRun && (heldStartEnvironment !== undefined
           || admittedLocalStart && hasProtectedObservationScope(params.context)
           && localStarter && localStarter.sessionId === sessionId && localStarter.accountId === params.context.runtimeAccountId);
-      const readsProtectedSettings = !admittedScopedReview && !skipsRunSettings && !continuesWithKeptChoices && !brokeredSessionRequesterAccountId && readProtectedRunSettings !== undefined
+      const readsProtectedSettings = !admittedScopedReview && !keptReviewAdmission && !skipsRunSettings && !continuesWithKeptChoices && !brokeredSessionRequesterAccountId && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       if (readsProtectedSettings || encryptedGuestRun || admittedRestrictedStart || admittedScopedReview) {
         try {
@@ -2420,6 +2476,7 @@ export function createExecutionRunRpcActionExecutor(
           protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment, appliedSessionSelection, admittedGuestStart, brokeredSessionRequesterAccountId,
           admittedRestrictedStart: admittedRestrictedStart ? restrictedStart : undefined,
           admittedScopedReviewAccountId: admittedScopedReview ? starter.accountId : undefined,
+          keptReviewAdmission,
           admittedSessionRunWorkKey: admittedGuestStart ? starter.guestWorkKey : undefined,
         });
       const executor = context.actionAutomationPort

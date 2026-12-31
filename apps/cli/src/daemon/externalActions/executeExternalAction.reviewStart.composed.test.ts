@@ -122,7 +122,7 @@ import { createExecutionRunConnectedServicesRunnerIdentityCapture } from '@/daem
 import { createDeferred } from '@/testkit/async/deferred';
 import { createCliReviewCommentActionExecutorFromCredentials, resolveCliReviewCommentPrincipalSigningContext } from '@/agent/reviews/comments/executor';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
-import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import {
   deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema,
   ReviewCommentPrepareMutationRequestV1Schema, type ReviewCommentPreparedRecordV1,
@@ -154,7 +154,8 @@ vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', 
     const turn = reviewTurn;
     const materialize = materializeReviewPool;
     const runtime = createTestExecutionRunHostRuntime({
-      ...(turn ? { onWaitForTurnCompletion: () => turn.promise } : {}),
+      ...(turn ? { onWaitForTurnCompletion: () => turn.promise,
+        resumeSupported: true, providerSessionId: 'reviewer-conversation' } : {}),
       ...(materialize ? { onProvisionRuntime: async () => {
         const { resolveExecutionRunConnectedServicesEnv } = await import('@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv');
         if (!options.runId || !options.connectedServices) throw new Error('Expected the Review’s selected pool');
@@ -168,7 +169,9 @@ vi.mock('@/agent/runtime/bridges/executionRun/createExecutionRunBridgeRuntime', 
     });
     if (!turn) return runtime;
     return { ...runtime, async deliverInput(...args: Parameters<typeof runtime.deliverInput>) {
-      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify({
+      const [, input] = args;
+      const answersQuestion = input.text.includes('Where is it checked?');
+      runtime.emitMessage({ type: 'model-output', fullText: JSON.stringify(answersQuestion ? { answerMarkdown: 'In the input parser.' } : {
         reviewOutcome: 'complete', summary: 'One place to check.', overviewMarkdown: 'One place to check.',
         findings: reviewReturnsFinding ? [{ id: 'guest-finding', title: 'Validate input', severity: 'high', category: 'correctness', summary: 'Reject invalid input.' }] : [],
         questions: [], assumptions: [],
@@ -606,6 +609,15 @@ async function startReview(request: ReviewRequest = {}) {
           content: { t: 'plain', v: emptyPromptLibraryRecordV1(key) } })) } };
       if (path === '/v1/artifacts') return { status: 200, data: { items: [], hasUnclassified: false,
         coverage: { status: 'complete', unclassifiedCount: 0 } } };
+      if (request.isolatedReviewer === 'role' && path.startsWith('/v1/reviews/comments')) {
+        expect(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]).toEqual(expect.any(String));
+        const [, , , , commentId] = path.split('/');
+        const stored = [...savedFindings, ...savedReplies];
+        if (!commentId) return { status: 200, data: { items: stored.filter(item => item.structural.reviewId === config?.params?.reviewId), cursor: null } };
+        const comment = stored.find(item => item.structural.id === commentId);
+        return comment ? { status: 200, data: { comment } } : { status: 404, data: {} };
+      }
+      if (accessTakenAway && path.startsWith('/v1/artifacts/')) return { status: 401, data: { error: 'invalid_token' } };
       const artifact = artifacts.get(path.split('/')[3] ?? '');
       if (path.startsWith('/v1/artifacts/') && artifact?.ownerAccountId !== artifactAccount(config?.headers)) {
         return { status: 404, data: {} };
@@ -617,10 +629,12 @@ async function startReview(request: ReviewRequest = {}) {
       } };
       return path.startsWith('/v1/artifacts/') && artifact ? { status: 200, data: artifact } : { status: 404, data: {} };
     });
+    let accessTakenAway = false;
     const findingPrepares: { body: unknown; signature: unknown }[] = [];
     const preparedFindings = new Map<string, ReviewCommentPreparedRecordV1>();
     const savedFindings: StoredReviewCommentV1[] = [];
     const handlers = new Map<string, RpcHandler>();
+    const savedReplies: StoredReviewCommentV1[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
       const path = new URL(String(url)).pathname;
       if (request.payer) {
@@ -698,11 +712,13 @@ async function startReview(request: ReviewRequest = {}) {
           const prepare = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
           const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(
             Buffer.from(item.principalHeader!, 'base64url').toString('utf8')));
-          const reviewId = deriveAdmittedDetachedReviewIdV1(authorization.binding);
+          const reviewId = 'reviewId' in prepare.mutation.input ? String(prepare.mutation.input.reviewId) : '';
+          if (request.isolatedReviewer !== 'role') expect(reviewId).toBe(deriveAdmittedDetachedReviewIdV1(authorization.binding));
+          const roundOrdinal = request.isolatedReviewer === 'role' ? expect.any(Number) : 1;
           expect(artifacts.get(reviewId)?.reviewMetadata).toMatchObject({
-            sourceKind: 'direct', currentRoundOrdinal: 1, state: 'running',
+            sourceKind: 'direct', currentRoundOrdinal: roundOrdinal, state: 'running',
           });
-          expect(prepare.mutation).toMatchObject({ actionId: 'reviews.comments.create', input: { reviewId, appearance: expect.objectContaining({ roundOrdinal: 1 }) } });
+          expect(prepare.mutation).toMatchObject({ actionId: 'reviews.comments.create', input: { reviewId, appearance: expect.objectContaining({ roundOrdinal }) } });
           expect(principal.proof).toMatchObject({ machineId, installationId: installation.installationId });
           const change = deriveReviewCommentStructuralMutationV1({
             mutation: prepare.mutation, accountId: requesterId, actor: principal.actor, current: [],
@@ -714,6 +730,28 @@ async function startReview(request: ReviewRequest = {}) {
           return { ok: true, value: { ...change, v: 1, receipt, request: prepare, replayed: false } };
         });
         return { status: 200, data: { items } };
+      }
+      if (request.isolatedReviewer === 'role' && path === '/v1/reviews/comments/mutations/prepare') {
+        const prepare = ReviewCommentPrepareMutationRequestV1Schema.parse(body);
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
+          String(config?.headers?.[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
+        const change = deriveReviewCommentStructuralMutationV1({ mutation: prepare.mutation, accountId: requesterId,
+          actor: principal.actor, current: savedFindings.map(({ structural }) => structural),
+          runtime: { now: Date.now, createId: prefix => `${prefix}-${randomBytes(8).toString('hex')}` } });
+        const receipt = `reply-${randomBytes(8).toString('hex')}`;
+        for (const record of change.records) preparedFindings.set(`${receipt}:${record.structural.id}`, record);
+        const parent = savedFindings.find(({ structural }) => 'parentCommentId' in prepare.mutation.input
+          && structural.id === prepare.mutation.input.parentCommentId);
+        const records = change.records.map(record => ({ ...record, ...(parent ? { previous: { structural: parent.structural,
+          source: { v: 1, layout: 'canonical_v1', envelope: parent.sensitiveEnvelope } } } : {}) }));
+        return { status: 200, data: { ...change, records, v: 1, receipt, request: prepare, replayed: false } };
+      }
+      if (request.isolatedReviewer === 'role' && path === '/v1/reviews/comments/mutations/commit') {
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(body);
+        const comments = commit.records.map(record => StoredReviewCommentV1Schema.parse({ v: 1,
+          structural: preparedFindings.get(`${commit.receipt}:${record.commentId}`)!.structural, sensitiveEnvelope: record.sensitiveEnvelope }));
+        savedReplies.push(...comments);
+        return { status: 200, data: { v: 1, comments, replayed: false, failed: [] } };
       }
       if (path === '/v1/reviews/comments/mutations/commitBatch' && (request.attachedEngine || request.cancelReviewAt)) {
         if (custodianAccountId === requesterId) expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
@@ -905,6 +943,8 @@ async function startReview(request: ReviewRequest = {}) {
     const sessionRpc = parent && executionRuns
       ? new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain' })
       : undefined;
+    let hostRpc = sessionRpc;
+    let restartSessionHost: (() => void) | undefined;
     let admitReviewerNativeLaunch: (() => Promise<void>) | undefined;
     if (sessionRpc && executionRuns) {
       if (useSessionRegistrar && parent) {
@@ -993,8 +1033,8 @@ async function startReview(request: ReviewRequest = {}) {
 
         const unexpectedSessionWrite = async (): Promise<never> => { throw new Error('Unexpected parent Session input'); };
         const permissionHandler = new ProviderEnforcedPermissionHandler(parent, { logPrefix: '[Attached Review fixture]' });
-        const registration = registerSessionClientRuntimeHandlers({
-          rpcHandlerManager: sessionRpc, token: installed.token, runtimePrincipalAccountId: requesterId,
+        const openSessionHost = (rpc: RpcHandlerManager) => registerSessionClientRuntimeHandlers({
+          rpcHandlerManager: rpc, token: installed.token, runtimePrincipalAccountId: requesterId,
           serverId: homeId, serverUrl: homeUrl, localMachineId: machineId, sessionId, session: parent,
           metadata: parent.getMetadataSnapshot(), metadataPath: cwd, getSessionMetadata: parent.getMetadataSnapshot,
           readOwnerAccountCredentials: async () => null,
@@ -1012,7 +1052,16 @@ async function startReview(request: ReviewRequest = {}) {
           getTranscriptQueryContext: () => ({ encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32), encryptionVariant: 'dataKey' }),
           persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
         });
-        onTestFinished(registration.dispose);
+        let registration = openSessionHost(sessionRpc);
+        restartSessionHost = () => {
+          registration.dispose();
+          // The daemon forgets what it lent to the ended host. Its retained Runs stay on disk.
+          retirePendingRunHandoversForHost(sessionId, process.pid);
+          hostRpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', localMachineId: machineId, encryptionMode: 'plain' });
+          registration = openSessionHost(hostRpc);
+          relaySessionStart = packet => hostRpc!.handleRequest(packet, undefined, 'authenticated_home_socket');
+        };
+        onTestFinished(() => registration.dispose());
       } else {
         registerExecutionRunActionRpcHandlers(sessionRpc, {
           defaultSessionId: sessionId, machineId, serverId: homeId,
@@ -1039,9 +1088,9 @@ async function startReview(request: ReviewRequest = {}) {
           : request.encrypted ? { rpcCalls: false, admittedStarts: true } as const : {}),
         handleRequest: (rpcRequest, context) => {
           receivedReviewAdmission = context;
-          return sessionRpc.handleRequest(rpcRequest, undefined, 'local_session_channel', context);
+          return hostRpc!.handleRequest(rpcRequest, undefined, 'local_session_channel', context);
         },
-        cancelRequest: requestId => sessionRpc.cancelTransportRequest(requestId),
+        cancelRequest: requestId => hostRpc!.cancelTransportRequest(requestId),
         keepStopReason: () => { throw new Error('No Stop requested'); },
         readLiveWork: async () => ({ session: 'settled', input: 'settled' }),
       });
@@ -1314,6 +1363,44 @@ async function startReview(request: ReviewRequest = {}) {
         authentication, ...(request.agentSession ? { sessionActionOrigin } : {}) },
       placement: { machineId, target },
     };
+    /** The guest presses Start review once more. Everything here is what their own device sends. */
+    const startAgain = async (requestId: string) => {
+      if (!material?.contentRoot || envelope.v !== 2) throw new Error('Only an encrypted guest starts another Review here');
+      const nextBinding = { ...binding, requestId };
+      const nextMaterial = { type: 'dataKey' as const, machineKey: randomBytes(32) };
+      const nextEnvelope = ExternalActionRequestEnvelopeSchema.parse(sealExternalActionRequestV2({
+        writePolicy: admitAccountWritePolicy(currentness), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        binding: nextBinding, material: nextMaterial, input: plainEnvelope.input, randomBytes }));
+      if (nextEnvelope.v !== 2) throw new Error('Expected a sealed request');
+      const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(nextEnvelope);
+      const nextInvocation = projectExternalActionRequesterInvocationV1({ actionId, target,
+        account: { accountId: requesterId, serverId: homeId },
+        context: { actionCaller: { kind: 'host' }, surface: 'ui', authority: 'present_user' },
+        requesterPolicy: { requestId, input: plainEnvelope.input, settings: settings.actionsSettingsV1, settingsVersion: 1 } });
+      if (!nextInvocation || 'ok' in nextInvocation) throw new Error('Requester invocation could not be projected');
+      const nextAuthorization = sealManagedControllerActionCodecV1({
+        authorization: { v: 1, token: requestId, binding: { ...rootAuthorization.binding, requestId, requestEnvelopeDigest,
+          restrictedTarget: true, restrictedReviewStartCodec: true, admittedMachineRole: 'manage' } },
+        material: nextMaterial, invocation: nextInvocation,
+        restrictedReviewBirth: await sealRestrictedReviewBirthV1({ accountId: requesterId, homeId,
+          contentRoot: material.contentRoot, dataKey: randomBytes(32), currentness, randomBytes }),
+        runSignIns: { defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
+          kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`,
+          payload: { v: 1 as const, values: { accessToken: 'guest-fixture-sign-in' } } } }] },
+        reviewRoles: { changes: { status: 'ready' as const, overrides: { reviewer: requesterReviewer } },
+          own: { status: 'ready' as const, entries: [] }, leftOut: [] },
+        ...recipient, installationXWingKeySignature: signMachineInstallationXWingKeyV1({ installationId: installation.installationId,
+          installationXWingPublicKey: encodeBase64(recipient.installationXWing.publicKey, 'base64url') }, installationPrivateKey), randomBytes,
+        executorKeyPin: { machineId, installationKeyFingerprint: computeMachineInstallationKeyFingerprintV1(installationKey) },
+      });
+      const answer = parseExternalActionDaemonDispatchResult(await handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1)!({
+        ...dispatch, envelope: nextEnvelope, executionAuthorization: nextAuthorization,
+      }, { authorization: ACTION_API_SERVER_ORIGIN, signal: new AbortController().signal, machineAdmission }));
+      const nextResponse = answer?.kind === 'response' ? answer.prepared.response : null;
+      return { reviewId: deriveAdmittedDetachedReviewIdV1(nextAuthorization.binding),
+        execution: nextResponse?.v === 2 ? openExternalActionResponseV2({ envelope: nextResponse, request: nextEnvelope,
+          binding: { ...nextBinding, requestEnvelopeDigest }, material: nextMaterial }) : answer };
+    };
     const dispatchOnSocket = (requestId: string) => runRpc!.handleRequest({
       method: `${machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
       requestId, callerAuthority: 'present_user', authorization: ACTION_API_SERVER_ORIGIN, machineAdmission, params: dispatch,
@@ -1382,6 +1469,7 @@ async function startReview(request: ReviewRequest = {}) {
       expect(new Set(leaves.map(({ id }) => id)).size).toBe(2);
     }
     const receiverRunManager = executionRuns;
+    let captureReviewer: ReturnType<typeof createExecutionRunConnectedServicesRunnerIdentityCapture> | undefined;
     if (request.attachedEngine && !request.twoReviewers) {
       const reviewId = deriveAdmittedDetachedReviewIdV1(authorization.binding);
       expect(execution, JSON.stringify({ execution, receiverStages, machineRequests })).toMatchObject({
@@ -1422,6 +1510,7 @@ async function startReview(request: ReviewRequest = {}) {
         const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId, serverId: homeId,
           externalActionAccountId: custodianAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
           isCurrent: () => true, getApiMachineForSessions: () => null });
+        captureReviewer = capture;
         const runner = { runId: run.runId, runnerPid: process.pid, expectedParentSessionId: sessionId };
         if (useSessionRegistrar) {
           const options = reviewRuntimeOptions[0];
@@ -1474,7 +1563,7 @@ async function startReview(request: ReviewRequest = {}) {
         }
         await expect(capture({ ...runner, runId: retainedRunId })).resolves.toBeNull();
         onTestFinished(() => retirePendingRunHandoversForHost(sessionId, process.pid));
-        if (!request.stopAttached) {
+        if (!request.stopAttached && request.isolatedReviewer !== 'role') {
           // Keep the retained Run and Session while dropping the daemon's process-local handoff.
           retirePendingRunHandoversForHost(sessionId, process.pid);
           const reopened = await capture(runner);
@@ -1534,12 +1623,114 @@ async function startReview(request: ReviewRequest = {}) {
         ]);
         expect(findingPrepares).toHaveLength(1);
       }
+      if (request.isolatedReviewer === 'role') {
+        // The App sends a guest's follow-up as an ordinary call of their Session. Home admits the caller as its owner.
+        // Input of this step: the press and the person's words. The Review, its sign-in, key and Role come from the start above.
+        const act = (runId: string, action: string, input: unknown, by: 'owner' | 'other person' | 'automation' = 'owner') => hostRpc!.handleRequest({
+          method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_ACTION}`, requestId: randomBytes(16).toString('hex'),
+          callerAuthority: by === 'automation' ? 'account_automation' : 'present_user',
+          authorization: { kind: 'session.write', sessionId, ...(by === 'other person' ? {} : { authority: 'sessionOwner' as const }) },
+          params: { runId, actionId: action, input },
+        }, undefined, 'authenticated_home_socket');
+        /** The daemon reads the sign-in this Run may open, from what the first start of its Review lent. */
+        const expectLentSignIn = async (runId: string) => {
+          expect(reviewRuntimeOptions.at(-1)).toMatchObject({ runId, connectedServices: reviewSignInSelection });
+          const reviewer = await captureReviewer!({ runId, runnerPid: process.pid, expectedParentSessionId: sessionId });
+          if (!reviewer || !('identity' in reviewer)) throw new Error('Review runner unavailable');
+          expect(reviewer.lentConnectedAccounts?.(reviewSignInSelection)).toMatchObject({
+            ok: true, accounts: new Map([['happier.agent.codex/openai-codex', { account: reviewSignInAccount }]]) });
+          expect(reviewer.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+            'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'owner-choice' },
+          } })).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+        };
+        const followUp = await act(run.runId, 'review.follow_up',
+          { findingIds: ['guest-finding'], messageMarkdown: 'Where is it checked?' });
+        expect(followUp, JSON.stringify(followUp)).toMatchObject({ ok: true, result: { runId: expect.any(String) } });
+        const finish = async (answer: unknown) => {
+          const { runId } = (answer as { result: { runId: string } }).result;
+          await registeredRuns!.waitForTerminal(runId);
+          const done = registeredRuns!.get(runId);
+          expect(done?.status, JSON.stringify(done?.error)).toBe('succeeded');
+          expect(done?.requesterWorkAttributionV1?.accountId).toBe(requesterId);
+          return runId;
+        };
+        const followUpRunId = await finish(followUp);
+        // The answer comes from the reviewer that wrote the findings, under its own sign-in.
+        await expectLentSignIn(run.runId);
+        const answered = registeredRuns!.get(followUpRunId);
+        expect(answered?.error, JSON.stringify(answered?.error)).toBeUndefined();
+        expect(savedReplies).toMatchObject([{ structural: { reviewId, author: { kind: 'executionRun', runId: run.runId } } }]);
+        // A reviewer that answered a question stays ready for more, so its round is over when its record says so.
+        const roundIsStored = (id: string, roundOrdinal: number) => vi.waitFor(() => {
+          expect(artifacts.get(id)?.reviewMetadata).toMatchObject({ currentRoundOrdinal: roundOrdinal, state: 'completed' });
+        }, { timeout: 5_000 });
+
+        /** The reviewer answers after its start was returned, as a real one does. */
+        const whileReviewing = async <T>(start: () => Promise<T>): Promise<T> => {
+          const reading = createDeferred();
+          onTestFinished(() => reading.resolve());
+          reviewTurn = reading;
+          const started = await start();
+          reading.resolve();
+          return started;
+        };
+
+        // Input: the press. The finished Run (its Role, conversation and admission) is what the start above left in this host.
+        const nextRound = await whileReviewing(() => act(run.runId, 'review.new_round', { fresh: true }));
+        expect(nextRound, JSON.stringify(nextRound)).toMatchObject({ ok: true, result: { reviewRound: { reviewId, roundOrdinal: 2 } } });
+        const nextRunId = (nextRound as { result: { runId: string } }).result.runId;
+        await expectLentSignIn(nextRunId);
+        // The round keeps to the sign-ins of its Review, as the first start decided.
+        expect([run.runId, nextRunId].map(id => registeredRuns!.get(id)?.attachedReviewUsesRunSignIns)).toEqual([true, true]);
+        await roundIsStored(reviewId, 2);
+        expect(savedFindings.at(-1)).toMatchObject({ structural: { reviewId, runId: nextRunId } });
+
+        // Nobody else goes on with this Review, and its guest only while Home still lets them use the computer.
+        const runsBefore = registeredRuns!.listPublic().length;
+        const question = { findingIds: ['guest-finding'], messageMarkdown: 'Where is it checked?' };
+        for (const by of ['other person', 'automation'] as const) {
+          for (const [action, input] of [['review.follow_up', question], ['review.new_round', { fresh: true }]] as const) {
+            expect(await act(run.runId, action, input, by), `${action} by ${by}`).toMatchObject({ ok: false });
+          }
+        }
+        accessTakenAway = true;
+        expect(await act(run.runId, 'review.follow_up', question)).toMatchObject({ ok: false });
+        expect(await act(run.runId, 'review.new_round', { fresh: true })).toMatchObject({ ok: false });
+        accessTakenAway = false;
+        expect(registeredRuns!.listPublic()).toHaveLength(runsBefore);
+
+        // The computer's Session host is restarted: nothing the first Review lent is left in memory.
+        // Input: the restart and the question. The Run comes from the record the ended host wrote to disk.
+        restartSessionHost!();
+        const afterRestart = await act(run.runId, 'review.follow_up', { findingIds: ['guest-finding'], messageMarkdown: 'And now?' });
+        expect(afterRestart).toMatchObject({ ok: false, errorCode: 'review_record_unavailable' });
+
+        // Input: a second start, as the App signs it, with its own sign-in, key and Role. The Session, the computer and
+        // the stored first Review stay as the steps above left them. Two reviewers are a Workflow: their Run is
+        // followed from Home's start to the settled Review in externalActionExecutionAuthorization.sqlite.composed.
+        const secondReview = await whileReviewing(() => startAgain('second-review-request'));
+        expect(secondReview.execution, JSON.stringify(secondReview.execution)).toMatchObject({
+          ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] } });
+        const secondRun = registeredRuns!.listPublic().find(candidate => candidate.runId !== run.runId
+          && candidate.runId !== nextRunId && candidate.status === 'running') ?? registeredRuns!.listPublic()[0]!;
+        await registeredRuns!.waitForTerminal(secondRun.runId);
+        expect(registeredRuns!.get(secondRun.runId)?.status).toBe('succeeded');
+        expect(savedFindings.at(-1)).toMatchObject({ structural: { reviewId: secondReview.reviewId } });
+        const secondFollowUp = await act(secondRun.runId, 'review.follow_up',
+          { findingIds: ['guest-finding'], messageMarkdown: 'Where is it checked?' });
+        expect(secondFollowUp, JSON.stringify(secondFollowUp)).toMatchObject({ ok: true });
+        await finish(secondFollowUp);
+        const secondRound = await whileReviewing(() => act(secondRun.runId, 'review.new_round', { fresh: true }));
+        expect(secondRound, JSON.stringify(secondRound)).toMatchObject({ ok: true,
+          result: { reviewRound: { reviewId: secondReview.reviewId, roundOrdinal: 2 } } });
+        await roundIsStored(secondReview.reviewId, 2);
+      }
       expect(await readWith(reviewId, credentials)).toMatchObject({ artifactId: reviewId });
       if (enforcePlainAccounts && custodianAccountId !== requesterId) {
         expect(await readWith(reviewId, installed)).toBeNull();
       }
       if (restrictedAttachedReview && request.stopAttached) {
-        const reviewHost = { runId: run.runId, sessionId, hostPid: process.pid, requesterAccountId: requesterId };
+        const reviewHost = { runId: run.runId, reviewId, sessionId, hostPid: process.pid, requesterAccountId: requesterId };
         expect(Boolean(readPendingRunReviewSignIns(reviewHost)?.signIns)).toBe(true);
         await deleteRetainedExecutionRunHistory(run.runId);
         expect(Boolean(readPendingRunReviewSignIns(reviewHost))).toBe(false);

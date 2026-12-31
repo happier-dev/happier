@@ -996,7 +996,7 @@ export function createDaemonMachineBootstrapRuntime(
       };
       const coordinatePressed = async (claim: import('../workflows/worker').WorkflowClaimForCoordination,
         start: import('../workflows/runInstalledRestrictedWorkflowFirstStart').PressedRestrictedWorkflowStart) => {
-        const { machineAdmission, birth, providerSignIns, signIns, plainReviewStart } = start;
+        const { machineAdmission, birth, providerSignIns, signIns, reviewStart } = start;
         let { kept } = start;
         const { bindPressedRestrictedStartToCredentials, bindKeptStartToCredentials } = await import('../workflows/restrictedWorkflowRunClaimPlaintext');
         if (kept?.mode === 'e2ee' && claim.acceptedEnvelope !== undefined) {
@@ -1030,11 +1030,11 @@ export function createDaemonMachineBootstrapRuntime(
             .filter(opened => typeof opened === 'object');
         }
         const verifyMachineAdmissionCurrent = async () => !claim.signal?.aborted && isCurrent();
-        const installation = plainReviewStart && readInstallationIdentityIfExistsSync();
-        const reviewAuthorization = plainReviewStart && installation
+        const installation = reviewStart && readInstallationIdentityIfExistsSync();
+        const reviewAuthorization = reviewStart && installation
           ? await (await import('@/api/externalActionExecutionAuthorization')).projectExternalActionRequesterHttpAuthorization({
-            authorization: plainReviewStart, target: plainReviewStart.binding.target, serverId: automationHomeId,
-            serverIdentityId: plainReviewStart.binding.serverIdentityId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+            authorization: reviewStart, target: reviewStart.binding.target, serverId: automationHomeId,
+            serverIdentityId: reviewStart.binding.serverIdentityId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
             installationId: installation.installationId, privateKey: installation.privateKey,
             rootAdmitted: true, isCurrent: verifyMachineAdmissionCurrent,
           })

@@ -13,7 +13,7 @@ import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationCheck
 import { isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readRestrictedSessionWorkflowStep } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { readPlainRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
@@ -70,7 +70,7 @@ export function createCliActionAutomationPortV1(input: HomeBinding & Readonly<{
         return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
       }
       // Review preparation carries the pressed start before there is a step proof to spend.
-      if (isReviewRecordStepActionIdV1(args.actionId) && readPlainRestrictedWorkflowReviewStartBindingV1(binding)) {
+      if (isReviewRecordStepActionIdV1(args.actionId) && readRestrictedWorkflowReviewStartBindingV1(binding)) {
         return { ...await notEvaluatedActionAutomationPortV1.select(args), status: 'ready' };
       }
       return binding && args.actionId === binding.actionId && (isProtectedForeignApiTokenSessionSendV1(binding)

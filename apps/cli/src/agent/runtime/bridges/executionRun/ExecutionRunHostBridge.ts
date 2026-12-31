@@ -78,7 +78,7 @@ import { createRunSignInRequiredFailure, matchesScopedWorkProof, type DetachedWo
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isAdmittedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isAdmittedReviewStartBindingV1, isScopedReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { EXECUTION_RUN_PARENT_SELECTION_UNAVAILABLE_MESSAGE, crewRowNamesOwnSelection,
   executionRunChildSelectionParentRead, isExecutionRunNativeAutomaticModelSelection, readExecutionRunAppliedParentModelId, resolveExecutionRunAgentDefaultSelection, resolveExecutionRunChildSelection, type ExecutionRunAppliedParentSelection, type ExecutionRunAppliedParentSelectionReader, type ResolvedExecutionRunChildSelection } from './runtime/openInputs';
@@ -415,6 +415,15 @@ type ExecutionRunRuntimeCreateOptions = Readonly<{
   resolveProvidersFeatureEnabled?: () => boolean | Promise<boolean>;
   resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
 }>;
+
+/**
+ * A guest's Review in their own Session brought its key, its sign-ins and its Role with one admission. Its follow-ups
+ * and later rounds go on under that same admission, so it stays in this process with the Run. It is never written to disk.
+ */
+function keptReviewAdmission(run: ExecutionRunState): ExecutionRunState['executionAuthorization'] {
+  return run.intent === 'review' && run.sessionId !== null && run.retentionPolicy === 'resumable' && run.executionAuthorization
+    && isScopedReviewStartBindingV1(run.executionAuthorization.binding) ? run.executionAuthorization : undefined;
+}
 
 function bindRetainedRunProjectLaunch(
   launch: ExecutionRunProjectLaunchContext | undefined,
@@ -3799,8 +3808,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const known = this.runs.get(runId);
     const { projectSetup, workflowUsage } = known ?? {};
     const broughtStartContent = record.ownerPid === process.pid ? known?.broughtStartContent : undefined;
+    const reviewAdmission = record.ownerPid === process.pid && known ? keptReviewAdmission(known) : undefined;
     this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}), ...(workflowUsage ? { workflowUsage } : {}),
       ...(broughtStartContent ? { broughtStartContent, startContentOmissions: known?.startContentOmissions } : {}),
+      ...(reviewAdmission ? { executionAuthorization: reviewAdmission } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
       ...(record.state.sessionId === null && record.executionAuthorizationToken
         ? { retainedExecutionAuthorizationToken: record.executionAuthorizationToken } : {}),
@@ -4473,6 +4484,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             launch,
             ...settledState
           } = completedRun;
+          const reviewAdmission = keptReviewAdmission(completedRun);
           const settledProjectSetup = settleExecutionRunProjectSetup(projectSetup);
           const settledLaunch = launch
             ? (() => {
@@ -4487,6 +4499,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.runs.set(runId, {
             ...settledState,
             ...(broughtStartContent && completedRun.retentionPolicy === 'resumable' ? { broughtStartContent } : {}),
+            ...(reviewAdmission ? { executionAuthorization: reviewAdmission } : {}),
             ...(settledLaunch ? { launch: settledLaunch } : {}),
             ...(settledProjectSetup ? { projectSetup: settledProjectSetup } : {}),
           });
@@ -6512,7 +6525,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       });
       const notReopened = ensured.ok ? undefined : this.runs.get(runId);
       // Like a settled Run, one that did not reopen keeps nobody's sign-in.
-      if (notReopened?.executionAuthorization && notReopened.status !== 'running') {
+      if (notReopened?.executionAuthorization && notReopened.status !== 'running' && !keptReviewAdmission(notReopened)) {
         const { executionAuthorization: _executionAuthorization, ...ended } = notReopened;
         this.runs.set(runId, ended);
       }

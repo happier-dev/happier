@@ -16,7 +16,7 @@ import { openAutomationKeptConversationEvidenceV1 } from '@happier-dev/protocol/
 import { openAutomationRunSignInsV1, type HandedOverRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
 import { isWorkflowProjectFilesCopyRefusalV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
-import { isPlainRestrictedBackgroundStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isPlainRestrictedBackgroundStartBindingV1, readRestrictedWorkflowReviewStartBindingV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { UNSEALED_PLAIN_GUEST_START_OMISSIONS_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -89,7 +89,8 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 export type PressedRestrictedWorkflowStart = Readonly<{
   machineAdmission: SocketRpcMachineAdmissionContextV1;
   birth: RestrictedWorkflowBirthV1 | null;
-  plainReviewStart?: ExternalActionExecutionAuthorizationV1;
+  /** The accepted start, when it names the Review this Run belongs to. */
+  reviewStart?: ExternalActionExecutionAuthorizationV1;
   providerSignIns?: WorkflowRunProviderSignInsV1;
   signIns?: WorkflowRunSignInsV1;
   kept?: Readonly<{ mode: 'plain'; signIns?: WorkflowRunSignInsV1; launchFacts: RestrictedWorkflowFirstStart['launchFacts'];
@@ -288,16 +289,16 @@ export async function openPressedWorkflowClaim(claim: AutomationClaimedRunPayloa
   signal?.throwIfAborted();
   const opening = { authorization: pressedWorkflowStart, machineId, installationId, serverIdentityId: homeId,
     loadInstallationXWingSeed: input.loadInstallationXWingSeed };
+  const reviewStart = readRestrictedWorkflowReviewStartBindingV1(binding) ? pressedWorkflowStart : undefined;
   if (accountCurrentness.mode === 'e2ee') {
     const birth = await openClaimedRestrictedWorkflowBirth(opening);
-    return birth ? { machineAdmission, birth } : null;
+    return birth ? { machineAdmission, birth, reviewStart } : null;
   }
-  const plainReviewStart = binding.workflowStartRuns?.reviewId === undefined ? undefined : pressedWorkflowStart;
   if (pressedWorkflowStart.requesterAccountContext) {
     const signIns = await openClaimedPlainWorkflowSignIns(opening);
-    return signIns ? { machineAdmission, birth: null, signIns, plainReviewStart } : null;
+    return signIns ? { machineAdmission, birth: null, signIns, reviewStart } : null;
   }
-  return { machineAdmission, birth: null, plainReviewStart, ...(workflowRunProviderSignIns
+  return { machineAdmission, birth: null, reviewStart, ...(workflowRunProviderSignIns
     ? { providerSignIns: workflowRunProviderSignIns } : {}),
     ...(isPlainRestrictedBackgroundStartBindingV1(binding) ? { signIns: {
       defaultsByAgentTargetKey: {}, accounts: [], ...workflowRunProviderSignIns,

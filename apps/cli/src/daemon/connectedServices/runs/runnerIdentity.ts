@@ -3,6 +3,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { readRestrictedSpawnConnectedServiceSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { TrackedSession } from '@/daemon/types';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
@@ -140,8 +141,12 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
     const sessionAccountId = readSessionAccountId(tracked);
     const requesterAccountId = runRequester?.requester.accountId ?? record?.requesterWorkAttributionV1?.accountId;
     const reviewRun = record?.state.intent === 'review' && runId && requesterAccountId && requesterAccountId === sessionAccountId;
+    const intentInput = record?.state.intentInput;
+    const reviewRound = ReviewRoundBindingV1Schema.safeParse(intentInput && typeof intentInput === 'object' && 'reviewRound' in intentInput
+      ? intentInput.reviewRound : undefined);
     const reviewSignIns = reviewRun && readPendingRunReviewSignIns({
       sessionId: parentSessionId, runId, requesterAccountId, hostPid: runnerPid,
+      reviewId: reviewRound.data?.reviewId,
     });
     const restrictedReview = reviewRun && (record.state.attachedReviewUsesRunSignIns
       ?? tracked.scopedSessionRequester?.start?.binding.restrictedTarget === true);

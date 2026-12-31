@@ -508,7 +508,8 @@ export type ExecutionRunActionResult = Readonly<Partial<Omit<ActionExecuteFailur
 }>;
 
 export type ExecutionRunReviewRoundCustody = Pick<ExecutionRunState,
-  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>;
+  'requesterReviewPorts' | 'installedReviewCustody' | 'requesterWorkAttributionV1' | 'admittedAccountId' | 'admittedWithoutAccount'>
+  & Pick<ExecutionRunManagerStartParams, 'requesterExecutionAuthorization' | 'guestWorkKey'>;
 
 export type PrepareExecutionRunWorkspaceTarget = (
   draft: SharedRunWorkspaceDraft, signal?: AbortSignal,

@@ -459,7 +459,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       }, startRun);
     } : startRun;
     return await withPendingRunReviewSignIns({
-      ...scope,
+      ...scope, reviewId: deriveAdmittedDetachedReviewIdV1(binding),
       signIns: signIns && { defaultsByAgentTargetKey: {}, teamConnectedAccount: signIns.teamConnectedAccount,
         accounts: signIns.accounts.filter(({ account }) => choices.some(choice => sameQualifiedConnectedAccountRef(account, choice))) },
     }, startWithProvider);

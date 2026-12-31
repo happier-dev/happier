@@ -36,7 +36,7 @@ export type PressedWorkflowRunAdmission = Readonly<{
   runId: string;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
   recipientFingerprint?: string;
-  /** Home's accepted start, projected for the named Plain Review's record. */
+  /** Home's accepted start, projected for the named Review's record. */
   reviewAuthorization?: NonNullable<ActionExecutorContext['externalActionExecutionAuthorization']>;
 }>;
 export type EnrolledRunAdmission = Required<Pick<ActionExecutorContext, 'machineAdmission' | 'verifyMachineAdmissionCurrent'>> &

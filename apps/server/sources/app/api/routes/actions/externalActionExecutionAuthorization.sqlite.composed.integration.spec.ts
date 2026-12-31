@@ -5959,6 +5959,9 @@ describe("external Action execution authorization", () => {
 
                 let restrictedWorkflowBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth'];
                 const guestWorkKey = randomBytes(32);
+                const reviewDataKey = randomBytes(32);
+                const reviewKeyEnvelope = encodeBase64(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'artifact',
+                    contentRoot: requester.rotatedRoot, dataKey: reviewDataKey, randomBytes }));
                 if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
                     expect(authorization.binding).toMatchObject({ restrictedWorkflowStart: true, workflowRequesterConfirmation: { discussionId },
                         workflowStartRuns: { runId, sourceRunId, reviewId } });
@@ -5994,6 +5997,7 @@ describe("external Action execution authorization", () => {
                             dataEncryptionKey: encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
                                 purpose: 'workflow-run', contentRoot: requester.rotatedRoot, dataKey, randomBytes })),
                             launchFacts: projectArmedWorkflowLaunchFactsV1(accountSettingsParse({})),
+                            reviewKey: { discussionId: reviewId, reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: reviewKeyEnvelope },
                         },
                         accountXWingPublicKey: encodeBase64(recipient.publicKey),
                         accountXWingPublicKeyFingerprint: recipient.bindingFingerprint,
@@ -6013,6 +6017,76 @@ describe("external Action execution authorization", () => {
                 expect(daemonTransport.mock.calls[0]?.[0]).toMatchObject({ actionId,
                     admittedMachine: { machineId, installationId }, executionAuthorization });
                 expect(executed.json()).toMatchObject({ v: 2, actionId, requestId: binding.requestId, payload: { t: 'encrypted' } });
+                if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) return;
+
+                // The computer takes this Run and works on the Review the start named, with the key the start brought.
+                const { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport } = await import('../../../../../../cli/src/api/artifacts/accountArtifactStore');
+                const { projectExternalActionRequesterHttpAuthorization } = await import('../../../../../../cli/src/api/externalActionExecutionAuthorization');
+                const { prepareEnrolledRunAction } = await import('../../../../../../cli/src/daemon/workflows/heldWorkflowAction');
+                const { bindPressedRestrictedStartToCredentials } = await import('../../../../../../cli/src/daemon/workflows/restrictedWorkflowRunClaimPlaintext');
+                const { openPressedWorkflowClaim } = await import('../../../../../../cli/src/daemon/workflows/runInstalledRestrictedWorkflowFirstStart');
+                const { createReviewRecordPortV1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+                const origin = 'https://pressed-encrypted-review.test';
+                const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+                try {
+                    // The person's App saves the Review before it presses the start.
+                    const guestStore = createAccountArtifactStore({ serverIdentityId: homeId,
+                        accountContent: { accountId: requester.accountId, encryption: null }, getAccountEncryptionMode: async () => 'e2ee',
+                        reviewKey: { artifactId: reviewId, dataKey: reviewDataKey, dataEncryptionKey: reviewKeyEnvelope,
+                            recipientFingerprint: restrictedWorkflowBirth?.accountXWingPublicKeyFingerprint } });
+                    const asGuest = async () => ({ Authorization: `Bearer ${bearer}` });
+                    const guestReviews = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport({
+                        read: (id, options) => guestStore.read(id, { ...options, authorizationHeaders: asGuest }),
+                        create: input => guestStore.create({ ...input, authorizationHeaders: asGuest }),
+                        update: input => guestStore.update({ ...input, authorizationHeaders: asGuest }) }));
+                    await runWithServerHttpBaseUrl(origin, () => guestReviews.start({ reviewId, title: 'Two reviewers', subjectKind: 'repository',
+                        sourceKind: 'direct', workflowRunId: runId, reviewerIds: ['reviewer_1', 'reviewer_2'], startedAt: 1 }));
+
+                    const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: null };
+                    const machineAdmission = { actorAccountId: requester.accountId, custodianAccountId: fixture.account.id,
+                        machineId, installationId, encryptionMode: 'e2ee' as const, role: 'use' as const };
+                    const claimed = { run: { id: runId, machineAdmission, workflowAcceptedSnapshotEnvelope: 'accepted' },
+                        accountCurrentness, pressedWorkflowStart: executionAuthorization };
+                    const start = await openPressedWorkflowClaim(claimed as unknown as Parameters<typeof openPressedWorkflowClaim>[0], {
+                        machineId, homeId, installationId, accountId: fixture.account.id,
+                        loadInstallationXWingSeed: async () => installation.secretKey.slice() });
+                    if (!start?.birth) throw new Error('Expected the pressed start');
+                    const verifyMachineAdmissionCurrent = async () => true;
+                    const reviewAuthorization = start.reviewStart && await projectExternalActionRequesterHttpAuthorization({
+                        authorization: start.reviewStart, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+                        target: start.reviewStart.binding.target, installationId, privateKey: fixture.keyPair.secretKey,
+                        rootAdmitted: true, isCurrent: verifyMachineAdmissionCurrent }) || undefined;
+                    const credentials = bindPressedRestrictedStartToCredentials({ token: await shared.signInFor(fixture.account.id, 'own CLI'), encryption: null },
+                        runId, requester.accountId, start.birth);
+                    const executor = createCliActionExecutor({ token: credentials.token, credentials, sessionId: 'cli-global', mode: 'plain',
+                        ctx: null, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin, runtimeActionMachineId: machineId,
+                        externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey });
+                    const recordId = crypto.randomUUID();
+                    const context = { surface: 'agent' as const, authority: 'account_automation' as const,
+                        serverId: homeId, serverIdentityId: homeId, executionRunWorkflowRunId: runId,
+                        workflowSessionInput: { purpose: 'invocation' as const, runId, invocationRecordId: recordId },
+                        machineAdmission, verifyMachineAdmissionCurrent, runtimeAccountId: requester.accountId,
+                        actionCaller: { kind: 'workflowRun' as const, runId, authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } },
+                        externalActionTarget: { kind: 'machine' as const, machineId },
+                        requesterWorkAttributionV1: { serverId: homeId, accountId: requester.accountId, machineId, installationId } };
+                    const prepareInput = { reviewRound: { reviewId, roundOrdinal: 1 }, reviewInput: { target: { kind: 'detached' },
+                        instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'claude' }] } };
+                    const preparation = await prepareEnrolledRunAction({
+                        credentials, runId, machineId, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: origin,
+                        admission: { pressed: { runId, accountCurrentness, reviewAuthorization }, machineAdmission, verifyMachineAdmissionCurrent },
+                        isAcceptedStep: () => true,
+                        prepare: (stepContext, options) => executor.prepare('review.prepare_round', prepareInput, stepContext, options),
+                    }, 'review.prepare_round', prepareInput, context);
+                    expect.soft(preparation, JSON.stringify(preparation)).toMatchObject({ kind: 'ready' });
+                    const services = await executor.resolveReviewServices({ ...context,
+                        ...(reviewAuthorization ? { externalActionExecutionAuthorization: reviewAuthorization } : {}) });
+                    expect.soft(services.records, 'review_record_unavailable').toBeDefined();
+                    expect(services.comments).toBeUndefined();
+                    // The computer closes the round with its own sign-in unused, and the person's App opens the result.
+                    await services.records?.settle({ reviewId, roundOrdinal: 1, outcome: 'failed', reviewerOutcomes: [],
+                        finishedAt: 2, runs: [{ kind: 'workflow', runId }] });
+                    expect((await runWithServerHttpBaseUrl(origin, () => guestReviews.read(reviewId)))?.rounds[0]).toMatchObject({ state: 'failed' });
+                } finally { restoreHttp(); }
             } finally { await app.close(); }
         });
 
@@ -8500,6 +8574,7 @@ describe("external Action execution authorization", () => {
             ['first', 'the round ends'], ['new', 'the round ends'], ['new', 'the Review is deleted'],
             ['new', 'the Account is closed'], ['plain first', 'the round ends'],
             ['attached first', 'the round ends'], ['plain attached first', 'the round ends'],
+            ['Restricted attached first', 'access is taken away'],
         ] as const)('saves a Review finding through its %s round request until %s', async (round, ending) => {
             const { registerReviewCommentRoutes } = await import('@/app/reviews/comments/routes');
             const { deriveAdmittedDetachedReviewIdV1 } = await import('@happier-dev/protocol/reviews/reviewStart');
@@ -8540,12 +8615,13 @@ describe("external Action execution authorization", () => {
                     }) };
                 };
                 const otherReviewId = crypto.randomUUID();
-                const plain = round === 'plain first' || round === 'plain attached first';
-                const attached = round === 'attached first' || round === 'plain attached first';
+                const restricted = round === 'Restricted attached first';
+                const plain = round === 'plain first' || round === 'plain attached first' || restricted;
+                const attached = round === 'attached first' || round === 'plain attached first' || restricted;
                 const accountId = plain ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : shared.requester.accountId;
                 if (plain) expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
                     actorAccountId: shared.fixture.account.id, machineId: shared.machineId,
-                    principal: { kind: 'account', accountId }, level: 'view', accessClass: 'full',
+                    principal: { kind: 'account', accountId }, level: 'view', accessClass: restricted ? 'restricted' : 'full',
                 }))).toMatchObject({ kind: 'saved' });
                 const workspace = { machineId: shared.machineId, path: '/repo' };
                 const runId = 'review-run';
@@ -8590,7 +8666,7 @@ describe("external Action execution authorization", () => {
                 const { response, bearer } = round === 'new' ? await mintNewRound(reviewNewRoundId) : await shared.mint('review.start', {
                     target: { kind: 'detached' }, instructions: 'Review the repository',
                     reviewers: [{ kind: 'engine', engineId: 'codex' }],
-                }, { accountId });
+                }, { accountId, ...(restricted ? { startsWithoutSignIn: true as const } : {}) });
                 const register = (receipt: typeof response) => {
                     expect(receipt.statusCode, receipt.body).toBe(200);
                     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(receipt.json());
@@ -8601,7 +8677,7 @@ describe("external Action execution authorization", () => {
                 const minted = register(response);
                 if (plain) {
                     expect(minted.binding).toMatchObject({ accountEncryptionMode: 'plain', accountId, custodianAccountId: shared.fixture.account.id });
-                    expect(minted.binding.restrictedTarget).toBeUndefined();
+                    expect(minted.binding.restrictedTarget).toBe(restricted ? true : undefined);
                 }
                 const ordinal = round === 'new' ? 2 : 1;
                 if (reviewNewRoundId) expect(minted.binding).toMatchObject({ reviewNewRound: { reviewId: reviewNewRoundId, roundOrdinal: ordinal } });
@@ -8739,7 +8815,7 @@ describe("external Action execution authorization", () => {
                         return read.json();
                     } })).resolves.toMatchObject({ items: [{ body: finding.body, author: actor }] });
                 const readPath = `/v1/reviews/comments?reviewId=${encodeURIComponent(reviewId)}`;
-                expect((await send(readPath, undefined, undefined, 'GET')).statusCode).toBe(401);
+                expect((await send(readPath, undefined, undefined, 'GET')).statusCode).toBe(restricted ? 200 : 401);
                 const ownerBearer = await shared.signInFor(shared.fixture.account.id, 'app');
                 expect((await app.inject({ method: 'GET', url: readPath, headers: { authorization: `Bearer ${ownerBearer}` } })).statusCode).toBe(404);
 
@@ -8775,6 +8851,24 @@ describe("external Action execution authorization", () => {
                     }))).toBe(true);
                     await expectRefused();
                     await startRound(ordinal + 1);
+                } else if (ending === 'access is taken away') {
+                    // The next round of this Review belongs to the same start on a Restricted computer.
+                    await startRound(ordinal + 1);
+                    for (const [path, body] of writes) expect((await send(path, body)).statusCode).toBe(200);
+                    const [comment] = await db.reviewComment.findMany({ where: { reviewId }, select: { id: true, serverRevision: true } });
+                    const reply = (id: string) => ({ v: 1, contentCommitment: 'a'.repeat(43), mutation: { actionId: 'reviews.comments.reply', input: {
+                        reviewId: id, parentCommentId: comment!.id, expectedParentServerRevision: comment!.serverRevision, clientMutationId: crypto.randomUUID() } } });
+                    const preparePath = '/v1/reviews/comments/mutations/prepare';
+                    const get = (id: string) => send(`/v1/reviews/comments/${comment!.id}?stored=true&reviewId=${id}`, undefined, undefined, 'GET');
+                    expect({ reads: (await get(reviewId)).statusCode, replies: (await send(preparePath, reply(reviewId))).statusCode,
+                        listsOther: (await send(`/v1/reviews/comments?reviewId=${otherReviewId}`, undefined, undefined, 'GET')).statusCode,
+                        listsAll: (await send('/v1/reviews/comments', undefined, undefined, 'GET')).statusCode,
+                        readsOther: (await get(otherReviewId)).statusCode, repliesOther: (await send(preparePath, reply(otherReviewId))).statusCode,
+                    }).toEqual({ reads: 200, replies: 200, listsOther: 401, listsAll: 401, readsOther: 401, repliesOther: 401 });
+                    await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: shared.fixture.account.id,
+                        machineId: shared.machineId, principal: { kind: 'account', accountId } }));
+                    expect((await get(reviewId)).statusCode).toBe(401);
+                    expect((await send(`/v1/artifacts/${reviewId}`, undefined, undefined, 'GET')).statusCode).toBe(401);
                 } else if (ending === 'the Review is deleted') {
                     const deleted = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${reviewId}`,
                         headers: { authorization: `Bearer ${bearer}` } });

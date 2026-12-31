@@ -2755,8 +2755,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     ...(roleArtifactStore ? { reviewRecords: (context: ActionExecutorContext) => {
       const authorization = context.externalActionExecutionAuthorization;
       const binding = authorization?.binding;
-      const heldReviewKey = homeCredentials && (!binding || (homeAccountId && binding.accountId === homeAccountId))
-        ? projectRequesterReviewArtifactKey(homeCredentials.heldWorkflowRun?.birth.reviewKey) : undefined;
+      // A pressed Run holds the key of the person it runs for; its sign-in is the computer's.
+      const heldRun = homeCredentials?.heldWorkflowRun;
+      const heldAccountId = heldRun?.requesterAccountId ?? homeAccountId;
+      const heldReviewKey = heldRun && (!binding || (heldAccountId && binding.accountId === heldAccountId))
+        ? projectRequesterReviewArtifactKey(heldRun.birth.reviewKey) : undefined;
       const reviewKey = readRequesterReviewKey(authorization) ?? heldReviewKey;
       // Only the Review records port uses the custodian's keys for the proven sealed start.
       const sealedWorkflow = readAcceptedSealedReviewWorkflow(context);

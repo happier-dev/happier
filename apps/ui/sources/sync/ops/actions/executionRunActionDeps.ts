@@ -447,13 +447,15 @@ export function createUiExecutionRunActionDeps(
             const newRound = original.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
             const named = takeNamedReviewV1('execution.run.action', original);
             const machineId = sessionId !== null && account && resolveExactExecutionRunMachineId(sessionId, opts);
+            // A Restricted computer keeps what this Review started with, so its next round is asked in the Session like a follow-up.
+            const keptByComputer = account && machineId && isUiAccountActionForeignMachineRestricted(account, machineId);
             const guestFollowUp = original.actionId === REVIEW_FOLLOW_UP_ACTION_ID_V1 && named.reviewDiscussionId
                 && account && machineId && targetsForeignReviewMachine(account, sessionId, opts)
                 && bringsPersonSignInToFullMachineV1({ actionId: 'execution.run.action', input: { ...original, sessionId },
                     accessClass: resolveMachineForActiveServerFromState(storage.getState(), machineId, account)?.accessClass,
                     credential: account.credentialAuthorityKind, authority: opts.authority, caller: opts.actionCaller, surface: opts.surface });
             if (original.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID || (sessionId === null && isReviewRunStartActionIdV1(original.actionId))
-                || guestFollowUp || (newRound && sessionId !== null && await bringsReviewKey(sessionId, opts))
+                || guestFollowUp || (newRound && sessionId !== null && !keptByComputer && await bringsReviewKey(sessionId, opts))
                 || (sessionId === null && await holdsDetachedWorkKey(opts))) {
                 return await requesterRunAction(EXECUTION_RUN_ACTION_ACTION_ID_V1, { ...original, sessionId }, opts);
             }
