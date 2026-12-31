@@ -1251,7 +1251,8 @@ async function main() {
     descriptors: reloadDescriptors,
     executors: reloadExecutors,
     debounceMs: 500,
-    gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 300_000 : 0,
+    // Every landing changes something the shared Home runs. With 5 minutes it was away 23 times in two hours.
+    gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 1_200_000 : 0,
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
     ...(committedWorktree ? {
