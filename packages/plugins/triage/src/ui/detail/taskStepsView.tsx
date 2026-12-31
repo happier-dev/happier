@@ -21,6 +21,8 @@ export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): 
     const you = step.who?.kind === 'you';
     const name = step.who?.kind === 'name' ? step.who.name : undefined;
     switch (step.kind) {
+      case 'saved': return step.job === undefined ? text('plugins.triage.tasks.steps.youSaved', '{date}: You saved it', { date })
+        : text('plugins.triage.tasks.steps.youSavedWith', '{date}: You saved it with {job}', { date, job: step.job });
       case 'added': return you ? text('plugins.triage.tasks.steps.youAdded', '{date}: You added it', { date })
         : text('plugins.triage.tasks.steps.added', '{date}: Added', { date });
       case 'asked': {
@@ -37,7 +39,9 @@ export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): 
           : text('plugins.triage.tasks.steps.took', '{date}: {name} took it', { date, name });
       case 'returned': return name === undefined ? text('plugins.triage.tasks.steps.agentReturned', '{date}: An agent brought it back', { date })
         : text('plugins.triage.tasks.steps.returned', '{date}: {name} brought it back', { date, name });
-      case 'done': return text('plugins.triage.tasks.steps.done', '{date}: Done', { date });
+      case 'done': return you ? text('plugins.triage.tasks.steps.youDone', '{date}: You moved it to Done', { date })
+        : name === undefined ? text('plugins.triage.tasks.steps.done', '{date}: Done', { date })
+          : text('plugins.triage.tasks.steps.doneBy', '{date}: {name} moved it to Done', { date, name });
     }
   };
   const lines = steps.flatMap(step => {

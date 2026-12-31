@@ -2,10 +2,12 @@ import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js
 
 type TaskStepPerson = { kind: 'you' } | { kind: 'name'; name: string };
 export type TaskStep = {
-  kind: 'added' | 'asked' | 'taken' | 'returned' | 'done';
+  kind: 'added' | 'saved' | 'asked' | 'taken' | 'returned' | 'done';
   at: number;
   who?: TaskStepPerson;
   to?: TaskStepPerson;
+  /** The saved job a Task came with. */
+  job?: string;
 };
 
 function named(name: string | null | undefined): TaskStepPerson | undefined {
@@ -17,17 +19,22 @@ export function readTaskSteps(
   presentation: Readonly<{
     createdAtMs?: number | undefined;
     completedAtMs?: number | undefined;
+    /** Named while the Task still stands in a saved job. */
+    savedJobTitle?: string | undefined;
     viewerIsAuthor: boolean;
     viewerAccountId?: string | undefined;
     personName(accountId: string): string | null | undefined;
     agentName(sessionId: string): string | null | undefined;
   }>,
 ): TaskStep[] {
-  const { ask, claim, earlierResult, returnedAtMs } = detail;
-  const { createdAtMs, completedAtMs, viewerIsAuthor, viewerAccountId, personName, agentName } = presentation;
+  const { ask, claim, earlierResult, returnedAtMs, completedBy } = detail;
+  const { createdAtMs, completedAtMs, savedJobTitle, viewerIsAuthor, viewerAccountId, personName, agentName } = presentation;
   const person = (id: string): TaskStepPerson | undefined => id === viewerAccountId ? { kind: 'you' } : named(personName(id));
   const steps: TaskStep[] = [];
-  if (createdAtMs !== undefined) {
+  const saved = viewerIsAuthor && (earlierResult?.addedAtSave === true || detail.savedJobLeadSessionId !== undefined);
+  if (createdAtMs !== undefined && saved) {
+    steps.push({ kind: 'saved', at: createdAtMs, who: { kind: 'you' }, ...(savedJobTitle === undefined ? {} : { job: savedJobTitle }) });
+  } else if (createdAtMs !== undefined) {
     steps.push({ kind: 'added', at: createdAtMs, ...(viewerIsAuthor ? { who: { kind: 'you' } } : {}) });
   }
   if (ask !== undefined) {
@@ -49,7 +56,9 @@ export function readTaskSteps(
     steps.push({ kind: 'returned', at: returnedAtMs, ...(who === undefined ? {} : { who }) });
   }
   if (detail.state === 'completed' && completedAtMs !== undefined) {
-    steps.push({ kind: 'done', at: completedAtMs });
+    const who = completedBy?.kind === 'person' ? person(completedBy.accountId)
+      : completedBy?.kind === 'session' ? named(agentName(completedBy.sessionId)) : undefined;
+    steps.push({ kind: 'done', at: completedAtMs, ...(who === undefined ? {} : { who }) });
   }
   // The stable sort preserves the fact order above for equal times.
   return steps.sort((left, right) => left.at - right.at);

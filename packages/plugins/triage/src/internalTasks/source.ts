@@ -575,6 +575,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     discussion: task.discussion ?? null,
   }, detailData: {
     state: task.state,
+    ...(task.completedBy === undefined ? {} : { completedBy: task.completedBy }),
     ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
     ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
     ...(task.readiness?.ready !== false || task.readiness.reason !== 'on_hold' ? {} : { pause: { taskId: task.readiness.taskId, ...task.readiness.hold,

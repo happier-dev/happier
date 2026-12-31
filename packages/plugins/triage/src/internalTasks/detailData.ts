@@ -82,6 +82,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   /** The returned attempt's facts; the live claim is represented separately. */
   earlierResult?: InternalTaskEarlierResultV1;
   returnedAtMs?: number;
+  completedBy?: Exclude<ReturnType<typeof TodoAcceptanceActorV1ProtocolSchema.parse>, { kind: 'workflowRun' }>;
   /** Whether the latest returned edition waits for a yes, or who gave it. */
   acceptance?: InternalTaskAcceptanceV1;
   sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
@@ -127,6 +128,7 @@ export function readInternalTaskDetailDataV1(
   const earlierResult = earlierResultSchema.safeParse(record.earlierResult);
   const ask = readInternalTaskAskV1(record);
   const acceptance = acceptanceSchema.safeParse(record.acceptance);
+  const completedBy = TodoAcceptanceActorV1ProtocolSchema.safeParse(record.completedBy);
   const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
   const link = record.runLink;
@@ -170,6 +172,7 @@ export function readInternalTaskDetailDataV1(
       ...(typeof record.returnedAtMs === 'number' && Number.isFinite(record.returnedAtMs) ? { returnedAtMs: record.returnedAtMs } : {}),
     } : {}),
     ...(acceptance.success ? { acceptance: acceptance.data } : {}),
+    ...(completedBy.success && completedBy.data.kind !== 'workflowRun' ? { completedBy: completedBy.data } : {}),
     ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
     ...(agent === undefined ? {} : { assignedAgent: nonEmptyString(agent.sessionId) ? { sessionId: agent.sessionId } : {} }),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,

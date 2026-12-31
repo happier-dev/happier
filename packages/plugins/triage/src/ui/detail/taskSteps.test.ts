@@ -56,7 +56,7 @@ it('does not date a saved result or an untimed claim, a declined ask, or a cance
     ask: { ...retained.ask, answer: 'not_now' },
   })!;
   expect(readTaskSteps(detail, { ...loaded, viewerIsAuthor: true, createdAtMs: 10, completedAtMs: 55 })).toEqual([
-    { kind: 'added', at: 10, who: you },
+    { kind: 'saved', at: 10, who: you },
     { kind: 'asked', at: 20, who: name('Mara'), to: name('Pat') },
   ]);
 });
@@ -73,4 +73,29 @@ it('omits a self-ask and never presents an unnamed person as an Agent', () => {
   expect(readTaskSteps(self, { ...presentation, viewerAccountId: 'guest' })).toEqual([
     { kind: 'taken', at: 30, who: you },
   ]);
+});
+
+it.each([
+  { actor: { kind: 'person', accountId: 'owner' }, who: you },
+  { actor: { kind: 'person', accountId: 'guest' }, who: name('Pat') },
+  { actor: { kind: 'session', sessionId: 'current' }, who: name('Claude') },
+  { actor: { kind: 'session', sessionId: 'unloaded' } },
+  { actor: { kind: 'session', sessionId: 'current' }, noDate: true },
+])('attributes a dated completion using only names already loaded ($actor, $noDate)', ({ actor, who, noDate }) => {
+  const detail = readInternalTaskDetailDataV1({ state: 'completed', completedBy: actor })!;
+  expect(readTaskSteps(detail, { ...loaded, viewerIsAuthor: true, viewerAccountId: 'owner', completedAtMs: noDate ? undefined : 10 }))
+    .toEqual(noDate ? [] : [{ kind: 'done', at: 10, ...(who === undefined ? {} : { who }) }]);
+});
+
+it.each([
+  { facts: { earlierResult: { by: { sessionId: 'previous' }, version: 0, addedAtSave: true } }, job: 'New checkout', first: { kind: 'saved', who: you, job: 'New checkout' } },
+  { facts: { earlierResult: { by: { sessionId: 'previous' }, version: 0, addedAtSave: true } }, first: { kind: 'saved', who: you } },
+  { facts: { savedJobLeadSessionId: 'current' }, first: { kind: 'saved', who: you } },
+  // Added by hand to a saved job: nothing says it came with the save.
+  { facts: {}, job: 'New checkout', first: { kind: 'added', who: you } },
+  { facts: { earlierResult: { by: { sessionId: 'previous' }, version: 0, addedAtSave: true } }, job: 'New checkout', shared: true, first: { kind: 'added' } },
+])('says a Task was saved only where its record says so ($facts, $job, $shared)', ({ facts, job, shared, first }) => {
+  const detail = readInternalTaskDetailDataV1({ state: 'unstarted', ...facts })!;
+  expect(readTaskSteps(detail, { ...loaded, viewerIsAuthor: shared !== true, viewerAccountId: 'owner', createdAtMs: 10, savedJobTitle: job }))
+    .toEqual([{ at: 10, ...first }]);
 });

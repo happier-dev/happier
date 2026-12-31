@@ -2031,6 +2031,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         review={taskReview}
         steps={taskReview === null ? undefined : readTaskSteps(taskReview, {
           createdAtMs: snapshot?.createdAtMs, completedAtMs: snapshot?.completedAtMs,
+          savedJobTitle: job.job?.root.leadSessionId === undefined ? undefined : job.job.root.title,
           viewerIsAuthor, viewerAccountId: context.accountScope?.accountId,
           personName: id => task.assigneeNames?.get(id) ?? pauseNames?.get(id),
           agentName: id => linkedSessionStates.get(id)?.state?.agent?.displayName,
