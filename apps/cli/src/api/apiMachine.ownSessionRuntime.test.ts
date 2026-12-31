@@ -10,7 +10,7 @@ import { ExternalActionMachineBootstrapV1Schema, ExternalActionMachineRpcExecuti
 import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 
 import { configuration } from '@/configuration';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -329,6 +329,9 @@ describe('ApiMachine own Session Account read custody', () => {
     } finally { profile.mockRestore(); osStore.identity = null; osStore.credentials = null; }
   });
   it.each(['new-preset', 'retained-copy', 'foreign-personal', 'manage-direct', 'owner-direct', 'changed-review', 'report-fallback-retry', 'managed-plan', 'managed-apply-rejected', 'managed-app-item', 'managed-app-child', 'accepted-app-run', 'accepted-app-run-catalog', 'accepted-app-run-unreadable', 'direct-setup-catalog-app'] as const)('composes source setup (%s) with real installed custody and the registered finite terminal owner', async scenario => {
+    // This source fixture exercises native scripts without tool sign-ins.
+    const plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+    onTestFinished(() => plugins.dispose());
     const accountChannel = await createRequesterCurrentnessSocketHarness();
     onTestFinished(() => accountChannel.close());
     const directSetupApp = scenario === 'direct-setup-catalog-app';
