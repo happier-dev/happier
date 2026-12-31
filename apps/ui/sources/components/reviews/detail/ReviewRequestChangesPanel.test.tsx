@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import type { TaskDiscussionCorrection } from '@/components/discussions/useTaskDiscussionCorrection';
 import { renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
@@ -44,6 +45,8 @@ describe('ReviewRequestChangesForm', () => {
         const pending = await draw({ readErrorCode: 'discussions_unavailable', audience: null, hasPendingDelivery: true, pendingText: 'Saved words' });
         expect(pending.findByTestId(`${PREFIX}:retry-read`)).toBeNull();
         expect(pending.findByTestId(`${PREFIX}:send`)).not.toBeNull();
+        // Opened again without the failure in memory, the message still says that it isn't confirmed.
+        expect(pending.getTextContent()).toContain(discussionFailureLabel('outcome_unknown'));
         await pending.unmount();
     });
 });

@@ -76,16 +76,18 @@ export function ReviewRequestChangesForm({ correction, viewerAccountId, chosen, 
     // Words on their way stay drawn as they were written; reopened later, the saved message stands whole in the field.
     const savedWords = pendingText !== null && pendingText !== composed ? pendingText : null;
     const text = pendingText ?? composed;
+    const retrying = hasPendingDelivery && !isSending;
     const sendFailure = failure?.errorCode === 'discussion_task_share_required' && responsible
         ? t('reviewWalkthrough.detail.requestChangesShareFirst', { name: responsible.name })
         : failure ? resolveActionExecutionErrorMessage(failure, discussionFailureLabel(failure.errorCode),
-            { safeToRetry: true, outcomeUnknownMessage: discussionFailureLabel('outcome_unknown') }) : null;
+            { safeToRetry: true, outcomeUnknownMessage: discussionFailureLabel('outcome_unknown') })
+        // Reopened later, the saved message still says why it waits.
+        : retrying ? discussionFailureLabel('outcome_unknown') : null;
     const nobody = audience !== null && responsible === null;
     const askOwner = (nobody || readErrorCode?.startsWith('discussion')) && sender && sender.accountId !== viewerAccountId
         ? t('reviewWalkthrough.detail.requestChangesAsk', { name: sender.name }) : null;
     const note = nobody ? [t('reviewWalkthrough.detail.requestChangesNobody'), askOwner].filter(Boolean).join(' ')
         : askOwner ?? (audience ? describeDiscussionAudience(audience.preview, viewerAccountId, audience.cannotOpen) : null);
-    const retrying = hasPendingDelivery && !isSending;
 
     return <ItemGroup title={t('reviewWalkthrough.detail.requestChanges')} testID="review-detail:task-correction"
         titleAccessory={responsible ? <Text variant="meta" numberOfLines={1} style={styles.quiet} testID="review-detail:task-correction:responsible">
