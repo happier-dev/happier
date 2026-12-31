@@ -127,6 +127,7 @@ const BASE_ROOT_LAYOUT_FEATURES: RootLayoutFeatures = {
             enabled: true,
             // A Home without a storage keyring publishes the bit off (resolveWorkflowsFeature).
             hostedEscrow: { enabled: false },
+            reviewOriginRun: { enabled: false },
         },
         search: {
             enabled: false,
