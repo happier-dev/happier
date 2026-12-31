@@ -1,4 +1,5 @@
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { Href } from 'expo-router';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -123,7 +124,7 @@ export function useOfficeFileAnswer({ sessionId, serverId, accountServerId, path
                 const location = question && transcript ? resolvePermissionToolCallLocations({
                     permissionIds: [question], messageIdsOldestFirst: transcript.messageIdsOldestFirst, messagesById: transcript.messagesById,
                 }).get(question) ?? null : null;
-                router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }));
+                router.pushRetainingCurrent(buildPermissionToolCallRoute({ sessionId, serverId, location }) as Href);
             }} /> };
     }
     if (!facts.words) return NOTHING;

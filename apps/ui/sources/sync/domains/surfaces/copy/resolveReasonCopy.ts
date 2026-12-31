@@ -703,6 +703,7 @@ type PluginRuntimeMessageKey =
     | 'pluginRuntime.responseInvalid'
     | 'pluginRuntime.transportUnavailable'
     | 'pluginRuntime.sourceUnavailable'
+    | 'pluginRuntime.appExactAssetGone'
     | 'pluginRuntime.viewNotCurrent'
     | 'pluginSurfaces.state.offline.reason'
     | 'pluginRuntime.crashLoop'
