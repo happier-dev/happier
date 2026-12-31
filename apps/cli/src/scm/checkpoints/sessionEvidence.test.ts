@@ -2,13 +2,19 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildRepositoryCheckpointRefs, encodeRepositoryCheckpointScope, isRepositoryCheckpointRollbackBackupRef } from './refs';
 import { buildGitRollbackBackupRef } from './rollback/gitCheckpointRollbackScope';
 import { gitCheckpointAdapter } from './gitCheckpointAdapter';
-import { findRepositoryCheckpointTurnEvidenceByReceipt, readRepositoryCheckpointBranchEvidence, readRepositoryCheckpointCommitEvidence, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointTurnEvidence, retainRepositoryCheckpointTurnEvidence } from './sessionEvidence';
+import { runGitCheckpointCommand } from './gitCheckpointCommands';
+import { findRepositoryCheckpointTurnEvidenceByReceipt, joinRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointBranchEvidence, readRepositoryCheckpointCommitEvidence, readRepositoryCheckpointInitialEvidence, readRepositoryCheckpointPullRequestEvidence, readRepositoryCheckpointTurnEvidence, retainRepositoryCheckpointTurnEvidence } from './sessionEvidence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createTestGitRpcManager } from '../rpc/__tests__/testRpcHarness';
+
+vi.mock('./gitCheckpointCommands', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./gitCheckpointCommands')>();
+  return { ...actual, runGitCheckpointCommand: vi.fn(actual.runGitCheckpointCommand) };
+});
 
 describe('checkpoint/commit correspondence', () => {
   it('reports non-repository Usage work as unsupported while preserving actual Session refusals', async () => {
@@ -207,5 +213,119 @@ describe('checkpoint/commit correspondence', () => {
       git(['update-ref', refs.turnFinal!.ref, git(['rev-parse', 'HEAD'])]);
       expect(await readRepositoryCheckpointCommitEvidence(input)).toEqual([]);
     } finally { rmSync(temporaryRoot, { recursive: true, force: true }); }
+  });
+
+  it('preflights retained turn evidence before walking branch heads for empty, pruned, and valid turns while keeping non-HEAD matches, merge exclusions, two Sessions, PR completeness and cancellation', async () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'happier-evidence-preflight-'));
+    const git = (args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const mockedGit = vi.mocked(runGitCheckpointCommand);
+    const gitSubcommands = () => mockedGit.mock.calls.map(([call]) => {
+      const first = call.args[0] === '--no-replace-objects' ? call.args[1] : call.args[0];
+      return { subcommand: first, args: call.args };
+    });
+    try {
+      git(['init']);
+      git(['config', 'user.name', 'Evidence test']);
+      git(['config', 'user.email', 'test@example.invalid']);
+      writeFileSync(join(cwd, 'a'), 'base\n');
+      git(['add', 'a']);
+      git(['commit', '-m', 'base']);
+      const baseSha = git(['rev-parse', 'HEAD']);
+      const defaultBranch = git(['symbolic-ref', '--short', 'HEAD']);
+
+      // Create a non-HEAD feature branch with Session A's turn commit, plus a merge commit back on main.
+      git(['checkout', '-b', 'feature-non-head']);
+      const scopeA = `session-a:${cwd}`;
+      const context = { cwd, projectKey: 'repo', detection: { isRepo: true, rootPath: cwd, mode: '.git' as const } };
+      const refsA = buildRepositoryCheckpointRefs({ scopeId: scopeA, messageId: 'm1', turnId: 'turn-a' });
+      const beforeA = await gitCheckpointAdapter.capture({ context, checkpointRef: refsA.messageStart! });
+      const aliasA = await gitCheckpointAdapter.alias({ context, sourceRef: refsA.messageStart!, targetRef: refsA.turnStart! });
+      writeFileSync(join(cwd, 'a'), 'from-session-a\n');
+      const afterA = await gitCheckpointAdapter.capture({ context, checkpointRef: refsA.turnFinal! });
+      if (!beforeA.success || !aliasA.success || !afterA.success) throw new Error('capture failed');
+      const turnChangeSetA = {
+        sessionId: 'session-a', turnId: 'turn-a', seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 }, status: 'completed',
+        files: [], provider: 'agent', derivedAt: 1, repositoryCheckpoint: { version: 1, scopeId: scopeA,
+          startRef: refsA.turnStart!.ref, finalRef: refsA.turnFinal!.ref, baseRefSource: 'turn_start',
+          contentConfidence: 'exact', attributionScope: 'shared_worktree',
+          receipts: [...beforeA.receipts, ...aliasA.receipts, ...afterA.receipts] },
+      } as const;
+      await retainRepositoryCheckpointTurnEvidence({ cwd, scopeId: scopeA, turnChangeSet: turnChangeSetA });
+      git(['add', 'a']);
+      git(['commit', '-m', 'session a commit']);
+      const sessionACommitSha = git(['rev-parse', 'HEAD']);
+
+      // Switch back to default branch, make an unrelated commit, and create a merge commit (excluded as multi-parent).
+      git(['checkout', defaultBranch]);
+      writeFileSync(join(cwd, 'b'), 'main-side\n');
+      git(['add', 'b']);
+      git(['commit', '-m', 'main side']);
+      git(['merge', '--no-ff', 'feature-non-head', '-m', 'merge feature']);
+      const mergeSha = git(['rev-parse', 'HEAD']);
+
+      // Also create a second unrelated branch so HEAD != feature-non-head.
+      git(['checkout', '-b', 'other-head']);
+      writeFileSync(join(cwd, 'c'), 'other\n');
+      git(['add', 'c']);
+      git(['commit', '-m', 'other head']);
+
+      // 1. Empty turns (Session B has never captured any turn): zero rev-list / log / refs/heads walk.
+      mockedGit.mockClear();
+      expect(await readRepositoryCheckpointBranchEvidence({ cwd, sessionId: 'session-b' })).toEqual([]);
+      const emptyCalls = gitSubcommands();
+      expect(emptyCalls.filter((c) => c.subcommand === 'rev-list')).toHaveLength(0);
+      expect(emptyCalls.filter((c) => c.subcommand === 'log')).toHaveLength(0);
+      expect(emptyCalls.filter((c) => c.subcommand === 'for-each-ref')).toHaveLength(0);
+
+      // 2. Valid turns (Session A): finds non-HEAD match on feature-non-head and defaultBranch (via merge ancestor),
+      //    never emits the multi-parent merge commit itself as a witness.
+      mockedGit.mockClear();
+      const validEvidence = await readRepositoryCheckpointBranchEvidence({ cwd, sessionId: 'session-a' });
+      expect(validEvidence.length).toBeGreaterThanOrEqual(2);
+      expect(validEvidence.every((row) => row.commitSha === sessionACommitSha)).toBe(true);
+      expect(validEvidence.some((row) => row.commitSha === mergeSha)).toBe(false);
+      expect(validEvidence.some((row) => row.branch.ref === 'refs/heads/feature-non-head')).toBe(true);
+      expect(gitSubcommands().filter((c) => c.subcommand === 'rev-list').length).toBeGreaterThan(0);
+
+      // 3. PR completeness preserved even when Session B has zero turns (unevaluable PR keeps allEvaluated: false).
+      const validPr = {
+        provider: { id: 'forge', kind: 'github' as const, displayName: 'Forge', baseUrl: 'https://github.com',
+          nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } },
+        number: 1, title: 'Valid PR', url: 'https://github.com/owner/repo/pull/1',
+        baseBranch: defaultBranch, headBranch: 'feature-non-head',
+        baseSha, headSha: sessionACommitSha, state: 'open' as const,
+      };
+      const badPr = { ...validPr, number: 2, headSha: 'not-an-oid' };
+      const prJoinEmpty = await joinRepositoryCheckpointPullRequestEvidence({
+        cwd, sessionId: 'session-b', pullRequests: [validPr, badPr],
+      });
+      expect(prJoinEmpty).toEqual({ evidence: [], allEvaluated: false });
+
+      // 4. Pruned turns (Session A's retained refs deleted while turns/*.json remains on disk):
+      //    must NOT use a cross-request cache, must return [], and must run zero rev-list / log calls.
+      git(['update-ref', '-d', refsA.turnStart!.ref]);
+      git(['update-ref', '-d', refsA.turnFinal!.ref]);
+      mockedGit.mockClear();
+      expect(await readRepositoryCheckpointBranchEvidence({ cwd, sessionId: 'session-a' })).toEqual([]);
+      const prunedBranchCalls = gitSubcommands();
+      expect(prunedBranchCalls.filter((c) => c.subcommand === 'rev-list')).toHaveLength(0);
+      expect(prunedBranchCalls.filter((c) => c.subcommand === 'log')).toHaveLength(0);
+      expect(prunedBranchCalls.filter((c) => c.args.includes('refs/heads/'))).toHaveLength(0);
+
+      mockedGit.mockClear();
+      expect(await readRepositoryCheckpointCommitEvidence({
+        cwd, sessionId: 'session-a', repositoryKey: 'repo', commitShas: [sessionACommitSha],
+      })).toEqual([]);
+      expect(gitSubcommands().filter((c) => c.subcommand === 'log')).toHaveLength(0);
+
+      // 5. Cancellation rejects promptly without walking branches.
+      const cancelled = new AbortController();
+      cancelled.abort();
+      mockedGit.mockClear();
+      await expect(readRepositoryCheckpointBranchEvidence({
+        cwd, sessionId: 'session-a', signal: cancelled.signal,
+      })).rejects.toThrow();
+      expect(gitSubcommands()).toHaveLength(0);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 });

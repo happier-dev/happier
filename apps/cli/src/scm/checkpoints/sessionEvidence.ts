@@ -77,6 +77,8 @@ export async function readRepositoryCheckpointBranchEvidence(input: Readonly<{
         return result.stdout;
     };
     const repositoryKey = await readLocalBranchRepositoryKey(input.cwd, input.signal);
+    const preflight = await readRetainedTurnCandidates(input);
+    if (!preflight.candidates.length) return [];
     const refs = await git(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)', 'refs/heads/']);
     const branches = refs.trim().split('\n').flatMap(row => {
         const [ref, headSha, type] = row.split('\0');
@@ -89,8 +91,12 @@ export async function readRepositoryCheckpointBranchEvidence(input: Readonly<{
         const graph = await git(['rev-list', headSha]);
         graphs.set(headSha, new Set(graph.trim().split('\n').filter(oid => ScmCommitOidSchema.safeParse(oid).success)));
     }
-    const witnesses = await readRepositoryCheckpointCommitEvidence({ ...input, repositoryKey,
-        commitShas: [...new Set([...graphs.values()].flatMap(graph => [...graph]))] });
+    const witnesses = await readRepositoryCheckpointCommitEvidenceFromCandidates({
+        ...input,
+        repositoryKey,
+        commitShas: [...new Set([...graphs.values()].flatMap(graph => [...graph]))],
+        preflight,
+    });
     const retained = new Map<string, Promise<RepositoryCheckpointCommitEvidence['retainedChange']>>();
     return Promise.all(branches.flatMap(branch => witnesses.filter(witness => graphs.get(branch.headSha)!.has(witness.commitSha))
         .map(async witness => {
@@ -172,34 +178,105 @@ export async function joinRepositoryCheckpointPullRequestEvidence(input: PullReq
     return { evidence, allEvaluated };
 }
 
-export async function readRepositoryCheckpointCommitEvidence(input: Readonly<{
-    cwd: string; sessionId: string; repositoryKey: string; commitShas: readonly string[];
-    signal?: AbortSignal;
-}>): Promise<RepositoryCheckpointCommitEvidence[]> {
+type RetainedTurnCandidate = Readonly<{
+    sessionId: string;
+    turnId: string;
+    checkpointRef: string;
+    checkpointCommitSha: string;
+    startTreeSha: string;
+    finalTreeSha: string;
+    checkpointCommittedAtMs?: number;
+    attributionScope: NonNullable<TurnChangeSet['repositoryCheckpoint']>['attributionScope'];
+}>;
+
+type RetainedTurnPreflight = Readonly<{
+    cwd: string;
+    candidates: readonly RetainedTurnCandidate[];
+}>;
+
+/** Invocation-local preflight of actual retained turn files and pinned refs (never cached across requests). */
+async function readRetainedTurnCandidates(input: Readonly<{
+    cwd: string; sessionId: string; signal?: AbortSignal;
+}>): Promise<RetainedTurnPreflight> {
     input.signal?.throwIfAborted();
     const root = await runGitCheckpointCommand({ cwd: input.cwd, args: ['rev-parse', '--show-toplevel'], signal: input.signal });
+    input.signal?.throwIfAborted();
     if (!root.success || !root.stdout.trim()) throw new Error('Checkpoint repository is unavailable');
     const cwd = root.stdout.trim();
     const scopeId = `${input.sessionId}:${cwd}`;
     const directory = join(await evidenceDirectory(cwd, scopeId, input.signal), 'turns');
     let entries: string[];
     try { entries = (await currentWorkspaceSource().readdir(directory)).map(entry => entry.name); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { cwd, candidates: [] }; throw error; }
+    const jsonEntries = entries.filter(entry => entry.endsWith('.json')).sort();
+    if (!jsonEntries.length) return { cwd, candidates: [] };
+    input.signal?.throwIfAborted();
+    // One invocation-local read of actual retained objects replaces per-turn subprocesses.
+    // It is not a cache: moved/pruned refs are re-read on every evidence request.
+    const refs = await runGitCheckpointCommand({
+        cwd,
+        args: ['--no-replace-objects', 'for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(tree)%00%(committerdate:unix)',
+            buildRepositoryCheckpointScopePrefix(scopeId)],
+        signal: input.signal,
+    });
+    input.signal?.throwIfAborted();
+    if (!refs.success) throw new Error('Retained checkpoint refs are unavailable');
+    const endpoints = new Map(refs.stdout.trim() ? refs.stdout.trim().split('\n').map(row => {
+        const [ref, commitSha, objectType, treeSha, time] = row.split('\0');
+        return [ref, { commitSha, objectType, treeSha, committedAtMs: gitTimestampMs(time) }] as const;
+    }) : []);
+    const candidates: RetainedTurnCandidate[] = [];
+    for (const entry of jsonEntries) {
+        input.signal?.throwIfAborted();
+        const turn = await readRetainedTurnEvidence(join(directory, entry));
+        const checkpoint = turn.repositoryCheckpoint;
+        if (turn.sessionId !== input.sessionId || checkpoint?.scopeId !== scopeId || checkpoint.contentConfidence !== 'exact') continue;
+        const readEndpoint = (ref: string | undefined, phase: 'turn-start' | 'turn-final') => {
+            if (!ref) return null;
+            const parsed = parseRepositoryCheckpointRef({ scopeId, ref });
+            if (parsed?.phase !== phase || parsed.checkpointId !== turn.turnId) return null;
+            const receipts = checkpoint.receipts.filter(receipt => receipt.ref === ref && receipt.commitSha);
+            const receipt = receipts[0];
+            if (!receipt?.commitSha || !ScmCommitOidSchema.safeParse(receipt.commitSha).success) return null;
+            const endpoint = endpoints.get(ref);
+            if (endpoint?.objectType !== 'commit' || endpoint.commitSha !== receipt.commitSha
+                || !ScmCommitOidSchema.safeParse(endpoint.treeSha).success) return null;
+            // The native message-start → turn-start alias pins the immutable commit,
+            // not a separate tree receipt. Resolve its tree from that exact Git object.
+            if (receipts.some(other => other.commitSha !== receipt.commitSha
+                || (other.treeSha ? other.treeSha !== endpoint.treeSha : other.id !== 'checkpoint.aliased'))) return null;
+            return { ...receipt, treeSha: endpoint.treeSha };
+        };
+        const start = readEndpoint(checkpoint.startRef, 'turn-start');
+        const final = readEndpoint(checkpoint.finalRef, 'turn-final');
+        if (!start || !final || start.treeSha === final.treeSha) continue;
+        const checkpointCommittedAtMs = endpoints.get(checkpoint.finalRef!)?.committedAtMs;
+        candidates.push({
+            sessionId: turn.sessionId,
+            turnId: turn.turnId,
+            checkpointRef: checkpoint.finalRef!,
+            checkpointCommitSha: final.commitSha!,
+            startTreeSha: start.treeSha,
+            finalTreeSha: final.treeSha,
+            ...(checkpointCommittedAtMs !== undefined ? { checkpointCommittedAtMs } : {}),
+            attributionScope: checkpoint.attributionScope,
+        });
+    }
+    return { cwd, candidates };
+}
+
+async function readRepositoryCheckpointCommitEvidenceFromCandidates(input: Readonly<{
+    repositoryKey: string; commitShas: readonly string[]; signal?: AbortSignal;
+    preflight: RetainedTurnPreflight;
+}>): Promise<RepositoryCheckpointCommitEvidence[]> {
+    const { cwd, candidates: retainedTurns } = input.preflight;
+    if (!retainedTurns.length) return [];
     const git = async (args: string[], stdin?: string) => {
         input.signal?.throwIfAborted();
         const result = await runGitCheckpointCommand({ cwd, args: ['--no-replace-objects', ...args], signal: input.signal, stdin });
         input.signal?.throwIfAborted();
         return result;
     };
-    // One invocation-local read of actual retained objects replaces per-turn subprocesses.
-    // It is not a cache: moved/pruned refs are re-read on every evidence request.
-    const refs = await git(['for-each-ref', '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(tree)%00%(committerdate:unix)',
-        buildRepositoryCheckpointScopePrefix(scopeId)]);
-    if (!refs.success) throw new Error('Retained checkpoint refs are unavailable');
-    const endpoints = new Map(refs.stdout.trim().split('\n').map(row => {
-        const [ref, commitSha, objectType, treeSha, time] = row.split('\0');
-        return [ref, { commitSha, objectType, treeSha, committedAtMs: gitTimestampMs(time) }] as const;
-    }));
     const commits = new Map<string, { beforeTree: string; afterTree: string; committedAtMs?: number }>();
     const oids = [...new Set(input.commitShas)].filter(oid => ScmCommitOidSchema.safeParse(oid).success).sort();
     if (oids.length) {
@@ -226,43 +303,33 @@ export async function readRepositoryCheckpointCommitEvidence(input: Readonly<{
         }
     }
     const evidence: RepositoryCheckpointCommitEvidence[] = [];
-    for (const entry of entries.sort()) {
-        if (!entry.endsWith('.json')) continue;
+    for (const turn of retainedTurns) {
         input.signal?.throwIfAborted();
-        const turn = await readRetainedTurnEvidence(join(directory, entry));
-        const checkpoint = turn.repositoryCheckpoint;
-        if (turn.sessionId !== input.sessionId || checkpoint?.scopeId !== scopeId || checkpoint.contentConfidence !== 'exact') continue;
-        const readEndpoint = (ref: string | undefined, phase: 'turn-start' | 'turn-final') => {
-            if (!ref) return null;
-            const parsed = parseRepositoryCheckpointRef({ scopeId, ref });
-            if (parsed?.phase !== phase || parsed.checkpointId !== turn.turnId) return null;
-            const receipts = checkpoint.receipts.filter(receipt => receipt.ref === ref && receipt.commitSha);
-            const receipt = receipts[0];
-            if (!receipt?.commitSha || !ScmCommitOidSchema.safeParse(receipt.commitSha).success) return null;
-            const endpoint = endpoints.get(ref);
-            if (endpoint?.objectType !== 'commit' || endpoint.commitSha !== receipt.commitSha
-                || !ScmCommitOidSchema.safeParse(endpoint.treeSha).success) return null;
-            // The native message-start → turn-start alias pins the immutable commit,
-            // not a separate tree receipt. Resolve its tree from that exact Git object.
-            if (receipts.some(other => other.commitSha !== receipt.commitSha
-                || (other.treeSha ? other.treeSha !== endpoint.treeSha : other.id !== 'checkpoint.aliased'))) return null;
-            return { ...receipt, treeSha: endpoint.treeSha };
-        };
-        const start = readEndpoint(checkpoint.startRef, 'turn-start');
-        const final = readEndpoint(checkpoint.finalRef, 'turn-final');
-        if (!start || !final || start.treeSha === final.treeSha) continue;
         for (const [commitSha, facts] of commits) {
-            if (facts.beforeTree !== start.treeSha || facts.afterTree !== final.treeSha) continue;
+            if (facts.beforeTree !== turn.startTreeSha || facts.afterTree !== turn.finalTreeSha) continue;
             evidence.push({ sessionId: turn.sessionId, turnId: turn.turnId, repositoryKey: input.repositoryKey,
-                checkpointRef: checkpoint.finalRef!, checkpointCommitSha: final.commitSha!, commitSha,
+                checkpointRef: turn.checkpointRef, checkpointCommitSha: turn.checkpointCommitSha, commitSha,
                 ...(facts.committedAtMs !== undefined ? { committedAtMs: facts.committedAtMs } : {}),
-                ...(endpoints.get(checkpoint.finalRef!)?.committedAtMs !== undefined
-                    ? { checkpointCommittedAtMs: endpoints.get(checkpoint.finalRef!)!.committedAtMs } : {}),
-                attributionScope: checkpoint.attributionScope });
+                ...(turn.checkpointCommittedAtMs !== undefined
+                    ? { checkpointCommittedAtMs: turn.checkpointCommittedAtMs } : {}),
+                attributionScope: turn.attributionScope });
         }
     }
     input.signal?.throwIfAborted();
     return evidence;
+}
+
+export async function readRepositoryCheckpointCommitEvidence(input: Readonly<{
+    cwd: string; sessionId: string; repositoryKey: string; commitShas: readonly string[];
+    signal?: AbortSignal;
+}>): Promise<RepositoryCheckpointCommitEvidence[]> {
+    const preflight = await readRetainedTurnCandidates(input);
+    return readRepositoryCheckpointCommitEvidenceFromCandidates({
+        repositoryKey: input.repositoryKey,
+        commitShas: input.commitShas,
+        signal: input.signal,
+        preflight,
+    });
 }
 
 /** `evidenceRoot` is `rev-parse --git-path happier/checkpoint-evidence`, when discovery already read it. */
