@@ -211,10 +211,16 @@ export function readUsageCostTotalBound(accounting: Pick<UsageAnalyticsQueryResp
   return boundUsageCostTotal(accounting?.coverage, accounting !== undefined && isUsageCostPartial(accounting.totals.cost, selection));
 }
 
+/** Zero beside usage without a price says nothing about the cost of both: it is unknown, never "at least $0.00". */
+function readUsagePricedAmount(amountUsd: number | null, missing: UsageSelectedCostAccumulator['missing']): number | null {
+  return amountUsd === 0 && missing === 'unpriced' ? null : amountUsd;
+}
+
 /** Completeness and genuinely unpriced usage are independent chart facts. */
 export function projectUsageSelectedCostBucket({ selected: basis, missing }: UsageSelectedCostAccumulator): UsageCostBucketProjection {
-  return { basis, amountUsd: basis?.amountUsd ?? null, partial: basis?.partial === true,
-    unavailableReason: missing === 'unpriced' ? (basis ? 'part_unpriced' : 'unpriced')
+  const amountUsd = readUsagePricedAmount(basis?.amountUsd ?? null, missing);
+  return { basis, amountUsd, partial: basis?.partial === true,
+    unavailableReason: missing === 'unpriced' ? (amountUsd !== null ? 'part_unpriced' : 'unpriced')
       : missing ?? (basis ? null : 'basis_unavailable') };
 }
 
@@ -222,6 +228,9 @@ export function projectUsageCostBucket(cost: UsageObservationCost, selection: Us
   UsageCostBucketProjection {
   return projectUsageSelectedCostBucket(selectUsageCostBucket(cost, selection));
 }
+
+const readUsageTotalCostMissing = (total: UsageObservationCost, mode: UsageCostMode) =>
+  readUsageSelectedCostMissing(total, mode, resolveUsageCostBasis(total, mode));
 
 function readUsagePageCostUnavailableReason(response: UsageAnalyticsQueryResponse,
   costs: readonly UsageObservationCost[], total: UsageObservationCost, mode: UsageCostMode): NonNullable<UsagePageCostProjection['unavailableReason']> {
@@ -273,8 +282,9 @@ export function projectUsagePageCost(response: UsageAnalyticsQueryResponse, mode
     const selection = selected === undefined ? { kind, currency: presentation.currency, mode } : selected;
     const matches = selection && selection.currency === presentation.currency && resolveUsagePageCostSelectionMode(selection) === mode
       && (selection.mode === 'auto' || selection.kind === 'mixed' || selection.kind === kind);
-    return { selection, amountUsd: matches ? presentation.effectiveUsd : null,
-      unavailableReason: matches ? null : 'basis_unavailable', accounting: response };
+    const amountUsd = matches ? readUsagePricedAmount(presentation.effectiveUsd, readUsageTotalCostMissing(response.totals.cost, mode)) : null;
+    return { selection, amountUsd, unavailableReason: !matches ? 'basis_unavailable'
+      : amountUsd === null && presentation.effectiveUsd === 0 ? 'unpriced' : null, accounting: response };
   }
   const costs = (rows ? resolveUsageContributionCosts(rows, mode) : [response.totals.cost])
     .filter(cost => !(cost as AggregatedUsageCost)[usageCostAggregationBasis]?.covered);
@@ -287,8 +297,9 @@ export function projectUsagePageCost(response: UsageAnalyticsQueryResponse, mode
     ?? (availableFact ? { kind: mode === 'auto' ? 'mixed' as const : mode, currency: availableFact.currency, mode } : null) : selected;
   const selectedMode = selection ? resolveUsagePageCostSelectionMode(selection) : mode;
   const total = rows ? aggregateUsageContributionCosts(rows, selectedMode) : response.totals.cost;
-  const amountUsd = resolveUsageCostForSelection(total, selection)
-    ?? (resolveUsageCostBasis(total, selectedMode) === null && resolveEffectiveUsageCostUsd(total, selectedMode) === 0 ? 0 : null);
+  const amountUsd = readUsagePricedAmount(resolveUsageCostForSelection(total, selection)
+    ?? (resolveUsageCostBasis(total, selectedMode) === null && resolveEffectiveUsageCostUsd(total, selectedMode) === 0 ? 0 : null),
+    readUsageTotalCostMissing(total, selectedMode));
   const unavailableReason = amountUsd === null
     ? readUsagePageCostUnavailableReason(response, costs, total, selectedMode) : null;
   if (!rows?.length || !selection) return retain({ selection, amountUsd, unavailableReason, accounting: response });
