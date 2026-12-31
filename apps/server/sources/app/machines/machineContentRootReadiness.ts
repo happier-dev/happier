@@ -84,10 +84,10 @@ export async function listLegacyMachineRegistrationRePairIdsInTx(
     });
     const candidates = rows.filter(row => !isPlainMachineDataKeyMarker(row.dataEncryptionKey));
     if (candidates.length === 0) return new Set();
-    const { readAdmittedAccountPqEnrollmentInTx } = await import("@/app/encryption/accountContentKeyAdmission");
-    const enrollment = await readAdmittedAccountPqEnrollmentInTx(tx, accountId);
-    if (!enrollment) return new Set(candidates.map(row => row.id));
-    return new Set(candidates.flatMap(row => isMachineContentRootUpgradeReady(row, enrollment.binding) ? [] : [row.id]));
+    const { readCurrentAccountPqBindingInTx } = await import("@/app/encryption/accountContentKeyAdmission");
+    const current = await readCurrentAccountPqBindingInTx(tx, accountId);
+    if (!current) return new Set(candidates.map(row => row.id));
+    return new Set(candidates.flatMap(row => isMachineContentRootUpgradeReady(row, current.binding) ? [] : [row.id]));
 }
 
 /** Read the one pairing-status decision for eligible owned Machines. */

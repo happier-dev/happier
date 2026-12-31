@@ -342,12 +342,6 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
         : null;
 }
 
-/** Read the admitted binding for a current E2EE Account within the caller's Account fence. */
-export async function readAdmittedAccountPqEnrollmentInTx(tx: Tx, accountId: string): Promise<AccountPqEnrollmentV1 | null> {
-    const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    return state?.status === "enrolled" && state.mode === "e2ee" ? state.enrollment : null;
-}
-
 /** Raw pin continuity from a verified classical binding to the same Account's initial hybrid recipient. */
 export async function readInitialMachineRecipientPinContinuityInTx(tx: Tx, accountId: string): Promise<Readonly<{
     classical: string;
