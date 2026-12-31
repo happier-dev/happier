@@ -220,6 +220,7 @@ describe('protected Follow queue to host context', () => {
     'run-execution-permission-withdrawn', 'run-execution-permission-withdrawn-at-dispatch',
     'run-execution-permission-withdrawn-quiet'] as const)('keeps exact accepted-input custody when Follow is %s', async (scenario) => {
     const stoppedBeforeReceipt = scenario.endsWith('stopped-before-receipt');
+    const sourceGone = scenario === 'withdrawn' || scenario === 'run-execution-withdrawn';
     let followAcknowledged = false;
     let publisherGeneration = '1';
     const observePendingSessionFollow = vi.fn<ApiSessionClient['observePendingSessionFollow']>(async () => ({
@@ -237,7 +238,13 @@ describe('protected Follow queue to host context', () => {
     const harness = createFollowHarness({ observePendingSessionFollow, acknowledgeSessionFollow,
       runSessionFollowSourceRequest: ({ request }) => request(),
       enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
-      reconcileSessionInputForProviderDispatch: async () => 'admitted',
+      reconcileSessionInputForProviderDispatch: async ({ localId }) => {
+        if (sourceGone && localId === 'follow-input') {
+          finished = true;
+          return 'withdrawn';
+        }
+        return 'admitted';
+      },
       // Home cancellation is an RPC boundary; the real Follow and prompt-loop owners decide when to call it.
       withdrawSessionInputBeforeProviderDispatch: async ({ localId }) => {
         withdrawals.push(localId);
@@ -250,7 +257,7 @@ describe('protected Follow queue to host context', () => {
     const runScenario = scenario.startsWith('run-');
     const runPermission = scenario.startsWith('run-execution-permission');
     let runPermissionCleared = scenario === 'run-execution-permission-withdrawn' || scenario === 'run-execution-permission-withdrawn-quiet';
-    const refused = scenario === 'withdrawn' || scenario === 'run-execution-withdrawn' || scenario === 'request-answered' || scenario === 'request-replaced'
+    const refused = sourceGone || scenario === 'request-answered' || scenario === 'request-replaced'
       || scenario === 'request-other-turn' || scenario === 'request-withdrawn' || scenario === 'request-sidechain'
       || scenario === 'request-answered-at-dispatch' || scenario === 'run-execution-permission-withdrawn'
       || scenario === 'run-execution-permission-withdrawn-at-dispatch';
@@ -268,7 +275,7 @@ describe('protected Follow queue to host context', () => {
     const second = scenario === 'two-originals' || scenario === 'selected-prefix-gap' || scenario === 'selected-prefix-one-fits'
       ? harness.emitFollow('important', true, 'follow-second', 5) : null;
     observePendingSessionFollow.mockImplementation(async () => ({ ok: true, v: 1, sessionId: 'destination', publisherGeneration, currentSourceSessionIds: ['source'],
-      observations: stoppedBeforeReceipt && followAcknowledged || scenario === 'withdrawn' || scenario === 'run-execution-withdrawn' ? [] : [...[{ localInputId: 'follow-input', delivery: follow },
+      observations: stoppedBeforeReceipt && followAcknowledged || sourceGone ? [] : [...[{ localInputId: 'follow-input', delivery: follow },
         ...(second ? [{ localInputId: 'follow-second', delivery: second }] : [])].map(({ localInputId, delivery }) => {
         if ('source' in delivery.original) return { kind: 'admitted_run_input' as const, localInputId,
           destinationSessionId: 'destination', delivery, effectiveDelivery: delivery.delivery,
@@ -427,14 +434,8 @@ describe('protected Follow queue to host context', () => {
       expect(sends).toHaveLength(refused || scenario === 'local-command' ? 0 : 1);
       expect(resets).toHaveLength(scenario === 'local-command' ? 1 : 0);
       if (refused) {
-        if (requestScenario || runPermissionCleared) {
-          expect(withdrawals).toEqual(['follow-input']);
-          expect(settlements).toEqual([]);
-        } else {
-          expect(withdrawals).toEqual([]);
-          expect(settlements).toContainEqual(expect.objectContaining({ kind: 'rejected_before_effect', localId: 'follow-input',
-            reason: 'provider_unavailable_before_acceptance', retryable: true }));
-        }
+        expect(withdrawals).toEqual(sourceGone ? [] : ['follow-input']);
+        expect(settlements).toEqual([]);
         expect(acknowledgeSessionFollow).not.toHaveBeenCalled();
       } else if (scenario === 'omitted' || scenario === 'local-command' || scenario === 'selected-prefix-gap') {
         if (scenario === 'omitted' || scenario === 'selected-prefix-gap') {

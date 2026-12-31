@@ -54,6 +54,7 @@ import {
 import { fitHappierReplaySeedWithinTotalBudget } from '@happier-dev/agents/sessions/replay/happierReplayPrompt';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 
+import { countMaterializablePendingRows } from '@/api/session/pendingQueueState';
 import { configuration } from '@/configuration';
 import {
   resolveProviderPromptWithReplaySeed,
@@ -261,6 +262,8 @@ class PreTurnPromptFailure extends Error {
     if (providerCode) this.code = providerCode;
   }
 }
+
+class FollowPreparationFailure extends PreTurnPromptFailure {}
 
 function createModelTransitionPreTurnFailure(
   transition: Pick<Extract<HostedSessionModelTransitionResult, { ok: false }>,
@@ -954,13 +957,13 @@ export async function runPermissionModePromptLoop(opts: {
   const ensureRuntimeStarted = async (): Promise<{ startedFreshSessionForTurn: boolean; exitRequested: boolean }> => {
     if (wasStarted) return { startedFreshSessionForTurn: false, exitRequested: false };
     const startedFreshSessionForTurn = nextSessionIsFresh;
-    nextSessionIsFresh = false;
     if (announceInitialResume) {
       announceInitialResume = false;
       opts.messageBuffer.addMessage('Resuming previous context…', 'status');
     }
 
     await opts.onAfterStart?.();
+    nextSessionIsFresh = false;
     wasStarted = true;
     if (turnInFlight) await overrideSync.flushPendingAfterStart();
     else await flushIdleOverrides();
@@ -1951,22 +1954,21 @@ export async function runPermissionModePromptLoop(opts: {
             }
           }
         }
-        const withdrawFollowInput = async (localId: string) => {
-          if (!await opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: inputAbortSignal })) {
-            throw new PreTurnPromptFailure({ code: 'session_follow_withdrawal_unavailable',
-              message: 'The followed request withdrawal could not be confirmed', retryable: true,
-              reason: 'provider_unavailable_before_acceptance' });
-          }
-        };
-        for (const follow of message.message.followDeliveries ?? []) {
+        const withdrawFollowInput = (localId: string) =>
+          opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: inputAbortSignal });
+        for (const follow of followDeliveries) {
           if (follow.collectedSessionMessage || !withdrawnFollowLocalInputIds.has(follow.localInputId)
             || follow.localInputId === localId) continue;
-          await withdrawFollowInput(follow.localInputId);
+          if (!await withdrawFollowInput(follow.localInputId)) continue;
           opts.messageQueue.discardMatching(prompt => prompt.localId === follow.localInputId
             && Boolean(prompt.followDeliveries?.some(item => item.localInputId === follow.localInputId)));
         }
         if (localId && withdrawnFollowLocalInputIds.has(localId)) {
-          await withdrawFollowInput(localId);
+          if (!await withdrawFollowInput(localId)) {
+            throw new FollowPreparationFailure({ code: 'session_follow_withdrawal_unavailable',
+              message: 'The followed request withdrawal could not be confirmed', retryable: true,
+              reason: 'provider_unavailable_before_acceptance' });
+          }
           inputWithdrawnBeforeTurn = true;
           return;
         }
@@ -1978,7 +1980,7 @@ export async function runPermissionModePromptLoop(opts: {
             inputWithdrawnBeforeTurn = true;
             return;
           }
-          throw new PreTurnPromptFailure({ code: 'session_follow_context_unavailable',
+          throw new FollowPreparationFailure({ code: 'session_follow_context_unavailable',
             message: 'Follow context is unavailable before provider dispatch', retryable: true,
             reason: 'provider_unavailable_before_acceptance' });
         }
@@ -2045,7 +2047,8 @@ export async function runPermissionModePromptLoop(opts: {
         for (const item of unrepresentedFollow) {
           try {
             if (withdrawnFollowLocalInputIds.has(item.localId)) {
-              await withdrawFollowInput(item.localId);
+              if (await withdrawFollowInput(item.localId)) continue;
+              keepForNextTurn.add(item.localId);
               continue;
             }
             if (typeof item.claimUpdatedAt === 'number') {
@@ -2300,7 +2303,30 @@ export async function runPermissionModePromptLoop(opts: {
           diagnostic: { code: 'session_team_credential_binding_rejected', severity: 'error' as const,
             details: { source: 'team_credential', failureCause: withdrawalCause } } }
         : failureBeforeEffect;
-      if (awaitingPool || (preTurnFailure?.retryable && isStructuredInputPreparationPending(error))) {
+      const followPreparationFailed = error instanceof FollowPreparationFailure;
+      let followCanWait = followPreparationFailed;
+      if (followCanWait) {
+        // Preserve the order of queued Follow reports and let other inputs through.
+        // Home still counts the Follow originals already claimed by this host.
+        let claimedFollowCount = message.message[claimedPendingInputOriginal]?.length ?? 0;
+        for (const queued of opts.messageQueue.readDispatchableMessages()) {
+          if (!queued.followDeliveries?.some(follow => follow.localInputId === queued.localId)) {
+            followCanWait = false;
+            break;
+          }
+          claimedFollowCount += queued[claimedPendingInputOriginal]?.length ?? 0;
+        }
+        const pendingQueue = opts.session.getPendingQueueState?.();
+        if (pendingQueue && countMaterializablePendingRows(pendingQueue) > claimedFollowCount) followCanWait = false;
+      }
+      // The daemon refused the connection before dispatch. Retry preparation
+      // so it can acquire a new invocation from the replacement daemon.
+      const managedServiceCause = preTurnFailure?.code === 'plugin_managed_service_establishment_failed'
+        ? readSessionRuntimeFailureCause(error, 'turn_start')?.actionCause : undefined;
+      const daemonRefusedBeforeDispatch = managedServiceCause?.phase === 'agent_runtime.daemon_connect'
+        && managedServiceCause.errorCode === 'ECONNREFUSED';
+      if (awaitingPool || daemonRefusedBeforeDispatch
+        || (preTurnFailure?.retryable && (followCanWait || isStructuredInputPreparationPending(error)))) {
         await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
         // No native effect occurred. Keep this exact input in the existing loop
         // custody instead of durably blocking it and publishing a failed turn.
@@ -2330,6 +2356,7 @@ export async function runPermissionModePromptLoop(opts: {
         shouldSendReady = false;
         continue;
       }
+      if (followPreparationFailed) shouldSendReady = false;
       let reportedStartupRejection = false;
       if (preTurnFailure) {
         const issue = refusedPreparation?.localCommand || !preTurnFailure.reason
@@ -2432,7 +2459,7 @@ export async function runPermissionModePromptLoop(opts: {
           sourceLocations: projectProviderFailureSourceLocations(diagnostic),
           ...(preparation?.preparationCause ? { preparationCause: preparation.preparationCause } : {}),
         });
-        if (!reportedStartupRejection) {
+        if (!reportedStartupRejection && !followPreparationFailed) {
           await opts.onPromptFailure?.(error, {
             preparingPrompt: !beganTurn && promptFailurePhase !== 'runtime_start',
             startupPhase: beganTurn ? 'turn' : 'turn_start',

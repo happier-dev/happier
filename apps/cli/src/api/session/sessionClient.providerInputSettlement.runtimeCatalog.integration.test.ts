@@ -321,7 +321,7 @@ describe('ApiSessionClient provider-input settlement', () => {
   });
 
   it.each(['before hydration', 'at final recheck', 'after manager detaches', 'after manager detaches (legacy)',
-    'while source observation is unavailable', 'while admission is unavailable'] as const)('reconciles a queued Follow original %s before the next human input', async resolvedAt => {
+    'while source observation is unavailable', 'while admission is unavailable', 'after a lost withdrawal acknowledgement'] as const)('reconciles a queued Follow original %s before the next human input', async resolvedAt => {
     const localId = 'resolved-question-input';
     const delivery = SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
       original: { sourceSessionId: 'source', sourceRequests: { agentStateVersion: 1,
@@ -331,6 +331,10 @@ describe('ApiSessionClient provider-input settlement', () => {
     const detached = resolvedAt.startsWith('after manager detaches');
     const legacy = resolvedAt.endsWith('(legacy)');
     const unavailable = resolvedAt.startsWith('while');
+    const lostWithdrawal = resolvedAt === 'after a lost withdrawal acknowledgement';
+    const queueHumanAfterPreparation = lostWithdrawal || resolvedAt === 'while source observation is unavailable';
+    let withdrawalAckLost = false;
+    let humanQueued = false;
     let homeAnswers = false;
     const admission = buildTrustedHostSessionInputAdmissionV1('agent');
     const receipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'account',
@@ -358,8 +362,14 @@ describe('ApiSessionClient provider-input settlement', () => {
       if (path === '/v2/sessions/s1/pending') return { data: { pending: [] } };
       throw new Error(`Unexpected HTTP GET: ${path}`);
     });
-    const pending = new Map<string, 'delivering' | 'discarded'>([[localId, 'delivering'], ['next-human-input', 'delivering']]);
-    const activePending = () => [...pending].filter(([, status]) => status !== 'discarded').map(([id]) => id);
+    const pending = new Map<string, 'delivering' | 'discarded' | 'blocked'>([[localId, 'delivering'], ['next-human-input', 'delivering']]);
+    const activePending = () => [...pending].filter(([, status]) => status === 'delivering').map(([id]) => id);
+    if (unavailable) {
+      blockDeliveryMock.mockImplementation(async ({ localId: blockedId }: { localId: string }) => {
+        pending.set(blockedId, 'blocked');
+        return { didUpdate: true };
+      });
+    }
     const requests: Array<{ event: string; payload: unknown }> = [];
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
       requests.push({ event, payload });
@@ -371,9 +381,17 @@ describe('ApiSessionClient provider-input settlement', () => {
       if (event === 'session-pending-admission-settlement-v1') {
         const input = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
         expect(input.localId).toBe(localId);
-        if (input.decision.kind === 'admit' && !detached) return { v: 1, result: { status: 'alreadyAccepted', localId } };
-        if (!detached) expect(input.decision).toMatchObject({ kind: 'reject', code: 'session_input_cancelled' });
+        if (input.decision.kind === 'admit' && !detached && pending.get(localId) !== 'discarded') {
+          return { v: 1, result: { status: 'alreadyAccepted', localId } };
+        }
+        if (!detached && pending.get(localId) !== 'discarded') {
+          expect(input.decision).toMatchObject({ kind: 'reject', code: 'session_input_cancelled' });
+        }
         pending.set(input.localId, 'discarded');
+        if (lostWithdrawal && !withdrawalAckLost) {
+          withdrawalAckLost = true;
+          return { v: 1, result: { status: 'outcomeUnknown', localId, code: 'admission_unavailable' } };
+        }
         return { v: 1, result: { status: 'rejected', code: 'session_input_cancelled' } };
       }
       return resolveApiSessionSocketDefaultAck(event, payload);
@@ -387,7 +405,7 @@ describe('ApiSessionClient provider-input settlement', () => {
     const hydrateObservation = createSessionFollowSourceHydrator({ session, credentials: { token: 'tok', encryption: null },
       sourceMaterialResolver: material, deps: { fetchRunnerSourceProjection: async () => {
         sourceReads += 1;
-        const resolved = resolvedAt === 'before hydration' || sourceReads >= 3;
+        const resolved = lostWithdrawal || resolvedAt === 'before hydration' || sourceReads >= 3;
         return SessionFollowSourceProjectionResponseV1Schema.parse({ v: 1, source: {
           id: 'source', encryptionMode: 'plain', metadata: '{}', archivedAt: null,
           createdAt: 1, updatedAt: 1, active: true, activeAt: 1, thinking: false, thinkingAt: null,
@@ -410,7 +428,12 @@ describe('ApiSessionClient provider-input settlement', () => {
       { batcher: combinePermissionModeQueuedPrompts });
     queue.pushIsolate({ text: 'Followed source changed.', localId,
       followDeliveries: [{ delivery, localInputId: localId, userMessageSeq: null }] }, { permissionMode: 'default' });
-    queue.pushIsolate({ text: 'A new human request', localId: 'next-human-input' }, { permissionMode: 'default' });
+    const queueHuman = () => {
+      if (humanQueued) return;
+      humanQueued = true;
+      queue.pushIsolate({ text: 'A new human request', localId: 'next-human-input' }, { permissionMode: 'default' });
+    };
+    if (!queueHumanAfterPreparation) queueHuman();
     let done = false;
     const onPromptFailure = vi.fn();
     try {
@@ -418,28 +441,29 @@ describe('ApiSessionClient provider-input settlement', () => {
         session, messageQueue: queue, permissionHandler: { setPermissionMode() {}, reset() {} }, runtime,
         createOverrideSynchronizer: () => ({ syncFromMetadata() {}, flushPendingAfterStart: async () => {} }),
         messageBuffer: new MessageBuffer(), shouldExit: () => done, getAbortSignal: () => new AbortController().signal,
-        keepAlive() {}, setThinking() {}, sendReady() { done = true; }, currentPermissionModeUpdatedAt: 0,
+        keepAlive() {
+          if (queueHumanAfterPreparation && requests.some(request => request.event === 'session-pending-admission-settlement-v1')) {
+            queueHuman();
+          }
+        },
+        setThinking() {}, sendReady() { done = true; }, currentPermissionModeUpdatedAt: 0,
         setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {}, formatPromptErrorMessage: String,
         registerProviderAcceptedEffect() {}, onPromptFailure,
       });
-      if (unavailable) {
-        expect(sendTurnPrompt).not.toHaveBeenCalled();
-        expect(activePending()).toEqual([localId, 'next-human-input']);
-        expect(session.hasPendingProviderInput(localId)).toBe(true);
-        // An unreachable Home only makes the input wait; once it answers, the missing Follow context is the reason.
-        expect(onPromptFailure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(
-          { settlement: expect.objectContaining({ code: 'session_follow_context_unavailable', retryable: true }) }),
-        { preparingPrompt: true, startupPhase: 'turn_start' });
-        expect(requests.some(request => request.event === SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1)).toBe(false);
-        return;
-      }
       expect(sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('A new human request'),
         expect.objectContaining({ localId: 'next-human-input' }));
       expect(activePending()).toEqual(['next-human-input']);
-      expect(pending.get(localId)).toBe('discarded');
+      expect(pending.get(localId)).toBe(unavailable ? 'blocked' : 'discarded');
       expect(session.hasPendingProviderInput(localId)).toBe(false);
       expect(requests.some(request => request.event === SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1)).toBe(false);
-      expect(blockDeliveryMock).not.toHaveBeenCalled();
+      if (unavailable) {
+        expect(blockDeliveryMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          localId, reason: 'provider_unavailable_before_acceptance',
+          runtimeIssueV1: expect.objectContaining({ code: 'session_follow_context_unavailable' }),
+        }));
+      } else {
+        expect(blockDeliveryMock).not.toHaveBeenCalled();
+      }
       expect(onPromptFailure).not.toHaveBeenCalled();
     } finally { material.dispose(); }
   });

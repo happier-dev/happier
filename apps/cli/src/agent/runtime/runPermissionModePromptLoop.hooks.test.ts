@@ -888,6 +888,42 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(confirmUserMessageLocallyConsumed).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['failed-clear'] }));
   });
 
+  it.each(['agent_runtime.daemon_connect', 'managed_service.establishment'] as const)(
+    'handles a managed startup connection refusal according to its origin (%s)', async phase => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const error = new PluginError({
+          code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+          failureCause: { phase, errorClass: 'TypeError', errorCode: 'ECONNREFUSED', httpStatus: null },
+        });
+        const onAfterStart = vi.fn(async () => {}).mockRejectedValueOnce(error);
+        const onPromptFailure = vi.fn();
+        const completed = runSingleSpecialCommand({
+          text: 'Keep my request', localId: 'original', agentMessageType: 'opencode', onAfterStart, onPromptFailure,
+          resolveFreshSessionSystemPrompt: async () => 'Startup context',
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const { runtime, observeProviderInputSettlement } = await completed;
+        if (phase === 'agent_runtime.daemon_connect') {
+          expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Keep my request'),
+            expect.objectContaining({ localId: 'original' }));
+          expect(runtime.sendTurnPrompt.mock.calls[0]?.[0]).toContain('Startup context');
+          expect(onPromptFailure).not.toHaveBeenCalled();
+          expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'rejected_before_effect' }));
+        } else {
+          expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
+          expect(onPromptFailure).toHaveBeenCalledOnce();
+          expect(observeProviderInputSettlement).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            kind: 'rejected_before_effect', localId: 'original',
+          }));
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(['/clear', 'First prompt'])('correlates the managed server exit with %s before settlement', async text => {
     const runtime = createRuntime();
     const failureCause = { phase: 'managed_service.establishment', errorClass: 'Error',
