@@ -1428,6 +1428,15 @@ export async function runPermissionModePromptLoop(opts: {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen for the new input with current startup instructions and Provider binding admission.
         await reopenRuntimeForRecovery(runtimePermissionMode);
+        if (!readOnlyPlanWorkspace && readsOnlyInPlan()) {
+          // The Agent stayed in Plan. This message still needs the confined opening.
+          readOnlyPlanWorkspace = true;
+          runtimePermissionMode = 'read-only';
+          runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
+          currentRuntimeRestartModeHash = runtimeRestartModeHash;
+          await reopenRuntimeForRecovery(runtimePermissionMode);
+        }
+        openedReadOnlyPlanWorkspace = readOnlyPlanWorkspace;
         pendingSessionSystemPromptDelivery = null;
       }
       inputAbortSignal.throwIfAborted();

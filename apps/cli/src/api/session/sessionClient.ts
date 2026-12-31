@@ -4968,6 +4968,7 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
+        const metadataObservation = this.createMetadataWriteObservation(handler);
         let acquired: Awaited<ReturnType<ApiSessionClient['acquireMetadataTupleWriterSnapshot']>> | null = null;
         await this.withInFlightTupleCommit(async () => {
             const updated = await this.runSessionRequest(async () => {
@@ -5002,7 +5003,7 @@ export class ApiSessionClient extends EventEmitter {
                     mutation: {
                         kind: 'metadata',
                         ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-                        update: handler,
+                        update: metadataObservation.update,
                     },
                     ...(publisherPrecondition
                         ? { publisherPrecondition }
@@ -5019,10 +5020,32 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             if (updated.metadataLayoutVersion === 1) {
-                this.applyMetadataEnvelopeTupleSnapshot(updated);
+                const announce = metadataObservation.shouldAnnounce();
+                const applied = this.applyMetadataEnvelopeTupleSnapshot(updated);
                 this.retainCommittedOwnerTuple(updated, acquired);
+                if (applied && announce) this.emit('metadata-updated');
             }
         });
+    }
+
+    private createMetadataWriteObservation(
+        handler: (metadata: Metadata, context?: SessionMetadataMutationContext) => Metadata,
+        preserveStartLimits = false,
+    ) {
+        const metadataBeforeWrite = this.metadata;
+        let metadataAtLastAttempt: Metadata | undefined;
+        return {
+            update: (metadata: Metadata, context?: SessionMetadataMutationContext) => {
+                metadataAtLastAttempt = preserveStartLimits ? keepSessionStartLimits(metadataBeforeWrite, metadata) : metadata;
+                return handler(metadata, context);
+            },
+            shouldAnnounce: () => {
+                return metadataBeforeWrite !== null
+                    && metadataAtLastAttempt !== undefined
+                    && !isDeepStrictEqual(metadataBeforeWrite, metadataAtLastAttempt)
+                    && !isDeepStrictEqual(this.metadata, metadataAtLastAttempt);
+            },
+        };
     }
 
     private isTupleInvalidationBeyondLocal(invalidation: MetadataEnvelopeTupleInvalidation): boolean {
@@ -5088,13 +5111,14 @@ export class ApiSessionClient extends EventEmitter {
                 },
             );
         }
+        const metadataObservation = this.createMetadataWriteObservation(handler, true);
         const mutation = {
             kind: 'metadata' as const,
             ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
-            update: handler,
+            update: metadataObservation.update,
         };
         if (this.isSessionKeyRuntime()) {
-            await this.commitSessionKeyRuntimeTuple('metadata', mutation);
+            await this.commitSessionKeyRuntimeTuple('metadata', mutation, metadataObservation.shouldAnnounce);
             return;
         }
         await this.withInFlightTupleCommit(async () => {
@@ -5116,7 +5140,9 @@ export class ApiSessionClient extends EventEmitter {
                     },
                 );
             }
-            this.applySharedMetadataSnapshot(updated);
+            const announce = metadataObservation.shouldAnnounce();
+            const applied = this.applySharedMetadataSnapshot(updated);
+            if (applied && announce) this.emit('metadata-updated');
         });
     }
 
@@ -6113,6 +6139,7 @@ export class ApiSessionClient extends EventEmitter {
     private async commitSessionKeyRuntimeTuple(
         operation: 'agent_state' | 'metadata',
         mutation: Parameters<typeof updateSessionMetadataEnvelopeTupleWithRetry>[0]['mutation'],
+        shouldAnnounceMetadataWrite?: () => boolean,
     ) {
         return await this.withInFlightTupleCommit(async () => {
             const sessionDetailProof = this.transport.sessionDetailProof;
@@ -6164,7 +6191,9 @@ export class ApiSessionClient extends EventEmitter {
                 );
             }
             const metadataBefore = this.metadata;
-            this.applyMetadataEnvelopeTupleSnapshot(updated);
+            const announce = operation === 'metadata' && shouldAnnounceMetadataWrite?.() === true;
+            const applied = this.applyMetadataEnvelopeTupleSnapshot(updated);
+            if (applied && announce) this.emit('metadata-updated');
             if (operation === 'agent_state' && !isDeepStrictEqual(this.metadata, metadataBefore)) {
                 this.emit('metadata-updated');
             }

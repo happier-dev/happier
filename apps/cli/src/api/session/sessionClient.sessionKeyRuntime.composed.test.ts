@@ -526,11 +526,11 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(tuplePatches()).toEqual([]);
     });
 
-    it('refreshes through the admitted Session read after a version conflict', async () => {
+    it.each(['agent-state', 'metadata'] as const)('announces a foreign change after a Session-key %s write conflicts', async operation => {
         const guest = cases[0]!;
         // Another writer commits between the first read and the commit.
         let conflicted = false;
-        const foreignMetadata = { ...SHARED, summary: { text: 'foreign change', updatedAt: 2 } };
+        const foreignMetadata = { ...SHARED, modelChoiceByOwner: true };
         fetchSessionByIdCompatMock.mockImplementation(async () => {
             if (!conflicted) return guest.raw({ metadataVersion: 4, agentStateVersion: 2 });
             return { ...guest.raw({ metadataVersion: 5, agentStateVersion: 3 }),
@@ -547,13 +547,18 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         const announcements: unknown[] = [];
         client.on('metadata-updated', () => announcements.push(client.getMetadataSnapshot()));
 
-        await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        if (operation === 'agent-state') {
+            await client.updateAgentState((state) => ({ ...state, thinking: true } as never));
+        } else {
+            await client.updateMetadata(metadata => ({ ...metadata, summary: { text: 'Own title', updatedAt: 3 } }));
+            expect(client.getMetadataSnapshot()?.summary?.text).toBe('Own title');
+        }
 
         const expected = tuplePatches().map(patch => patch.mode === 'owner'
             ? [patch.sharedMetadata.expectedVersion, patch.agentState.expectedVersion] : patch.mode);
         expect(expected).toEqual([[4, 2], [5, 3]]);
         expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
         expect(readStoredCredentialsMock).not.toHaveBeenCalled();
-        expect(announcements).toHaveLength(1);
+        expect(announcements).toEqual([expect.objectContaining({ modelChoiceByOwner: true })]);
     });
 });

@@ -3312,6 +3312,54 @@ describe('runPermissionModePromptLoop', () => {
     expect(openedFor).toEqual(['yolo', 'read-only']);
   });
 
+  it('sends a message confined when OpenCode stays in Plan while its Team sign-in is renewed', async () => {
+    const session = createPromptLoopSession();
+    const choose = (modeId: string, updatedAt: number) => createPromptLoopMetadata({
+      permissionMode: 'yolo', permissionModeUpdatedAt: 0, sessionModeOverrideV1: { v: 1, modeId, updatedAt },
+    });
+    session.__setMetadata(choose('plan', 1));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const openedFor: unknown[] = [];
+    const resetOrDisposeRuntime = vi.fn(async (_reason: unknown, open?: { admittedPermissionMode?: string }) => {
+      openedFor.push(open?.admittedPermissionMode);
+      // The Agent could not leave Plan, so the opening saved it again.
+      session.__setMetadata(choose('plan', 3));
+    });
+    runtime.waitForTurnCompletion.mockRejectedValueOnce(Object.assign(new Error('Team binding refused'), {
+      failureCause: {
+        code: 'session_team_credential_binding_rejected', phase: 'turn_start',
+        failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+      },
+    }));
+    const sent: unknown[] = [];
+    let handlerMode: unknown;
+    runtime.sendTurnPrompt.mockImplementation(async prompt => { sent.push({ prompt, openedFor: openedFor.at(-1), handlerMode }); });
+    queue.pushIsolate({ text: 'plan it', localId: 'plan-1' }, { permissionMode: 'yolo' });
+    let ready = 0;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'opencode', explicitPermissionMode: undefined, session, messageQueue: queue,
+      permissionHandler: { setPermissionMode: mode => { handlerMode = mode; }, reset: () => undefined },
+      runtime: { ...runtime, resetOrDisposeRuntime } as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => ready === 2, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => {
+        ready += 1;
+        if (ready === 1) {
+          session.__setMetadata(choose('', 2));
+          queue.pushIsolate({ text: 'change it', localId: 'change-1' }, { permissionMode: 'yolo' });
+        }
+      },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+    });
+    expect(sent).toEqual([
+      { prompt: 'plan it', openedFor: undefined, handlerMode: 'read-only' },
+      { prompt: 'change it', openedFor: 'read-only', handlerMode: 'read-only' },
+    ]);
+    expect(openedFor).toEqual(['yolo', 'read-only']);
+  });
+
   it.each(['a choice the last read of the Session missed', 'a choice only the message carried'] as const)(
     'reopens Codex confined for Plan and with ordinary rights after it: %s', async source => {
       const session = createPromptLoopSession();

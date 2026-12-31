@@ -1,3 +1,7 @@
+import axios from 'axios';
+import { SessionMetadataOwnerPatchV1Schema } from '@happier-dev/protocol';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { createTmuxTerminalHostAdapter } from '@/integrations/tmux/adapter';
 import { randomUUID } from 'node:crypto';
@@ -2389,6 +2393,102 @@ describe('protected terminal input', () => {
   }, 75_000);
 
   afterAll(async () => { await home?.close(); });
+
+  it.each(['default', 'read-only'] as const)('keeps the picker’s %s when the host saves leaving Plan', target =>
+    withTerminal(async engine => {
+      const fixture = await home.createSession('Prepare the draft', { enqueueImmediately: false, enqueueViaAccountHttp: true, metadata: {
+        path: engine.cwd, flavor: 'claude', permissionMode: 'yolo', permissionModeUpdatedAt: 1,
+        sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
+      } });
+      try {
+        const { vendor } = engine;
+        const session = await openSession({ ...engine, acpSessionModeId: 'plan' },
+          null, undefined, undefined, fixture, 'yolo');
+        const client = session.readSessionClient();
+        const release = Promise.withResolvers<void>();
+        try {
+          await session.openTerminal();
+          await vi.waitFor(() => expect(vendor.readPermissionMode()).toBe('plan'));
+          await fixture.enqueueOwnerInput('Prepare the draft');
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.terminalMode)).toEqual(['plan']), { timeout: 5_000 });
+          const screen = await readFile(new URL(
+            '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+            import.meta.url,
+          ), 'utf8');
+          const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Revise the draft' });
+          const patch = vi.mocked(axios.patch).getMockImplementation();
+          if (!patch) throw new Error('Expected the Home PATCH boundary');
+          let version: number | undefined;
+          const conflicts: number[] = [];
+          vi.mocked(axios.patch).mockImplementation(async (url, body, ...args) => {
+            const tuple = SessionMetadataOwnerPatchV1Schema.safeParse(body);
+            // The interceptor is installed just before Claude's PostToolUse hook.
+            if (version !== undefined || !tuple.success || !tuple.data.publisherPrecondition) {
+              return patch(url, body, ...args);
+            }
+            version = tuple.data.sharedMetadata.expectedVersion;
+            await release.promise;
+            const response = await patch(url, body, ...args);
+            conflicts.push(response.status);
+            return response;
+          });
+          const start = complete('yes');
+          void start.catch(() => undefined);
+          await vi.waitFor(() => expect(version).toBeDefined(), { timeout: 5_000 });
+          const { token, credentials, sessionId } = fixture;
+          const read = () => fetchSessionByIdCompat({ token, sessionId, reason: 'waitForMetadataUpdate' });
+          const before = await read();
+          if (!before) throw new Error('Expected the Home Session');
+          expect(before.metadataVersion).toBe(version);
+          expect(client.getMetadataSnapshot()?.sessionModeOverrideV1?.modeId).toBe('plan');
+          await updateSessionMetadataWithRetry({
+            token, credentials, sessionId, rawSession: before,
+            updater: metadata => ({ ...metadata, permissionMode: target, permissionModeUpdatedAt: Date.now() }),
+          });
+          const announcements: string[] = [];
+          client.on('metadata-updated', () => {
+            if (client.getMetadataSnapshot()?.permissionMode === target) announcements.push(target);
+          });
+          release.resolve();
+          await start;
+          await vi.waitFor(() => expect(conflicts).toEqual([409]));
+          await vi.waitFor(() => expect(client.getMetadataSnapshot()?.permissionMode).toBe(target));
+          expect.soft(announcements).toEqual([target]);
+          const stored = await read();
+          expect(stored?.ownerMetadata).toMatchObject({ t: 'plain', v: { runtime: { permissionMode: target } } });
+
+          const input = { file_path: join(engine.cwd, 'draft.txt'), old_string: 'Draft', new_string: 'Revised' };
+          const editScreen = [
+            '─'.repeat(60), ' Edit file draft.txt', ' -Draft', ' +Revised', '',
+            ' Do you want to make this edit to draft.txt?',
+            ' ❯ 1. Yes', '   2. Yes, allow all edits during this session', '   3. No', '',
+            ' Esc to cancel · Tab to amend',
+          ].join('\n');
+          const edit = await vendor.showToolPermission(editScreen, 'Edit', input);
+          if (target === 'default') {
+            expect(vendor.readPermissionMode()).toBe('default');
+            await vi.waitFor(() => expect(Object.values(session.pendingAsks)).toMatchObject([
+              { tool: 'Edit', nativeChoices: { requirementId: edit.requestId } },
+            ]));
+            await edit.complete('yes');
+          } else {
+            await vi.waitFor(() => {
+              const { completedRequests } = session.readAppTranscriptSources().agentState;
+              expect(Object.values(completedRequests ?? {})).toContainEqual(expect.objectContaining({
+                toolCallId: edit.requestId, tool: 'Edit', status: 'denied', reason: 'read_only_write_refused',
+              }));
+            });
+            await edit.complete('mode-refused');
+          }
+          vendor.setGenerating(false);
+          await vendor.finishTurn();
+        } finally {
+          release.resolve();
+          fixture.client.prepareForClose();
+          await session.dispose();
+        }
+      } finally { await fixture.close(); }
+    }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']), 60_000);
 
   it.each(nativeBackgroundAgentEndings)('persists a native background Agent as $status after a terminal follow-up', ({ status, notification, expectedResult }) =>
     withTerminal(async engine => {
