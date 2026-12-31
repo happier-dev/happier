@@ -6,15 +6,30 @@ import { afterTx, type Tx } from "@/storage/inTx";
 import { hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 
 /** The Account's live conversations, excluding reservations, dictation and ended claims awaiting settlement. */
-export async function hasRunningHostedVoiceConversation(tx: Tx, accountId: string, now: Date): Promise<boolean> {
-    return await tx.voiceSessionLease.findFirst({
-        where: {
-            accountId, providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
-            claimedAt: { not: null }, providerConversationId: { not: null }, conversation: null,
-            endedAt: null, expiresAt: { gt: now }, ...hostedVoiceLeaseHeartbeatWhere(now, "live"),
-        },
-        select: { id: true },
-    }) !== null;
+export function isRunningHostedVoiceConversationLease(
+    lease: Readonly<{
+        providerId: string | null;
+        purpose: string;
+        claimedAt: number | null;
+        providerConversationId: string | null;
+        endedAt: number | null;
+        expiresAt: number;
+        lastHeartbeatAt: number | null;
+    }>,
+    now: Date,
+): boolean {
+    if (
+        lease.providerId !== hostedRealtimeBridgeProviderId
+        || lease.purpose !== "conversation"
+        || lease.claimedAt === null
+        || lease.providerConversationId === null
+        || lease.endedAt !== null
+        || !(lease.expiresAt > now.getTime())
+    ) {
+        return false;
+    }
+    const heartbeatMs = lease.lastHeartbeatAt ?? lease.claimedAt;
+    return heartbeatMs > hostedVoiceHeartbeatCutoff(now).getTime();
 }
 
 export function wakeHostedVoiceConversationAfterCommit(

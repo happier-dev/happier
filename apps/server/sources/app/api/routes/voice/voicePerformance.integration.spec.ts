@@ -8,6 +8,7 @@ import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSes
 import { sweepHostedVoiceLeasesWithNextDeadline } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { voiceReconnectWindowMs } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
+import { registerVoiceBalanceRoute } from "./registerVoiceBalanceRoute";
 import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceSessionReleaseRoute } from "./registerVoiceSessionReleaseRoute";
 import { hostedVoiceBridgeTestEnv } from "./hostedVoiceBridge.testkit";
@@ -262,6 +263,86 @@ describe("Voice database cost contracts", () => {
             expect(deadlineQueries).toBe(1);
         } finally {
             stop();
+        }
+    });
+
+    it("derives hasRunningConversation from unsettled quota rows on /v1/voice/balance without an extra lease findFirst", async () => {
+        const runningAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+        const idleAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+        const now = new Date();
+        const periodKey = now.toISOString().slice(0, 7);
+        // Active conversation lease (fresh claim with null lastHeartbeatAt exercises ?? claimedAt)
+        await db.voiceSessionLease.create({ data: {
+            accountId: runningAccount.id, periodKey, grantedBy: "free",
+            providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+            providerConversationId: "balance-live-conv", claimedAt: now, lastHeartbeatAt: null,
+            reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+        } });
+        // Non-running unsettled leases on idleAccount: unclaimed, dictation, ended, stale heartbeat, expired-but-claimed, legacy null providerId
+        await db.voiceSessionLease.createMany({ data: [
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+            },
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, purpose: "dictation",
+                providerConversationId: "balance-dictation", claimedAt: now, lastHeartbeatAt: now,
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+            },
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+                providerConversationId: "balance-ended", claimedAt: new Date(now.getTime() - 10_000),
+                lastHeartbeatAt: now, endedAt: now,
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+            },
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+                providerConversationId: "balance-stale",
+                claimedAt: new Date(now.getTime() - 300_000), lastHeartbeatAt: new Date(now.getTime() - 300_000),
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+            },
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: hostedRealtimeBridgeProviderId, purpose: "conversation",
+                providerConversationId: "balance-expired-claimed",
+                claimedAt: new Date(now.getTime() - 5_000), lastHeartbeatAt: now,
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() - 1_000),
+            },
+            {
+                accountId: idleAccount.id, periodKey, grantedBy: "free",
+                providerId: null, purpose: "conversation",
+                providerConversationId: "balance-legacy-null-provider",
+                claimedAt: now, lastHeartbeatAt: now,
+                reservedSeconds: 60, expiresAt: new Date(now.getTime() + 60_000),
+            },
+        ] });
+        const app = createAuthenticatedTestApp();
+        registerVoiceBalanceRoute(app);
+        let leaseFindFirstCount = 0;
+        const stop = observePrismaRequests(db, {
+            before(request) {
+                if (request.model === "VoiceSessionLease" && request.action === "findFirst") {
+                    leaseFindFirstCount += 1;
+                }
+            },
+        });
+        try {
+            const runningRes = await app.inject({ method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": runningAccount.id } });
+            expect(runningRes.statusCode, runningRes.body).toBe(200);
+            expect(runningRes.json()).toMatchObject({ hasRunningConversation: true });
+
+            const idleRes = await app.inject({ method: "GET", url: "/v1/voice/balance", headers: { "x-test-user-id": idleAccount.id } });
+            expect(idleRes.statusCode, idleRes.body).toBe(200);
+            expect(idleRes.json()).toMatchObject({ hasRunningConversation: false });
+
+            expect(leaseFindFirstCount).toBe(0);
+        } finally {
+            stop();
+            await app.close();
         }
     });
 });

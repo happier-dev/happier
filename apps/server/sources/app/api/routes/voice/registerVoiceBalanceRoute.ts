@@ -2,7 +2,6 @@ import { hostedVoiceBalanceSchema } from "@happier-dev/protocol/voice/hostedVoic
 import { z } from "zod/mini";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { hasRunningHostedVoiceConversation } from "@/app/voice/hostedVoiceLeaseLifecycle";
 import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { inReadSnapshot } from "@/storage/inTx";
 import { createAccountScopedHttpEntityTagOnSend } from "@/app/api/utils/httpEntityTagOnSend";
@@ -34,8 +33,7 @@ export function registerVoiceBalanceRoute(app: Fastify): void {
                 const now = new Date();
                 const quota = await readHostedVoiceQuota(tx, request.userId, env, now);
                 if (!quota.ok) return quota;
-                const hasRunningConversation = await hasRunningHostedVoiceConversation(tx, request.userId, now);
-                return { ...quota, balance: { ...quota.balance, hasRunningConversation } };
+                return { ...quota, balance: { ...quota.balance, hasRunningConversation: quota.hasRunningConversation } };
             });
             if (quota.ok) return reply.send(quota.balance);
             return quota.error === "account_not_found" ? reply.code(404).send(notFound) : reply.code(503).send(unavailable);
