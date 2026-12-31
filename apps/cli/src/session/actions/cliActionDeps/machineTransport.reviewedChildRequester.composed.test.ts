@@ -498,7 +498,7 @@ it.each([
 );
 
 // Triage's "Start a session on an entry": Home signed the person's action.invoke, and the plugin's Action starts the Session.
-it.each(['reviewed', 'unreviewed', 'other-method'] as const)(
+it.each(['reviewed', 'reviewed-worktree', 'unreviewed', 'other-method'] as const)(
   'starts the Session of a signed plugin Action only as its admitted child (%s)',
   async (source) => {
     vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -517,6 +517,7 @@ it.each(['reviewed', 'unreviewed', 'other-method'] as const)(
       // The Machine's Session launch is the boundary.
       const launch = async (request: unknown) => { starts.push(request); return { type: 'success', sessionId: 'child' }; };
       rpc.registerHandler(RPC_METHODS.SPAWN_HAPPY_SESSION, launch);
+      rpc.registerHandler(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, launch);
       rpc.registerHandler(RPC_METHODS.SCM_STATUS_SNAPSHOT, launch);
       const target = { kind: 'machine', machineId: 'machine' } as const;
       const action = { pluginId: 'happier.triage', localId: 'sessions/start-entry-v1' };
@@ -544,7 +545,8 @@ it.each(['reviewed', 'unreviewed', 'other-method'] as const)(
         externalActionMachineInstallationId: 'installation', externalActionMachineRequestPrivateKey: privateKey,
         machineActionDirectTargetTransport: { machineId: 'machine', invoke: rpc.invokeLocal.bind(rpc) } });
       const start = (context: ActionExecutorContext) => transport.callMachineAction({ machineId: 'machine', exactMachine: true,
-        method: source === 'other-method' ? RPC_METHODS.SCM_STATUS_SNAPSHOT : RPC_METHODS.SPAWN_HAPPY_SESSION,
+        method: source === 'other-method' ? RPC_METHODS.SCM_STATUS_SNAPSHOT
+          : source === 'reviewed-worktree' ? RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE : RPC_METHODS.SPAWN_HAPPY_SESSION,
         effectActionId: 'session.spawn_new', context, request: { directory: '/workspace' } });
       const started = source === 'unreviewed' ? start(root) : invokeHostReviewedChildV1({
         parent: { actionId: 'action.invoke', input: { action, input: {} } }, context: root,
@@ -552,7 +554,7 @@ it.each(['reviewed', 'unreviewed', 'other-method'] as const)(
         admittedReview: { action: 'session.spawn_new', role: 'actions.execute', surface: 'plugin' },
         execute: async (_input, context) => start(context),
       });
-      if (source === 'reviewed') {
+      if (source === 'reviewed' || source === 'reviewed-worktree') {
         await expect(started).resolves.toMatchObject({ type: 'success', sessionId: 'child' });
         expect(starts).toHaveLength(1);
       } else {

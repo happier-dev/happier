@@ -663,10 +663,12 @@ export function createCliMachineActionTransport(
         || retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1 && issuedEffect)
         && (input.method === RPC_METHODS.SCM_STATUS_SNAPSHOT || input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)
         && effectSpec?.success === true && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
-      // A plugin's Action that starts a Session does so as its admitted child, on that Start's own method.
+      // A plugin's Action that starts a Session does so as its admitted child, on that Start's own methods:
+      // the new worktree it works in, then the launch.
       const admittedSessionStart = retainedRoot.actionId === ACTION_INVOKE_ACTION_ID_V1 && issuedEffect
         && reviewedActionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-        && (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
+        && (input.method === RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE
+          || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION || input.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
       // The person allowed this very Action when they approved the proposal its root asked for.
       const approvedProposal = input.effectActionId !== undefined
         && resolveApprovedProposalAccount({ context: input.context, effectActionId: input.effectActionId })?.ok === true;
