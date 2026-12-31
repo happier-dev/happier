@@ -45,6 +45,7 @@ import { reviewTests } from './features/reviewTests.zh-Hant';
 import { viewChecks } from './features/viewChecks.zh-Hant';
 import { repeatResult } from './features/repeatResult.zh-Hant';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentZhHant } from './bundledContent/zh-Hant';
 import { sessionHooks } from './features/sessionHooks.zh-Hant';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hant';
@@ -18238,6 +18239,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('zh-Hant'),
+  ...morningBriefTranslations('zh-Hant'),
   ...bundledContentZhHant,
   sessionHooks,
   ...mcpOAuthConsent,

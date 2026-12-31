@@ -59,6 +59,7 @@ import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
+import { WorkflowRunMorningBrief } from '@/components/workflows/brief/WorkflowRunMorningBrief';
 import { WorkflowRunWayToHelp } from '@/components/sessions/ways/WayToHelpNotice';
 import { t } from '@/text';
 import { getWorkflowContextChipDefinition } from '../workflowComposerControlPlacements';
@@ -3023,7 +3024,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                         showsPreset={runNamesItsPreset(summary)} />
                     : null)}
                 runAgainStatus={runAgainStatus}
-                resultCard={<WorkflowRunWayToHelp testID="workflow-run-way" result={visibleResult} serverId={activeAccountScope?.serverId ?? null} />}
+                resultCard={<>
+                    <WorkflowRunWayToHelp testID="workflow-run-way" result={visibleResult} serverId={activeAccountScope?.serverId ?? null} />
+                    <WorkflowRunMorningBrief testID="workflow-run-brief" opened={contentBelongsToActiveScope ? detail ?? null : null} lifetime={accountLifetime ?? null} />
+                </>}
                 embedded={props.embedded === true}
                 notificationOperation={activeAccountScope !== null && visibleAcceptedContext !== null
                     && !isTerminalWorkflowRunState(summary.state) ? <RunWorkNotifications

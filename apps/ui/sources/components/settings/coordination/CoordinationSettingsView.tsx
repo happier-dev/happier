@@ -5,6 +5,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { COORDINATOR_KEEP_VALUES, resolveCoordinatorKeepDefault } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { isMorningBriefOn } from '@/components/workflows/brief/morningBrief';
+import { showMorningBriefSheet, useMorningBriefSchedule } from '@/components/workflows/brief/MorningBriefSheet';
+import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { FieldButton } from '@/components/workflows/triggers/WorkflowTriggerBlock';
 import { showOnlyCoordinatorsInSessionList } from '@/components/sessions/shell/search/useSessionListViewFilters';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
@@ -49,6 +53,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
             <WhileAgentsWorkGroup popoverBoundaryRef={popoverBoundaryRef} />
             <NewCoordinatorsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <CoordinationFollowPreferences popoverBoundaryRef={popoverBoundaryRef} />
+            <MorningBriefGroup />
             <CheckInGroup />
         </ItemList>
     );
@@ -217,6 +222,25 @@ function RoleRow(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollVie
                 }}
             />
         </SettingAnchor>
+    );
+}
+
+/** The person's own brief: a field with its time, or the way to pick one. It is an ordinary schedule, not a preference. */
+function MorningBriefGroup() {
+    const { schedule } = useMorningBriefSchedule();
+    const label = t('morningBrief.name');
+    return (
+        <ItemGroup title={t('morningBrief.section')}>
+            <Item
+                testID="settings-coordination-morning-brief"
+                title={label}
+                subtitle={t('morningBrief.settingBody')}
+                subtitleLines={0}
+                showChevron={false}
+                rightElement={<FieldButton testID="settings-coordination-morning-brief-time" label={label} onPress={showMorningBriefSheet}
+                    value={schedule && isMorningBriefOn(schedule) ? formatTriggerSummary(schedule.trigger) : t('morningBrief.pick')} />}
+            />
+        </ItemGroup>
     );
 }
 

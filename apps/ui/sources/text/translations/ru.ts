@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.ru';
 import { viewChecks } from './features/viewChecks.ru';
 import { repeatResult } from './features/repeatResult.ru';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentRu } from './bundledContent/ru';
 import { sessionHooks } from './features/sessionHooks.ru';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ru';
@@ -2322,7 +2323,7 @@ export const ru: TranslationStructure = {
     answersWorkerQuestions: 'Отвечает на вопросы своих агентов',
     title: "Координация",
     pageDescription: "Как ваши сессии следят друг за другом, отчитываются и ставят друг друга на паузу.",
-    keywords: "координатор, менеджер, руководитель, оркестратор, следить, правило, подтверждение, пауза, бот, панель, уровни",
+    keywords: "координатор, менеджер, руководитель, оркестратор, следить, правило, подтверждение, пауза, бот, панель, уровни, утренняя сводка",
     showCoordinators: "Показать координаторов",
     showCoordinatorsDescription: "Сессии, которые управляют другими или следят по правилу, в вашем списке сессий",
     newCoordinatorsDescription: "Что предлагает «Сделать координатором». Потом это обычная сессия: роль меняется в «Инфо», а то, за чем она следит, — в «Людях».",
@@ -23763,6 +23764,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('ru'),
+  ...morningBriefTranslations('ru'),
    ...bundledContentRu,
    sessionHooks,
    ...mcpOAuthConsent,

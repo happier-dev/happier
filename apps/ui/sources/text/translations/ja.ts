@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.ja';
 import { viewChecks } from './features/viewChecks.ja';
 import { repeatResult } from './features/repeatResult.ja';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentJa } from './bundledContent/ja';
 import { sessionHooks } from './features/sessionHooks.ja';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ja';
@@ -2285,7 +2286,7 @@ export const ja: TranslationStructure = {
     answersWorkerQuestions: '配下のエージェントの質問に回答する',
     title: "コーディネーション",
     pageDescription: "セッション同士が互いをフォローし、報告し、一時停止する方法です。",
-    keywords: "コーディネーター, マネージャー, リード, オーケストレーター, フォロー, ルール, 確認, 一時停止, ボット, レール, レベル",
+    keywords: "コーディネーター, マネージャー, リード, オーケストレーター, フォロー, ルール, 確認, 一時停止, ボット, レール, レベル, 朝のまとめ",
     showCoordinators: "コーディネーターを表示",
     showCoordinatorsDescription: "ほかを管理する、またはルールでフォローするセッションをセッション一覧に表示します",
     newCoordinatorsDescription: "「コーディネーターにする」が提案する内容です。その後は通常のセッションで、ロールは情報、フォロー対象は人物で変更できます。",
@@ -23733,6 +23734,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('ja'),
+  ...morningBriefTranslations('ja'),
    ...bundledContentJa,
    sessionHooks,
    ...mcpOAuthConsent,

@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.es';
 import { viewChecks } from './features/viewChecks.es';
 import { repeatResult } from './features/repeatResult.es';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentEs } from './bundledContent/es';
 import { sessionHooks } from './features/sessionHooks.es';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.es';
@@ -2304,7 +2305,7 @@ export const es: TranslationStructure = {
     answersWorkerQuestions: 'Responde las preguntas de sus agentes',
     title: "Coordinación",
     pageDescription: "Cómo se siguen, se informan y se pausan entre sí tus sesiones.",
-    keywords: "coordinador, gestor, líder, orquestador, seguir, regla, confirmación, pausa, bot, barra, niveles",
+    keywords: "coordinador, gestor, líder, orquestador, seguir, regla, confirmación, pausa, bot, barra, niveles, resumen de la mañana",
     showCoordinators: "Mostrar coordinadores",
     showCoordinatorsDescription: "Sesiones que gestionan a otras o siguen por una regla, en tu lista de sesiones",
     newCoordinatorsDescription: "Lo que sugiere Crear coordinador. Después es una sesión normal: cambia su rol en Info y lo que sigue en Personas.",
@@ -23814,6 +23815,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('es'),
+  ...morningBriefTranslations('es'),
    ...bundledContentEs,
    sessionHooks,
    ...mcpOAuthConsent,

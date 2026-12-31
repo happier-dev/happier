@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
 import { repeatResult } from './features/repeatResult.ca';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
@@ -2270,7 +2271,7 @@ export const ca: TranslationStructure = {
     answersWorkerQuestions: 'Respon les preguntes dels seus agents',
     title: "Coordinació",
     pageDescription: "Com es segueixen, s’informen i es posen en pausa les teves sessions.",
-    keywords: "coordinador, gestor, líder, orquestrador, seguir, regla, confirmació, pausa, bot, barra, nivells",
+    keywords: "coordinador, gestor, líder, orquestrador, seguir, regla, confirmació, pausa, bot, barra, nivells, resum del matí",
     showCoordinators: "Mostra els coordinadors",
     showCoordinatorsDescription: "Sessions que en gestionen d’altres o segueixen per una regla, a la teva llista de sessions",
     newCoordinatorsDescription: "El que suggereix Crea coordinador. Després és una sessió normal: canvia’n el rol a Info i el que segueix a Persones.",
@@ -22690,6 +22691,7 @@ La meva pregunta: `,
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('ca'),
+  ...morningBriefTranslations('ca'),
    ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,

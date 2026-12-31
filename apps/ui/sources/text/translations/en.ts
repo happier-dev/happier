@@ -97,6 +97,7 @@ import { reviewTests } from './features/reviewTests.en';
 import { viewChecks } from './features/viewChecks.en';
 import { repeatResult } from './features/repeatResult.en';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentEn } from './bundledContent/en';
 import { sessionHooks } from './features/sessionHooks.en';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.en';
@@ -28106,7 +28107,7 @@ export const en: TranslationStructure = {
       answersWorkerQuestions: 'Answers its workers’ questions',
       title: "Coordination",
       pageDescription: "How your sessions follow, report to and pause for each other.",
-      keywords: "coordinator, manager, lead, orchestrator, follow, rule, check-in, pause, bot, rail, levels",
+      keywords: "coordinator, manager, lead, orchestrator, follow, rule, check-in, pause, bot, rail, levels, morning brief, digest",
       showCoordinators: "Show coordinators",
       showCoordinatorsDescription: "Sessions that manage others or follow by a rule, in your session list",
       newCoordinatorsDescription: "What Make coordinator suggests. Afterwards it is an ordinary session: change its role in Info and what it follows in People.",
@@ -28173,6 +28174,7 @@ export const en: TranslationStructure = {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('en'),
+  ...morningBriefTranslations('en'),
   ...bundledContentEn,
   sessionHooks,
   ...mcpOAuthConsent,
@@ -29308,7 +29310,7 @@ type EnglishNamespaces31 = TranslationOverlay<EnglishNamespaces30, typeof themeS
 
 type EnglishNamespaces32 = TranslationOverlay<
   EnglishNamespaces31,
-  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & typeof repeatResult & ReturnType<typeof waysToHelpTranslations> & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
+  typeof sideQuestion & typeof askSomebody & typeof answerTogether & typeof investigation & typeof workflowSuites & typeof workflowLocatorRepair & typeof reviewTests & typeof viewChecks & typeof repeatResult & ReturnType<typeof waysToHelpTranslations> & ReturnType<typeof morningBriefTranslations> & { sideChat: typeof enSideChat; sessionHooks: typeof sessionHooks }
 >;
 
 type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAuthConsent & typeof bundledContentEn & typeof reviewImprove>;

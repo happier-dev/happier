@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.fr';
 import { viewChecks } from './features/viewChecks.fr';
 import { repeatResult } from './features/repeatResult.fr';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentFr } from './bundledContent/fr';
 import { sessionHooks } from './features/sessionHooks.fr';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.fr';
@@ -2248,7 +2249,7 @@ export const fr: TranslationStructure = {
     answersWorkerQuestions: 'Répond aux questions de ses agents',
     title: "Coordination",
     pageDescription: "Comment vos sessions se suivent, se rendent compte et se mettent en pause.",
-    keywords: "coordinateur, responsable, chef, orchestrateur, suivre, règle, confirmation, pause, bot, barre, niveaux",
+    keywords: "coordinateur, responsable, chef, orchestrateur, suivre, règle, confirmation, pause, bot, barre, niveaux, point du matin, résumé",
     showCoordinators: "Afficher les coordinateurs",
     showCoordinatorsDescription: "Les sessions qui en gèrent d’autres ou suivent par règle, dans votre liste de sessions",
     newCoordinatorsDescription: "Ce que propose Créer un coordinateur. Ensuite, c’est une session ordinaire : changez son rôle dans Infos et ce qu’elle suit dans Personnes.",
@@ -23696,6 +23697,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('fr'),
+  ...morningBriefTranslations('fr'),
    ...bundledContentFr,
    sessionHooks,
    ...mcpOAuthConsent,

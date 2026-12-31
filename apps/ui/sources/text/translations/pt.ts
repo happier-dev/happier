@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.pt';
 import { viewChecks } from './features/viewChecks.pt';
 import { repeatResult } from './features/repeatResult.pt';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentPt } from './bundledContent/pt';
 import { sessionHooks } from './features/sessionHooks.pt';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.pt';
@@ -2338,7 +2339,7 @@ export const pt: TranslationStructure = {
     answersWorkerQuestions: 'Responde às perguntas dos seus agentes',
     title: "Coordenação",
     pageDescription: "Como as suas sessões se seguem, reportam e pausam umas às outras.",
-    keywords: "coordenador, gestor, líder, orquestrador, seguir, regra, confirmação, pausa, bot, barra, níveis",
+    keywords: "coordenador, gestor, líder, orquestrador, seguir, regra, confirmação, pausa, bot, barra, níveis, resumo da manhã",
     showCoordinators: "Mostrar coordenadores",
     showCoordinatorsDescription: "Sessões que gerem outras ou seguem por uma regra, na sua lista de sessões",
     newCoordinatorsDescription: "O que Criar coordenador sugere. Depois é uma sessão normal: mude a função em Info e o que segue em Pessoas.",
@@ -23914,6 +23915,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('pt'),
+  ...morningBriefTranslations('pt'),
    ...bundledContentPt,
    sessionHooks,
    ...mcpOAuthConsent,

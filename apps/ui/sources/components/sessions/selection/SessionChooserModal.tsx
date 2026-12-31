@@ -11,7 +11,7 @@ import {
 
 import { type SelectionListOption } from '@/components/ui/selectionList';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { t } from '@/text';
 import { PagedSessionSelectionList } from './PagedSessionSelectionList';
@@ -46,6 +46,10 @@ export type SessionChooserMultipleSelect = Readonly<{
     subtitle: string;
     /** The bar's one primary action ("Compose"). */
     submitLabel: string;
+    /** The action's glyph; writing to them is the default. */
+    submitIcon?: IconName;
+    /** The choice is several from the start: the list opens on these, and Cancel closes it. */
+    initial?: readonly SessionAddress[];
     onSubmit: (targets: readonly SessionAddress[]) => void;
 }>;
 export type SessionChooserModalProps = CustomModalInjectedProps & Readonly<{
@@ -118,7 +122,7 @@ function PagedChooserModal(props: SessionChooserModalProps & Readonly<{ readPage
 
 function SnapshotChooserModal(props: SessionChooserModalProps) {
     const { theme } = useUnistyles();
-    const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string> | null>(null);
+    const [selectedKeys, setSelectedKeys] = React.useState<ReadonlySet<string> | null>(() => props.multipleSelect?.initial ? new Set(props.multipleSelect.initial.map(sessionAddressKey)) : null);
     const selecting = selectedKeys !== null && props.multipleSelect !== undefined;
     const windowDimensions = useWindowDimensions();
     const keyboardHeight = useKeyboardHeight();
@@ -180,7 +184,10 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
     const { onClose } = props;
     const submit = React.useCallback(() => {
         if (!multipleSelect || !selectedKeys) return;
-        const chosen = rows.filter(row => selectedKeys.has(row.id)).map(row => row.address);
+        const listed = new Set(rows.map(row => row.id));
+        // A Session chosen before stays chosen while this list doesn't hold it.
+        const kept = (multipleSelect.initial ?? []).filter(address => selectedKeys.has(sessionAddressKey(address)) && !listed.has(sessionAddressKey(address)));
+        const chosen = [...kept, ...rows.filter(row => selectedKeys.has(row.id)).map(row => row.address)];
         if (chosen.length === 0) return;
         multipleSelect.onSubmit(chosen);
         onClose();
@@ -203,14 +210,14 @@ function SnapshotChooserModal(props: SessionChooserModalProps) {
                     emphasis: 'primary',
                     disabled: count === 0,
                     // The same Compose glyph as the session list's selection bar and the Compose tab.
-                    renderIcon: (color, size) => <Icon name="pencil-simple" size={size} color={color} />,
+                    renderIcon: (color, size) => <Icon name={multipleSelect.submitIcon ?? 'pencil-simple'} size={size} color={color} />,
                     onPress: submit,
                 }]}
                 dismiss={{
                     testID: `${props.testID}-selection-cancel`,
                     label: t('common.cancel'),
                     presentation: 'label',
-                    onPress: () => setSelectedKeys(null),
+                    onPress: () => { if (multipleSelect.initial) { props.onDismiss(); onClose(); } else setSelectedKeys(null); },
                 }}
             />
         </View>

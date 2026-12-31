@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.pl';
 import { viewChecks } from './features/viewChecks.pl';
 import { repeatResult } from './features/repeatResult.pl';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentPl } from './bundledContent/pl';
 import { sessionHooks } from './features/sessionHooks.pl';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.pl';
@@ -2321,7 +2322,7 @@ export const pl: TranslationStructure = {
     answersWorkerQuestions: 'Odpowiada na pytania swoich agentów',
     title: "Koordynacja",
     pageDescription: "Jak twoje sesje śledzą się, zdają sobie sprawę i wstrzymują nawzajem.",
-    keywords: "koordynator, menedżer, lider, orkiestrator, śledzenie, reguła, potwierdzenie, pauza, bot, pasek, poziomy",
+    keywords: "koordynator, menedżer, lider, orkiestrator, śledzenie, reguła, potwierdzenie, pauza, bot, pasek, poziomy, poranny przegląd, podsumowanie",
     showCoordinators: "Pokaż koordynatorów",
     showCoordinatorsDescription: "Sesje, które zarządzają innymi lub śledzą według reguły, na twojej liście sesji",
     newCoordinatorsDescription: "To, co proponuje Utwórz koordynatora. Potem to zwykła sesja: zmienisz jej rolę w Informacjach, a to, co śledzi, w Osobach.",
@@ -23633,6 +23634,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('pl'),
+  ...morningBriefTranslations('pl'),
    ...bundledContentPl,
    sessionHooks,
    ...mcpOAuthConsent,

@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.zh-Hans';
 import { viewChecks } from './features/viewChecks.zh-Hans';
 import { repeatResult } from './features/repeatResult.zh-Hans';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentZhHans } from './bundledContent/zh-Hans';
 import { sessionHooks } from './features/sessionHooks.zh-Hans';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hans';
@@ -2301,7 +2302,7 @@ export const zhHans: TranslationStructure = {
     answersWorkerQuestions: '回答其下属智能体的问题',
     title: "协调",
     pageDescription: "你的会话如何互相关注、汇报和暂停。",
-    keywords: "协调者, 管理者, 负责人, 编排者, 关注, 规则, 确认, 暂停, 机器人, 侧栏, 级别",
+    keywords: "协调者, 管理者, 负责人, 编排者, 关注, 规则, 确认, 暂停, 机器人, 侧栏, 级别, 晨间简报",
     showCoordinators: "显示协调者",
     showCoordinatorsDescription: "管理其他会话或按规则关注的会话，显示在你的会话列表中",
     newCoordinatorsDescription: "“设为协调者”的建议。之后它就是普通会话：在“信息”中更改角色，在“人员”中更改它关注的内容。",
@@ -23445,6 +23446,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('zh-Hans'),
+  ...morningBriefTranslations('zh-Hans'),
    ...bundledContentZhHans,
    sessionHooks,
    ...mcpOAuthConsent,

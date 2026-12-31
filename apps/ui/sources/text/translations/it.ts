@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.it';
 import { viewChecks } from './features/viewChecks.it';
 import { repeatResult } from './features/repeatResult.it';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentIt } from './bundledContent/it';
 import { sessionHooks } from './features/sessionHooks.it';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.it';
@@ -2303,7 +2304,7 @@ export const it: TranslationStructure = {
     answersWorkerQuestions: 'Risponde alle domande dei suoi agenti',
     title: "Coordinamento",
     pageDescription: "Come le tue sessioni si seguono, si riferiscono e si mettono in pausa a vicenda.",
-    keywords: "coordinatore, responsabile, guida, orchestratore, seguire, regola, conferma, pausa, bot, barra, livelli",
+    keywords: "coordinatore, responsabile, guida, orchestratore, seguire, regola, conferma, pausa, bot, barra, livelli, riepilogo del mattino",
     showCoordinators: "Mostra coordinatori",
     showCoordinatorsDescription: "Sessioni che ne gestiscono altre o seguono tramite una regola, nel tuo elenco sessioni",
     newCoordinatorsDescription: "Ciò che propone Crea coordinatore. Poi è una sessione normale: cambia il suo ruolo in Info e ciò che segue in Persone.",
@@ -23819,6 +23820,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('it'),
+  ...morningBriefTranslations('it'),
    ...bundledContentIt,
    sessionHooks,
    ...mcpOAuthConsent,

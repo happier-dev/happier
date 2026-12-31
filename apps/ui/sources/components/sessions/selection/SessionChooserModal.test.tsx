@@ -185,6 +185,22 @@ describe('SessionChooserModal', () => {
         expect(screen.findByTestId('report-session-selection-list:empty')).not.toBeNull();
     });
 
+    it('opens on the Sessions chosen before, keeps one this list no longer holds, and changes nothing on Cancel', async () => {
+        seedPicker({ 'server-a': [namedSession('first', 'First lead'), namedSession('second', 'Second lead')] });
+        const [onSubmit, onClose, onDismiss] = [vi.fn(), vi.fn(), vi.fn()];
+        const screen = await renderScreen(<SessionChooserModal title="Leads" searchPlaceholder="Search" emptyStateLabel="None" testID="leads"
+            onSelectSession={vi.fn()} onClose={onClose} onDismiss={onDismiss}
+            multipleSelect={{ subtitle: 'Several', submitLabel: 'Done', onSubmit, initial: ['first', 'archived'].map(sessionId => ({ serverId: 'server-a', sessionId })) }} />);
+        await screen.pressByTestIdAsync('leads-selection-cancel');
+        expect(onClose).toHaveBeenCalledOnce();
+        expect(onDismiss).toHaveBeenCalledOnce();
+        expect(onSubmit).not.toHaveBeenCalled();
+        const row = screen.tree.root.findAll(node => node.props.title === 'Second lead' && typeof node.props.onPress === 'function')[0];
+        await pressTestInstanceAsync(row, 'second lead');
+        await screen.pressByTestIdAsync('leads-selection-submit');
+        expect(onSubmit.mock.lastCall![0].map((address: { sessionId: string }) => address.sessionId).sort()).toEqual(['archived', 'first', 'second']);
+    });
+
     it('captures the selected server account on selection and resolves before closing', async () => {
         const profile = await upsertServerProfile({ serverUrl: 'https://report-picker-account.example' });
         const session = namedSession('scoped-session', 'Scoped session');

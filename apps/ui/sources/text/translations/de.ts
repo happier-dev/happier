@@ -50,6 +50,7 @@ import { reviewTests } from './features/reviewTests.de';
 import { viewChecks } from './features/viewChecks.de';
 import { repeatResult } from './features/repeatResult.de';
 import { waysToHelpTranslations } from './waysToHelpTranslations';
+import { morningBriefTranslations } from './morningBriefTranslations';
 import { bundledContentDe } from './bundledContent/de';
 import { sessionHooks } from './features/sessionHooks.de';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.de';
@@ -2064,7 +2065,7 @@ export const de: TranslationStructure = {
     answersWorkerQuestions: 'Beantwortet Fragen seiner Worker',
     title: "Koordination",
     pageDescription: "Wie deine Sessions einander folgen, einander berichten und füreinander pausieren.",
-    keywords: "Koordinator, Manager, Leitung, Orchestrator, folgen, Regel, Rückfrage, Pause, Bot, Leiste, Stufen",
+    keywords: "Koordinator, Manager, Leitung, Orchestrator, folgen, Regel, Rückfrage, Pause, Bot, Leiste, Stufen, Morgenüberblick, Zusammenfassung",
     showCoordinators: "Koordinatoren anzeigen",
     showCoordinatorsDescription: "Sessions, die andere verwalten oder per Regel folgen, in deiner Session-Liste",
     newCoordinatorsDescription: "Was „Koordinator erstellen“ vorschlägt. Danach ist es eine normale Session: Ändere ihre Rolle unter Info und was sie verfolgt unter Personen.",
@@ -23938,6 +23939,7 @@ settingsSession: {
   ...viewChecks,
   ...repeatResult,
   ...waysToHelpTranslations('de'),
+  ...morningBriefTranslations('de'),
    ...bundledContentDe,
    sessionHooks,
    ...mcpOAuthConsent,
