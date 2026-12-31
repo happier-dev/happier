@@ -509,11 +509,11 @@ export type ExecutionRunControlActionResultById = {
                 v: 1;
                 status: 'armed' | 'cancelled' | 'checking' | 'exhausted' | 'paused' | 'waiting';
                 resetAtMs: null | number;
+                attemptCount: number;
                 issueFingerprint: string;
                 armedAtMs: number;
-                maxAttempts: number;
                 nextCheckAtMs: null | number;
-                attemptCount: number;
+                maxAttempts: number;
                 lastProbeError: null | string;
             };
             usageLimitResetAtMs?: null | number | undefined;

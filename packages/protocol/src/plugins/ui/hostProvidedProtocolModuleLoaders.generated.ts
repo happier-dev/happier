@@ -2822,6 +2822,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/reviews/findingExtensions': () => require('@happier-dev/protocol/reviews/findingExtensions'),
     '@happier-dev/protocol/reviews/prepareReviewRoundV1': () => require('@happier-dev/protocol/reviews/prepareReviewRoundV1'),
     '@happier-dev/protocol/reviews/projectReviewFindingsOverlay': () => require('@happier-dev/protocol/reviews/projectReviewFindingsOverlay'),
+    '@happier-dev/protocol/reviews/readReviewRoundEvidenceV1': () => require('@happier-dev/protocol/reviews/readReviewRoundEvidenceV1'),
     '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings': () => require('@happier-dev/protocol/reviews/resolveEffectiveReviewFindings'),
     '@happier-dev/protocol/reviews/reviewApplyV1': () => require('@happier-dev/protocol/reviews/reviewApplyV1'),
     '@happier-dev/protocol/reviews/reviewArtifactV1': () => require('@happier-dev/protocol/reviews/reviewArtifactV1'),
