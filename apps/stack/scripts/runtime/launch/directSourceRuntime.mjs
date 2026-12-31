@@ -191,13 +191,16 @@ export async function prepareDirectSourceDaemonLaunch({ repoDir, stackBaseDir, e
 }
 
 const SQLITE_MIGRATIONS = 'apps/server/prisma/sqlite/migrations/';
+const SERVER_SCHEMA = 'apps/server/prisma/schema.prisma';
 const preparedDatabaseKeys = new Map();
 
 /** Direct mode builds no bundle, so nothing else deploys migrations or regenerates the Prisma
  * clients before the Home starts (the Node light server does not migrate itself). Deploy the
  * committed SQLite migrations through the canonical deploy and let the server's generator owner
  * refresh its clients: on the first start of this process, then only when the committed migrations
- * or the Prisma schema change. Uncommitted migration folders stay out, as in captured source. */
+ * or the Prisma schema change. Uncommitted migration folders stay out, as in captured source. The
+ * client is generated from the checkout's schema, so an uncommitted schema refuses the start: its
+ * client asks for columns the database lacks, and every Session then answers 500. */
 export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, dbProvider, env, signal }, {
   deployMigrations = async options => (await import('../../utils/server/infra/happy_server_infra.mjs'))
     .applyHappyServerMigrations(options),
@@ -208,9 +211,20 @@ export async function prepareDirectSourceServerDatabase({ repoDir, serverDir, db
     throw Object.assign(new Error(`[direct-source] a direct Home needs SQLite; ${dbProvider} migrations are not deployed here`),
       { code: 'direct_source_database_unsupported' });
   }
-  const { readCommittedMigrationSelection } = await import('../../build/committed_migrations.mjs');
+  const [{ readCommittedMigrationSelection }, { gitBlobId }, { runCapture }] = await Promise.all([
+    import('../../build/committed_migrations.mjs'), import('../../build/source_revision.mjs'), import('../../utils/proc/proc.mjs')]);
   const selection = await readCommittedMigrationSelection({ repoDir });
-  const hash = createHash('sha256').update(await readFile(join(repoDir, 'apps/server/prisma/schema.prisma')));
+  const schema = await readFile(join(repoDir, SERVER_SCHEMA));
+  const committed = await runCapture('git', ['-C', repoDir, 'rev-parse', `${selection.revision}:${SERVER_SCHEMA}`], { signal });
+  if (gitBlobId(schema) !== committed.trim()) {
+    // The edit may have reached the installed client already: refresh it at the next start, also when the schema is back.
+    preparedDatabaseKeys.delete(repoDir);
+    const diff = await runCapture('git', ['-C', repoDir, 'diff', '--no-ext-diff', '-U0', selection.revision, '--', SERVER_SCHEMA], { signal });
+    const lines = diff.split('\n').filter(line => /^[+-](?![+-]{2} )/u.test(line));
+    throw Object.assign(new Error(`${SERVER_SCHEMA} has edits that are not landed; the Home starts again from this checkout once they are landed with their migration or taken out:\n${
+      lines.slice(0, 8).join('\n')}${lines.length > 8 ? `\n(${lines.length - 8} more lines)` : ''}`), { code: 'direct_source_schema_uncommitted' });
+  }
+  const hash = createHash('sha256').update(schema);
   for (const [path, { id }] of Object.entries(selection.tree).sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (path.startsWith(SQLITE_MIGRATIONS)) hash.update(`${path}\0${id}\0`);
   }

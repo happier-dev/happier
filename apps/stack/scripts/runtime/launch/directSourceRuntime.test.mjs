@@ -530,6 +530,15 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   assert.equal(deployed.length, 1, 'an unchanged migration set and schema need no deploy on restart');
   assert.equal(generated.length, 1);
 
+  // Observed 2026-12-31 on main-live: the client of an open schema edit asked for a column the database lacked.
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\nmodel Open { id String @id }\n');
+  await assert.rejects(prepare(), error => error.code === 'direct_source_schema_uncommitted'
+    && error.message.includes('apps/server/prisma/schema.prisma') && error.message.includes('+model Open { id String @id }'));
+  assert.deepEqual([deployed.length, generated.length], [1, 1], 'nothing is made from the open schema');
+  await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\n');
+  await prepare();
+  assert.equal(generated.length, 2, 'the client is refreshed once the edit is gone');
+
   await mkdir(fixture.path(`${catalog}/20260103000000_pools`), { recursive: true });
   await writeFile(fixture.path(`${catalog}/20260103000000_pools/migration.sql`), 'CREATE TABLE "C" ("id" TEXT);\n');
   await writeFile(fixture.path('apps/server/prisma/schema.prisma'), 'model A { id String @id }\nmodel C { id String @id }\n');
@@ -537,7 +546,7 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   git('commit', '-qm', 'pools');
   await prepare();
   assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools', 'migration_lock.toml']);
-  assert.equal(generated.length, 2);
+  assert.equal(generated.length, 3);
 });
 
 test('only an edit to a file the running process loaded, or to a file no loader names, reaches it', async t => {
