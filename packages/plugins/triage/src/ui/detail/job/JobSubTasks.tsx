@@ -4,7 +4,7 @@ import {
   type CollectionAnatomy, type CollectionRowActions, type HappierCollectionGrouping,
 } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, isFinishedTaskFlowState, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, projectTaskFlow, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, readTriageJobProgressPieces, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_ROW_MARK, TRIAGE_JOB_ROW_MARK_PX, TriageJobPieceStep, TriageJobQuietRow, useTriageJobPieceAnatomy, useTriageJobPieceRow, type TriageJobPieceRow } from './JobRows.js';
@@ -194,7 +194,7 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
       const count = <Text variant="meta" tone="secondary" value={words.phaseCount(phase)} />;
       return !pictured ? count : (
         <Row gap="none" align="center" justify="space-between" style={{ width: Math.round(width * 0.5) }}>
-          {phase.pieces.length === 0 ? <Stack /> : <PhaseMini phase={phase} />}
+          {readTriageJobProgressPieces(phase).length === 0 ? <Stack /> : <PhaseMini phase={phase} />}
           {count}
         </Row>
       );

@@ -369,6 +369,35 @@ it('reads a phase as the Task Actions do, whatever its Tasks alone would say', a
   } finally { await ui.dispose(); }
 });
 
+it('shows nested part progress in the job picture, phase rows, and Flow', async () => {
+  const finished = task('finished', 'Finished phase', { group: true, parentId: job.id, state: 'completed', done: true });
+  const underway = task('underway', 'Underway phase', { group: true, parentId: job.id, state: 'started' });
+  const part = (id: string, parent: Task) => task(id, id, { group: true, parentId: parent.id });
+  const parts = [part('f1', finished), part('f2', finished), part('u1', underway), part('u2', underway), part('e1', empty)];
+  const leaf = (parent: Task, done: boolean) => task(`task-${parent.id}`, `Task of ${parent.title}`,
+    { parentId: parent.id, state: done ? 'completed' : 'unstarted', done });
+  const ui = await openStory(job, [job, finished, underway, empty, ...parts,
+    ...parts.slice(0, 4).map((parent, index) => leaf(parent, index < 3))]);
+  const label = (id: string, phase: Task) => section(id).querySelector(`[aria-label^="${phase.title},"]`)?.getAttribute('aria-label');
+  const tasks = 'triage-job-sub-tasks';
+  const picture = 'triage-job-picture';
+  try {
+    await measure(picture);
+    expect.soft(section('triage-job-top').textContent).toContain('3 of 4 done');
+    expect.soft(label(picture, finished)).toContain('Done');
+    expect.soft(label(picture, underway)).toContain('1 of 2');
+    expect.soft(label(picture, empty)).toContain('Empty');
+    expect.soft(label(tasks, finished)).toContain('2 of 2, Every Task in it is done');
+    expect.soft(label(tasks, underway)).toContain('1 of 2');
+    expect.soft(label(tasks, empty)).toContain('Empty, Nothing in it yet');
+    await pressLabel('Flow');
+    await measure('collection-flow');
+    expect.soft(label('collection-flow', finished)).toContain('2 of 2');
+    expect.soft(label('collection-flow', underway)).toContain('1 of 2');
+    expect.soft(label('collection-flow', empty)).toContain('Empty');
+  } finally { await ui.dispose(); }
+});
+
 it('keeps a phase open while its only child is ready for review', async () => {
   const ui = await openStory(build, [job, build, review]);
   try {
@@ -726,8 +755,9 @@ it('opens an empty phase and creates a Task within it', async () => {
 it('describes the visible work without claiming the shared phase is done or showing a total', async () => {
   const shared = { ownerAccountId: 'owner', access: 'view' } as const;
   const sharedJob = { ...job, ...shared };
-  const ui = await openStory(sharedJob, [sharedJob, { ...build, ...shared },
-    { ...review, ...shared, state: 'completed', done: true }], 'recipient');
+  const part = task('part', 'Shared part', { ...shared, group: true, parentId: build.id });
+  const ui = await openStory(sharedJob, [sharedJob, { ...build, ...shared }, part,
+    { ...review, ...shared, parentId: part.id, state: 'completed', done: true }], 'recipient');
   try {
     expect(section('triage-job-top').textContent).toMatch(/you see the tasks that are shared with you/i);
     await measure('triage-job-picture');

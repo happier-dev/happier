@@ -53,15 +53,24 @@ export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   /** Given to this Session, which has not taken it yet. */
   assignedSessionId?: string;
 }>;
-export type TriageJobPhase = JobEdges & Readonly<{
+type TriageJobProgressPiece = TriageJobTask & Pick<TriageJobPiece, 'group' | 'column'>;
+type JobProgress = Readonly<{
+  pieces: readonly TriageJobPiece[];
+  /** Display rows including Tasks behind nested groups, when there are any. */
+  progressPieces?: readonly TriageJobProgressPiece[];
+}>;
+
+export function readTriageJobProgressPieces(job: JobProgress): readonly TriageJobProgressPiece[] {
+  return job.progressPieces ?? job.pieces;
+}
+
+export type TriageJobPhase = JobProgress & JobEdges & Readonly<{
   key: string;
   task: TriageJobTask | null;
-  pieces: readonly TriageJobPiece[];
 }>;
-export type TriageJobModel = Readonly<{
+export type TriageJobModel = JobProgress & Readonly<{
   root: TriageJobTask;
   phases: readonly TriageJobPhase[];
-  pieces: readonly TriageJobPiece[];
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
   /** Visible descendants of an opened phase, including groups and their own returns. */
@@ -343,13 +352,16 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
   const directKey = root.key;
   const nodes = new Map<string, Node>();
   const pieceNodes: Node[] = [];
-  function add(row: Row, phaseKey: string, header = false) {
-    if (nodes.has(row.key) || row.key === root.key) return;
+  function groupOf(row: Row): PieceGroup | null {
     const activity = options.activity?.get(row.key);
-    const group = header || row.group === true ? null : resolvePieceGroup({
+    return resolvePieceGroup({
       state: row.task.state, readiness: row.task.readiness, ...activity,
       lastAttempt: row.task.state === 'completed' ? undefined : activity?.lastAttempt,
     });
+  }
+  function add(row: Row, phaseKey: string, header = false) {
+    if (nodes.has(row.key) || row.key === root.key) return;
+    const group = header || row.group === true ? null : groupOf(row);
     if (group === null && !header) return;
     const node: Node = { row, phaseKey, group, after: [], before: [], waitsFor: [], blockers: [], column: 0 };
     nodes.set(row.key, node);
@@ -433,8 +445,26 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
 
   const phases: TriageJobPhase[] = phaseRows.flatMap(row => {
     const node = nodes.get(row.key);
-    return node === undefined ? [] : [{
-      key: row.key, task: projectTask(row, node.blockers), pieces: byPhase.get(row.key) ?? [],
+    if (node === undefined) return [];
+    const direct = byPhase.get(row.key) ?? [];
+    const nested: TriageJobProgressPiece[] = [];
+    if (complete) {
+      // Count through group containers. An ordinary Task remains one piece even if it has sub-tasks.
+      const pending = row.children.filter(child => child.group === true);
+      for (let cursor = 0; cursor < pending.length; cursor += 1) {
+        const child = pending[cursor]!;
+        if (child === root) continue;
+        if (child.group === true) {
+          for (const member of child.children) pending.push(member);
+        } else {
+          const group = groupOf(child);
+          if (group !== null) nested.push({ ...projectTask(child, []), group, column: 0 });
+        }
+      }
+    }
+    return [{
+      key: row.key, task: projectTask(row, node.blockers), pieces: direct,
+      ...(nested.length === 0 ? {} : { progressPieces: [...direct, ...nested] }),
       after: node.after, before: node.before, waitsFor: node.waitsFor,
     }];
   });
@@ -446,6 +476,8 @@ function projectJob(list: TaskList, rows: ReadonlyMap<string, Row>, root: Row, o
     ...(root.group === true && root.parent !== undefined
       ? { readPhaseMembers: () => Array.from(jobDescendants(root), row => projectRoot(row, viewer)) }
       : {}),
+    ...(phases.some(phase => phase.progressPieces !== undefined)
+      ? { progressPieces: phases.flatMap(readTriageJobProgressPieces) } : {}),
   };
   if (complete) previewConnections.set(result, (from, to) => {
     const source = rows.get(from);

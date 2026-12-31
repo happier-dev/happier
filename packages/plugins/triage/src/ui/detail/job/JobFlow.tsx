@@ -4,7 +4,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { isFinishedTaskFlowState, PieceMark, PiecePictureMini } from '@happier-dev/plugin-ui/components';
 import { taskWriteMessage } from '../../taskWriteMessage.js';
-import { previewTriageJobConnection, readTriageJobFlow, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { previewTriageJobConnection, readTriageJobFlow, readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { usePublishedTriageDesignation } from '../../list/rowBylinePublication.js';
 import { TRIAGE_JOB_ROW_MARK_PX, TriageJobOutsideMark, TriageJobQuietRow } from './JobRows.js';
@@ -77,7 +77,7 @@ export function TriageJobFlow(props: Readonly<{
     },
     columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
     title: titleOf,
-    titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : item.phase.pieces.length === 0 ? null : <PhaseMini phase={item.phase} />,
+    titleMeta: item => item.kind !== 'phase' ? renderWho(item.task) : readTriageJobProgressPieces(item.phase).length === 0 ? null : <PhaseMini phase={item.phase} />,
     accessibilityLabel: item => [item.task.title, item.designation, item.kind === 'phase' ? words.phaseCount(item.phase) : words.group[item.task.group], noteOf(item, words)]
       .filter(Boolean).join(', '),
   }), [renderWho, text, words]);
@@ -137,7 +137,7 @@ export function TriageJobFlow(props: Readonly<{
 }
 
 function noteOf(item: FlowItem, words: TriageJobWords): string {
-  if (item.kind === 'phase') return words.now(item.phase.pieces);
+  if (item.kind === 'phase') return words.now(readTriageJobProgressPieces(item.phase));
   return words.pieceReason(item.task) ?? words.group[item.task.group];
 }
 

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
-import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageTaskPlaceV1 } from './jobModel.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours, previewTriageJobConnection, readTriageJobProgressPieces, readTriageTaskPlaceV1 } from './jobModel.js';
+
+import { triageJobPhaseMarks, triageJobPhaseTally } from './jobWords.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
 export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
@@ -14,6 +16,41 @@ export const inventory = (todos: TaskList['todos']): TaskList => ({
 });
 
 describe('Triage job model', () => {
+  it('draws every Task below the phase parts without adding those Tasks to its editable pieces', () => {
+    const list = inventory([
+      task('job', { group: true }),
+      task('done', { group: true, parentId: 'job', state: 'completed', done: true }),
+      task('done-one', { group: true, parentId: 'done' }), task('done-two', { group: true, parentId: 'done' }),
+      task('inside', { group: true, parentId: 'done-one' }),
+      task('a', { parentId: 'inside', state: 'completed', done: true }),
+      task('b', { parentId: 'done-two', state: 'completed', done: true }),
+      task('half', { group: true, parentId: 'job', state: 'started' }),
+      task('half-one', { group: true, parentId: 'half' }), task('half-two', { group: true, parentId: 'half' }),
+      task('c', { parentId: 'half-one', state: 'completed', done: true }), task('d', { parentId: 'half-two' }),
+      task('mixed', { group: true, parentId: 'job' }), task('part', { group: true, parentId: 'mixed' }),
+      task('e', { parentId: 'part' }), task('direct', { parentId: 'mixed' }),
+      task('empty', { group: true, parentId: 'job' }), task('empty-part', { group: true, parentId: 'empty' }),
+    ]);
+    const model = buildTriageJob(list, ref('job'))!;
+    expect(model.pieces.map(piece => piece.ref.entryId)).toEqual(['direct']);
+    expect(model.phases.map(phase => phase.pieces.map(piece => piece.ref.entryId))).toEqual([[], [], ['direct'], []]);
+    expect(model.phases.map(phase => triageJobPhaseMarks(phase).map(mark => mark.state))).toEqual([
+      ['done', 'done'], ['done', 'can_start'], ['can_start', 'can_start'], [],
+    ]);
+  });
+
+  it('keeps the existing flat job tally and piece identities after a refresh', () => {
+    const list = inventory([task('job', { group: true }),
+      task('done', { parentId: 'job', state: 'completed', done: true }), task('open', { parentId: 'job' })]);
+    const before = buildTriageJob(list, ref('job'))!;
+    const after = buildTriageJob(inventory(list.todos.map(row => ({ ...row }))), ref('job'), { previous: before })!;
+    expect(readTriageJobProgressPieces(after)).toBe(after.pieces);
+    expect(readTriageJobProgressPieces(after.phases[0]!)).toBe(after.phases[0]!.pieces);
+    expect(triageJobPhaseTally(readTriageJobProgressPieces(after))).toMatchObject({ done: 1, total: 2 });
+    expect(after.pieces[0]).toBe(before.pieces[0]);
+    expect(after.pieces[1]).toBe(before.pieces[1]);
+  });
+
   it('defers a drag hint to the writer when a blocker is unreadable', () => {
     const list = inventory([
       task('job', { group: true }), task('source', { parentId: 'job' }),

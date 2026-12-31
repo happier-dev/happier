@@ -6,7 +6,7 @@ import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { useLinkedSessionOpen } from '../useLinkedSessionOpen.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
-import { phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { readTriageJobProgressPieces, phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageOwnTaskDeleteArrival } from '../../taskDraftHandoff.js';
 import { useArrivedTaskDeletion } from './useHeldTaskDeletion.js';
 import { useTriageJobEditing, type TriageJobEditing } from './JobEditing.js';
@@ -186,7 +186,7 @@ function JobStory(props: StoryProps & Readonly<{
   const [allFollowers, setAllFollowers] = React.useState(false);
   const piece = model !== null ? undefined : shown.pieces.find(candidate => candidate.key === entryKey);
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
-  const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces);
+  const phaseTally = phase === undefined ? null : triageJobPhaseTally(readTriageJobProgressPieces(phase));
   const inOrder = path.length > 0 && order !== null;
   const home = openedPiece === undefined ? undefined : whole.phases.find(candidate => candidate.key === openedPiece.phaseKey)?.task ?? whole.root;
   const writeNew = (place: 'before' | 'after') => !props.canEdit || order === null || home === undefined || home.access === 'view' ? {} : { create: {

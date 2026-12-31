@@ -7,7 +7,7 @@ import { triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 import { internalTaskStateV1 } from '../../../internalTasks/source.js';
 import type { TodoReadinessV1 } from '@happier-dev/plugin-sdk/protocol';
 import { projectTriageDisplayTextV1 } from '@happier-dev/triage-protocol/v1';
-import type { TriageJobModel, TriageJobPhase, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { readTriageJobProgressPieces, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 
 /** Who has a Task, as its rows name them. */
 export type TriageJobDoer = Readonly<{ name: string; you: boolean }>;
@@ -24,7 +24,7 @@ export type TriageJobWords = Readonly<{
   phaseCount: (phase: TriageJobPhase) => string;
   /** What matters now, of a job or one phase: "2 working · 3 can start". Empty when nothing of it moves yet.
    * A job's lead Session that waits for the person counts beside its Tasks. */
-  now: (pieces: readonly TriageJobPiece[], leadNeedsYou?: boolean) => string;
+  now: (pieces: readonly Pick<TriageJobPiece, 'group'>[], leadNeedsYou?: boolean) => string;
   /** The same under a phase's name, which also says that it is empty or done. */
   phaseNow: (phase: TriageJobPhase) => string;
   /** The one thing a closed phase says beside its count: Tasks that came back, or that need the person. */
@@ -46,7 +46,7 @@ const DONE_DAY: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' };
 const NOW_ORDER = ['ready_for_review', 'working', 'can_start', 'stopped', 'failed', 'needs_you'] as const satisfies readonly PieceGroup[];
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
-export function triageJobPhaseTally(pieces: readonly TriageJobPiece[]): Readonly<{ done: number; total: number; begun: boolean }> {
+export function triageJobPhaseTally(pieces: readonly Pick<TriageJobPiece, 'group'>[]): Readonly<{ done: number; total: number; begun: boolean }> {
   let done = 0;
   let begun = false;
   for (const piece of pieces) {
@@ -76,13 +76,13 @@ export function triageJobPhaseMark(phase: TriageJobPhase, complete: boolean): Pi
   const status = triageJobPhaseStatus(phase, complete);
   if (status === 'completed') return 'done';
   if (status === 'canceled') return 'canceled';
-  const left = phase.pieces.filter(piece => !FINISHED.has(piece.group));
+  const left = readTriageJobProgressPieces(phase).filter(piece => !FINISHED.has(piece.group));
   if (left.length > 0 && left.every(piece => piece.group === 'ready_for_review')) return 'ready_for_review';
   return status === 'started' ? 'working' : 'can_start';
 }
 
 export function triageJobPhaseMarks(phase: TriageJobPhase): readonly PiecePictureMark[] {
-  return phase.pieces.map(piece => ({ key: piece.key, state: piece.group, step: piece.column }));
+  return readTriageJobProgressPieces(phase).map(piece => ({ key: piece.key, state: piece.group, step: piece.column }));
 }
 
 export function readTriageUnseenTaskWaitLabelV1(text: ReturnType<typeof usePluginTranslation>): string {
@@ -136,7 +136,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       can_start: value => count('tasks.job.countCanStart', value, { one: '{count} can start', other: '{count} can start' }),
       stopped: value => count('tasks.job.countStopped', value, { one: '{count} stopped', other: '{count} stopped' }),
     };
-    const now = (pieces: readonly TriageJobPiece[], leadNeedsYou = false) => NOW_ORDER.flatMap(key => {
+    const now: TriageJobWords['now'] = (pieces, leadNeedsYou = false) => NOW_ORDER.flatMap(key => {
       const value = pieces.reduce((sum, piece) => sum + Number(piece.group === key), Number(key === 'needs_you' && leadNeedsYou));
       return value === 0 ? [] : [some[key](value)];
     }).join(' · ');
@@ -158,7 +158,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       phaseTitle: phase => phase.task?.title ?? (model.phases.length === 1 ? '' : text('plugins.triage.tasks.job.outsidePhases', 'No phase')),
       phaseSummary: phase => {
         if (!model.complete) return '';
-        const { done, total } = triageJobPhaseTally(phase.pieces);
+        const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
         if (total === 0) return text('plugins.triage.tasks.job.empty', 'Empty');
         const mark = triageJobPhaseMark(phase, model.complete);
         if (mark === 'done' || mark === 'canceled' || mark === 'ready_for_review') return group[mark];
@@ -166,18 +166,20 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
       },
       phaseCount: phase => {
         if (!model.complete) return '';
-        const { done, total } = triageJobPhaseTally(phase.pieces);
+        const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(phase));
         return total === 0 ? text('plugins.triage.tasks.job.empty', 'Empty') : share(done, total);
       },
       now,
       phaseNow: phase => {
-        const { done, total } = triageJobPhaseTally(phase.pieces);
-        return !model.complete ? now(phase.pieces) : total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
-          : done === total && triageJobPhaseStatus(phase, model.complete) === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(phase.pieces);
+        const pieces = readTriageJobProgressPieces(phase);
+        if (!model.complete) return now(pieces);
+        const { done, total } = triageJobPhaseTally(pieces);
+        return total === 0 ? text('plugins.triage.tasks.job.phaseEmpty', 'Nothing in it yet')
+          : done === total && triageJobPhaseStatus(phase, model.complete) === 'completed' ? text('plugins.triage.tasks.job.phaseDone', 'Every Task in it is done') : now(pieces);
       },
       phaseNeed: phase => {
         for (const key of ['ready_for_review', 'failed', 'needs_you'] as const) {
-          const value = phase.pieces.reduce((sum, piece) => sum + Number(piece.group === key), 0);
+          const value = readTriageJobProgressPieces(phase).reduce((sum, piece) => sum + Number(piece.group === key), 0);
           if (value > 0) return { group: key, words: some[key](value) };
         }
         return null;

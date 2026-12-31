@@ -7,7 +7,7 @@ import { taskMergedSentence } from '../taskMergeFailure.js';
 import { TriageReturnedCard, TriageReturnedContent } from '../taskReturned.js';
 import { TriageReturnedStep } from '../returnedStep.js';
 import type { TriageJobEditing } from './JobEditing.js';
-import { isShortTriageJob, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, readTriageJobProgressPieces, selectTriagePhaseTopReturn, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { TriageJobPicture } from './JobPicture.js';
 import { TriageJobRows } from './JobRows.js';
 import { PhaseCameBack } from './PhaseCameBack.js';
@@ -112,7 +112,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
 }
 
 function doneWords(model: TriageJobModel, { text, count }: TriageJobWords) {
-  const { done, total } = triageJobPhaseTally(model.pieces);
+  const { done, total } = triageJobPhaseTally(readTriageJobProgressPieces(model));
   return { done, total, head: model.complete ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' }) };
 }
@@ -138,7 +138,7 @@ function WorkingJobTop(props: TriageJobTopProps): React.ReactElement {
   for (const piece of model.pieces) {
     if (piece.group === 'working' && piece.takenBySessionId !== undefined && !atWork.has(piece.takenBySessionId)) atWork.set(piece.takenBySessionId, piece);
   }
-  const now = words.now(model.pieces, props.leadNeedsYou);
+  const now = words.now(readTriageJobProgressPieces(model), props.leadNeedsYou);
   const empty = model.complete && total === 0;
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
