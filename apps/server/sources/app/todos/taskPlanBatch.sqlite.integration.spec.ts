@@ -1,6 +1,7 @@
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createTaskResourceClientV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { createAccountKvCipher } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -21,6 +22,7 @@ import { db } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 
 const indexKey = 'todo.index';
 const taskKey = (id: string) => 'todo.' + id;
@@ -55,6 +57,16 @@ async function seedPlan(partCount: number) {
     return { owner, partIds, newPartId, rootId, payload, readRows };
 }
 
+function makeCipher(account: Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>, accountScopedWriteV2At: Date | null) {
+    return createAccountKvCipher({
+        mode: 'e2ee', material: account.cliEncryption, dataKeyCipher: key => ({
+            seal: async value => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+            open: value => openSessionDataKeyBundleV0(decodeBase64(value), key),
+        }),
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+    });
+}
+
 describe('Task plan batch', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -67,6 +79,192 @@ describe('Task plan batch', () => {
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['create', 'index'] as const)('refuses encrypted %s content for a plain Account before storing anything', async target => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const index = { undoneOrder: ['job'], completedOrder: [] };
+        const validTask = plain(todo('job', 'Job'));
+        const encrypted = (value: unknown) => ({ t: 'encrypted', c: encode(value).toString('base64') });
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const reply = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload: {
+                writes: [{ taskId: 'job', expectedVersion: -1, content: target === 'create' ? encrypted(validTask) : validTask }],
+                index: { expectedVersion: -1,
+                    value: encode(target === 'index' ? encrypted(plain(index)) : plain(index)).toString('base64') },
+                removals: [],
+            } });
+            expect(reply.statusCode, reply.body).toBe(400);
+            expect(reply.json()).toEqual({ error: 'task_encryption_mode_mismatch' });
+        });
+        expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(0);
+    });
+
+    it('refuses a legacy ciphertext body that would become a plain row after unwrapping', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: null } });
+        const cipher = makeCipher(owner, null);
+        await withAuthenticatedTestApp(taskRoutes, async app => {
+            const reply = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers: headersFor(owner.id), payload: {
+                writes: [{ taskId: 'job', expectedVersion: -1,
+                    content: { t: 'encrypted', c: encode(plain(todo('job', 'Job'))).toString('base64') } }],
+                index: { expectedVersion: -1, value: await cipher.seal({ undoneOrder: ['job'], completedOrder: [] }) },
+                removals: [],
+            } });
+            expect(reply.statusCode, reply.body).toBe(400);
+            expect(reply.json()).toEqual({ error: 'task_encryption_mode_mismatch' });
+        });
+        expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(0);
+    });
+
+    it('refuses to unwrap a bare JSON index over an existing raw encrypted index', async () => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At: null } });
+        const headers = { ...headersFor(owner.id),
+            'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+        const before = await makeCipher(owner, null).seal({ undoneOrder: ['job'], completedOrder: [] });
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const seeded = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                mutations: [{ key: indexKey, version: -1, value: before }],
+            } });
+            expect(seeded.statusCode, seeded.body).toBe(200);
+            const c = encode({ undoneOrder: ['forged'], completedOrder: [] }).toString('base64');
+            const batch = await app.inject({ method: 'POST', url: '/v1/tasks/batch', headers, payload: {
+                writes: [], removals: [],
+                index: { expectedVersion: 0, value: encode({ t: 'encrypted', c }).toString('base64') },
+            } });
+            const index = await app.inject({ method: 'GET', url: '/v1/kv/' + indexKey, headers });
+            expect({ status: batch.statusCode, body: batch.json(), index: index.json() }).toMatchObject({
+                status: 400, body: { error: 'task_encryption_mode_mismatch' }, index: { version: 0, value: before },
+            });
+        });
+    });
+
+    it.each(['raw', 'missing', 'deleted', 'envelope', 'v2'] as const)('saves a revised plan with a %s encrypted Account index', async representation => {
+        const owner = await createEnrolledE2eeFixtureAccount();
+        const accountScopedWriteV2At = representation === 'v2' ? new Date() : null;
+        await db.account.update({ where: { id: owner.id }, data: { accountScopedWriteV2At } });
+        const cipher = makeCipher(owner, accountScopedWriteV2At);
+        const headers = { ...headersFor(owner.id),
+            'x-happier-account-stored-content-protocol': String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) };
+        const beforeIndex = { undoneOrder: ['job', 'removed'], completedOrder: [] };
+        const afterIndex = { undoneOrder: ['added', 'job'], completedOrder: [] };
+
+        await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
+            const client = (account: typeof owner) => {
+                const accountCipher = makeCipher(account, accountScopedWriteV2At);
+                return createTaskResourceClientV1({
+                    accountId: account.id, requireCurrent() {},
+                    request: async ({ method, path, body }) => {
+                        const reply = await app.inject({ method, url: path, headers: {
+                            ...headersFor(account.id), ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+                        }, payload: body === undefined ? undefined : JSON.stringify(body) });
+                        return { status: reply.statusCode, body: reply.json() };
+                    },
+                    crypto: {
+                        randomBytes,
+                        openAccount: accountCipher.open,
+                        sealAccount: accountCipher.sealEncrypted,
+                        openKey: envelope => account.openDataKey(decodeBase64(envelope), 'task'),
+                        seal: async (value, key) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                        open: async (value, key) => {
+                            const opened = await openSessionDataKeyBundleV0(decodeBase64(value), key);
+                            if (opened.status !== 'authenticated') throw new Error('Task ciphertext did not open');
+                            return opened.value;
+                        },
+                    },
+                });
+            };
+            const taskClient = client(owner);
+            const address = (taskId: string) => ({ ownerAccountId: owner.id, taskId });
+            const original = [
+                { key: indexKey, value: representation === 'envelope'
+                    ? encode({ t: 'encrypted', c: await cipher.sealEncrypted(beforeIndex) }).toString('base64')
+                    : await cipher.seal(beforeIndex) },
+                { key: taskKey('job'), value: await cipher.seal(todo('job', 'Original job')) },
+                { key: taskKey('removed'), value: await cipher.seal(todo('removed', 'Original part')) },
+            ];
+            const seeded = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                mutations: original.filter(row => row.key !== indexKey || representation !== 'missing').map(row => ({ ...row, version: -1 })),
+            } });
+            expect(seeded.statusCode, seeded.body).toBe(200);
+            const readKv = async (key: string) => {
+                const response = await app.inject({ method: 'GET', url: '/v1/kv/' + key, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json<{ value: string; version: number }>();
+            };
+            let indexVersion = -1;
+            if (representation !== 'missing') {
+                const current = await readKv(indexKey);
+                expect(await cipher.open(current.value)).toEqual({ value: beforeIndex });
+                indexVersion = current.version;
+                if (representation === 'deleted') {
+                    const deleted = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                        mutations: [{ key: indexKey, version: indexVersion, value: null }],
+                    } });
+                    expect(deleted.statusCode, deleted.body).toBe(200);
+                    indexVersion = deleted.json<{ results: { version: number }[] }>().results[0]!.version;
+                }
+            }
+            const root = await taskClient.save(await taskClient.read(address('job')), todo('job', 'Edited by PUT'));
+
+            expect(await taskClient.savePlanBatch({
+                root, checks: [], index: { value: afterIndex, version: indexVersion },
+                writes: [{ todo: todo('job', 'Revised job'), current: root }, { todo: todo('added', 'New part') }],
+                removals: [{ taskId: 'removed', expectedVersion: 0, changes: [] }],
+            })).toMatchObject({ success: true });
+            const index = await readKv(indexKey);
+            expect(index.version).toBe(indexVersion + 1);
+            expect(await cipher.open(index.value)).toEqual({ value: afterIndex });
+            const bytes = decodeBase64(index.value);
+            if (representation === 'envelope' || representation === 'v2') {
+                expect(JSON.parse(new TextDecoder().decode(bytes))).toMatchObject({ t: 'encrypted' });
+            } else {
+                expect(bytes[0]).toBe(0);
+                const reordered = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                    mutations: [{ key: indexKey, version: index.version, value: await cipher.seal(beforeIndex) }],
+                } });
+                expect(reordered.statusCode, reordered.body).toBe(200);
+            }
+            expect((await taskClient.read(address('job'))).todo.title).toBe('Revised job');
+            await expect(taskClient.read(address('removed'))).rejects.toMatchObject({ code: 'task_not_found' });
+
+            if (representation === 'raw') {
+                const added = address('added');
+                const stored = await readKv(taskKey(added.taskId));
+                expect(await cipher.open(stored.value)).toMatchObject({ value: { title: 'New part' } });
+                const newTask = await taskClient.read(added);
+                expect(newTask.todo.title).toBe('New part');
+                const edited = await taskClient.save(newTask, { ...newTask.todo, title: 'Edited new part' });
+                // Personal Session links use ordinary Account KV CAS even on a Task-capable Home.
+                const linked = { ...edited.todo,
+                    linkedSessions: { 'linked-session': { title: 'Linked Session', linkedAt: 1,
+                        session: { serverId: 'home', accountId: owner.id, sessionId: 'linked-session' } } } };
+                const ordinaryEdit = await app.inject({ method: 'POST', url: '/v1/kv', headers, payload: {
+                    mutations: [{ key: taskKey(added.taskId), version: edited.resource.version, value: await cipher.seal(linked) }],
+                } });
+                expect(ordinaryEdit.statusCode, ordinaryEdit.body).toBe(200);
+                const current = await taskClient.read(added);
+                expect(current.todo.linkedSessions).toEqual(linked.linkedSessions);
+
+                const reader = await createEnrolledE2eeFixtureAccount();
+                await makeShareEligibleForTest(owner.id, reader.id);
+                const key = randomBytes(32);
+                const shared = await app.inject({ method: 'PUT', url: '/v1/tasks/' + owner.id + '/added/grants',
+                    headers, payload: { principal: { kind: 'account', accountId: reader.id }, accessLevel: 'view',
+                        promotion: {
+                            expectedVersion: current.resource.version,
+                            content: { t: 'encrypted', k: 'task', c: encodeBase64(await sealSessionDataKeyBundleV0(current.storedTodo, key)) },
+                            ownerKeyEnvelope: await sealEnrolledRecipientKey(owner.id, key, 'task'),
+                            recipientKeyEnvelopes: [await sealEnrolledRecipientKey(reader.id, key, 'task')],
+                        },
+                    } });
+                expect(shared.statusCode, shared.body).toBe(200);
+                const viewer = client(reader);
+                expect((await viewer.read(added)).todo.title).toBe('Edited new part');
+                await taskClient.remove(await taskClient.read(added), []);
+                await expect(viewer.read(added)).rejects.toMatchObject({ code: 'task_not_found' });
+            }
+        });
+    });
 
     it('applies a qualified edit with the same authority as PUT and leaves the caller in charge of their creates and index', async () => {
         const { owner: editor, rootId: taskId, payload } = await seedPlan(0);
