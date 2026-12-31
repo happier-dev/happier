@@ -10,9 +10,9 @@ import { resolveVoiceMarkPose } from '@/components/voice/presence/resolveVoiceMa
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
-import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import { useLocalSetting } from '@/sync/domains/state/storage';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
+import { useHoldToTalkUnavailableFromSettings } from '@/voice/settings/useHoldToTalkUnavailable';
 
 import { VoiceComposerPlanet } from './VoiceComposerPlanet';
 
@@ -76,7 +76,9 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
     const control = useVoiceAttemptControl(idleTarget);
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
-    const unavailableHoldHint = useHoldToTalkUnavailable(useSetting('voice'));
+    const unavailableHoldHint = useHoldToTalkUnavailableFromSettings(
+        holdEnabled && !control.canHoldToTalk && control.surfaceState !== 'connecting',
+    );
     const { availability, live, muted, primaryAction, primaryActionHint, primaryActionLabel, onPrimaryAction } = control;
     // The attempt owner decides the press means setup; the composer shows that setup in place above
     // the work (lab T1) instead of leaving for Settings → Voice, and its Try starts this composer's target.

@@ -100,4 +100,33 @@ describe('VoiceComposerPlanetMount retained presentation', () => {
             writer.close();
         }
     });
+
+    it('skips composer planet commits on unrelated voice.visual edits when hold-to-talk is off', async () => {
+        setVoiceSessionSnapshot({ adapterId: null, sessionId: null,
+            status: 'disconnected', mode: 'idle', canStop: false, micMuted: false });
+        const screen = await renderScreen(scene(true));
+        try {
+            const commitsBefore = composerCommits;
+            for (let i = 0; i < 3; i += 1) {
+                await act(async () => {
+                    getStorage().setState((state) => ({
+                        settings: {
+                            ...state.settings,
+                            voice: {
+                                ...state.settings.voice,
+                                visual: {
+                                    ...state.settings.voice.visual,
+                                    // Unrelated visual setting mutation must not re-render VoiceComposerPlanetRuntime.
+                                    autoAttachScreen: !state.settings.voice.visual?.autoAttachScreen,
+                                } as any,
+                            },
+                        },
+                    }));
+                });
+            }
+            expect(composerCommits).toBe(commitsBefore);
+        } finally {
+            await screen.unmount();
+        }
+    });
 });
