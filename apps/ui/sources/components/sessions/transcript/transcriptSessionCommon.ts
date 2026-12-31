@@ -267,7 +267,7 @@ export function useTranscriptSessionCommon(): TranscriptSessionCommon {
     const forkAgentId = resolveAgentIdFromSessionMetadata(forkOwnerMetadata);
     const currentAgentCapabilities = useCurrentProjectedAgentCapabilities({
         agentId: forkAgentId,
-        machineId: forkOwnerMetadata?.machineId ?? null,
+        machineId: forkMachineId,
         serverId: forkSpawnServerId,
         enabled: forkAgentId !== null,
     });

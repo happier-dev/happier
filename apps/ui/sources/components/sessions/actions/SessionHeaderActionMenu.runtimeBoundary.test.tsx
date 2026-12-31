@@ -1395,6 +1395,123 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         })));
     });
 
+    it('offers Native Fork in the header, Session Info and transcript after a computer replacement', async () => {
+        const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
+        const { SessionItem } = await import('@/components/sessions/shell/SessionItem');
+        const { createModelBackedSessionItemTestComponent } = await import('@/components/sessions/shell/sessionItemRowViewModelTestFixture');
+        const ModelBackedSessionItem = createModelBackedSessionItemTestComponent(SessionItem);
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { useTranscriptSessionCommon } = await import('@/components/sessions/transcript/transcriptSessionCommon');
+        const { canForkConversation } = await import('@/sync/domains/sessionFork/forkUiSupport');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const home = homes.homes.projection!;
+        const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const binding = await resolveServerCredentialAccountScope(home.id);
+        if (binding.kind !== 'bound') throw new Error(`Session Home credentials: ${binding.kind}`);
+        const scope = binding.scope;
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
+        const replaced = createHydratedPlainMachineFixture({ id: 'replaced-machine', accountId: scope.accountId,
+            machine: { active: false, replacedByMachineId: MACHINE_ID } });
+        const successor = createHydratedPlainMachineFixture({ id: MACHINE_ID, accountId: scope.accountId,
+            machine: storage.getState().machines[MACHINE_ID] });
+        await publishMachineInventoryForTest(scope, [replaced, successor]);
+        const presented = createSessionFixture({ ...storage.getState().sessions.sess_1!, active: false, metadata: null });
+        const retained = createSessionFixture({ ...presented, access: createSessionAccessFixture(), metadata: {
+            machineId: replaced.id, flavor: 'fx', host: 'projection.local', path: '/workspace',
+        } });
+        const projectionMethod = `${MACHINE_ID}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+        const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+            protocolVersion: 1,
+            projection: { v: 2, generation: 1, agentsById: {
+                fx: { id: 'fx', title: 'FX', isBuiltIn: true,
+                    identity: { pluginId: 'happier.agent.fx', localId: 'fx' },
+                    capabilities: { sessions: { open: ['create', 'resume', 'fork'], delivery: ['newTurn'], cancel: true } },
+                },
+            } },
+        });
+        boundary.socket.emitWithAck.mockImplementation(async (event, payload) => {
+            if (event === SOCKET_RPC_EVENTS.CALL && (payload as { method?: string }).method === projectionMethod) {
+                return { ok: true, result: projection };
+            }
+            return { ok: true, result: { ok: true, result: { opened: true } } };
+        });
+        storage.setState({ sessions: { [retained.id]: retained } });
+        const target = await renderHook(() => useSessionReachableMachineTarget(retained.id, home.id));
+        try {
+            expect(target.getCurrent()).toMatchObject({ machineId: MACHINE_ID });
+        } finally {
+            await target.unmount();
+        }
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={retained.id} session={retained} />);
+        const dropdown = screen.findByType(DropdownMenu);
+        const forkId = 'session.fork';
+        await act(async () => vi.waitFor(() => {
+            expect(readDaemonMergedProjectionSummary({ machineId: MACHINE_ID, serverId: retained.serverId }).current).toBe(true);
+        }));
+        await vi.waitFor(() => expect(dropdown.props.items).toContainEqual(expect.objectContaining({ id: forkId })));
+
+        await act(async () => { dropdown.props.onSelect(forkId); });
+        const expectNativeFork = () => expect(modalShow).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'session-fork-strategy-modal' }),
+            props: expect.objectContaining({
+                availability: expect.objectContaining({ native: true, nativeUnavailableReason: null }),
+                request: expect.objectContaining({ parentSessionId: retained.id, serverId: retained.serverId, machineId: MACHINE_ID,
+                    forkPoint: { type: 'latest' } }),
+            }),
+        }));
+        await vi.waitFor(expectNativeFork);
+        await screen.unmount();
+        modalShow.mockClear();
+
+        const row = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <ModelBackedSessionItem session={retained} serverId={home.id} selected={false} compact={false}
+                forkActionContext={{ settings: {}, replayEnabled: false, executionRunsEnabled: false }} />
+        </InjectedAuthProvider>);
+        try {
+            const hoverTarget = row.root.findAll(node => typeof node.props.onPointerEnter === 'function')[0]!;
+            await act(async () => { hoverTarget.props.onPointerEnter(); });
+            await row.pressByTestIdAsync('session-item-more-menu');
+            await vi.waitFor(() => expect(row.findHostByTestId('dropdown-option-session_fork')).toBeTruthy());
+            await row.pressByTestIdAsync('dropdown-option-session_fork');
+            await vi.waitFor(expectNativeFork);
+        } finally {
+            await row.unmount();
+        }
+        modalShow.mockClear();
+
+        const info = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <SessionInfoBody address={{ sessionId: retained.id, serverId: home.id }}
+                    presentation="route" onRequestClose={() => {}} />
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(info.findByTestId('session-info-fork-session')).toBeTruthy());
+            await info.pressByTestIdAsync('session-info-fork-session');
+            await vi.waitFor(expectNativeFork);
+        } finally {
+            await info.unmount();
+        }
+
+        const transcript = await renderHook(() => useTranscriptSessionCommon().fork, {
+            wrapper: ({ children }) => (
+                <AppSessionTranscriptSourceProvider sessionId={retained.id} serverId={home.id}>
+                    {children}
+                </AppSessionTranscriptSourceProvider>
+            ),
+        });
+        try {
+            await vi.waitFor(() => {
+                const fork = transcript.getCurrent();
+                expect(canForkConversation({ session: retained, byRecap: fork.byRecap,
+                    replayEnabled: false, agentSwitchingEnabled: false, currentAgentCapabilities: fork.currentAgentCapabilities })).toBe(true);
+            });
+        } finally {
+            await transcript.unmount();
+        }
+    });
+
     it.each(['own', "somebody else's"] as const)('opens the "Hand off a task" form for a Session on %s Machine', async (machine) => {
         // A runner on somebody else's Machine can't add its Agent to the private facts the person's App wrote at birth.
         const owner = createSessionOwnerMetadataV1({ metadata: {

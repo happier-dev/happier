@@ -87,7 +87,7 @@ import { getResolvedBackendCatalogEntries } from '@/agents/backendCatalog/getRes
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
-import { readCurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
+import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import {
   resolveSessionActionDefaultBackend,
   resolveSessionActionDefaultTarget,
@@ -350,14 +350,6 @@ function SessionInfoContent({
     daemonMergedProjection.phase === 'ready'
       ? daemonMergedProjection.inputs
       : null;
-  const currentAgentCapabilities = React.useMemo(
-    () =>
-      readCurrentProjectedAgentCapabilities({
-        projection: daemonMergedProjectionInputs?.pluginProjectionV2,
-        agentId: resolveAgentIdFromSessionMetadata(metadata),
-      }),
-    [daemonMergedProjectionInputs?.pluginProjectionV2, metadata],
-  );
   // The mounted Session owns these availability facts. Feature decisions
   // reuse the exact Session server snapshot and canonical feature owner;
   // Session capability ids remain unknown until an exact capability owner
@@ -465,6 +457,13 @@ function SessionInfoContent({
   const reachableMachineId = reachableMachineTarget?.machineId ?? null;
   const forkMachineId = reachableMachineId ?? readSessionOwnerMetadataView(session)?.machineId ?? null;
   const forkByRecap = useSessionForksByRecap(session, sessionServerId, forkMachineId);
+  const forkAgentId = resolveAgentIdFromSessionMetadata(metadata);
+  const currentAgentCapabilities = useCurrentProjectedAgentCapabilities({
+    agentId: forkAgentId,
+    machineId: forkMachineId,
+    serverId: sessionServerId,
+    enabled: forkAgentId !== null,
+  });
 
   const forkActionEnabled = React.useMemo(() => {
     return isActionEnabledInState(
