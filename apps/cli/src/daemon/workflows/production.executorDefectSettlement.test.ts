@@ -212,7 +212,11 @@ describe('Workflow code/finish production execution and deterministic executor d
     expect(storage.rows().filter(row => isWorkflowActionApprovalInvocationV1(row.index))).toHaveLength(1);
   });
 
-  it('keeps the computer owner’s MCP catalog out of a pressed Code step', async () => {
+  it.each([
+    ['search', `tools.search({ source: 'fixture' })`],
+    ['describe', `tools.describe({ source: 'fixture', tool: 'owner_tool' })`],
+    ['call', `tools.call({ source: 'fixture', tool: 'owner_tool', args: {} })`],
+  ])('reports MCP unavailability for %s in a pressed Code step', async (_operation, expression) => {
     const runId = '00000000-0000-4000-8000-00000000f010';
     const ownerOnlyTool = { source: 'fixture', name: 'owner_tool', description: 'Owner tool' };
     const openOwnerBroker = vi.fn(async () => ({
@@ -223,7 +227,7 @@ describe('Workflow code/finish production execution and deterministic executor d
     }));
     const { acceptedEnvelope } = await materializeWorkflow({
       runId,
-      blocks: [{ kind: 'code', id: 'list-tools', code: 'return { count: (await tools.search({ source: "fixture" })).tools.length };',
+      blocks: [{ kind: 'code', id: 'list-tools', code: `return await ${expression};`,
         timeoutMs: 10_000, input: [] }],
       finalOutput: { kind: 'result', producer: { blockId: 'list-tools', scope: { kind: 'current' } }, path: [] },
     });
@@ -243,8 +247,9 @@ describe('Workflow code/finish production execution and deterministic executor d
       },
     });
 
-    await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
-      accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded', finalOutput: { count: 0 } });
+    const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+      accountCurrentness: encryption.witness });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: 'failed', reason: 'mcp_broker_unavailable' });
     expect(openOwnerBroker).not.toHaveBeenCalled();
   });
 

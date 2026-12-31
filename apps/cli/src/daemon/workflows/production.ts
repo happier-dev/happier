@@ -5311,7 +5311,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(params.execution.enrolledRunAdmission?.pressed || (sessionStartup && params.execution.credentials.heldWorkflowRun) ? {
         executor: { ...params.execution.action.executor, prepare: nameGoalCaller((...args) => prepareHeldAction(args)) },
         ...(params.execution.enrolledRunAdmission?.pressed ? {
-          openCodeModeMcpBroker: undefined,
+          openCodeModeMcpBroker: async () => {
+            throw createActionExecuteFailureError({
+              ok: false,
+              errorCode: 'mcp_broker_unavailable',
+              error: 'MCP tools are unavailable in Code steps for guest Runs on this computer.',
+              effectAttempted: false,
+            });
+          },
           prepareCodeStep: async (input, context, review) => {
             const actionId = 'machines.command.run';
             const approval = await (await import('./heldWorkflowAction')).prepareWorkflowRunActionApproval({
