@@ -17,7 +17,7 @@ import {
   type TriageListEntriesResultV1,
 } from '../../actions/listEntriesProtocol.js';
 import { reobserveTriagePostMutationRow } from '../detail/postMutationReobservation.js';
-import type { TriageListLensV1 } from '../../projection/listWindow.js';
+import { triageEntryRowKey, type TriageListLensV1 } from '../../projection/listWindow.js';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import {
   createTriageListWindowStore,
@@ -378,7 +378,10 @@ export function acquireTriageListWindow(
                   taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
                 },
                 publishObservation: observation => {
-                  store.refreshTaskRelations(source.sourceInstanceId, observation.entryRef, observation);
+                  // A Task the list had not loaded comes with its job's own read. Admitted alone it would stand
+                  // outside that job and push another row out.
+                  if (store.refreshTaskRelations(source.sourceInstanceId, observation.entryRef, observation)
+                    && store.getRow(triageEntryRowKey(observation.entryRef)) === null) return null;
                   return store.publishObservation(observation, false, {
                     reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
                   });
