@@ -546,8 +546,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
   let builtSource: DesignBuiltSource | undefined;
   const { repoBuildHistory: builtHistory } = input;
-  /** The Session input that starts the proposal discussion for this Built observation. */
-  let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; inputId: string }> | undefined;
   function listenOnEditorWindow<TEvent extends 'online' | 'focus' | 'pointerover'>(event: TEvent, callback: (event: WindowEventMap[TEvent]) => void) {
     const target = input.element.ownerDocument.defaultView;
     if (!target || observationSignal.aborted) return;
@@ -1905,14 +1903,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!saved?.artifact || !nodeId) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
     const target = nodeRef({ frameId, nodeId });
     const prompt = `Change the design so that it matches Built ${number}: ${text}`;
-    changing = undefined;
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
       const handoff = await presentDesignHandoff(input.hostApi, await requestProposal(saved.artifact.ref.serverId, sessionId, prompt, target), observationSignal);
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
       if (root && !input.signal.aborted) input.onStatus(handoff.outcome);
       if (handoff.delivered && handoff.session && handoff.sendResult && 'localId' in handoff.sendResult) {
-        changing = { number, observationId, frameId, sessionId: handoff.session.sessionId, inputId: handoff.sendResult.localId };
+        await builtSource?.recordChange(number, observationId, handoff.session.sessionId, handoff.sendResult.localId);
       }
     }
   }
@@ -1990,9 +1987,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
         const frameRevision = edited.frames[frameId]!.frameRevision;
         await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
-        if (changing && changing.frameId === frameId && cause?.sourceSessionId === changing.sessionId && cause.sourceInputId === changing.inputId) {
-          builtSource?.takenOver(changing.number, changing.observationId, revision.bodyVersion);
-          changing = undefined;
+        if (cause?.sourceInputId && await builtSource?.takenOver({
+          sourceSessionId: cause.sourceSessionId, sourceInputId: cause.sourceInputId,
+        }, revision.bodyVersion)) {
           input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));
         }
         if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;

@@ -6,9 +6,11 @@ export {
     DesignBuildDecisionsV1Schema,
     DesignBuildFailedLookV1Schema,
     DesignBuildRepairV1Schema,
+    DesignBuildChangeV1Schema,
     type DesignBuildDecisionsV1,
     type DesignBuildFailedLookV1,
     type DesignBuildRepairV1,
+    type DesignBuildChangeV1,
 } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 
 export type ArtifactDesignBuildAddress = Readonly<{ serverId: string; artifactId: string }>;

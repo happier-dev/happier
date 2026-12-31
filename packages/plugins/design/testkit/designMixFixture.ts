@@ -60,7 +60,7 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalReplySource, designBuilds, reviewedHandoffInput }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalRootSource, proposalReplySource, designBuilds, reviewedHandoffInput }: {
     team?: boolean;
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
@@ -73,6 +73,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
     sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>
         | ((write: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>);
+    proposalRootSource?: () => { sourceSessionId: string; sourceInputId: string } | undefined;
     proposalReplySource?: (localId: string | null | undefined) => { sourceSessionId: string; sourceInputId: string };
     firstVariant?: ReturnType<typeof pinned>;
 } = {}) {
@@ -256,8 +257,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                 }
                 case 'discussion.create': {
                     const input = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse(value);
+                    const source = proposalRootSource?.();
                     const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(input.firstMessage.content)
-                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                        ? { v: 1, kind: 'agent', sessionId: source?.sourceSessionId ?? proposalSessionId,
+                            ...(source ? { sourceSession: { ...source, sourceTurnId: 'turn-root', via: 'action' } } : {}) } : null;
                     proposals.push(input);
                     const suffix = threads.size ? `-${threads.size + 1}` : '';
                     const discussionId = `new-design-discussion${suffix}`;

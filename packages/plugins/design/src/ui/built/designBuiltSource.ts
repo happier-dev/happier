@@ -4,6 +4,7 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
 import { z } from 'zod/v4';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 
+import type { DesignBuildChangeSource } from '../../actions/designBuildActions.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -32,6 +33,7 @@ const ReadSchema = z.object({
     decisionsIncomplete: z.literal(true).optional(),
     rightSinceIncomplete: z.literal(true).optional(),
 });
+const MatchedChangeSchema = z.object({ change: z.object({ number: z.number(), observationId: z.string() }).optional() });
 const PictureSchema = z.object({ picture: z.object({ data: z.string(), mime: z.string() }) });
 
 type Size = Readonly<{ width: number; height: number }>;
@@ -80,6 +82,8 @@ export type DesignBuiltActions = Readonly<{
     picture(number: number, viewId: string, kind: 'reference' | 'built', signal: AbortSignal): Promise<Readonly<{ data: string; mime: string }>>;
     delete?(number: number): Promise<void>;
     accept?(number: number, observationId: string, accepted: boolean): Promise<void>;
+    recordChange?(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
+    findChange?(number: number, sourceInput: DesignBuildChangeSource, signal: AbortSignal): Promise<z.output<typeof MatchedChangeSchema>['change']>;
     comment?(number: number, viewId: string, strokes: Strokes, text: string): Promise<void>;
     clear?(threadId: string, cleared: boolean): Promise<void>;
     /** Names the Session that took it; nothing when it still waits for the person. */
@@ -102,6 +106,11 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         if (waiting && isPluginActionApprovalRequestCreated(result)) throw new Error(waiting);
     };
     const designArtifactRef = { kind: 'artifact' as const, serverId: ref.serverId, artifactId: ref.artifactId };
+    const decide = async (input: { number: number } & Record<string, JsonValue>) => {
+        const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, ...input });
+        // Somebody answered another observation in between; the Action reads their answer first.
+        try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
+    };
     return {
         list: async (signal) => ListedSchema.parse(await (may.readList
             ? may.readList(signal)
@@ -112,11 +121,13 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
         },
         picture: async (number, viewId, kind, signal) => PictureSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, picture: { viewId, kind } }, { signal })).picture,
         ...(may.mayDelete ? { delete: (number) => carry(DESIGN_ACTION_IDS.builtDelete, { designArtifactRef, number }) } : {}),
-        ...(may.mayAnswer ? { accept: async (number, observationId, accepted) => {
-            const answer = () => carry(DESIGN_ACTION_IDS.builtAccept, { designArtifactRef, number, observationId, accepted });
-            // Somebody answered another observation in between; the Action reads their answer first.
-            try { await answer(); } catch (error) { if (!isConflict(error)) throw error; await answer(); }
-        } } : {}),
+        ...(may.mayAnswer ? {
+            accept: (number, observationId, accepted) => decide({ number, observationId, accepted }),
+            recordChange: (number, observationId, sessionId, inputId) =>
+                decide({ number, update: { kind: 'change', observationId, sessionId, inputId, at: Date.now() } }),
+            findChange: async (number, sourceInput, signal) =>
+                MatchedChangeSchema.parse(await execute(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number, sourceInput }, { signal })).change,
+        } : {}),
         ...(may.ask ? { ask: (request) => may.ask!({ ...request, designArtifactRef }) } : {}),
         ...(comment ? {
             comment: async (number, viewId, strokes, text) => {
@@ -165,8 +176,10 @@ export type DesignBuiltSource = Readonly<{
     refresh(): Promise<void>;
     /** The discussions about pictures changed. */
     commented(): void;
-    /** The proposal asked for from this page was accepted: the design is now as it was built. */
-    takenOver(number: number, observationId: string, designVersion: number): void;
+    /** Record a delivered change request on the Built from which it was sent. */
+    recordChange(number: number, observationId: string, sessionId: string, inputId: string): Promise<void>;
+    /** Answer the observation belonging to the accepted proposal's source input. */
+    takenOver(sourceInput: DesignBuildChangeSource, designVersion: number): Promise<boolean>;
 }>;
 
 const linePoints = (line: Strokes[number]): DesignBuiltDrawing[number] => line.map(({ x, y }) => [x, y] as const);
@@ -363,10 +376,19 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             for (const { number } of input.threads?.() ?? []) highest = Math.max(highest, number);
             again();
         },
-        takenOver(number, observationId, version) {
+        async recordChange(number, observationId, sessionId, inputId) {
+            // The request has already been sent. If the record fails, the observation stays open.
+            await actions.recordChange?.(number, observationId, sessionId, inputId).catch(() => {});
+        },
+        async takenOver(sourceInput, version) {
+            const newest = controls?.versions[0];
+            if (!newest) return false;
+            const change = await actions.findChange?.(newest.number, sourceInput, signal).catch(() => undefined);
+            if (!change) return false;
             own = { version, at: Date.now() };
             // Unsaved, it stands there as open and can be answered again.
-            void actions.accept?.(number, observationId, true).catch(() => {}).then(again);
+            await actions.accept?.(change.number, change.observationId, true).catch(() => {}).then(again);
+            return true;
         },
     };
 }

@@ -39,9 +39,11 @@ export {
     DesignBuildDecisionsV1Schema,
     DesignBuildFailedLookV1Schema,
     DesignBuildRepairV1Schema,
+    DesignBuildChangeV1Schema,
     type DesignBuildDecisionsV1,
     type DesignBuildFailedLookV1,
     type DesignBuildRepairV1,
+    type DesignBuildChangeV1,
 } from '../services/artifactDesignBuilds.js';
 export {
     DiscussionCreateInputV1Schema,

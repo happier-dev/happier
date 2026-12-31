@@ -1,4 +1,4 @@
-import type { DesignBuildDecisionsV1, DesignBuildFailedLookV1, DesignBuildRepairV1 } from '@happier-dev/plugin-sdk/actions';
+import type { DesignBuildDecisionsV1, DesignBuildFailedLookV1 } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import type { DesignBuildManifestV1 } from './designBuildManifestV1.js';
 
@@ -22,7 +22,7 @@ export function setBuildObservationDecision(current: BuildDecisionBasis, id: str
     return { ...current.decisions, v: 1, decisions: { ...current.decisions?.decisions, [id]: accepted ? 'accepted' : 'reopened' } };
 }
 
-export function setBuildFollowup(current: BuildDecisionBasis, update: DesignBuildRepairV1 | DesignBuildFailedLookV1,
+export function setBuildFollowup(current: BuildDecisionBasis, update: NonNullable<DesignBuildDecisionsV1['repairs']>[number] | DesignBuildFailedLookV1,
     remove: boolean): DesignBuildDecisionsV1 | null {
     const record = current.decisions ?? { v: 1 as const, decisions: {} };
     if (update.kind === 'failedLook') {
@@ -30,8 +30,14 @@ export function setBuildFollowup(current: BuildDecisionBasis, update: DesignBuil
     }
     if ('observationId' in update && !current.manifest.observations?.some(observation => observation.id === update.observationId)) return null;
     const repairs = record.repairs ?? [];
+    if (update.kind === 'change' && repairs.some(entry =>
+        entry.kind === 'change' && entry.sessionId === update.sessionId && entry.inputId === update.inputId)) return record;
     const others = repairs.filter(repair => !pluginJsonValuesEqual(repair, update));
     return { ...record, repairs: remove ? others : [...others, update] };
+}
+
+export function readBuildRepairs(decisions: DesignBuildDecisionsV1 | undefined) {
+    return decisions?.repairs?.filter(entry => entry.kind === 'repair');
 }
 
 export function viewIdentity(view: View) {
@@ -125,7 +131,7 @@ export function readBuildRightSince(current: BuildDecisionBasis, later: readonly
         }
         if (!pending.size) break;
     }
-    const repairs = current.decisions?.repairs?.map(repair => {
+    const repairs = readBuildRepairs(current.decisions)?.map(repair => {
         if (!('drawing' in repair)) return repair;
         const matching = ordered.find(build => build.manifest.sessionId === repair.sessionId && build.createdAt >= repair.at);
         return matching ? { ...repair, rightSinceBuild: matching.number } : repair;

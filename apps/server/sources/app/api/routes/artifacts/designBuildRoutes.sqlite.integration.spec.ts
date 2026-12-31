@@ -17,11 +17,11 @@ import {
 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1, ArtifactDesignBuildAudienceWidenedV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { openSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { ArtifactDesignBuildStoredV1Schema, openArtifactDesignBuildDecisionData } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
 import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
@@ -241,7 +241,7 @@ it('refuses widening before writes and returns typed states when the owner saves
     }
 }, 60_000);
 
-it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Session under the Design grant', async mode => {
+it.each(['plain', 'e2ee'] as const)('preserves a %s Built change record across a newer upload and enforces the Design grant', async mode => {
     const owner = await createEncryptionFixtureAccount(mode);
     const viewer = await createEncryptionFixtureAccount(mode);
     const artifactId = randomUUID();
@@ -270,20 +270,24 @@ it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Sessio
     const [reference, built] = references;
     const manifest = { views: [{ reference, built }], pictureBy: 'person' };
     const stored = mode === 'plain' ? { t: 'plain', v: manifest } : { t: 'encrypted', c: encodeBase64(await store(manifest)) };
-    const metadata = { requestId: randomUUID(), manifest: stored,
-        blobs: references.map(({ blobId }) => ({ blobId, upload: {
-            t: mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: payloadBytes.length,
-        } })) };
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of iterateBinaryUploadFrameV1(metadata,
-        references.map(() => ({ bytes: payloadBytes, storedSizeBytes: payloadBytes.length })))) chunks.push(chunk);
+    const upload = async (pictures: typeof references, envelope: typeof stored) => {
+        const metadata = { requestId: randomUUID(), manifest: envelope,
+            blobs: pictures.map(({ blobId }) => ({ blobId, upload: {
+                t: mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: payloadBytes.length,
+            } })) };
+        const chunks: Uint8Array[] = [];
+        for await (const chunk of iterateBinaryUploadFrameV1(metadata,
+            pictures.map(() => ({ bytes: payloadBytes, storedSizeBytes: payloadBytes.length })))) chunks.push(chunk);
+        return Buffer.concat(chunks);
+    };
+    const payload = await upload(references, stored);
 
     let accountId = viewer.id;
     let present = true;
     const { app, inject } = fixtureApp(() => accountId, () => present);
     const url = ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', artifactId);
-    const append = () => inject({ method: 'POST', url,
-        headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
+    const append = (bytes = payload) => inject({ method: 'POST', url,
+        headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: bytes });
     try {
         expect((await append()).statusCode).toBe(403);
         accountId = owner.id;
@@ -298,10 +302,35 @@ it.each(['plain', 'e2ee'] as const)('accepts a %s person upload without a Sessio
         expect(replay.statusCode, replay.body).toBe(200);
         expect(replay.json()).toEqual({ number: 1 });
         expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(1);
+        const change = { v: 1, decisions: {}, repairs: [{
+            kind: 'change', sessionId: randomUUID(), inputId: randomUUID(), observationId: 'wrap', at: 1,
+        }] };
+        const decisions = mode === 'plain' ? { t: 'plain', v: change } : { t: 'encrypted', c: encodeBase64(await store(change)) };
+        const write = () => inject({ method: 'PUT', url: url + '/1/decisions', payload: { expectedVersion: 0, decisions } });
+        const recorded = await write();
+        expect(recorded.statusCode, recorded.body).toBe(204);
+
+        const pictures = references.map(picture => ({ ...picture, blobId: randomUUID() }));
+        const secondManifest = { ...manifest, views: [{ reference: pictures[0], built: pictures[1] }] };
+        const secondStored = mode === 'plain' ? { t: 'plain' as const, v: secondManifest }
+            : { t: 'encrypted' as const, c: encodeBase64(await store(secondManifest)) };
+        const second = await append(await upload(pictures, secondStored));
+        expect(second.statusCode, second.body).toBe(200);
+        expect(second.json()).toEqual({ number: 2 });
+
         accountId = viewer.id;
-        const opened = await inject({ url: url + '/1' });
+        const refused = await write();
+        expect(refused.statusCode, refused.body).toBe(403);
+        const opened = await inject({ url: url + '/2?includeDecisions=true' });
         expect(opened.statusCode, opened.body).toBe(200);
-        expect(opened.json()).toMatchObject({ number: 1, manifest: stored });
+        const row = ArtifactDesignBuildStoredV1Schema.parse(opened.json());
+        expect(row).toMatchObject({ decisionHistory: { incomplete: false, earlier: [{ number: 1, decisions }] } });
+        const read = await openArtifactDesignBuildDecisionData(row, async envelope => {
+            if (envelope.t === 'plain') return envelope.v;
+            const opened = await openSessionDataKeyBundleV0(decodeBase64(envelope.c), key);
+            return opened.status === 'authenticated' ? opened.value : undefined;
+        });
+        expect(read).toHaveProperty('decisionHistory', { incomplete: false, earlier: [{ number: 1, manifest, decisions: change }] });
     } finally {
         await app.close();
     }

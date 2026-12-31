@@ -1,5 +1,5 @@
 import { z } from 'zod/v4';
-import { DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
+import { DesignBuildChangeV1Schema, DesignBuildDecisionsV1Schema, DesignBuildFailedLookV1Schema, DesignBuildRepairV1Schema } from '@happier-dev/plugin-sdk/actions';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64, encodeBase64, pluginJsonValuesEqual, readPaddedBase64DecodedLength } from '@happier-dev/plugin-sdk/protocol';
@@ -8,20 +8,24 @@ import { defineDesignAccountAction } from './designActions.js';
 import { designSessionImageAccess } from './designSourceActions.js';
 import { isRasterImage } from '../artifacts/designMediaImport.js';
 import { designId } from '../artifacts/designMarkup.js';
-import { readBuildObservationDispositions, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
+import { readBuildObservationDispositions, readBuildRepairs, readBuildRightSince, setBuildFollowup, setBuildObservationDecision,
     type BuildDecisionBasis, type DesignBuildDisposition, type LaterBuildDecisionBasis } from '../artifacts/designBuildDecisionsV1.js';
 import { DesignBuildAddressV1Schema, DesignBuildManifestV1Schema, DesignBuildNumberAddressV1Schema,
     DesignBuildPickedSaveInputV1Schema, DesignBuildSaveInputV1Schema, DesignBuildSaveResultV1Schema, hasDesignBuildPicturePair, type DesignBuildManifestV1 } from '../artifacts/designBuildManifestV1.js';
 
+const sourceInputSchema = z.strictObject({ sourceSessionId: z.string().min(1), sourceInputId: z.string().min(1) });
+export type DesignBuildChangeSource = z.output<typeof sourceInputSchema>;
+
 const readInput = DesignBuildNumberAddressV1Schema.extend({
     projection: z.literal('manifest').optional(),
+    sourceInput: sourceInputSchema.optional(),
     picture: z.strictObject({ viewId: designId, kind: z.enum(['reference', 'built']) }).optional(),
 });
 
 const acceptInput = z.union([
     DesignBuildNumberAddressV1Schema.extend({ observationId: designId, accepted: z.boolean().default(true) }),
     DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildRepairV1Schema, remove: z.boolean().default(false) }),
-    DesignBuildNumberAddressV1Schema.extend({ update: DesignBuildFailedLookV1Schema }),
+    DesignBuildNumberAddressV1Schema.extend({ update: z.union([DesignBuildChangeV1Schema, DesignBuildFailedLookV1Schema]) }),
 ]);
 
 function fail(code: string): never { throw new PluginError({ code }); }
@@ -224,11 +228,22 @@ function openEarlierDecisionBases(history: OpenedBuild['decisionHistory']): Buil
     return earlier;
 }
 
-function projectBuildDecisions(current: BuildDecisionBasis, history: OpenedBuild['decisionHistory']) {
+function findDesignChange(source: DesignBuildChangeSource, bases: readonly BuildDecisionBasis[]) {
+    for (const { number, decisions } of bases) {
+        const change = decisions?.repairs?.find(entry => entry.kind === 'change'
+            && entry.sessionId === source.sourceSessionId && entry.inputId === source.sourceInputId);
+        if (change?.kind === 'change') return { number, observationId: change.observationId };
+    }
+}
+
+function projectBuildDecisions(current: BuildDecisionBasis, history: OpenedBuild['decisionHistory'], sourceInput?: DesignBuildChangeSource) {
     const earlier = openEarlierDecisionBases(history);
+    const repairs = readBuildRepairs(current.decisions);
+    const change = sourceInput && findDesignChange(sourceInput, [current, ...(earlier ?? [])]);
     return {
         decisions: readBuildObservationDispositions(current, earlier ?? []),
-        ...(current.decisions?.repairs ? { repairs: current.decisions.repairs } : {}),
+        ...(repairs ? { repairs } : {}),
+        ...(change ? { change } : {}),
         ...(current.decisions?.failedLook ? { failedLook: current.decisions.failedLook } : {}),
         ...(earlier === undefined ? { decisionsIncomplete: true as const } : {}),
     };
@@ -254,9 +269,9 @@ type DesignBuildReadResult = {
     decisionsIncomplete?: true;
 } & Partial<Pick<NonNullable<BuildDecisionBasis['decisions']>, 'failedLook'>>
     & Partial<ReturnType<typeof readBuildRightSince>>
-    & { rightSinceIncomplete?: true };
+    & { rightSinceIncomplete?: true; change?: NonNullable<ReturnType<typeof findDesignChange>> };
 
-export async function readDesignBuild({ designArtifactRef, number, picture }: z.infer<typeof readInput>,
+export async function readDesignBuild({ designArtifactRef, number, picture, sourceInput }: z.infer<typeof readInput>,
     context: PluginAccountActionContext, includeDecisions = false): Promise<DesignBuildReadResult> {
     const host = buildHost(context);
     if (picture) {
@@ -278,7 +293,7 @@ export async function readDesignBuild({ designArtifactRef, number, picture }: z.
     const snapshot = openCurrentDecisionBasis(opened, manifest);
     return {
         number, manifest,
-        ...(snapshot ? projectBuildDecisions(snapshot.current, opened.decisionHistory) : { decisions: {}, decisionsIncomplete: true as const }),
+        ...(snapshot ? projectBuildDecisions(snapshot.current, opened.decisionHistory, sourceInput) : { decisions: {}, decisionsIncomplete: true as const }),
         ...projectRightSince(snapshot?.current ?? { number, manifest }, opened.laterBuilds),
     };
 }

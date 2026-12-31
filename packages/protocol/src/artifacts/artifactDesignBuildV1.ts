@@ -37,6 +37,11 @@ export const DesignBuildRepairV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type DesignBuildRepairV1 = z.output<typeof DesignBuildRepairV1Schema>;
 
+export const DesignBuildChangeV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('change'), ...recordAddress, observationId: decisionId(), inputId: decisionId(),
+}));
+export type DesignBuildChangeV1 = z.output<typeof DesignBuildChangeV1Schema>;
+
 export const DesignBuildFailedLookV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('failedLook'), ...recordAddress,
   title: z.string().check(z.minLength(1)),
@@ -48,7 +53,7 @@ export type DesignBuildFailedLookV1 = z.output<typeof DesignBuildFailedLookV1Sch
 export const DesignBuildDecisionsV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   decisions: z.record(decisionId(), z.enum(['accepted', 'reopened'])),
-  repairs: z.optional(z.array(DesignBuildRepairV1Schema)),
+  repairs: z.optional(z.array(z.union([DesignBuildRepairV1Schema, DesignBuildChangeV1Schema]))),
   failedLook: z.optional(DesignBuildFailedLookV1Schema),
 }));
 export type DesignBuildDecisionsV1 = z.output<typeof DesignBuildDecisionsV1Schema>;

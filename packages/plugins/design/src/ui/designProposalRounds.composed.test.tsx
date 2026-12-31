@@ -7,9 +7,10 @@ import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { ComposerSnapshotV1 } from '@happier-dev/plugin-sdk/ui';
 import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import { CanvasEditDecisionInputV1Schema, prepareCanvasDiscussionMutationV1, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
+import { derivePluginSessionInputLocalIdV1 } from '../../../../protocol/src/sessions/messages/sessionInputAdmission.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { createDesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
@@ -211,6 +212,149 @@ it('accepts the second proposal that came while the design was closed, and hands
     expect(await received()).toEqual({ revision: roundRevisions[0], text: ['Round one'] });
     expect(result.round).toEqual(round);
 }, 30_000);
+
+it.each([
+    { scenario: 'after reopening', matched: true },
+    { scenario: 'on another device after a newer Built', matched: true, newer: true, otherDevice: true },
+    { scenario: 'another proposal for the same frame and Session', matched: false },
+    { scenario: 'a proposal with no source input', matched: false, noSource: true },
+    { scenario: 'a send whose decision write failed', matched: false, failWrite: true },
+] as const)('answers only the originating Built observation — $scenario', async ({ matched, ...scenario }) => {
+    type BuildStore = NonNullable<PluginAccountActionContext['services']['designBuilds']>;
+    type StoredBuild = Awaited<ReturnType<BuildStore['read']>>;
+    const builds = new Map<number, StoredBuild>();
+    const reads: { number: number; sourceInput: boolean }[] = [];
+    let source: { sourceSessionId: string; sourceInputId: string } | undefined;
+    const picture = { mime: 'image/png' as const, sizeBytes: 120, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+    const designBuilds: BuildStore = {
+        async save(input) {
+            const number = builds.size + 1;
+            builds.set(number, { number, createdAt: number, bytes: 240,
+                manifest: input.manifest({ kind: 'agent', accountId: 'requester', sessionId: session.sessionId },
+                    input.images.map((_, index) => ({ ...picture, blobId: `3a2eb97c-be3e-4547-bf38-86f6f006cd3${index}` }))),
+                decisionSnapshot: { version: 0 }, decisionHistory: { incomplete: false, earlier: [] },
+                laterBuilds: { incomplete: false, entries: [] } });
+            return { number };
+        },
+        async list() { return [...builds.values()].reverse(); },
+        async read(_ref, number, selectPicture) {
+            const stored = builds.get(number)!;
+            if (selectPicture) {
+                selectPicture(stored.manifest);
+                return { ...stored, picture: Uint8Array.of(0) };
+            }
+            const earlier = [...builds.values()].flatMap(build => build.number < number && build.decisionSnapshot?.decisions
+                ? [{ number: build.number, manifest: build.manifest, decisions: build.decisionSnapshot.decisions }] : []);
+            return { ...stored, decisionHistory: { incomplete: false, earlier } };
+        },
+        async putDecisions(input) {
+            if ('failWrite' in scenario) throw new Error('Decision store unavailable');
+            const stored = builds.get(input.number)!;
+            builds.set(input.number, { ...stored, decisionSnapshot: { version: input.expectedVersion + 1, decisions: input.decisions } });
+        },
+        async delete() { throw new Error('Unexpected delete'); },
+    };
+    const home = await createDesignMixFixture({
+        designBuilds, proposalSessionId: session.sessionId,
+        sessionSendReceipt(write) {
+            if (write.actionCaller?.kind !== 'plugin' || !write.idempotencyKey) throw new Error('Expected the Design plugin caller');
+            const localId = derivePluginSessionInputLocalIdV1({
+                caller: write.actionCaller, sessionId: write.sessionId, idempotencyKey: write.idempotencyKey,
+            });
+            source = { sourceSessionId: write.sessionId, sourceInputId: localId };
+            return { status: 'accepted', localId };
+        },
+        proposalRootSource() {
+            if (!source) throw new Error('No input was delivered to the agent');
+            return 'noSource' in scenario ? undefined : source;
+        },
+    });
+    onTestFinished(home.dispose);
+    const designArtifactRef = { kind: 'artifact' as const, ...ref };
+    const image = { width: picture.width, height: picture.height, sizeBytes: picture.sizeBytes, mediaId: 'built-picture', mediaKind: 'image', file: {
+        path: 'image.png', sessionId: session.sessionId, storage: 'session', mimeType: picture.mime, sha256: picture.sha256,
+    } };
+    const observation = { id: 'gap', number: 1, viewId: 'desktop', text: 'The header has a gap.',
+        place: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 } };
+    const save = (requestId: string, observations: typeof observation[]) => home.invoke(DESIGN_ACTION_IDS.builtSave, {
+        designArtifactRef, sessionId: session.sessionId, requestId,
+        selection: { kind: 'revision', revision }, observations,
+        views: [{ id: observation.viewId, frameId, viewportId: 'desktop', modeId: 'light', reference: image, built: image }],
+    }, { surface: 'agent', sessionId: session.sessionId }) as { number: number };
+
+    const { number } = await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3a', [observation]);
+    const executeAction = homeActions(home);
+    async function open(device: Map<string, JsonValue>, canEdit = true) {
+        const view = surface();
+        const reopened = () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!,
+            title: 'Plans', work: home.rows.get(ref.artifactId)! });
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit, onStatus: vi.fn(),
+            executeAction: (id, value, options) => {
+                if (id === DESIGN_ACTION_IDS.builtRead) {
+                    const { number, sourceInput } = value as { number: number; sourceInput?: unknown };
+                    reads.push({ number, sourceInput: sourceInput !== undefined });
+                }
+                return id === DESIGN_ACTION_IDS.builtList || id === DESIGN_ACTION_IDS.builtRead || id === DESIGN_ACTION_IDS.builtAccept
+                    ? home.invoke(id, value as Invocation) : executeAction(id, value, options);
+            },
+            opened: reopened(), reopen: async () => reopened(), onImplement: async () => {},
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}), readSession: async () => null, watchSession: async () => ({ dispose() {} }),
+                async deviceState(state: PluginUiDeviceStateRequestV1) {
+                    if (state.operation === 'write') device.set(state.key, state.value);
+                    if (state.operation === 'update') device.set(state.key, { ...(device.get(state.key) as Record<string, JsonValue> ?? state.initial), ...state.set });
+                    return { status: 'ready' as const, value: device.get(state.key) ?? null };
+                } },
+        }); });
+        return view;
+    }
+
+    const sendingDevice = new Map<string, JsonValue>();
+    const first = await open(sendingDevice);
+    await first.press(`Built ${number}`);
+    await first.press('Change the design');
+    const records = builds.get(number)?.decisionSnapshot?.decisions?.repairs;
+    if ('failWrite' in scenario) expect(records).toBeUndefined();
+    else expect(records).toMatchObject([{ kind: 'change', observationId: observation.id,
+        sessionId: source?.sourceSessionId, inputId: source?.sourceInputId }]);
+    const sent = home.sends.at(-1)!;
+    expect(sent).toMatchObject({ session, input: { text: `Change the design so that it matches Built ${number}: ${observation.text}` } });
+    await first.close();
+    const before = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+    expect(before).toMatchObject({ decisions: {} });
+    expect(before).not.toHaveProperty('repairs.0');
+    if ('newer' in scenario) await save('3a2eb97c-be3e-4547-bf38-86f6f006cd3b', []);
+    if (!matched && !('failWrite' in scenario) && !('noSource' in scenario)) {
+        // A different input really reaches the same Session with the same target.
+        await home.executeNative(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+            v: 1, sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [session] } },
+            delivery: 'send', input: { text: 'Another design request', attachments: sent.input.attachments },
+            idempotencyKey: 'same-frame-another-input',
+        });
+    }
+    const [attachment] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
+    expect(attachment?.status).toBe('ready');
+    const { target: askedTarget } = JSON.parse(attachment!.context!);
+    await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('With a gap'), target: askedTarget } as Invocation,
+        { surface: 'agent', sessionId: sent.session.sessionId });
+    const viewer = await open(new Map(), false);
+    await viewer.press(`Built ${'newer' in scenario ? number + 1 : number}`);
+    expect(viewer.button('Change the design')).toBeUndefined();
+    await viewer.close();
+    const view = await open('otherDevice' in scenario ? new Map() : sendingDevice);
+    reads.length = 0;
+    await act(async () => view.chip()!.click());
+    expect(view.review()).toContain('Why With a gap');
+    await view.press('Accept');
+    expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'With a gap' });
+    const read = await home.invoke(DESIGN_ACTION_IDS.builtRead, { designArtifactRef, number });
+    if (matched) expect(read).toMatchObject({ decisions: { [observation.id]: { state: 'accepted' } } });
+    else expect(read).not.toHaveProperty(["decisions", observation.id]);
+    if ('noSource' in scenario) expect(reads.filter(read => read.sourceInput)).toEqual([]);
+    if (matched) expect(reads.filter(read => read.sourceInput)).toEqual([
+        { number: 'newer' in scenario ? number + 1 : number, sourceInput: true },
+    ]);
+});
 
 it('closes an earlier held proposal when a colleague declines it', async () => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });

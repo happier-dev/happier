@@ -169,6 +169,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     const revision = { headerVersion: 1, bodyVersion: 7 }, nextSelection = { ref: { serverId: 'home', artifactId: 'design' }, revision, frameId: Object.keys(work.frames)[0]!, frameRevision: 2 };
     const source = createDesignBuiltSource({
         actions: { list: async () => [{ number: 3, createdAt: 3, bytes: 1 }], read: async (number) => builds[number]!, picture: async () => ({ data: 'AA==', mime: 'image/png' }), accept,
+            findChange: async () => ({ number: 3, observationId: 'one' }),
             ask: async (request) => { asked.push(request); return reached; } },
         work: () => work, designVersion: () => designVersion, pin: async () => nextSelection, changeDesign, signal: stop.signal, onChange: vi.fn(),
         session: { read: async () => ({ agent: 'Claude', working }), watch: (_id, listener) => { changed = listener; }, open },
@@ -208,7 +209,7 @@ it('sends each answer to the Session that built it, and shows it at work at once
     await source.controls()!.onChangeDesign!(3, 'one');
     expect(changeDesign).toHaveBeenCalledExactlyOnceWith({ number: 3, observationId: 'one', frameId: expect.any(String), text: 'First', sessionId: 'make' });
     designVersion = 5;
-    source.takenOver(3, 'one', 5);
+    await source.takenOver({ sourceSessionId: 'make', sourceInputId: 'input' }, 5);
     expect(accept).toHaveBeenCalledExactlyOnceWith(3, 'one', true);
     expect(source.controls()!.designChanged).toMatchObject({ by: { you: true }, takenOver: true });
     // Any later change is an ordinary one.

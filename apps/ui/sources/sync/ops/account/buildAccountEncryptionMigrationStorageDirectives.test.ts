@@ -810,7 +810,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         });
         const decisions = { t: 'plain' as const, v: {
             v: 1, decisions: { first: 'accepted', later: 'reopened' },
-            repairs: [{ kind: 'repair', sessionId: 'repair-session', at: 1, observationId: 'first' }],
+            repairs: [
+                { kind: 'repair', sessionId: 'repair-session', at: 1, observationId: 'first' },
+                { kind: 'change', sessionId: 'design-session', inputId: 'sent-input', at: 1, observationId: 'later' },
+            ],
             failedLook: { kind: 'failedLook', sessionId: 'repair-session', at: 2,
                 title: 'No picture', reason: 'The app did not start', viewIds: [] },
         } };

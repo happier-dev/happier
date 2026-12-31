@@ -2157,6 +2157,7 @@ describe('hosted Design editor mounted observation', () => {
         let changed = () => {};
         let persisted = { work, revision };
         const decisions: Record<string, unknown> = {};
+        let record: { sessionId: string; inputId: string; observationId: string } | undefined;
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
             if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => {
                 const latest = reply?.discussionId === item.discussionId ? reply : item;
@@ -2193,7 +2194,16 @@ describe('hosted Design editor mounted observation', () => {
                 return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision } };
             }
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 1, createdAt: 1, bytes: 10 }] };
-            if (id === DESIGN_ACTION_IDS.builtAccept) { decisions[input.observationId] = { state: 'accepted', fromBuild: 1 }; return {}; }
+            if (id === DESIGN_ACTION_IDS.builtAccept) {
+                if (input.update) record = input.update;
+                else decisions[input.observationId] = { state: 'accepted', fromBuild: 1 };
+                return {};
+            }
+            if (id === DESIGN_ACTION_IDS.builtRead && input.sourceInput) {
+                const { sourceSessionId, sourceInputId } = input.sourceInput;
+                return record && record.sessionId === sourceSessionId && record.inputId === sourceInputId
+                    ? { change: { number: 1, observationId: record.observationId } } : {};
+            }
             if (id === DESIGN_ACTION_IDS.builtRead) return input.picture ? { picture: { data: 'AA==', mime: 'image/png' } } : { decisions: { ...decisions }, manifest: {
                 v: 1, design: ref, author: { kind: 'agent', accountId: 'me', sessionId: 'make' }, selection: { kind: 'revision', revision },
                 views: [{ id: 'desktop', frameId: frame.frameId, viewportId: 'desktop', modeId: 'light', label: 'Desktop',
