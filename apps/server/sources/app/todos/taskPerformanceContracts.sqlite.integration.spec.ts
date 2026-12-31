@@ -10,6 +10,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { readCurrentAccountPqBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
+import { setArtifactAccessGrantInTx } from '@/app/artifacts/artifactAccessService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -59,7 +60,7 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
         const content = { t: 'plain', v: { id: taskId, title: 'Private task', done: false, createdAt: 1, updatedAt: 1 } };
         await db.userKVStore.create({ data: { accountId: owner.id, key: `todo.${taskId}`, version: 3,
             value: new TextEncoder().encode(JSON.stringify(content)) } });
-        const notices = (accountId: string) => db.artifact.findMany({ where: { accountId, deletedAt: null },
+        const notices = (accountId: string) => db.artifact.findMany({ where: { accountId, deletedAt: null, kind: { not: 'v1:other:review.v1' } },
             select: { id: true } });
         await withAuthenticatedTestApp(app => { taskRoutes(app); artifactsRoutes(app); }, async app => {
             const url = `/v1/tasks/${owner.id}/${taskId}`;
@@ -149,8 +150,15 @@ describe('Task server performance cost contracts (R2-BE-1, R2-BE-2, R2-BE-3)', (
             expect((await grant('view')).statusCode).toBe(200);
             expect((await edit(recipient, 9, { kind: 'taken', accountId: owner.id })).statusCode).toBe(404);
             expect(await notices(person.id)).toHaveLength(1);
+            const reviewId = randomUUID();
+            await db.artifact.create({ data: { id: reviewId, accountId: owner.id, kind: 'v1:other:review.v1',
+                header: new Uint8Array([1]), body: new Uint8Array([1]), dataEncryptionKey: new Uint8Array([1]) } });
+            await db.reviewMetadata.create({ data: { artifactId: reviewId, subjectKind: 'comparison', sourceKind: 'direct',
+                state: 'running', currentRoundOrdinal: 1, startedAt: new Date() } });
+            expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: owner.id, artifactId: reviewId,
+                principal: { kind: 'account', accountId: editor.id }, accessLevel: 'view' }))).toMatchObject({ ok: true });
             const moved = await action(owner.id, 'tasks.internal.edit', { expectedVersion: 9,
-                ask: { ask: editor.id, reviewHandover: { reviewId: randomUUID(), roundOrdinal: 1 } } });
+                ask: { ask: editor.id, reviewHandover: { reviewId, roundOrdinal: 1 } } });
             expect(moved).toMatchObject({ status: 'applied', todo: { version: 10, ask: { to: editor.id } } });
             expect(await notices(person.id)).toHaveLength(0);
             const [editorNotice] = await notices(editor.id);

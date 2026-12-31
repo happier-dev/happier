@@ -4,7 +4,7 @@
 
 Update Home and the App together before giving a Review or giving a Task that carries a Review.
 Older strict readers reject Review list and detail handover fields and the Review reference inside Task Ask content.
-Only a Task Give that carries a Review sends the replaced Account id, in the Task mutation; an older Home refuses it. Task Inbox notices retain their existing shape.
+Only a Task Give that carries a Review sends the Review id and any replaced Account id, in the Task mutation; an older Home refuses it. Task Inbox notices retain their existing shape.
 
 ## Session comparison without a saved start (unreleased 0.3)
 

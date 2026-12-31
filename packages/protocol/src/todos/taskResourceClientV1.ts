@@ -110,6 +110,7 @@ export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next:
   }
   if (!previous || next.to !== previous.to || next.by !== previous.by || next.at !== previous.at) {
     return next.answer ? undefined : { kind: 'asked', accountId: next.to,
+      ...(next.reviewHandover ? { reviewId: next.reviewHandover.reviewId } : {}),
       // Only a Give that carries a Review names whom it replaces; the ordinary Give keeps its request.
       ...(previous && !previous.answer && previous.to !== next.to && (previous.reviewHandover || next.reviewHandover)
         ? { replacesAccountId: previous.to } : {}),

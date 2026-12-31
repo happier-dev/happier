@@ -27,6 +27,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { taskDiscussionId } from '@/app/discussions/taskDiscussionIdentity';
+import { findTaskReviewHandoverRefusalInTx } from '@/app/reviews/reviewHandoverService';
 import { taskAccessFactsSelect, taskCredentialFactsSelect, taskGrantFacts, resolveTaskGrantAdmissionsForRowsInTx, taskRowsWhere } from './taskGrantStorageAdapter';
 import { cleanupDeletedTaskResourceInTx, publishTaskAudienceChangedInTx, publishTaskChangedInTx } from './taskChanges';
 
@@ -295,6 +296,12 @@ async function mutateLockedTaskResourceInTx(
     }) : undefined;
     if (ask?.kind === 'asked' && (!recipient?.ok || !canEditTask(recipient.value.access))) {
         return { ok: false, error: 'task_share_required' };
+    }
+    if (ask?.kind === 'asked' && ask.reviewId !== undefined) {
+        const refusal = await findTaskReviewHandoverRefusalInTx(tx, { actorAccountId: input.actorAccountId, authentication: input.authentication,
+            reviewId: ask.reviewId, recipientAccountId: ask.accountId,
+            task: { ownerAccountId: input.ownerAccountId, taskId: input.taskId } });
+        if (refusal) return { ok: false, error: refusal };
     }
     const accountCiphertext = content.t === 'encrypted' && content.k === undefined ? content.c : null;
     if (accountCiphertext !== null && !areAccountScopedWritesAllowedForFence(tx, context.row.accountId, fence, [

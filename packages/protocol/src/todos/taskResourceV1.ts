@@ -51,7 +51,9 @@ export type TaskResourcesListResponseV1 = z.infer<typeof TaskResourcesListRespon
 const taskResourceWriteFields = { expectedVersion: TaskResourceVersionV1Schema, content: TaskResourceContentV1Schema };
 export const TaskResourceAskEventV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.enum(['asked', 'taken', 'not_now']), accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
-    replacesAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId) }),
+    replacesAccountId: z.optional(TaskResourceAddressV1Schema.shape.ownerAccountId),
+    /** The Review given with the Task. The Home can't read it in an encrypted Task. */
+    reviewId: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('taken_back'), accountId: TaskResourceAddressV1Schema.shape.ownerAccountId,
     wasTaken: z.optional(z.literal(true)) }),
 ]));
@@ -110,6 +112,7 @@ export const TaskResourceErrorV1Schema = lazyZodSchema(() => z.enum([
   'task_not_found', 'task_content_unavailable', 'task_version_conflict', 'task_encryption_mode_mismatch', 'task_invalid_content',
   'task_has_discussion', 'task_promotion_required', 'task_access_forbidden', 'task_owner_grant_invalid', 'task_subject_not_found', 'task_share_required',
   'task_subject_ineligible', 'task_invalid_recipient_envelope', 'task_data_key_changed', 'team_authentication_required',
+  'review_handover_recipient_access_required', 'review_handover_task_owned',
 ]));
 export type TaskResourceErrorV1 = z.infer<typeof TaskResourceErrorV1Schema>;
 export const TaskResourceErrorResponseV1Schema = lazyZodSchema(() => z.strictObject({ error: TaskResourceErrorV1Schema }));

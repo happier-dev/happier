@@ -21,9 +21,11 @@ import { listTaskGrants, setTaskGrant, removeTaskGrant, readTaskRecipientCensus,
 
 function failureStatus(error: TaskResourceErrorV1): 400 | 403 | 404 | 409 {
     if (error === 'task_not_found') return 404;
-    if (error === 'task_access_forbidden' || error === 'team_authentication_required') return 403;
+    if (error === 'task_access_forbidden' || error === 'team_authentication_required'
+        || error === 'review_handover_recipient_access_required') return 403;
     if (error === 'task_version_conflict' || error === 'task_content_unavailable'
-        || error === 'task_data_key_changed' || error === 'task_has_discussion' || error === 'task_share_required') return 409;
+        || error === 'task_data_key_changed' || error === 'task_has_discussion' || error === 'task_share_required'
+        || error === 'review_handover_task_owned') return 409;
     return 400;
 }
 function sendResult(reply: FastifyReply, result: TaskResult<unknown>) {

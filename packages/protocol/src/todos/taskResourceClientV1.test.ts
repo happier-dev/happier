@@ -170,7 +170,7 @@ describe('resource-aware task operations', () => {
       { to: 'old-recipient', by: 'owner', at: 1 },
       { to: 'new-recipient', by: 'owner', at: 2,
         reviewHandover: { reviewId: 'review-1', roundOrdinal: 1 } },
-    )).toEqual({ kind: 'asked', accountId: 'new-recipient', replacesAccountId: 'old-recipient' });
+    )).toEqual({ kind: 'asked', accountId: 'new-recipient', reviewId: 'review-1', replacesAccountId: 'old-recipient' });
   });
   it.each(['plain', 'e2ee'] as const)('preserves stored fields and redacts inherited pauses when deleting a %s phase', async mode => {
     const ownerAccountId = 'owner';
