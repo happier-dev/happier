@@ -147,7 +147,7 @@ it.each(['their own computer', "another person's computer"] as const)('starts th
             operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
                 requesterExecutionIsolation: { protocolVersions: [1] } } } });
 
-        await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+        await runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: serverHttpBaseUrl }, async () => {
             const credentials = { token, encryption: null };
             const serverId = homeId;
             const target = { kind: 'machine' as const, machineId: machine.id };
