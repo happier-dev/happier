@@ -55,7 +55,7 @@ it('says how a tester’s checks ended when it could check nothing, and only an 
   const round = ReviewArtifactBodyV1Schema.parse(historicalRound).rounds[0]!;
   const reviewerId = round.reviewerIds[0]!;
   const reasonOf = (tryIt?: ReviewTryItReportV1) => projectReviewRoundReviewers({ ...round, reviewerOutcomes: [
-    { reviewerId, outcome: 'failed', reason: { reviewOutcome: 'failed' }, ...(tryIt ? { tryIt } : {}) }] }, undefined)[0]?.reason;
+    { reviewerId, outcome: 'failed', reason: { run: 'completed', reviewOutcome: 'failed' }, ...(tryIt ? { tryIt } : {}) }] }, undefined)[0]?.reason;
   const report = buildReviewTryItReportFixture({ story: 'blocked', recording: 'unavailable' });
   const blocked = { ...report, steps: report.steps.filter(step => step.scenarioId === 'share') };
   expect(reasonOf(blocked)).toBe(t('reviewWalkthrough.detail.appCheckFact', { results: [t('reviewWalkthrough.detail.tryIt.groupBlocked', { count: 1 })] }));

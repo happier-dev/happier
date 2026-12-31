@@ -34,7 +34,7 @@ async function openHome(stored: Readonly<{ received?: readonly unknown[]; waitin
   });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   dispose.push(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
-  dispose.push(publishServerHttpRuntimeOrigin(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'http'));
+  dispose.push(publishServerHttpRuntimeOrigin(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, 'https'));
   return { withdrawn };
 }
 
