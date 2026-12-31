@@ -289,6 +289,34 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     ]);
   });
 
+  it.each([
+    { action: 'browser.bridge.attachTab', command: 'attach_tab', input: { tabId: 7, browserSessionId: 'session' } },
+    { action: 'browser.bridge.detachAll', command: 'detach_all', input: {} },
+  ] as const)('reports a refusal and a pre-aborted request for $action', async ({ action, command, input }) => {
+    const server = await startControlServer();
+    const browser = await connectBrowser(server);
+    expect((await browser.post({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true } })).status).toBe(200);
+    const actions = createExtensionBridgeActionHandler({
+      bridge: server.bridge, custodianAccountId: 'acct-alice', featureGate: { isEnabled: () => true },
+    });
+    cleanups.push(() => actions.dispose());
+    const scope = { authenticatedLocalRootCustody: {
+      accountId: 'acct-alice', machineId: 'machine', installationId: 'install', serverIdentityId: 'server',
+    } };
+
+    const refused = actions.execute(action, input, scope);
+    const { requestId } = await browser.readCommand(command);
+    expect((await browser.post({
+      kind: 'bridge_reply', requestId, ok: false, error: 'The extension refused this command.',
+    })).status).toBe(200);
+    const aborted = await actions.execute(action, input, { ...scope, signal: AbortSignal.abort() });
+
+    expect({ refused: await refused, aborted }).toMatchObject({
+      refused: { ok: false, errorCode: 'bridge_command_failed', error: 'The extension refused this command.' },
+      aborted: { ok: false, errorCode: 'request_aborted' },
+    });
+  });
+
   it.each(['attachTab', 'detachAll'])('returns the active Firefox reply for %s and stays connected', async (command) => {
     const server = await startControlServer();
     const actions = createExtensionBridgeActionHandler({
