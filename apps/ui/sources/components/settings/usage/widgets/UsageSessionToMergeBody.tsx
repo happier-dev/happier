@@ -8,12 +8,14 @@ import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalen
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
 import { usageOtherColor } from '../usageAccent';
-import type { UsageBodyProps } from './usageBodyKit';
+import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { UsageBodyInsufficient, UsageCoverageLine, type UsageBodyProps } from './usageBodyKit';
 import { usageChartDayLabel, usageChartValuesLabels, useUsageChartHost } from './usageChartHost';
 import { formatUsageElapsedLong } from './usageHowYouWorkPresentation';
-import type { useUsageWork } from './useUsageWork';
-import type { UsageWorkOutcomeRow } from './usageWorkPresentation';
-import { UsageWorkSectionTitle, usageWorkPullRequestTitle } from './UsageWorkParts';
+import { useUsageWork } from './useUsageWork';
+import { usageWorkLinksNotice, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { UsageWorkPendingNotice, UsageWorkSectionTitle, usageWorkPullRequestTitle } from './UsageWorkParts';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 
 const DAY_MS = 86_400_000;
 
@@ -65,16 +67,44 @@ function mergeTicks(startMs: number, endMs: number, offset: number): UsageSessio
   return days;
 }
 
-/** "Session → merge": one merged pull request from its first Session on. Nothing stands here without a known time. */
-export function UsageSessionToMergeBody(props: Pick<UsageBodyProps, 'slice' | 'query' | 'serverId' | 'testID'> & Readonly<{
+type MergeChartProps = Pick<UsageBodyProps, 'slice' | 'query' | 'serverId' | 'testID'> & Readonly<{
   work: Pick<ReturnType<typeof useUsageWork>, 'summary' | 'sessionToMerge' | 'captioned' | 'format' | 'sessionLabel'>;
-}>) {
+}>;
+
+function useMergeStory({ slice, work: { summary, sessionToMerge } }: Pick<MergeChartProps, 'slice' | 'work'>): MergeStory | null {
+  return React.useMemo(() => summary && sessionToMerge ? readMergeStory(slice, summary.outcomes, sessionToMerge) : null, [slice, sessionToMerge, summary]);
+}
+
+/** "Session → merge" as a part of Outcomes: one merged pull request from its first Session on. Nothing stands here without a known time. */
+export function UsageSessionToMergeBody(props: MergeChartProps) {
+  const story = useMergeStory(props);
+  if (!story) return null;
+  return <View style={styles.section} testID={`${props.testID}.sessionToMerge`}>
+    <UsageWorkSectionTitle caption={usageWorkPullRequestTitle(story.row.outcome.pullRequest)}>{t('usage.board.work.sessionToMerge')}</UsageWorkSectionTitle>
+    <MergeChart {...props} story={story} />
+  </View>;
+}
+
+/** The same drawing as a card of its own, beside Cost per PR (lab `d2work` A): the frame carries the name and which pull request it is. */
+export function UsageSessionToMergeCard(props: UsageBodyProps) {
+  const work = useUsageWork(props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true });
+  const story = useMergeStory({ slice: props.slice, work });
+  const notice = usageWorkLinksNotice(props.slice, useUsageWidgetPageHasCoverageDetail());
+  useWidgetFrameBodyCaption(story ? usageWorkPullRequestTitle(story.row.outcome.pullRequest) : false);
+  return <View style={styles.card} testID={`${props.testID}.sessionToMerge`}>
+    {story ? <MergeChart {...props} work={work} story={story} />
+      // A page leaves the card out then; a copy placed elsewhere says why it draws nothing.
+      : <UsageBodyInsufficient testID={`${props.testID}.noMerge`} title={t(props.slice.workSummary?.mergedSessionCount ? 'usage.board.page.notMeasuredYet' : 'usage.board.charts.shippedEmptyTitle')} reason={notice.cause ?? undefined} />}
+    <UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine
+      slice={props.slice} sources={['work']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />} />
+  </View>;
+}
+
+function MergeChart(props: MergeChartProps & Readonly<{ story: MergeStory }>) {
   const { theme } = useUnistyles();
   const host = useUsageChartHost(props.serverId);
-  const { summary, sessionToMerge, captioned, format, sessionLabel } = props.work;
-  const story = React.useMemo(() => summary && sessionToMerge ? readMergeStory(props.slice, summary.outcomes, sessionToMerge) : null,
-    [props.slice, sessionToMerge, summary]);
-  if (!story) return null;
+  const { story } = props;
+  const { captioned, format, sessionLabel } = props.work;
   const { row, sessions } = story;
   const { pullRequest } = row.outcome;
   const parts = new Map(row.sessions.map(part => [part.sessionId, part]));
@@ -102,9 +132,7 @@ export function UsageSessionToMergeBody(props: Pick<UsageBodyProps, 'slice' | 'q
     merged: { atMs: story.mergedAtMs, label: t('usage.board.work.funnelMerged'), color: theme.colors.accent.purple },
     ticks: mergeTicks(story.startMs, story.endMs, props.query.timeZoneOffsetMinutes ?? 0),
   };
-  return <View style={styles.section} testID={`${props.testID}.sessionToMerge`}>
-    <UsageWorkSectionTitle caption={usageWorkPullRequestTitle(pullRequest)}>{t('usage.board.work.sessionToMerge')}</UsageWorkSectionTitle>
-    <UsageSessionToMerge theme={host.theme} paint={host.paint} model={model} testID={`${props.testID}.sessionToMergeChart`}
+  return <UsageSessionToMerge theme={host.theme} paint={host.paint} model={model} testID={`${props.testID}.sessionToMergeChart`}
       label={`${t('usage.board.work.sessionToMerge')} · ${usageWorkPullRequestTitle(pullRequest)}`}
       labels={{
         costSoFar: t('usage.board.work.costSoFar'), sessionsByAgent: t('usage.board.work.sessionsByAgent'),
@@ -112,10 +140,10 @@ export function UsageSessionToMergeBody(props: Pick<UsageBodyProps, 'slice' | 'q
           t('usage.board.work.timeToMerge', { duration: formatUsageElapsedLong(story.elapsedMs) })].join(' · '),
         sessionColumn: t('usage.board.work.funnelSessions'), agentColumn: t('usage.board.charts.agentColumn'),
         amountColumn: t(props.query.metric === 'cost' ? 'usage.cost' : 'usage.tokens'), values: usageChartValuesLabels(),
-      }} />
-  </View>;
+      }} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
+  card: { gap: 14, minWidth: 0 },
   section: { gap: theme.space.s10, paddingTop: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default, minWidth: 0 },
 }));

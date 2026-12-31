@@ -211,7 +211,7 @@ export function StorageAgentSessionsPage(props: Readonly<{
                     {dueRows?.length ? (
                         <ItemGroup header="none">
                             <Item testID="local-history-due-review" title={t('machineStorage.localHistory.dueCount', { count: dueRows.length })}
-                                onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory })} />
+                                onPress={() => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: refreshInventory, dueOnMachine: props.machineName })} />
                         </ItemGroup>
                     ) : null}
                     {sources.length ? (
@@ -328,7 +328,7 @@ function TickSpace() {
  * The columns' names, and the order: a column that can order the list says so (lab `lhTable`). A phone row carries its
  * facts beneath the title, so it has none to name.
  */
-function SessionTableHead(props: Readonly<{
+export function SessionTableHead(props: Readonly<{
     ticks: boolean;
     sort: Sort;
     onSort: (sort: Sort) => void;
@@ -371,7 +371,7 @@ function shortSessionId(id: string): string {
     return id.length > 12 ? `${id.slice(0, 4)}…${id.slice(-4)}` : id;
 }
 
-function AgentSessionRow(props: Readonly<{
+export function AgentSessionRow(props: Readonly<{
     row: LocalHistorySessionRowV1;
     source: LocalHistorySourceStatus | undefined;
     /** Two stores of one Agent carry the same mark, so their rows also say which. */

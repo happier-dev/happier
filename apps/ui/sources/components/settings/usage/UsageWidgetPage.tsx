@@ -388,7 +388,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       const admitted = read(instance.id);
       if (!admitted) continue;
       const reason = instance.definition.kind !== 'builtin' ? null : instance.definition.id === 'usage_outcomes'
-        ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
+        ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style)
         : instance.definition.id === 'usage_project_ledger' && admitted.style === 'workFlow'
           ? readUsageWorkFlowPlacementAbsence(admitted.slice, phone)
         : instance.definition.id === 'usage_plan_fit' && costsView && admitted.slice

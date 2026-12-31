@@ -40,7 +40,7 @@ import {
   usageWorkPullRequestTitleParts,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
-import { UsageSessionToMergeBody } from './UsageSessionToMergeBody';
+import { UsageSessionToMergeBody, UsageSessionToMergeCard } from './UsageSessionToMergeBody';
 import { UsageShippedStyleBody } from './UsageChartStyleBodies';
 import { usageStyleCardName } from './usageRhythmStyle';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
@@ -68,9 +68,10 @@ export function UsageOutcomesWidget(props: UsageBodyProps) {
 /** Sessions → merged PRs, and the exact amount each linked PR consumed. A PR opens into its Sessions. */
 function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
   const presentation = readUsageWorkOutcomesPresentation(props.slice);
-  return presentation.kind === 'ready'
-    ? props.presentation?.style === 'bought' ? <UsageOutcomesBought {...props} /> : <UsageOutcomesFacts {...props} />
-    : <UsageOutcomesEmpty {...props} presentation={presentation} />;
+  if (presentation.kind !== 'ready') return <UsageOutcomesEmpty {...props} presentation={presentation} />;
+  const style = props.presentation?.style;
+  return style === 'bought' ? <UsageOutcomesBought {...props} />
+    : style === 'sessionToMerge' ? <UsageSessionToMergeCard {...props} /> : <UsageOutcomesFacts {...props} />;
 }
 
 function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
@@ -209,15 +210,16 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   })));
   const linkedCount = summary.outcomes.length;
   const { period } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(props.slice.workSummary?.pullRequestsRead !== true ? joinUsageCaption(period)
+  // One card can hold the money each PR took and another the Session funnel (lab `d2work` A; Costs keeps only the first, lab `d2views` COST).
+  const perPr = props.presentation?.style === 'perPr';
+  const funnelOnly = props.presentation?.style === 'sessionsToPrs';
+  useWidgetFrameBodyCaption(funnelOnly || props.slice.workSummary?.pullRequestsRead !== true ? joinUsageCaption(period)
     : linkedCount === 0 ? t('usage.board.page.noneLinkedByEvidence') : t('usage.board.work.outcomesCaption', { count: linkedCount }));
   const { funnel } = summary;
-  // Costs keeps the money each PR took and leaves the Session funnel to Work (lab `d2views` COST "Cost per PR").
-  const perPr = props.presentation?.style === 'perPr';
   // One light step of the accent on every step and the accent itself on the last, the one the card is about.
   const step = usageAmountBarFill(appTheme);
   const byKey = new Map(summary.outcomes.map((row) => [row.key, row]));
-  const moneyGroups = partitionUsageWorkMoneyRows(summary.outcomes, props.query.metric);
+  const moneyGroups = funnelOnly ? [] : partitionUsageWorkMoneyRows(summary.outcomes, props.query.metric);
   const model: UsageOutcomesModel = { kind: 'work',
       funnel: perPr ? undefined : {
         label: t('usage.board.work.funnelLabel'),
@@ -337,10 +339,10 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   return <UsageOutcomesBody theme={theme} model={model} sectionGap={appTheme.space.s10} testID={`${props.testID}.outcomes`}
       sectionTitle={perPr ? undefined : <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>}
-      empty={<UsageBodyInsufficient testID={`${props.testID}.noPrs`} replacesContent={false}
+      empty={funnelOnly ? null : <UsageBodyInsufficient testID={`${props.testID}.noPrs`} replacesContent={false}
         title={t('usage.board.work.noPrsTitle')} reason={notice.cause ?? t('usage.board.work.noPrsReason')} />}
       coverage={<>
-        {perPr ? null : <UsageSessionToMergeBody slice={props.slice} query={props.query} serverId={props.serverId} testID={props.testID} work={read} />}
+        {perPr || funnelOnly ? null : <UsageSessionToMergeBody slice={props.slice} query={props.query} serverId={props.serverId} testID={props.testID} work={read} />}
         <UsageWorkPendingNotice notice={notice} testID={`${props.testID}.workProgress`} fallback={<UsageCoverageLine
           slice={props.slice}
           sources={['work']}

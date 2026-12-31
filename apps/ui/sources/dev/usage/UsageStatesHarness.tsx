@@ -108,13 +108,17 @@ const work = createUsageWorkHarnessSlice();
 const VIEWS = [
   ['work', 'What it bought', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'bought', false],
   ['work', 'Projects', 'usage_project_ledger', UsageProjectLedgerWidget, work.slice, work.query, null, false],
-  ['work', 'Which sessions were worth it', 'usage_session_value', UsageSessionValueWidget, work.slice, work.query, null, true],
-  ['work', 'Outcomes', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, null, true],
+  ['work', 'Cost per PR', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'perPr', true],
+  ['work', 'Session → merge', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'sessionToMerge', true],
+  ['work', 'Which sessions were worth it', 'usage_session_value', UsageSessionValueWidget, work.slice, work.query, null, false],
+  ['work', 'Sessions to merged PRs', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'sessionsToPrs', true],
+  ['work', 'Agent → project → outcome', 'usage_project_ledger', UsageProjectLedgerWidget, work.slice, work.query, 'workFlow', true],
+  ['work', 'Outcomes, as a copy keeps it', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, null, true],
   ['costs', 'Cost per PR', 'usage_outcomes', UsageOutcomesWidget, work.slice, work.query, 'perPr', true],
   ['coach', 'Coach', 'usage_coach', UsageCoachWidget, createUsageCoachHarnessSlice(empty), query, null, false],
   ['plans', 'Limits', 'usage_capacity', UsageCapacityWidget, plansAtRisk, query, null, false],
-  ['plans', 'Projections', 'usage_projections', UsageProjectionsWidget, plansAtRisk, query, null, true],
-  ['plans', 'Plan fit', 'usage_plan_fit', UsagePlanFitWidget, plansAtRisk, query, null, true],
+  ['plans', 'Projections', 'usage_projections', UsageProjectionsWidget, plansAtRisk, query, null, false],
+  ['plans', 'Plan fit', 'usage_plan_fit', UsagePlanFitWidget, plansAtRisk, query, null, false],
   ['plans', 'Resets', 'usage_resets', UsageResetPlannerWidget, plansAtRisk, query, null, false],
 ] as const;
 

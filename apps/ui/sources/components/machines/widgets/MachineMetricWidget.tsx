@@ -413,7 +413,7 @@ function MetricTile(
  * Wide and Medium keep the chart alone, Full adds per-core or the composition, and only Tall and Large have
  * the height for swap and the minute maximum's second line. The widget body already holds the frame's inset.
  */
-const METRIC_TILE_ROOM: Readonly<Record<WidgetSizeV1, VitalsTileRoom>> = Object.freeze({
+export const METRIC_TILE_ROOM: Readonly<Record<WidgetSizeV1, VitalsTileRoom>> = Object.freeze({
   small: { layout: 'stack', instruments: 'primary', chartMaximum: false, inset: false, chart: 'spark', fill: true, title: false },
   medium: { layout: 'stack', instruments: 'primary', chartMaximum: false, inset: false, chart: 'plot', fill: true, title: false },
   wide: { layout: 'side', instruments: 'primary', chartMaximum: false, inset: false, chart: 'plot', fill: true, title: false },

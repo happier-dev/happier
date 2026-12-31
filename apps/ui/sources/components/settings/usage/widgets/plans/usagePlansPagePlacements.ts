@@ -1,4 +1,4 @@
-import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { readUsageSessionToMerge, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { WidgetInstanceV1, WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -60,12 +60,15 @@ export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice, n
     ? 'planPricesMissing' : null;
 }
 
-export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice | undefined, shipped: boolean): UsagePagePlacementAbsence['reason'] | null {
+export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice | undefined, style: string | undefined): UsagePagePlacementAbsence['reason'] | null {
   if (!slice) return 'workAwaitingEvidence';
   // The binding keeps its read while folded. Only evidence the body can draw earns a slot.
-  if (shipped) {
+  if (style === 'shipped') {
     const model = projectUsageShippedModel(slice);
     if (model && model.total !== 0) return null;
+  } else if (style === 'sessionToMerge') {
+    // Without a merged pull request whose first Session is known there is no way to draw, and nothing went wrong.
+    if (readUsageWorkOutcomesPresentation(slice).kind === 'ready') return readUsageSessionToMerge(slice) ? null : 'workAwaitingEvidence';
   } else if (readUsageWorkOutcomesPresentation(slice).kind === 'ready') {
     return null;
   }

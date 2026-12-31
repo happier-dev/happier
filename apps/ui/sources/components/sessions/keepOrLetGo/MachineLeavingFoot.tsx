@@ -31,7 +31,7 @@ export default function MachineLeavingFoot(props: Readonly<{
         review.current = controller;
         fireAndForget(readLocalHistoryStatus({ ...target.key, signal: controller.signal }, {}).then(status => {
             if (controller.signal.aborted) return;
-            showLocalHistoryKeepSheet({ rows, target, sources: status.ok ? status.value.sources : undefined, beginDueReview: due.beginReview });
+            showLocalHistoryKeepSheet({ rows, target, sources: status.ok ? status.value.sources : undefined, beginDueReview: due.beginReview, dueOnMachine: machineName });
         }).finally(() => { if (review.current === controller) review.current = null; }), { tag: 'LeavingFoot.localHistory' });
     }, due.value?.incomplete ? due.retry : undefined);
 }

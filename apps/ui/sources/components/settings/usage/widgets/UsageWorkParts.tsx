@@ -172,6 +172,11 @@ export function usageWorkSessionOutcomeLine(
   return `${usageWorkPullRequestTitle(pullRequest)} · ${usageWorkPullRequestState(pullRequest)}`;
 }
 
+/** The same link in the comparison's own words (lab `d2work` "PR merged"): the Session is what the row is about, not the pull request's name. */
+export function usageWorkSessionOutcomeWords(row: Pick<UsageWorkSessionRow, 'outcomes'>): string {
+  return row.outcomes.length === 1 ? `${t('usage.board.work.prColumn')} ${usageWorkPullRequestState(row.outcomes[0]!.pullRequest)}` : usageWorkSessionOutcomeLine(row);
+}
+
 /**
  * Agent marks, then the witnessed Provider marks: two identities, never one inferred from the other. A lead keeps the
  * marks at their own width. With `fitWidth` (a row's trail, or the line under a name) the strip is one line that takes
@@ -363,6 +368,7 @@ export function UsageWorkSessionRows(
       label={t('usage.board.work.funnelSessions')}
       testID={props.testID}
       density="compact"
+      barless
       showProportionShares={false}
       valueFormatter={props.format}
       rowIds={shown.rows.map((part) => part.sessionId)}

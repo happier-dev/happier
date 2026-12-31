@@ -188,7 +188,8 @@ function resolveSummaryFreshness(
   return { kind: 'live' };
 }
 
-function VitalsContent(
+/** The card for one reading; the reads stay with {@link MachineVitalsWidget}. */
+export function VitalsContent(
   props: Readonly<{
     size: WidgetSizeV1;
     summary: MachineResourceSummaryV1;

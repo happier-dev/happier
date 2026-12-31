@@ -16,6 +16,7 @@ import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { useStorageCollect } from '@/components/machines/storage/StorageCollectToggle';
 import { repositoryOf, WorktreeGroup } from '@/components/machines/storage/StorageWorktreesPage';
+import { AGENT_SESSIONS_SPECIMEN_STATES, AgentSessionsSpecimen } from './AgentSessionsSpecimen';
 import type { StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -56,6 +57,7 @@ export const STORAGE_SPECIMEN_STATES = [
   'deleteVersions',
   'deleteAttachment',
   'worktrees',
+  ...AGENT_SESSIONS_SPECIMEN_STATES,
 ] as const;
 export type StorageSpecimenState = (typeof STORAGE_SPECIMEN_STATES)[number];
 
@@ -349,6 +351,11 @@ export function StorageSpecimen(
         moreFailure={SPECIMEN_MORE_FAILURE} namesFailure={SPECIMEN_NAMES_FAILURE} onRetryNames={NOOP} />;
     case 'deleteVersions':
       return <>{body(LAB)}<ConfirmOnMount open={OPEN_TRIM} /></>;
+    case 'agentSessions':
+    case 'letGoKept':
+    case 'letGoReview':
+    case 'letGoRefused':
+      return <AgentSessionsSpecimen state={props.state} now={now} />;
     case 'worktrees':
       return <WorktreesSpecimen now={now} />;
     case 'deleteAttachment':

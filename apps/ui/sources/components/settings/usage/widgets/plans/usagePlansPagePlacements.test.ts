@@ -87,27 +87,27 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
     const withoutEvidence = { ...slice, sources: slice.sources.filter(source => source.source !== 'work') };
     expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
       ...withoutEvidence.sources, { source: 'work', status: 'error', errorCode: 'machine_offline' },
-    ] }, true)).toEqual({ kind: 'unreachable', count: null });
-    for (const shipped of [false, true]) {
+    ] }, 'shipped')).toEqual({ kind: 'unreachable', count: null });
+    for (const style of [undefined, 'shipped', 'sessionToMerge']) {
       expect.soft(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
         ...withoutEvidence.sources, { source: 'work', status: 'pending', unreadSessions: { machine_unavailable: 1747 } },
-      ] }, shipped)).toEqual({ kind: 'unreachable', count: 1747 });
+      ] }, style)).toEqual({ kind: 'unreachable', count: 1747 });
     }
     for (const status of ['pending', 'not_loaded', 'available'] as const) {
       expect.soft(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
         ...withoutEvidence.sources, { source: 'work', status },
-      ] }, true)).toBe('workAwaitingEvidence');
+      ] }, 'shipped')).toBe('workAwaitingEvidence');
     }
-    expect.soft(readUsageOutcomesPlacementAbsence(withoutEvidence, true)).toBe('workAwaitingEvidence');
-    expect.soft(readUsageOutcomesPlacementAbsence(undefined, true)).toBe('workAwaitingEvidence');
+    expect.soft(readUsageOutcomesPlacementAbsence(withoutEvidence, 'shipped')).toBe('workAwaitingEvidence');
+    expect.soft(readUsageOutcomesPlacementAbsence(undefined, 'shipped')).toBe('workAwaitingEvidence');
     const empty = { period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, attributionBasis: 'contribution_count' as const,
       linkedMergedCount: 0, mergedInPeriodCount: 0, outsidePeriodMergedCount: 0, undatedMergedCount: 0, mergeWeeks: [], outcomes: [] };
-    expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, mergedOutcomes: empty }, true)).toBe('workAwaitingEvidence');
+    expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, mergedOutcomes: empty }, 'shipped')).toBe('workAwaitingEvidence');
     expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, mergedOutcomes: {
       ...empty, linkedMergedCount: 1, mergedInPeriodCount: 1,
       mergeWeeks: [{ bucketStartMs: 0, bucketEndMs: 1_000, count: 1 }],
       outcomes: [{ key: 'repo#1', mergedAtMs: 500, attribution: 'unknown', agentContributions: [], leadingAgentIds: [] }],
-    } }, true)).toBeNull();
+    } }, 'shipped')).toBeNull();
   });
 
   it('leaves the Work flow off a phone, and off any page before there is work to draw, without a reason to explain', () => {

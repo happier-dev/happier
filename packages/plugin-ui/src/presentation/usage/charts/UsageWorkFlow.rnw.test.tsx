@@ -128,6 +128,17 @@ it('keeps a Project name whole beside a long outcome sentence on a wide card', (
   } finally { view.unmount(); }
 });
 
+it('says on half a page what each outcome amounts to, and only the names before it (lab d2work A)', () => {
+  const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={500} label="Flow"
+    testID="flow" model={model} agentMarks={new Map()} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Cost',
+      amount: value => `$${value}`, values: { show: 'Exact values', hide: 'Hide' } }} />);
+  try {
+    const drawn = [...view.container.querySelectorAll('svg text')].map(node => node.textContent);
+    expect(drawn).toEqual(expect.arrayContaining(['claude', 'app', 'merged  $40', 'not linked  $60']));
+    expect(drawn.filter(text => text?.includes('$'))).toHaveLength(2);
+  } finally { view.unmount(); }
+});
+
 it('lights every band of the selected Agent and no other', () => {
   const view = mountThroughReactNativeWeb(<UsageWorkFlow theme={theme} paint={{ accent: '#007aff', paper: '#fff', dark: false }} width={1000} label="Flow" testID="flow"
     model={model} labels={{ agentColumn: 'Agent', projectColumn: 'Project', outcomeColumn: 'Outcome', amountColumn: 'Tokens', amount: value => String(value),

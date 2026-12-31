@@ -98,7 +98,7 @@ export function StorageAgentSessionsBlock({ history, machineName, compact, onOpe
             {dueRows?.length ? (
                 <StorageHint icon="info" text={`${t('machineStorage.localHistory.dueCount', { count: dueRows.length })}.`} action={{
                     label: t('approvals.review'), testID: 'machine-storage-kept-review',
-                    onPress: () => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: totals.retry }),
+                    onPress: () => showLocalHistoryKeepSheet({ rows: dueRows, sources, target, beginDueReview: due.beginReview, onChanged: totals.retry, dueOnMachine: machineName }),
                 }} />
             ) : null}
         </>

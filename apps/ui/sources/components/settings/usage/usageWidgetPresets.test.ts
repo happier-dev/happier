@@ -94,17 +94,19 @@ describe('Usage host fragment presets', () => {
         // Usage: Daily beside the token mix, tokens over time, models beside machines (lab d2views-TOK).
         expect(bandsOf('usage')).toEqual([[['usage_daily'], ['usage_efficiency']], [['usage_flow']],
             [['usage_breakdowns'], ['usage_breakdowns']]]);
-        // Work leads with what it bought and closes with the ledger's own sums drawn from Agent to project to outcome (lab d2work A).
-        expect(bandsOf('work')).toEqual([[['usage_outcomes']], [['usage_project_ledger']], [['usage_session_value'], ['usage_outcomes']], [['usage_project_ledger']]]);
+        // Work (lab d2work A): what it bought, the Projects, Cost per PR beside Session → merge, the Sessions compared, then the funnel beside the flow.
+        expect(bandsOf('work')).toEqual([[['usage_outcomes']], [['usage_project_ledger']], [['usage_outcomes'], ['usage_outcomes']],
+            [['usage_session_value']], [['usage_outcomes'], ['usage_project_ledger']]]);
         const work = flattenWidgetLayoutWidgetsV1(presets.find(preset => preset.id === 'work')!.items).map(row => row.instance.bindings);
-        expect([work[0]!.style, work[1]!.style, work.at(-1)!.style]).toEqual([{ kind: 'value', value: 'bought' }, { kind: 'value', value: 'ledger' }, { kind: 'value', value: 'workFlow' }]);
+        expect(work.map(bindings => bindings.style)).toEqual(['bought', 'ledger', 'perPr', 'sessionToMerge', undefined, 'sessionsToPrs', 'workFlow']
+            .map(value => value && { kind: 'value', value }));
         // How you work: per-agent rows pair with per-agent rows and summaries with summaries, each pair its own band so
         // the cards beside each other share their edges (owner 12-20, N3).
         expect(bandsOf('how-you-work')).toEqual([[['usage_rhythm']], [['usage_human_loop']], [['usage_parallel'], ['usage_run_length']],
             [['usage_planet'], ['usage_recap']], [['usage_rhythm'], ['usage_rhythm']]]);
-        // Plans (lab p2sheet-D, a two-column sheet): Limits leads, where each live window lands beside what each plan is
-        // worth (two short lists), then the reset planner across the days as its own band (acceptance 11-21 #3).
-        expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections'], ['usage_plan_fit']], [['usage_resets']]]);
+        // Plans: Limits leads, then where each live window lands, what each plan is worth on one line each (lab p2fit F2), and the
+        // reset planner across the days (acceptance 11-21 #3).
+        expect(bandsOf('plans')).toEqual([[['usage_capacity']], [['usage_projections']], [['usage_plan_fit']], [['usage_resets']]]);
         // Recap (lab urecap-M, PLAN §4.7 urecap monthly/year) is one report: the sentence and its one fact row, then the
         // period's chart second, then night work. Period summary would repeat the fact row, so it is not mounted (77B V12/V14).
         // The period by Agent is drawn inside the report, second, before its highlights (acceptance 78 N4).

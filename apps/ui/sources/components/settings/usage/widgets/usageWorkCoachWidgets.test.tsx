@@ -67,6 +67,7 @@ import { UsageSessionPageHost, useUsageSessionRows } from './usageBodyKit';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
+import { readUsageOutcomesPlacementAbsence } from './plans/usagePlansPagePlacements';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { PolicyValueSelect } from '@/components/machines/policy/PolicyValueSelect';
@@ -2769,7 +2770,7 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(
       <UsageSessionValueWidget {...props} slice={withFixtureWorkAccounting({ ...slice, work: draftWork })} id="usage_session_value" testID="draft-value" />,
     );
-    expect(screen.getTextContent()).toContain(`${witness.pullRequest!.title} · ${t('usage.board.work.state_draft')}`);
+    expect(screen.getTextContent()).toContain(`${t('usage.board.work.prColumn')} ${t('usage.board.work.state_draft')}`);
   });
 
   it('outcomes shows the exact PR and the session funnel', async () => {
@@ -3784,11 +3785,36 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       // Beside such times, one counted from the opening would read as the same measure.
       expect(line(part, 2480)).not.toContain(mergedIn(1));
 
-      const none = await show(read({ evidence: merged }));
+      const untimed = read({ evidence: merged });
+      // Its own card leaves the page then, while Cost per PR stays.
+      expect(readUsageOutcomesPlacementAbsence(untimed, 'sessionToMerge')).toBe('workAwaitingEvidence');
+      expect(readUsageOutcomesPlacementAbsence(untimed, 'perPr')).toBeNull();
+      const none = await show(untimed);
       expect(line(none, 2471)).toContain(mergedIn(1));
       expect(figure(none)).toBeUndefined();
       expect(none.findAllByType(UsageSessionToMerge)).toHaveLength(0);
       expect(none.getTextContent()).not.toContain(t('usage.board.work.sessionToMerge'));
+    });
+
+    it('gives Cost per PR, Session \u2192 merge and the funnel a card each, and compares the Sessions side by side on a wide page (lab d2work A)', async () => {
+      const keeping = (work: UsageWorkEvidence, addedLines: number): UsageWorkEvidence => ({ ...work,
+        retainedChange: { targetSha: 'd'.repeat(40), method: 'changed_file_tree_comparison', status: 'retained', addedLines, removedLines: 0 } });
+      const slice = read({ evidence: [keeping(linked('s1', 'glass', 2471, 'merged', 3 * DAY), 4000), keeping(linked('s2', 'pricing-copy', 2480, 'merged'), 1)],
+        sessionStarts: [{ sessionId: 's1', startedAtMs: 2.4 * DAY }] });
+      const card = (style: string) => <UsageOutcomesWidget {...props} query={monthQuery} slice={slice} id="usage_outcomes" testID={style} presentation={{ style }} />;
+      const screen = await renderScreen(placed(1000, <>{card('perPr')}{card('sessionToMerge')}{card('sessionsToPrs')}
+        <UsageSessionValueWidget {...props} query={monthQuery} slice={slice} id="usage_session_value" testID="value" /></>));
+      expect(screen.findAllByType(RankedRows).map(rows => String(rows.props.testID)).filter(id => id.endsWith('.prs'))).toEqual(['perPr.prs']);
+      expect(screen.findAllByType(UsageSessionToMerge).map(chart => chart.props.testID)).toEqual(['sessionToMerge.sessionToMergeChart']);
+      expect(screen.findAllByType(OutcomeFunnel).map(funnel => funnel.props.testID)).toEqual(['sessionsToPrs.funnel']);
+      // The comparison says what came of a Session, not which pull request it was.
+      const words = `${t('usage.board.work.prColumn')} ${t('usage.board.work.state_merged')}`;
+      const most = screen.findAllByType(HappierDataRows).find(node => node.props.testID === 'value.most')!;
+      expect(most.props.rows[0]![2]).toBe(`${t('usage.board.work.linesKeptCount', { count: 4000, lines: '4,000' })} \u00b7 ${words}`);
+      expect(screen.findByType(OutcomeScatter).props.points.map((point: { annotation?: string }) => point.annotation)).toEqual([words, words]);
+      expect(screen.findByTestId('value.sides')).toBeTruthy();
+      const half = await renderScreen(placed(480, <UsageSessionValueWidget {...props} query={monthQuery} slice={slice} id="usage_session_value" testID="value" />));
+      expect(half.findByTestId('value.sides')).toBeNull();
     });
   });
 

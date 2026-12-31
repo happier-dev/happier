@@ -31,18 +31,23 @@ export const USAGE_RECORDS_STYLE_NAME = 'usage.board.charts.inputPersonalRecords
 /** The Project ledger's drawn Style is not a ledger: it names its three columns. */
 export const USAGE_WORK_FLOW_STYLE_NAME = 'usage.board.work.flowTitle';
 
-/** The Outcomes Style that counts what the period bought names that question, not "Outcomes". */
-export const USAGE_WORK_BOUGHT_STYLE_NAME = 'usage.board.work.boughtTitle';
+/** Outcomes shows its parts as cards of their own (lab `d2work` A, `d2views` COST): each names the question it answers, not "Outcomes". */
+const USAGE_WORK_OUTCOMES_STYLE_NAME = {
+  bought: 'usage.board.work.boughtTitle',
+  perPr: 'usage.board.work.prLabel',
+  sessionToMerge: 'usage.board.work.sessionToMerge',
+  sessionsToPrs: 'usage.board.work.funnelLabel',
+} as const;
 
-/** Costs shows two parts of a wider widget as cards of their own (lab `d2views` COST): each names what it holds. */
-export const USAGE_WORK_PER_PR_STYLE_NAME = 'usage.board.work.prLabel';
+/** Costs shows the money by its basis as a card of its own (lab `d2views` COST). */
 export const USAGE_COST_BASIS_STYLE_NAME = 'usage.board.page.basisTitle';
 
 /** The card name a widget's Style gives it, decided before the body reads, so the frame title never changes on arrival. */
 export function usageStyleCardName(widgetId: string, style: string | undefined) {
   if (widgetId === 'usage_rhythm') return usageRhythmStyleName(style);
   if (widgetId === 'usage_project_ledger') return style === 'workFlow' ? USAGE_WORK_FLOW_STYLE_NAME : null;
-  if (widgetId === 'usage_outcomes') return style === 'bought' ? USAGE_WORK_BOUGHT_STYLE_NAME : style === 'perPr' ? USAGE_WORK_PER_PR_STYLE_NAME : null;
+  if (widgetId === 'usage_outcomes') return style !== undefined && Object.hasOwn(USAGE_WORK_OUTCOMES_STYLE_NAME, style)
+    ? USAGE_WORK_OUTCOMES_STYLE_NAME[style as keyof typeof USAGE_WORK_OUTCOMES_STYLE_NAME] : null;
   if (widgetId === 'usage_cost_facts') return style === 'basis' ? USAGE_COST_BASIS_STYLE_NAME : null;
   return widgetId === 'usage_recap' && style === 'personalRecords' ? USAGE_RECORDS_STYLE_NAME : null;
 }

@@ -70,6 +70,8 @@ const BUILTIN_LABEL_KEYS = {
   Shipped: 'usage.board.charts.inputShipped',
   'What it bought': 'usage.board.work.boughtTitle',
   'Cost per PR': 'usage.board.work.prLabel',
+  'Session → merge': 'usage.board.work.sessionToMerge',
+  'Sessions to merged PRs': 'usage.board.work.funnelLabel',
   'Cost facts': 'usage.widgets.usage_cost_facts',
   'Cost by basis': 'usage.board.page.basisTitle',
   'Project ledger': 'usage.widgets.usage_project_ledger',

@@ -138,10 +138,31 @@ export function readLocalHistoryKeepDays(row: LocalHistorySessionRowV1, source: 
     return source.retention.currentDays ?? source.retention.defaultDays;
 }
 
+/** The one Agent, by name and period, whose own cleanup takes all of these kept logs; null where they differ or it isn't known. */
+export function readLocalHistoryReviewAgent(rows: readonly LocalHistorySessionRowV1[], sources: ReadonlyMap<string, LocalHistorySourceStatus>) {
+    const agents = rows.map(row => {
+        const source = sources.get(localHistorySourceKey(row.source));
+        return { label: source?.label, days: readLocalHistoryKeepDays(row, source) };
+    });
+    const [first] = agents;
+    if (!first?.label || first.days === null || agents.some(agent => agent.label !== first.label || agent.days !== first.days)) return null;
+    return { label: first.label, days: formatLocalHistoryDays(first.days) };
+}
+
 /** What Let go leads to for a log kept without a date, or null where no cleanup would take it. */
 export function describeOpenEndedLetGo(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): string | null {
     if (!isLocalHistoryKeptOpenEnded(row) || !source || source.retention || source.olderThanDays === null) return null;
     return t('machineStorage.localHistory.letGoToTrash', { days: formatLocalHistoryDays(source.olderThanDays) });
+}
+
+/** The Keep card's facts (lab `lhKeep`): how big, how many subagents, whether it is linked, then when it leaves. */
+export function describeLocalHistoryCard(row: LocalHistorySessionRowV1, source: LocalHistorySourceStatus | undefined): string {
+    return [
+        row.sizeBytes === null ? null : formatMachineBytes(row.sizeBytes, 'storage'),
+        row.subagentTranscripts ? t('machineStorage.localHistory.subagents', { count: row.subagentTranscripts }) : null,
+        row.linkedSessionId ? t('machineStorage.localHistory.linked') : null,
+        row.leavesAtMs === null ? describeOpenEndedLetGo(row, source) : describeLocalHistoryLeaving(row, row.leavesAtMs, source),
+    ].filter(Boolean).join(' · ');
 }
 
 /**

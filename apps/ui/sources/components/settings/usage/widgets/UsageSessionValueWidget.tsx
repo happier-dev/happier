@@ -36,10 +36,12 @@ import {
   UsageWorkMarks,
   UsageWorkSectionTitle,
   usageWorkLinksNotice,
-  usageWorkSessionOutcomeLine,
+  usageWorkSessionOutcomeWords,
 } from './UsageWorkParts';
 
 const SCATTER_MIN_WIDTH_PX = 360;
+/** From here on the comparison and its lists stand side by side, a half of the page each (lab `d2work` A). */
+const SIDE_BY_SIDE_FROM_PX = 860;
 /** The scatter's identity slots (lab `kitcharts`): three Agents, everything else is Other. */
 const SCATTER_AGENT_SLOTS = 3;
 
@@ -82,7 +84,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const { summary, format, cell, datum, basisLabel, captioned, sessionLabel, navigateSession } = workPresentation;
   const linksRead = readUsageWorkOutcomesEvidence(props.slice, 'work') === 'observed';
   const outcomeLine = (row: UsageWorkSessionRow) =>
-    linksRead || row.outcomes.length > 0 ? usageWorkSessionOutcomeLine(row) : undefined;
+    linksRead || row.outcomes.length > 0 ? usageWorkSessionOutcomeWords(row) : undefined;
   const worth = React.useMemo(() => summary && !props.query.session
     ? projectUsageSessionWorth(summary.sessions, props.query.metric) : null, [summary, props.query.session, props.query.metric]);
   const ends = worth ? [
@@ -191,11 +193,9 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
     />
   );
   const othersTitle = noneLinked ? t('usage.board.work.unlinkedTitle') : t('usage.board.work.sessionsColumn');
-  return (
-    <View style={styles.body} testID={`${props.testID}.value`}>
-      {/* The card starts with its rows; its promise is the gallery's description (design clarity 1203 #30). */}
-      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
-      {showScatter && worth ? worth.plots.map(plot => {
+  const plots = showScatter && worth ? worth.plots : [];
+  const sideBySide = width >= SIDE_BY_SIDE_FROM_PX && plots.length > 0 && ends.length > 0;
+  const comparison = plots.map(plot => {
         const usedSlots = slots.filter(agentId => plot.rows.some(row => slotOf(row) === agentId));
         const costliest = plot.rows.reduce((best, row) => row.amount > best.amount ? row : best);
         const fullest = plot.rows.reduce((best, row) => row.linesKept.lines > best.linesKept.lines ? row : best);
@@ -249,7 +249,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
             };
           })}
         />
-      ); }) : null}
+      ); });
+  const lists = <>
       {ends.map((group, index) => (
         <View key={group.id} style={styles.group}>
           <UsageWorkSectionTitle quiet caption={index === 0 && props.query.metric === 'cost' ? t('usage.board.work.worthCaption') : undefined}>
@@ -270,6 +271,15 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
             onToggle={() => setShowAll(current => !current)} />
         </View>
       ) : null}
+  </>;
+  return (
+    <View style={styles.body} testID={`${props.testID}.value`}>
+      {/* The card starts with its rows; its promise is the gallery's description (design clarity 1203 #30). */}
+      <UsageWorkAutopsyBody {...props} workPresentation={workPresentation} testID={`${props.testID}.autopsy`} />
+      {sideBySide ? <View style={styles.sides} testID={`${props.testID}.sides`}>
+        <View style={styles.side}>{comparison}</View>
+        <View style={[styles.side, styles.sideLists]}>{lists}</View>
+      </View> : <>{comparison}{lists}</>}
       {/* Sessions this view has not counted yet follow the counted ones: Browse is the ledger's next step, not a
           label above its value (sweep 1110 #25). */}
       {outside}
@@ -286,4 +296,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
 const styles = StyleSheet.create((theme) => ({
   body: { gap: 14, minWidth: 0 },
   group: { gap: theme.space.s6 },
+  sides: { flexDirection: 'row', gap: theme.space.s16, minWidth: 0 },
+  side: { flex: 1, gap: 14, minWidth: 0 },
+  // The page's own hairline between two halves, so the lists read as the second cell the lab gives them.
+  sideLists: { paddingLeft: theme.space.s16, borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.default },
 }));

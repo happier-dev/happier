@@ -863,15 +863,24 @@ describe('MachineStorageTab', () => {
             await act(async () => { screen.findByTestId(`${cleanupId}-switch`)!.props.onValueChange(on); });
         };
 
-        it('keeps the ticked Session logs that leave from the pile, and offers it on the row only where no box can', async () => {
+        it.each([1000, 390])('at %i, keeps one ticked Session log from the pile, and offers it on the row only where no box can', async (width) => {
             const claude = { agentId: 'claude', sourceKey: 'native' };
             const leavesAtMs = Date.now() + 3 * 86400_000;
+            const kept: unknown[] = [];
             const { screen } = await mountLogs({
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.keep) return undefined;
+                    kept.push(rpc.payload?.items);
+                    return { changed: 1 };
+                },
                 sources: [{ source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true }],
                 rows: [logRow('leaves', claude, 'caution', 'not_rebuildable', { leavesAtMs }), logRow('stays', claude, 'caution', 'not_rebuildable'),
                     logRow('linked', claude, 'forbidden', 'facts_unavailable', { leavesAtMs, linkedSessionId: 'happier-1' })],
             });
             await seen(() => expect(screen.findByTestId('local-history-session-stays-collect')).not.toBeNull());
+            await act(async () => {
+                screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width } } });
+            });
             expect(screen.findByTestId('local-history-session-leaves-keep')).toBeNull();
             expect(screen.findByTestId('local-history-session-linked-keep')).not.toBeNull();
             await act(async () => { screen.pressByTestId('local-history-session-stays-collect'); });
@@ -882,6 +891,9 @@ describe('MachineStorageTab', () => {
             await act(async () => { screen.pressByTestId('machine-storage-pile-keep'); });
             const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as unknown as { props: { rows: LocalHistorySessionRowV1[] } };
             expect(shown.props.rows.map(row => row.remoteSessionId)).toEqual(['leaves']);
+            const { sheet } = await openKeepSheet();
+            await sheet.pressByTestIdAsync('keep-stack-keep');
+            await seen(() => expect(kept).toEqual([[{ source: claude, remoteSessionId: 'leaves' }]]));
         });
 
         it('offers Undo immediately after moving only part of the Agent Sessions pile', async () => {
@@ -1366,6 +1378,8 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
         await vi.waitFor(() => expect(sheet.getTextContent()).toContain('The last native reply'));
+        // The card says how big the log is beside when it leaves (lab `lhKeep`).
+        expect(sheet.getTextContent()).toContain(`${formatMachineBytes(GB, 'storage')} · ${t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(row.leavesAtMs!) })}`);
         expect(transcriptReads()).toHaveLength(1);
         await sheet.pressByTestIdAsync('keep-stack-keep');
         await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
@@ -1541,6 +1555,49 @@ describe('MachineStorageTab', () => {
         expect(submitted()).toEqual([items, items]);
     });
 
+    it.each(['one Agent', 'several Agents'])('names the Agent that removes the kept logs in the due review of %s', async (agents) => {
+        const claude = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const gemini = { agentId: 'gemini', sourceKey: 'native' };
+        const retention = { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true };
+        const rows: LocalHistorySessionRowV1[] = [claude, agents === 'one Agent' ? claude : gemini].map((source, i) => ({
+            source, remoteSessionId: `due-${i}`, title: `Due Session ${i}`, project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        }));
+        const dueAt = Date.now() - 10_000;
+        const stored = { storage: 'files' as const, canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB, retention };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: dueAt },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return {
+                sources: [{ source: claude, label: 'Claude Code', ...stored }, { source: gemini, label: 'Gemini', ...stored }], keptDueAtMs: dueAt,
+            } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: rows.length };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows };
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Gemini'));
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+        const setChrome = vi.fn();
+        const sheet = await renderScreen(<shown.component {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
+        const never = t('machineStorage.localHistory.neverDescription', { label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }) });
+        const onItsDate = t('machineStorage.localHistory.letGoOnItsDate', { label: 'Claude Code' });
+        if (agents === 'one Agent') {
+            expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({
+                title: t('machineStorage.localHistory.dueTitle', { count: 2, machine: 'leeroy-mbp' }),
+                subtitle: t('machineStorage.localHistory.dueExplained', { label: 'Claude Code', days: '30 days' }),
+            });
+            expect(sheet.getTextContent()).toContain(onItsDate);
+        } else {
+            expect(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: t('machineStorage.localHistory.keepTitle', { count: 2 }), subtitle: null });
+            expect(sheet.getTextContent()).toContain(never);
+            expect(sheet.getTextContent()).not.toContain(onItsDate);
+        }
+        expect(sheet.findByTestId('local-history-keep-never')).not.toBeNull();
+    });
+
     it('sets Never from the Keep review for that card’s native source', async () => {
         const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const unrelated = { agentId: 'claude', sourceKey: 'claudeConfig::work' };
@@ -1578,8 +1635,6 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const onClose = vi.fn();
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={onClose} />);
-        expect(sheet.getTextContent()).toContain(t('machineStorage.localHistory.neverDescription', {
-            label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }) }));
         await sheet.pressByTestIdAsync('local-history-keep-never');
         await vi.waitFor(() => {
             expect(onClose).toHaveBeenCalledOnce();

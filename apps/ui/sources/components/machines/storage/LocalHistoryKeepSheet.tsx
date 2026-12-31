@@ -17,8 +17,8 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
-    describeLocalHistoryLeaving, describeNeverRetention, describeOpenEndedLetGo, formatLocalHistoryDays, isLocalHistoryKeptOpenEnded, localHistoryFailureMessage,
-    localHistorySourceKey, readLocalHistoryKeepDays, readNeverRetentionChoice, type LocalHistorySourceStatus,
+    describeLocalHistoryCard, describeNeverRetention, formatLocalHistoryDays, isLocalHistoryKeptOpenEnded, localHistoryFailureMessage,
+    localHistorySourceKey, readLocalHistoryKeepDays, readLocalHistoryReviewAgent, readNeverRetentionChoice, type LocalHistorySourceStatus,
 } from './localHistoryPresentation';
 
 export function localHistoryRowKey(row: LocalHistorySessionRowV1): string {
@@ -31,6 +31,8 @@ type SheetProps = Readonly<{
     target: Pick<ReturnType<typeof useMachineLocalHistory>, 'key' | 'keep' | 'letGo' | 'setNever'>;
     beginDueReview: ReturnType<typeof useLocalHistoryDue>['beginReview'];
     onChanged?: () => void;
+    /** Set for the review of kept logs whose date has come near: the computer they leave (lab `lhKeep`). */
+    dueOnMachine?: string | null;
 }>;
 
 export function showLocalHistoryKeepSheet(props: SheetProps): void {
@@ -98,6 +100,8 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         reads.current.set(id, pending);
         return pending;
     }, [key, rows]);
+    const reviewAgent = React.useMemo(() => props.dueOnMachine ? readLocalHistoryReviewAgent(props.rows, sources) : null,
+        [props.dueOnMachine, props.rows, sources]);
     const openEnded = props.rows.every(isLocalHistoryKeptOpenEnded);
     const items = React.useMemo(() => props.rows.map(row => {
         const sourceKey = localHistorySourceKey(row.source);
@@ -106,8 +110,9 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         return {
             id: localHistoryRowKey(row),
             title: row.title || row.remoteSessionId,
+            agentId: row.source.agentId,
             subtitle: row.project ?? source?.label ?? null,
-            meta: row.leavesAtMs === null ? describeOpenEndedLetGo(row, source) : describeLocalHistoryLeaving(row, row.leavesAtMs, source),
+            meta: describeLocalHistoryCard(row, source),
             keepLabel: days === null ? undefined : t('machineStorage.localHistory.keepCard', { days: formatLocalHistoryDays(days) }),
             keepHint: t(days === null ? 'machineStorage.localHistory.keepOpenEndedHint' : 'machineStorage.localHistory.keepHint'),
         };
@@ -147,11 +152,12 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         const row = rows.get(item.id);
         const source = row && sources.get(localHistorySourceKey(row.source));
         const choice = readNeverRetentionChoice(source?.retention ?? null);
-        if (!source || !choice) return null;
-        const label = t('machineStorage.localHistory.keepNever');
-        const { source: sourceRef } = source;
+        if (reviewAgent) return retentionFooter(t('machineStorage.localHistory.letGoOnItsDate', { label: reviewAgent.label }), source && choice ? source : null);
+        return source && choice ? retentionFooter(describeNeverRetention(source.label, choice.neverDays), source) : null;
+    }
 
-        async function setNever() {
+    function retentionFooter(note: string, neverFor: LocalHistorySourceStatus | null) {
+        async function setNever({ source: sourceRef }: LocalHistorySourceStatus) {
             setSavingRetention(true);
             try {
                 const result = await writeChange(() => props.target.setNever(sourceRef), () => true);
@@ -167,15 +173,18 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
         }
 
         return <View style={styles.retentionFooter}>
-            <Text style={styles.retentionNote}>{describeNeverRetention(source.label, choice.neverDays)}</Text>
-            <TextLinkButton label={label} size="meta" testID="local-history-keep-never" disabled={savingRetention}
-                onPress={() => fireAndForget(setNever(), { tag: 'LocalHistoryKeepSheet.setNever' })} />
+            <Text style={styles.retentionNote}>{note}</Text>
+            {neverFor ? <TextLinkButton label={t('machineStorage.localHistory.keepNever')} size="meta" testID="local-history-keep-never" disabled={savingRetention}
+                onPress={() => fireAndForget(setNever(neverFor), { tag: 'LocalHistoryKeepSheet.setNever' })} /> : null}
         </View>;
     }
 
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" setChrome={props.setChrome}
-            title={done ? undefined : openEnded ? t('machineStorage.localHistory.keptTitle') : t('machineStorage.localHistory.keepTitle', { count: items.length })}
+            title={done ? undefined : openEnded ? t('machineStorage.localHistory.keptTitle')
+                : reviewAgent && props.dueOnMachine ? t('machineStorage.localHistory.dueTitle', { count: items.length, machine: props.dueOnMachine })
+                    : t('machineStorage.localHistory.keepTitle', { count: items.length })}
+            subtitle={done || !reviewAgent ? undefined : t('machineStorage.localHistory.dueExplained', reviewAgent)}
             progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide([item], 'keep')} onLetGo={items => decide(items, 'letGo')}
