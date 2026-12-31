@@ -621,10 +621,10 @@ export default {
       type: 'custom',
       id: 'keep-how',
       title: 'It worked.<br>Keep how.',
-      lede: 'Something went smoothly for once. Press <b>Use again</b> before anybody forgets: the setup, the team or the steps, for the next time and the next person.',
+      lede: 'Something went smoothly for once. Press <b>Use again</b> before anybody forgets: the setup, the team, the steps or the know-how, for the next time and the next person.',
       html: `${sheet.html}${facts([
-        ['You choose what comes along', 'The setup, the same team, or the steps as a Workflow. It opens first, and nothing is saved before you say so.'],
-        ['What stays out', 'Chats, private folders, keys and permissions from last time. What the next person has to bring is named.'],
+        ['You choose what comes along', 'The setup, the same team, the steps as a Workflow, or how it was done as a Skill. It opens first, and nothing is saved before you say so.'],
+        ['What stays out', 'Chats, private folders, keys and permissions from last time. A Skill keeps the words you pick, without keys. What the next person has to bring is named.'],
         ['With their own folder and keys', 'A colleague starts it like anything else, on their own computer and with their own accounts.'],
         ['Or simply for another month', 'New dates, new files, the same steps. <a href="/use-cases/repeat-a-report">A report that comes back every month</a>'],
       ])}`,

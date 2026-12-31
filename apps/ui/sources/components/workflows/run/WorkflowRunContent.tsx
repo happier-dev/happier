@@ -1,5 +1,7 @@
 import type { WorkflowRunGetResultV1, WorkflowRunReplayV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import * as React from 'react';
+import type { SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
+import type { PopoverAnchor } from '@/components/ui/popover';
 import { useRetainedPlacement } from '@/modal/components/RetainedModalFrame';
 import { useWorkflowNavigation, selectWorkflowNavigationItem } from '../navigation/workflowNavigation';
 import { useWorkflowPageNavigationShown, WorkflowPageNavigation } from '../navigation/WorkflowNavigationViews';
@@ -450,6 +452,8 @@ export type WorkflowRunContentProps = Readonly<{
     runAgainAnchorRef?: React.RefObject<View | null>;
     onSaveAsWorkflow?: () => void;
     saveAsWorkflowPending?: boolean;
+    /** A finished Run can become a Skill, or its row says why this one can't. */
+    saveAsSkill?: Readonly<{ refusal: SkillFromWorkRefusal | null; onPress: (anchor?: PopoverAnchor) => void }>;
     deleteBlockedByCustody?: boolean;
     /**
      * Approvals this Run's result publication is waiting on (`useWorkflowRunPublicationRequests`). Each
@@ -960,6 +964,15 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             disabled: props.saveAsWorkflowPending === true,
             onPress: props.onSaveAsWorkflow,
         });
+        const saveAsSkill = props.saveAsSkill;
+        if (saveAsSkill !== undefined) actions.push({
+            id: `${testIDPrefix}-save-as-skill`,
+            title: t('crews.useAgainSkill'),
+            subtitle: saveAsSkill.refusal === null ? undefined : t(`crews.skill.reasons.${saveAsSkill.refusal}`),
+            icon: 'book-open',
+            disabled: saveAsSkill.refusal !== null,
+            onPress: (_event, selection) => saveAsSkill.onPress(selection?.anchor),
+        });
         if (props.onAddTrigger !== undefined) actions.push({
             id: `${testIDPrefix}-add-trigger`,
             title: t('workflows.run.addTrigger'),
@@ -997,6 +1010,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         props.onDelete,
         props.onSaveAsWorkflow,
         props.onAddTrigger,
+        props.saveAsSkill,
         props.saveAsWorkflowPending,
         technicalOpen,
         testIDPrefix,

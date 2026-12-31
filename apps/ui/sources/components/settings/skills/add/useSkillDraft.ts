@@ -11,13 +11,15 @@ import type { TextEditorHandle } from '@/components/ui/code/editor/codeEditorTyp
 import { useDraftReachRules } from '@/components/capabilities/where/WhereItsOnControl';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { usePinnedServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { t } from '@/text';
 import { lintSkillMarkdown } from '../detail/SkillInstructionsSection';
 import { SKILL_DRAFT_TEMPLATE } from '../detail/skillDraftTemplate';
 import { skillTextFile } from '../detail/skillFileContent';
 import { createSkill, describeSkillActionFailure, describeSkillInstallIncomplete, retrySkillInstallRules, type SkillCreationAcknowledgment } from './skillInstall';
+
+export type SkillDraftSeed = Readonly<{ text: string; scope: ServerAccountScope }>;
 
 type SkillDraftState = {
   text: string; dirty: boolean; busy: boolean; receipt: SkillCreationAcknowledgment | null;
@@ -43,16 +45,17 @@ export type SkillDraft = Readonly<{
 }>;
 
 /** Explicit creation and receipt custody shared by Write and the existing new-skill route. */
-export function useSkillDraft(fromTeam?: TeamAddress | null): SkillDraft {
+export function useSkillDraft(fromTeam?: TeamAddress | null, seed?: SkillDraftSeed): SkillDraft {
   const scope = useAccountSettingsScope();
-  const { displayBinding: shown, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(fromTeam?.serverId ?? scope?.serverId);
+  const { displayBinding, resolution } = usePinnedServerCredentialAccountScopeDisplayBinding(seed?.scope.serverId ?? fromTeam?.serverId ?? scope?.serverId);
+  const shown = seed && !areServerAccountScopesEqual(seed.scope, displayBinding?.scope) ? null : displayBinding;
   const latest = React.useRef(shown);
   latest.current = shown;
   const execution = useMountedActionExecution(shown?.scope ?? null);
   const [initialOwner] = React.useState<ArtifactTeamOwner | undefined>(() =>
     fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined);
   const [store] = React.useState(() => createStore<SkillDraftState>(() => ({
-    text: SKILL_DRAFT_TEMPLATE, dirty: false, busy: false, receipt: null, error: null, owner: initialOwner,
+    text: seed?.text ?? SKILL_DRAFT_TEMPLATE, dirty: seed !== undefined, busy: false, receipt: null, error: null, owner: initialOwner,
   })));
   const editorRef = React.useRef<TextEditorHandle | null>(null);
   const reach = useDraftReachRules('skill');

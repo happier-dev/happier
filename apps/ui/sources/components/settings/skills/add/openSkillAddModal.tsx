@@ -48,7 +48,7 @@ import { SkillLinkInput, createSkillLinkDraft, skillLinkMatchesPreview } from '.
 import { SkillUploadInput, createSkillUploadDraft } from './SkillUploadInput';
 import { commitSkillFoundDraft, createSkillFoundDraft } from './SkillFoundAdd';
 import { SkillWriteInput } from './SkillWriteInput';
-import { useSkillDraft } from './useSkillDraft';
+import { useSkillDraft, type SkillDraftSeed } from './useSkillDraft';
 import { SkillInLibraryMark } from './SkillPreviewRows';
 import { SkillAddDetailBody, useSkillSiblingChoice } from './SkillAddDetailBody';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
@@ -61,6 +61,7 @@ export type OpenSkillAddModalParams = Readonly<{
   sourceId?: string;
   query?: string;
   initialSelection?: SkillAddSelection;
+  initialWriteDraft?: SkillDraftSeed;
   /** The page selects the new row (the first skill added). */
   onAdded?: (skillId: string) => void;
 }>;
@@ -135,7 +136,7 @@ export function SkillAddModal(props: SkillAddModalProps): React.ReactElement {
 
 /** One native draft, exact read and receipt owner for Add and Store listing hosts. */
 export function SkillAddController(props: SkillAddControllerProps): React.ReactNode {
-  const writeDraft = useSkillDraft();
+  const writeDraft = useSkillDraft(undefined, props.params.initialWriteDraft);
   if (!writeDraft.displayed) return props.children(null, writeDraft.resolving, props.onClose);
   return <SkillAddModalContent {...props} writeDraft={writeDraft} />;
 }

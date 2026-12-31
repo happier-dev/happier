@@ -3,22 +3,28 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { projectSessionStartPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
+import { canSaveSkillFor, openSkillFromFinishedWork, type OpenSkillFromWork, type SkillFromWorkRefusal } from '@/components/settings/skills/add/openSkillFromFinishedWork';
 import { crewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { newProfileFromSessionRoute } from '@/components/settings/profiles/profileCollectionRoutes';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { Modal } from '@/modal';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionWorkStateSource, readSessionWorkStateSourceForDisplay } from '@/sync/domains/session/workState/readSessionWorkState';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { getSessionName, isUntitledSessionName } from '@/utils/sessions/sessionUtils';
 
+import { resolveEditableGoalItem } from '../workState/sessionGoalSelectors';
 import { readSessionCrewOrigin, readSessionCrewTitle } from './prepareSessionCrewDraft';
 import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { useSessionCrewOffer } from './useSessionCrewOffer';
@@ -27,14 +33,18 @@ export const SESSION_USE_AGAIN_MENU_ID = 'header.useAgain';
 const PRESET_ID = `${SESSION_USE_AGAIN_MENU_ID}.preset`;
 const CREW_ID = `${SESSION_USE_AGAIN_MENU_ID}.crew`;
 const WORKFLOW_ID = `${SESSION_USE_AGAIN_MENU_ID}.workflow`;
+const SKILL_ID = `${SESSION_USE_AGAIN_MENU_ID}.skill`;
 
 const LazySessionWorkflowCapture = retryableLazy(async () => ({
     default: (await import('@/components/workflows/authoring/SessionWorkflowCapture')).SessionWorkflowCapture,
 }));
+const LazySessionSkillCapture = retryableLazy(async () => ({
+    default: (await import('@/components/workflows/authoring/SessionSkillCapture')).SessionSkillCapture,
+}));
 
 /**
- * "Use again" in a Session's ⋯ menu: keep how it started as a Preset, its agents as a Crew, or its work as a Workflow.
- * Each opens the editor that already owns it, unsaved; a Workflow's steps are chosen first, in `panel`. The rows are read when the menu opens, not while the Session works.
+ * "Use again" in a Session's ⋯ menu: keep how it started as a Preset, its agents as a Crew, its work as a Workflow or,
+ * once it is finished, as a Skill. Each opens the editor that already owns it, unsaved; what goes into a Workflow or a Skill is chosen first, in `panel`. The rows are read when the menu opens, not while the Session works.
  */
 export function useSessionUseAgain(input: Readonly<{
     sessionId: string;
@@ -72,14 +82,31 @@ export function useSessionUseAgain(input: Readonly<{
     const workflowOffered = workflows.available && accountLifetime !== null && session !== null && session.accessLevel !== 'view'
         && areServerProfileIdentifiersEquivalent(activeServerId, serverId);
     const captureKey = `${serverId ?? ''}\n${sessionId}`;
-    const [capture, setCapture] = React.useState<Readonly<{ key: string; open: boolean; anchor?: PopoverAnchor }> | null>(null);
+    const [capture, setCapture] = React.useState<Readonly<{ key: string; kind: 'workflow' | 'skill'; open: boolean; anchor?: PopoverAnchor }> | null>(null);
     const closeCapture = React.useCallback(() => setCapture(current => current && { ...current, open: false }), []);
+    const readName = () => {
+        const shown = session ? getSessionName(session, serverId, { fallbackToWorkspace: false }) : '';
+        return isUntitledSessionName(shown) ? null : shown;
+    };
+    const openSkill: OpenSkillFromWork = useEventCallback(selectedMessages => {
+        const goal = resolveEditableGoalItem(readSessionWorkStateSourceForDisplay(readSessionWorkStateSource(ownerMetadata)));
+        return openSkillFromFinishedWork({
+            // The name on screen, which is the first request while nobody has named the Session; never its folder.
+            title: readName(), goal: goal?.title, selectedMessages, lifetime: accountLifetime,
+            push: href => router.push(href as Href),
+        });
+    });
 
     const readChoices = useEventCallback((): DropdownMenuItem[] => {
         const row = (id: string, icon: IconName, title: string, subtitle: string, disabled = false): DropdownMenuItem => ({
             id, testID: id, title, subtitle, disabled, icon: <Icon name={icon} size={16} color={iconColor} />,
         });
         const presetReady = own && serverId !== null && projectSessionStartPresetEditorSetup(session, serverId).status === 'ready';
+        const skillRefusal: SkillFromWorkRefusal | null = !isSessionAccessOwner(session?.access, session?.accessLevel) ? 'work_read_only'
+            : canSaveSkillFor(accountLifetime) ? null : 'account_unavailable';
+        // Archived work says nothing about being ready any more; its last turn still says whether it was finished.
+        const finished = session !== null && (session.archivedAt != null ? session.latestTurnStatus === 'completed'
+            : readSessionWorkStatusFacts(session, Date.now()).settled);
         return [
             ...(own ? [row(PRESET_ID, 'sliders-horizontal', t('crews.useAgainPreset'),
                 t(presetReady ? 'crews.useAgainPresetHint' : loading ? 'common.loading' : 'crews.useAgainPresetUnavailable'), !presetReady)] : []),
@@ -88,6 +115,9 @@ export function useSessionUseAgain(input: Readonly<{
                 !startedFrom ? t('crews.useAgainCrewHint') : changed > 0 ? t('crews.changesSinceStart', { count: changed })
                     : t('crews.openNamed', { name: startedFrom.crewName }))] : []),
             ...(workflowOffered ? [row(WORKFLOW_ID, 'tree-structure', t('crews.useAgainWorkflow'), t('crews.useAgainWorkflowHint'))] : []),
+            ...(own && finished ? [row(SKILL_ID, 'book-open', t('crews.useAgainSkill'),
+                loading ? t('common.loading') : skillRefusal ? t(`crews.skill.reasons.${skillRefusal}`) : t('crews.useAgainSkillHint'),
+                loading || skillRefusal !== null)] : []),
         ];
     });
     const available = own || workflowOffered;
@@ -107,16 +137,24 @@ export function useSessionUseAgain(input: Readonly<{
             else if (startedFrom) router.push({ pathname: crewRoute(startedFrom.crewId), params: { serverId } } as Href);
             else crewOffer?.saveAsNew();
         } else if (actionId === WORKFLOW_ID) {
-            setCapture({ key: captureKey, open: true, anchor });
+            setCapture({ key: captureKey, kind: 'workflow', open: true, anchor });
+        } else if (actionId === SKILL_ID) {
+            // What a Session did is read by Workflows; without them its name and goal are what a Skill starts from.
+            if (workflowOffered) setCapture({ key: captureKey, kind: 'skill', open: true, anchor });
+            else void openSkill([]).then(result => {
+                if (result.kind === 'unavailable') Modal.alert(t('crews.useAgainSkill'), t(`crews.skill.reasons.${result.reason}`));
+            });
         } else return false;
         return true;
     });
     // Kept once opened, so closing it to look at the chat keeps what was chosen.
     const panel = React.useMemo(() => capture?.key === captureKey && workflowOffered && accountLifetime !== null && serverId !== null ? (
         <React.Suspense fallback={null}>
-            <LazySessionWorkflowCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
-                accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />
+            {capture.kind === 'skill' ? <LazySessionSkillCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
+                accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} openSkill={openSkill} />
+                : <LazySessionWorkflowCapture key={captureKey} sessionId={sessionId} serverId={serverId} title={name}
+                    accountLifetime={accountLifetime} open={capture.open} anchor={capture.anchor} onClose={closeCapture} />}
         </React.Suspense>
-    ) : null, [accountLifetime, capture, captureKey, closeCapture, name, serverId, sessionId, workflowOffered]);
+    ) : null, [accountLifetime, capture, captureKey, closeCapture, name, openSkill, serverId, sessionId, workflowOffered]);
     return { item, select, panel };
 }

@@ -84,13 +84,15 @@ afterEach(async () => { await standardCleanup(); await disconnectActiveServerCon
 /** The Session's ⋯ menu, as its header uses it: the row is pressed, then its panel stands beside it. */
 async function openSaveAsWorkflow() {
     const session = createSessionFixture({ id: SESSION_ID, serverId, active: false, archivedAt: 1, encryptionMode: 'plain', access: createSessionAccessFixture(),
+        latestTurnStatus: 'completed',
         metadata: { path: '/work/app', host: 'devbox', machineId: 'devbox', summary: { text: 'Release 3.0', updatedAt: 1 } } });
     home.answer(serverId, `/v2/sessions/${SESSION_ID}`, { body: createPlainSessionByIdResponseFixture(session) });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('missing_account_scope');
     let latest: ReturnType<typeof useSessionUseAgain> | undefined;
-    function Header({ accessLevel }: Readonly<{ accessLevel?: 'view' }>) {
-        latest = useSessionUseAgain({ sessionId: SESSION_ID, serverId, session: accessLevel ? { ...session, accessLevel } : session,
+    function Header({ accessLevel, working }: Readonly<{ accessLevel?: 'view'; working?: boolean }>) {
+        const shown = working ? { ...session, active: true, archivedAt: null, latestTurnStatus: 'in_progress' as const } : session;
+        latest = useSessionUseAgain({ sessionId: SESSION_ID, serverId, session: accessLevel ? { ...shown, accessLevel } : shown,
             accountScope: lifetime!.scope, accountLifetime: lifetime, iconColor: 'black', openWork: () => {} });
         return <>{latest.panel}</>;
     }
@@ -99,12 +101,17 @@ async function openSaveAsWorkflow() {
     const screen = await renderScreen(<Header />, { wrapper });
     const offered = () => latest?.item?.submenu?.readChoices?.().some(row => row.id === 'header.useAgain.workflow') === true;
     const press = () => act(async () => { latest!.select('header.useAgain.workflow'); });
+    const skill = {
+        row: () => latest?.item?.submenu?.readChoices?.().find(row => row.id === 'header.useAgain.skill'),
+        press: () => act(async () => { latest!.select('header.useAgain.skill'); }),
+        whileWorking: () => screen.update(<Header working />),
+    };
     expect(offered()).toBe(true);
     await press();
     const row = (id: string) => screen.findByTestId(`discussion-pattern-capture-message:${id}`);
     const editor = () => screen.findByTestId('discussion-pattern-capture-open-editor');
     const settled = (check: () => void) => vi.waitFor(async () => { await act(async () => {}); check(); });
-    return { screen, row, editor, settled, press, offered, asViewer: () => screen.update(<Header accessLevel="view" />) };
+    return { screen, row, editor, settled, press, offered, skill, asViewer: () => screen.update(<Header accessLevel="view" />) };
 }
 
 it('makes a workflow of what a Session did: choose, settle what is open, open the unsaved draft', async () => {
@@ -261,6 +268,36 @@ it('lists what each run asks for in the order of the steps', async () => {
         && /^discussion-pattern-capture-ask:/.test(String(node.props.testID))).map(node => node.props.testID as string);
     // `participant_2` is the Agent of the step shown first, which runs second.
     expect([...new Set(asked)]).toEqual(['discussion-pattern-capture-ask:participant_2', 'discussion-pattern-capture-ask:participant_1']);
+});
+
+it('makes a skill of the pieces the person picks from finished work, also when they cannot be read', async () => {
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('skill-editor');
+    const seeded = () => (show.mock.calls.at(-1)?.[0].props as { params: { modeKey: string; initialWriteDraft: { text: string } } }).params;
+    const { screen, row, editor, settled, skill } = await openSaveAsWorkflow();
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    await screen.pressByTestIdAsync('discussion-pattern-capture-cancel');
+    expect(skill.row()?.disabled).toBe(false);
+    computer.answer.mockResolvedValueOnce({ ok: false, errorCode: 'execution_run_state_unavailable', error: 'execution_run_state_unavailable' });
+    await skill.press();
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture-sources-failed')).not.toBeNull());
+    expect(editor()?.props.disabled).toBe(false);
+    await screen.pressByTestIdAsync('discussion-pattern-capture-sources-retry');
+    await settled(() => expect(row('plan:notes')).not.toBeNull());
+    // Nothing is picked for the person: the name and goal are enough to start.
+    expect(work.map(item => row(item.id)?.props.accessibilityState?.checked)).toEqual([false, false, false]);
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:run:review');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-message:plan:notes');
+    await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+    await settled(() => expect(show).toHaveBeenCalledTimes(1));
+    expect(seeded().modeKey).toBe('write');
+    expect(seeded().initialWriteDraft.text).toMatch(/Release 3\.0[^]*Write the release notes[^]*Read the notes as a customer/u);
+    expect(seeded().initialWriteDraft.text).not.toContain('Publish the release');
+    await settled(() => expect(screen.findByTestId('discussion-pattern-capture')).toBeNull());
+
+    await skill.whileWorking();
+    expect(skill.row()).toBeUndefined();
+    show.mockRestore();
 });
 
 it('says when the work could not be read and reads it again, or that there is nothing yet', async () => {

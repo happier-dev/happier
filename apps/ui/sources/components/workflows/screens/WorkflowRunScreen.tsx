@@ -140,6 +140,7 @@ import {
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
+import { useSaveRunAsSkill } from '../run/useSaveRunAsSkill';
 import { useWorkflowTestFilm } from '../run/useWorkflowTestFilm';
 import type { WorkflowTestFilmInput } from '../run/WorkflowTestFilmSection';
 import { readWorkflowRunFile } from '@/sync/ops/actions/readWorkflowRunFile';
@@ -2719,6 +2720,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const saveAsWorkflow = React.useCallback(() => openSavedRunDraft({
         run: summary, definition: visibleDefinition, acceptedContext: visibleAcceptedContext,
     }), [openSavedRunDraft, summary, visibleDefinition, visibleAcceptedContext]);
+    const saveAsSkill = useSaveRunAsSkill({
+        runId, title: runTitle.title, accountLifetime, acceptedContext: visibleAcceptedContext,
+        // Until the Run has been read, it isn't known whether it can be one. A failed or cancelled one shows no way to do it.
+        finished: summary?.state === 'succeeded' && !loadingRunContent && runTitle.kind !== 'pending',
+        ownerAccountId: summary?.ownerAccountId, definition: visibleAuthoredDefinition ?? visibleDefinition,
+    });
 
     /**
      * A mutating control only exists while the private evidence it acts on is
@@ -3278,6 +3285,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                     ? undefined
                     : () => { void saveAsWorkflow(); }}
                 saveAsWorkflowPending={false}
+                saveAsSkill={saveAsSkill.action}
                 onStartReviewedNewRun={whenEvidenceConfirmed(visibleAcceptedContext !== null
                     && selectedInvocationId !== null
                     && selectedRecovery?.canStartReviewedNewRun === true
@@ -3346,6 +3354,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 stop={experimentStop}
             />}{fileReview?.startSheet}</WorkflowAccountLifetimeProvider>
             {runAgainComposer}
+            {saveAsSkill.panel}
         </View>
     );
 }

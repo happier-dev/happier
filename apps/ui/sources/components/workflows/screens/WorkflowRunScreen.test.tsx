@@ -760,6 +760,43 @@ describe('wide Run opening selection', () => {
     });
 });
 
+it('makes a skill of the steps the person picks from a finished Run, and says why a Run of somebody else cannot be one', async () => {
+    restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('skill-editor');
+    const step = (id: string, text: string) => ({ kind: 'step' as const, id, document: { text, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ blocks: [step('read', 'Read /work/app/CHANGELOG.md'), step('write', 'Write the notes'), step('send', 'Send them')] });
+    const acceptedContext = { ...ACCEPTED_CONTEXT, metadata: { title: 'Release notes', description: 'Explain the changes' } };
+    const run = { state: 'succeeded' as const, workflowCustodyState: 'settled' as const, origin: { kind: 'direct' as const } };
+    const wrap = (content: React.ReactElement) => <ModalProvider>{content}</ModalProvider>;
+    try {
+        const screen = await renderRunScreen({ definition, acceptedContext, wrap, run: createWorkflowRunSummaryFixture(run) });
+        await screen.pressByTestIdAsync('workflow-run-overflow');
+        await screen.pressByTestIdAsync('workflow-run-save-as-skill');
+        await vi.waitFor(() => expect(screen.findByTestId('discussion-pattern-capture-message:read')).not.toBeNull());
+        await screen.pressByTestIdAsync('discussion-pattern-capture-message:write');
+        await screen.pressByTestIdAsync('discussion-pattern-capture-message:read');
+        await screen.pressByTestIdAsync('discussion-pattern-capture-open-editor');
+        await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
+        const { text } = (show.mock.calls[0]![0].props as { params: { initialWriteDraft: { text: string } } }).params.initialWriteDraft;
+        expect(text).toMatch(/Release notes[^]*Explain the changes[^]*Read \/work\/app\/CHANGELOG\.md[^]*Write the notes/u);
+        expect(text).not.toContain('Send them');
+        await screen.unmount();
+
+        const shared = await renderRunScreen({ definition, acceptedContext, wrap, canEdit: false,
+            run: createWorkflowRunSummaryFixture({ ...run, revision: 9, ownerAccountId: 'somebody-else' }) });
+        await shared.pressByTestIdAsync('workflow-run-overflow');
+        expect(shared.findByTestId('workflow-run-save-as-skill')?.props.disabled).toBe(true);
+        expect(shared.getTextContent()).toContain('crews.skill.reasons.work_read_only');
+        await shared.unmount();
+
+        // A Run that failed shows no way to do it.
+        const failed = await renderRunScreen({ definition, acceptedContext, wrap, run: createWorkflowRunSummaryFixture({ ...run, revision: 10, state: 'failed' }) });
+        await failed.pressByTestIdAsync('workflow-run-overflow');
+        expect(failed.findByTestId('workflow-run-technical-toggle')).not.toBeNull();
+        expect(failed.findByTestId('workflow-run-save-as-skill')).toBeNull();
+    } finally { show.mockRestore(); }
+});
+
 it.each(['flow', 'steps'] as const)('counts reads and commits for a 500-item %s Run arrival', async view => {
     const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', origin: { kind: 'direct' } });
     const root = createWorkflowInvocationIndexFixture({ id: 'budget-root', runId: run.id });
