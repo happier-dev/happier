@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { buildReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import {
+  formatReviewCommentActorDispositionKey,
+  REVIEW_FINDING_CHECKS_EXTENSION_V1,
+  REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1,
+  type ReviewFindingCheckV1,
+} from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import type { ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
@@ -9,7 +16,10 @@ vi.mock('@/text', async () => {
   return createTextModuleMock();
 });
 
-import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
+import { ReviewStartInputSchema, reviewReviewerIdsForStartV1, reviewReviewerIdForSelectionV1, reviewTryItReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import { createInMemoryReviewRecordPortV1 } from '../../../../../../packages/protocol/src/reviews/reviewArtifactV1.testkit';
 
 import { projectReviewRoundReviewers, reviewRoundFailureReason } from '../reviewRoundReviewers';
 import { projectPeople, projectRound } from './ReviewDetailHost';
@@ -59,6 +69,181 @@ describe('Review page people', () => {
     const reviewed = projectRound({ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['s0:r0'], runs: [],
       reviewerOutcomes: [{ reviewerId: 's0:r0', outcome: 'completed' }] });
     expect(reviewed.groups.map(group => group.id)).toEqual(['reviewers']);
+  });
+
+  it('projects each round’s saved file and line counts and preserves older file-only coverage', () => {
+    const round = { ordinal: 1, state: 'completed' as const, startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] };
+    const previous = projectRound({ ...round, subjectCoverage: { filesRead: 2, totalFiles: 3, scope: 'partial', independent: false } });
+    const current = projectRound({ ...round, ordinal: 2, subjectCoverage: { totalFiles: 2, lineChanges: { additions: 14, deletions: 6 } } });
+    expect(previous.size).toEqual({ fileCount: 3 });
+    expect(current.size).toEqual({ fileCount: 2, lineChanges: { additions: 14, deletions: 6 } });
+  });
+
+  it('counts an observed reviewer step once per finding and leaves historical evidence unknown', () => {
+    const reviewerId = reviewReviewerIdForSelectionV1(0, 0);
+    const report = buildReviewTryItReportFixture({ checked: ['rename-4'] });
+    const direct = { kind: 'tryIt' as const, reviewId: 'review-1', roundOrdinal: 2, reviewerId,
+      scenarioId: 'rename', stepId: 'rename-4', targetId: 'desktop', occurrence: 1, attempt: 1 };
+    const finding = (id: string, evidence?: ReturnType<typeof buildReviewCommentFixture>['evidence']) =>
+      buildReviewCommentFixture({ id, reviewId: 'review-1', roundOrdinal: 2, evidence });
+    const round = { ordinal: 2, state: 'completed' as const, startedAt: 1, finishedAt: 2, reviewerIds: [reviewerId], runs: [],
+      reviewerDisplayNames: { [reviewerId]: 'Codex' },
+      reviewerOutcomes: [{ reviewerId, outcome: 'completed' as const, tryIt: report }] };
+    const comments = [finding('tried', [direct, direct]), finding('earlier-round', [{ ...direct, roundOrdinal: 1 }]), finding('unknown')];
+    const projected = projectRound(round, undefined, undefined, undefined, { comments, complete: true });
+
+    expect(projected.findingChecks?.counts).toEqual({ tried: 1, read: 0 });
+    expect([...projected.findingChecks?.byFindingId ?? []]).toMatchObject([
+      ['tried', { kind: 'tried', by: { kind: 'reviewer', reviewerId, displayName: 'Codex' },
+        evidence: { kind: 'tryIt', step: { observed: 'All 1,284 transactions. Both filter chips are gone.' } } }],
+      ['earlier-round', { kind: 'unknown' }],
+      ['unknown', { kind: 'unknown' }],
+    ]);
+  });
+
+  it('credits a settled retry for its fresh step and treats a checker citing a carried step as read', async () => {
+    const reviewRecords = createInMemoryReviewRecordPortV1();
+    const reviewId = 'review-1';
+    const workflowRunId = 'original-review-workflow';
+    const reviewer = { kind: 'session' as const, session: { serverId: 'home', sessionId: 'tester' } };
+    const reviewInput = ReviewStartInputSchema.parse({ scope: 'repository', instructions: 'Review the filters.',
+      reviewers: [reviewer], steps: [
+        { kind: 'review', reviewers: [reviewer], instructions: 'Read the filter changes.' },
+        { kind: 'try', reviewers: [reviewer], instructions: 'Try the filters.',
+          tryIt: { app: { url: 'http://localhost:5173' }, targets: [{ targetId: 'desktop', kind: 'browser' }] } },
+      ] });
+    const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+    const [reviewerId] = reviewTryItReviewerIdsForStartV1(reviewInput);
+    expect(reviewerId).toBeDefined();
+    const captureComparison = async () => { throw new Error('A repository review needs no comparison.'); };
+    const { reviewRound } = await prepareReviewRoundV1({
+      reviewInput, reviewStart: { reviewId, subjectKind: 'repository', sourceKind: 'workflow', workflowRunId, reviewerIds },
+    }, { reviewRecords, captureComparison, startedAt: 1 });
+    const report = buildReviewTryItReportFixture();
+    await reviewRecords.settle({ ...reviewRound, outcome: 'completed', finishedAt: 2, runs: [],
+      reviewerOutcomes: [{ key: reviewerIds[0]!, outcome: 'completed' }, { key: reviewerId!, outcome: 'completed', tryIt: report }] });
+
+    const retry = await prepareReviewRoundV1({
+      reviewInput, reviewRound, previousRoundContext: { tryItScope: 'failed_only', runId: workflowRunId },
+    }, { reviewRecords, captureComparison, startedAt: 3, workflowRunId: 'retry-review-workflow' });
+    const fresh = buildReviewTryItReportFixture({ story: 'passed', recordingId: 'retry' });
+    await reviewRecords.settle({ ...retry.reviewRound, outcome: 'completed', finishedAt: 4, runs: [],
+      reviewerOutcomes: [{ key: reviewerId!, outcome: 'completed', tryIt: {
+        ...fresh, steps: fresh.steps.filter(step => step.scenarioId === 'rename'),
+      } }] });
+    const rounds = (await reviewRecords.read(reviewId))?.rounds ?? [];
+    expect(rounds).toHaveLength(2);
+    const carried = rounds[1]!.reviewerOutcomes?.[0]?.tryIt?.steps.find(step => step.stepId === 'save-1');
+    expect(carried?.carriedFrom).toMatchObject({ roundOrdinal: reviewRound.roundOrdinal, stepId: 'save-1' });
+
+    const by = { kind: 'workflow' as const, runId: 'checker' };
+    const actorKey = formatReviewCommentActorDispositionKey(by);
+    const finding = (stepId: string, scenarioId: string, roundOrdinal: number) => {
+      const evidence = { kind: 'tryIt', reviewId, roundOrdinal, reviewerId: reviewerId!,
+        scenarioId, stepId, targetId: 'desktop', occurrence: 1, attempt: 1 } satisfies ReviewTryItStepRefV1 & { kind: 'tryIt' };
+      return { ...buildReviewCommentFixture({ id: stepId, reviewId, dispositions: { [actorKey]: 'suggest_fix' } }),
+        dispositionNotes: { [actorKey]: { at: 5, by, reason: 'Checked the filter.' } },
+        extensions: { [REVIEW_FINDING_CHECKS_EXTENSION_V1]: {
+          [actorKey]: { at: 5, bodyVersion: 1, roundOrdinal, check: { kind: 'tried', evidence } },
+        } },
+      };
+    };
+    const first = projectRound(rounds[0]!, undefined, undefined, undefined,
+      { comments: [finding('save-1', 'save', reviewRound.roundOrdinal)], complete: true });
+    expect(first.findingChecks?.byFindingId.get('save-1')).toMatchObject({ kind: 'tried', evidence: { kind: 'tryIt' } });
+
+    const checks = projectRound(rounds[1]!, undefined, undefined, undefined, { comments: [
+      finding('save-1', 'save', retry.reviewRound.roundOrdinal), finding('rename-4', 'rename', retry.reviewRound.roundOrdinal),
+    ], complete: true }).findingChecks;
+    expect(checks?.byFindingId.get('rename-4')).toMatchObject({ kind: 'tried', evidence: { kind: 'tryIt' } });
+    expect(checks?.byFindingId.get('save-1')).toEqual({ kind: 'read', by, at: 5 });
+    expect(checks?.counts).toEqual({ tried: 1, read: 1 });
+  });
+
+  it('counts only the opened round’s declared checks and withholds totals for incomplete findings', () => {
+    const by = { kind: 'workflow' as const, runId: 'improve', executionRunId: 'checker-round-2' };
+    const actorKey = formatReviewCommentActorDispositionKey(by);
+    const at = 5;
+    const picture = { mediaId: 'picture', mediaKind: 'image', width: 80, height: 50, sizeBytes: 120,
+      file: { sessionId: 'session-1', storage: 'session', path: 'media/check.png', sha256: 'a'.repeat(64), mimeType: 'image/png' } } as const;
+    const test = { kind: 'test', testResultRef: 'check-1', status: 'failed', summary: 'Renamed the filter',
+      expected: 'Six matches', observed: 'All transactions', picture } as const;
+    const answer = (id: string, entry?: Pick<ReviewFindingCheckV1, 'roundOrdinal' | 'check'>) => ({
+      ...buildReviewCommentFixture({ id, reviewId: 'review-1', roundOrdinal: 1, dispositions: { [actorKey]: 'suggest_fix' } }),
+      dispositionNotes: { [actorKey]: { by, at, reason: 'The result changed after renaming.' } },
+      ...(entry ? { extensions: { [REVIEW_FINDING_CHECKS_EXTENSION_V1]: { [actorKey]: { at, bodyVersion: 1, ...entry } } } } : {}),
+    });
+    const reviewerId = reviewReviewerIdForSelectionV1(0, 1);
+    const authorReviewerId = reviewReviewerIdForSelectionV1(0, 0);
+    const round = { ordinal: 2, state: 'completed' as const, startedAt: 1, finishedAt: 2,
+      reviewerIds: [authorReviewerId, reviewerId], runs: [],
+      reviewerDisplayNames: { [authorReviewerId]: 'Claude', [reviewerId]: 'Codex' },
+      reviewerOutcomes: [{ reviewerId, runId: by.executionRunId, outcome: 'completed' as const }] };
+    const reviewer = { kind: 'workflow' as const, runId: 'improve' };
+    const authorRunId = 'reviewer-round-2';
+    const reported = {
+      ...buildReviewCommentFixture({ id: 'reported', reviewId: 'review-1', runId: authorRunId, author: reviewer,
+        appearances: [
+          { roundOrdinal: 2, runId: by.executionRunId, reviewerId },
+          { roundOrdinal: 1, runId: authorRunId, reviewerId },
+          { roundOrdinal: 2, runId: authorRunId, reviewerId: authorReviewerId },
+        ] }),
+      extensions: { [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: { bodyVersion: 1, roundOrdinal: 2, evidence: test } },
+    };
+    const comments = [
+      answer('tried', { roundOrdinal: 2, check: { kind: 'tried', evidence: test } }),
+      answer('read', { roundOrdinal: 2, check: { kind: 'read' } }),
+      reported,
+      answer('previous-round', { roundOrdinal: 1, check: { kind: 'read' } }),
+      answer('unknown'),
+    ];
+    const project = (complete: boolean) => projectRound(round, undefined, undefined, undefined, { comments, complete }).findingChecks;
+
+    expect(project(true)?.counts).toEqual({ tried: 2, read: 1 });
+    expect([...project(true)?.byFindingId ?? []]).toMatchObject([
+      ['tried', { kind: 'tried', by, evidence: { picture, expected: 'Six matches', observed: 'All transactions' } }],
+      ['read', { kind: 'read', by }],
+      ['reported', { kind: 'tried', by: { kind: 'reviewer', reviewerId: authorReviewerId, displayName: 'Claude' },
+        evidence: { testResultRef: 'check-1' } }],
+      ['previous-round', { kind: 'unknown' }],
+      ['unknown', { kind: 'unknown' }],
+    ]);
+    expect(project(false)?.counts).toBeUndefined();
+    expect(project(false)?.byFindingId.get('tried')?.kind).toBe('tried');
+
+    const withoutOrigin = projectRound(round, undefined, undefined, undefined, {
+      comments: [{ ...reported, appearances: reported.appearances?.slice(0, 2) }], complete: true,
+    });
+    expect(withoutOrigin.findingChecks?.byFindingId.get('reported')).toMatchObject({ kind: 'tried', by: reviewer });
+  });
+
+  it('keeps an unbound checker answer out of another round sharing its comparison', () => {
+    const reviewerId = reviewReviewerIdForSelectionV1(0, 1);
+    const round = { ordinal: 2, comparisonId: 'a'.repeat(64), state: 'completed' as const, startedAt: 1, finishedAt: 2,
+      reviewerIds: [reviewerId], runs: [],
+      reviewerOutcomes: [{ reviewerId, runId: 'checker-round-2', outcome: 'completed' as const }] };
+    const answer = (id: string, executionRunId: string, comparisonId = round.comparisonId) => {
+      const by = { kind: 'workflow' as const, runId: 'one-improve-workflow', executionRunId };
+      const actorKey = formatReviewCommentActorDispositionKey(by);
+      const at = 5;
+      return {
+        ...buildReviewCommentFixture({ id, reviewId: 'review-1', dispositions: { [actorKey]: 'suggest_fix' } }),
+        dispositionNotes: { [actorKey]: { by, at, reason: 'Found the error in the renamed filter.' } },
+        extensions: { [REVIEW_FINDING_CHECKS_EXTENSION_V1]: { [actorKey]: {
+          at, bodyVersion: 1, check: { kind: 'read' }, comparison: { id: comparisonId },
+        } } },
+      };
+    };
+    const checks = projectRound(round, undefined, undefined, undefined, {
+      comments: [answer('earlier-round', 'checker-round-1'), answer('this-round', 'checker-round-2'),
+        answer('other-comparison', 'checker-round-2', 'b'.repeat(64))],
+      complete: true,
+    }).findingChecks;
+
+    expect(checks?.counts).toEqual({ tried: 0, read: 1 });
+    expect(checks?.byFindingId.get('earlier-round')?.kind).toBe('unknown');
+    expect(checks?.byFindingId.get('this-round')?.kind).toBe('read');
+    expect(checks?.byFindingId.get('other-comparison')?.kind).toBe('unknown');
   });
 
   it('groups a round run in steps by the step that ran each reviewer (lab detail-rounds)', () => {

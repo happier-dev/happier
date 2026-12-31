@@ -1,0 +1,110 @@
+import {
+    matchesReviewFindingCheckedComparisonV1,
+    readReviewFindingChecksV1,
+    type ReviewCommentActorRefV1,
+    type ReviewCommentV1,
+    type ReviewFindingCheckV1,
+} from '@happier-dev/protocol/reviews/comments/v1';
+import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { findReviewTryItStepV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+
+import { reviewRoundReviewerIdentity, type reviewRosterOf } from '../reviewRoundReviewers';
+import { readTryItMoment, type TryItMoment } from '../tryIt/tryItReport';
+import { readFindingTryItSteps } from '../tryIt/useReviewTryIt';
+
+type Round = ReviewArtifactV1['rounds'][number];
+type TestEvidence = Extract<Extract<ReviewFindingCheckV1['check'], { kind: 'tried' }>['evidence'], { kind: 'test' }>;
+type TryItEvidence = Readonly<{
+    kind: 'tryIt';
+    ref: ReviewTryItStepRefV1;
+    step: ReviewTryItStepResultV1;
+    moment: TryItMoment | null;
+}>;
+type TriedEvidence = TestEvidence | TryItEvidence;
+
+type FindingReviewer = Readonly<{ kind: 'reviewer'; reviewerId: string; displayName: string }>;
+type FindingChecker = ReviewCommentActorRefV1 | FindingReviewer;
+
+export type ReviewDetailFindingCheck = Readonly<
+    | { kind: 'unknown' }
+    | { kind: 'read'; by: ReviewCommentActorRefV1; at: number }
+    | { kind: 'tried'; by: FindingChecker; at?: number; evidence: TriedEvidence }
+>;
+
+export type ReviewDetailRoundFindingChecks = Readonly<{
+    byFindingId: ReadonlyMap<string, ReviewDetailFindingCheck>;
+    counts?: Readonly<{ tried: number; read: number }>;
+}>;
+
+export type RoundFindingCheckWindow = Readonly<{
+    comments: readonly ReviewCommentV1[];
+    complete: boolean;
+}>;
+
+const UNKNOWN: ReviewDetailFindingCheck = { kind: 'unknown' };
+
+/** One check per finding, using only the already opened findings and this round's recorded outcomes. */
+export function projectReviewRoundFindingChecks(round: Round, window: RoundFindingCheckWindow,
+    roster?: ReturnType<typeof reviewRosterOf>): ReviewDetailRoundFindingChecks {
+    const outcomes = round.reviewerOutcomes ?? [];
+    const executionRuns = new Set(outcomes.map(outcome => outcome.runId));
+    const reviewers = new Map(outcomes.map(outcome => [outcome.reviewerId, outcome]));
+    const counts = { tried: 0, read: 0 };
+    const byFindingId = new Map<string, ReviewDetailFindingCheck>();
+    const reviewerActor = (reviewerId: string): FindingReviewer => ({
+        kind: 'reviewer',
+        reviewerId,
+        displayName: reviewRoundReviewerIdentity(round, reviewerId, roster).name,
+    });
+
+    const resolveTryIt = (ref: ReviewTryItStepRefV1, comment: ReviewCommentV1): TryItEvidence | undefined => {
+        if (ref.reviewId !== comment.reviewId || ref.roundOrdinal !== round.ordinal) return;
+        const report = reviewers.get(ref.reviewerId)?.tryIt;
+        if (!report) return;
+        const step = findReviewTryItStepV1(report, ref);
+        if (!step || step.verdict === 'not_run' || step.carriedFrom) return;
+        const moment = readTryItMoment(report, step);
+        if (step.verification === 'checked' || step.actions.length > 0 || moment) {
+            return { kind: 'tryIt', ref, step, moment };
+        }
+    };
+
+    for (const comment of window.comments) {
+        let tried: Extract<ReviewDetailFindingCheck, { kind: 'tried' }> | undefined;
+        let read: Extract<ReviewDetailFindingCheck, { kind: 'read' }> | undefined;
+        for (const entry of readReviewFindingChecksV1(comment)) {
+            const { at, by, check, comparison, roundOrdinal, source } = entry;
+            const belongsToRound = roundOrdinal !== undefined
+                ? roundOrdinal === round.ordinal
+                : by.kind === 'workflow' && by.executionRunId !== undefined && executionRuns.has(by.executionRunId);
+            if (!belongsToRound || (comparison && !matchesReviewFindingCheckedComparisonV1(comparison, round))) continue;
+
+            const evidence = check.kind === 'tried'
+                ? check.evidence.kind === 'test' ? check.evidence : resolveTryIt(check.evidence, comment)
+                : undefined;
+            if (evidence) {
+                if (tried && at <= (tried.at ?? 0)) continue;
+                // A Workflow author can describe a shared run, so name a reviewer only from its exact origin.
+                const originReviewerIds = source === 'reviewer' ? new Set(comment.appearances?.flatMap(appearance =>
+                    appearance.roundOrdinal === round.ordinal && appearance.runId === comment.runId ? [appearance.reviewerId] : [])) : undefined;
+                const originReviewerId = originReviewerIds?.size === 1 ? originReviewerIds.values().next().value : undefined;
+                tried = { kind: 'tried', by: originReviewerId ? reviewerActor(originReviewerId) : by, at, evidence };
+            } else if (!read || at > read.at) {
+                read = { kind: 'read', by, at };
+            }
+        }
+        if (!tried) {
+            for (const ref of readFindingTryItSteps(comment)) {
+                const evidence = resolveTryIt(ref, comment);
+                if (!evidence) continue;
+                const { reviewerId } = ref;
+                tried = { kind: 'tried', by: reviewerActor(reviewerId), at: reviewers.get(reviewerId)?.finishedAt, evidence };
+                break;
+            }
+        }
+        const check = tried ?? read ?? UNKNOWN;
+        if (check.kind !== 'unknown') counts[check.kind] += 1;
+        byFindingId.set(comment.id, check);
+    }
+    return { byFindingId, ...(window.complete && counts.tried + counts.read > 0 ? { counts } : {}) };
+}

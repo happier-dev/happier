@@ -10,7 +10,7 @@ import { ScmCommitOidSchema } from '../../scm/commitPublication.js';
 import { ScmComparisonCaptureInputSchema } from '../../scm/diffSummary.js';
 import { ReviewFindingSeveritySchema, ReviewFindingScopeAttributionSchema } from '../reviewFindingClassification.js';
 import { ReviewFindingExtensionsSchema } from '../findingExtensions.js';
-import { ReviewFindingContentSchema } from '../ReviewFinding.js';
+import { ReviewCommentTestEvidenceV1Schema, ReviewFindingContentSchema, ReviewFindingTestEvidenceV1Schema } from '../ReviewFinding.js';
 import { ReviewFindingIdentityV1Schema } from './findingIdentity.js';
 import { ReviewTriageStatusSchema } from '../reviewTriageStatus.js';
 
@@ -228,21 +228,19 @@ export const ReviewCommentSnapshotContentV1Schema = lazyZodSchema(() => z.union(
 ]));
 export type ReviewCommentSnapshotContentV1 = z.infer<typeof ReviewCommentSnapshotContentV1Schema>;
 
+const ReviewCommentTryItEvidenceV1Schema = lazyZodSchema(() =>
+  z.strictObject({ kind: z.literal('tryIt'), ...ReviewTryItStepRefV1Schema.shape }));
+
 export const ReviewCommentEvidenceV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('diff'), diffRef: z.string().check(z.minLength(1)), summary: z.optional(z.string().check(z.minLength(1))) }),
-  z.strictObject({
-    kind: z.literal('test'),
-    testResultRef: z.string().check(z.minLength(1)),
-    status: z.enum(['passed', 'failed', 'mixed']),
-    summary: z.optional(z.string().check(z.minLength(1))),
-  }),
+  ReviewCommentTestEvidenceV1Schema,
   z.strictObject({ kind: z.literal('reasoning'), message: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('external'), url: z.string().check(z.url()), label: z.optional(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('agentMessage'), sessionId: z.string().check(z.minLength(1)), messageId: z.string().check(z.minLength(1)) }),
   /** The full commit that fixed the finding, written when its fix resolves the comment. */
   z.strictObject({ kind: z.literal('commit'), sha: ScmCommitOidSchema }),
   /** The step a tester tried; its result and recording stay with that tester's outcome in the round. */
-  z.strictObject({ kind: z.literal('tryIt'), ...ReviewTryItStepRefV1Schema.shape }),
+  ReviewCommentTryItEvidenceV1Schema,
 ]));
 export type ReviewCommentEvidenceV1 = z.infer<typeof ReviewCommentEvidenceV1Schema>;
 
@@ -335,6 +333,83 @@ export const ReviewFindingCheckedVersionV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type ReviewFindingCheckedVersionV1 = z.infer<typeof ReviewFindingCheckedVersionV1Schema>;
 
+export const REVIEW_FINDING_CHECKS_EXTENSION_V1 = 'happier.review.checks';
+export const REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1 = 'happier.review.reviewer-check';
+
+const ReviewFindingReadCheckV1Schema = lazyZodSchema(() => z.strictObject({ kind: z.literal('read') }));
+const ReviewFindingTriedCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('tried'),
+  evidence: z.discriminatedUnion('kind', [ReviewFindingTestEvidenceV1Schema, ReviewCommentTryItEvidenceV1Schema]),
+}));
+const ReviewFindingCheckInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ReviewFindingReadCheckV1Schema,
+  z.strictObject({
+    ...ReviewFindingTriedCheckV1Schema.shape,
+    evidence: z.optional(z.discriminatedUnion('kind', [
+      z.partial(ReviewFindingTestEvidenceV1Schema, { testResultRef: true, status: true, summary: true, expected: true, observed: true }),
+      ReviewCommentTryItEvidenceV1Schema,
+    ])),
+  }),
+]));
+const ReviewFindingStoredCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  at: ReviewCommentDispositionNoteV1Schema.shape.at,
+  bodyVersion: ReviewFindingCheckedVersionV1Schema.shape.bodyVersion,
+  check: z.discriminatedUnion('kind', [ReviewFindingReadCheckV1Schema, ReviewFindingTriedCheckV1Schema]),
+  comparison: z.optional(ReviewFindingCheckedComparisonV1Schema),
+  roundOrdinal: z.optional(z.number().check(z.int(), z.positive())),
+}));
+export function retainReviewFindingCheckV1(check: z.infer<typeof ReviewFindingCheckInputV1Schema>) {
+  const tried = ReviewFindingTriedCheckV1Schema.safeParse(check);
+  return tried.success ? tried.data : { kind: 'read' as const };
+}
+
+type ReviewFindingStoredCheckV1 = z.infer<typeof ReviewFindingStoredCheckV1Schema>;
+const ReviewFindingStoredReviewerCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  bodyVersion: ReviewFindingStoredCheckV1Schema.shape.bodyVersion,
+  roundOrdinal: z.nonoptional(ReviewFindingStoredCheckV1Schema.shape.roundOrdinal),
+  evidence: ReviewFindingTestEvidenceV1Schema,
+}));
+export type ReviewFindingCheckV1 = Omit<ReviewFindingStoredCheckV1, 'bodyVersion'> & {
+  by: ReviewCommentActorRefV1;
+  /** A finding author's own account of what they tried. */
+  source?: 'reviewer';
+};
+
+/** Checks belong to this version of the finding, its author or the actor who made the current suggestion. */
+export function readReviewFindingChecksV1(
+  comment: Pick<ReviewCommentV1, 'author' | 'createdAt' | 'bodyVersion' | 'dispositions' | 'dispositionNotes'
+    | 'extensions' | 'finding' | 'runId' | 'appearances' | 'flags' | 'tombstone'>,
+): ReviewFindingCheckV1[] {
+  const stored = readRecord(comment.extensions?.[REVIEW_FINDING_CHECKS_EXTENSION_V1]);
+  const checks: ReviewFindingCheckV1[] = Object.entries(comment.dispositionNotes ?? {}).flatMap(([key, note]) => {
+    if (!isReviewCommentSuggestionDispositionV1(comment.dispositions[key])) return [];
+    const result = ReviewFindingStoredCheckV1Schema.safeParse(stored[key]);
+    if (!result.success || result.data.at !== note.at || result.data.bodyVersion !== comment.bodyVersion) return [];
+    const { bodyVersion: _bodyVersion, ...check } = result.data;
+    return [{ ...check, by: note.by }];
+  });
+  const author = ReviewFindingStoredReviewerCheckV1Schema.safeParse(comment.extensions?.[REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]);
+  if (author.success && author.data.bodyVersion === comment.bodyVersion) {
+    checks.push({
+      source: 'reviewer', by: comment.author, at: comment.createdAt, roundOrdinal: author.data.roundOrdinal,
+      check: { kind: 'tried', evidence: author.data.evidence },
+    });
+  } else if (comment.bodyVersion === 1 && comment.finding && comment.runId && !comment.flags.redacted && !comment.tombstone?.redacted) {
+    const origin = comment.appearances?.find(appearance => appearance.runId === comment.runId);
+    if (origin) checks.push({
+      source: 'reviewer', by: comment.author, at: comment.createdAt, roundOrdinal: origin.roundOrdinal, check: { kind: 'read' },
+    });
+  }
+  return checks;
+}
+
+export function matchesReviewFindingCheckedComparisonV1(
+  comparison: ReviewFindingCheckedVersionV1['comparison'],
+  opened: Readonly<{ reviewedHead?: string; comparisonId?: string }>,
+): boolean {
+  return comparison.id === opened.comparisonId || (comparison.commit !== undefined && comparison.commit === opened.reviewedHead);
+}
+
 const ReviewCommentStoredSuggestionReasonV1Schema = lazyZodSchema(() => z.strictObject({
   at: ReviewCommentDispositionNoteV1Schema.shape.at,
   value: ReviewCommentSuggestionReasonV1Schema,
@@ -389,8 +464,7 @@ export function readReviewFindingFixCheckV1(
     const checked = entry?.checkedFinding;
     if (entry?.value.kind === 'already_fixed' && checked?.bodyVersion === comment.bodyVersion
         && checked.expectedServerRevision >= (transition.serverRevision ?? 1)
-        && (checked.comparison.id === opened.comparisonId
-          || (checked.comparison.commit && checked.comparison.commit === opened.reviewedHead))) {
+        && matchesReviewFindingCheckedComparisonV1(checked.comparison, opened)) {
       return { kind: 'checked' };
     }
   }
@@ -712,6 +786,7 @@ export const ReviewCommentSetDispositionRequestV1Schema = lazyZodSchema(() => z.
   disposition: ReviewCommentDispositionV1Schema,
   reason: z.optional(ReviewCommentDispositionNoteV1Schema.shape.reason),
   suggestionReason: z.optional(ReviewCommentSuggestionReasonV1Schema),
+  check: z.optional(ReviewFindingCheckInputV1Schema),
   clientMutationId: z.string().check(z.minLength(1)),
   authorDeviceId: z.optional(z.string().check(z.minLength(1))),
   clientLamport: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -722,6 +797,9 @@ export const ReviewCommentSetDispositionRequestV1Schema = lazyZodSchema(() => z.
   }
   if (value.suggestionReason && !isReviewCommentSuggestionDispositionV1(value.disposition)) {
     ctx.addIssue({ code: 'custom', path: ['suggestionReason'], message: 'A suggestion category requires a review suggestion' });
+  }
+  if (value.check && (!value.reviewId || !isReviewCommentSuggestionDispositionV1(value.disposition))) {
+    ctx.addIssue({ code: 'custom', path: ['check'], message: 'A finding check requires a suggestion in a Review' });
   }
 })));
 export type ReviewCommentSetDispositionRequestV1 = z.infer<typeof ReviewCommentSetDispositionRequestV1Schema>;

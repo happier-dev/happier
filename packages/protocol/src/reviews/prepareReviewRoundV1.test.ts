@@ -40,12 +40,16 @@ it('records the Run a detached comparison Review came from at creation', async (
   expect(result.updateHandle?.reviewMetadata).not.toHaveProperty('originRunId');
 });
 
-it('retains the captured PR head per round, including a person-only reround', async () => {
+it('retains the captured PR head and size per round, including a person-only reround', async () => {
   const records = createInMemoryReviewRecordPortV1();
   const source = { kind: 'pullRequest', locator: { providerId: 'github', repository: 'owner/repo', number: 17 } } as const;
   const cwd = '/repo';
   const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: cwd },
-    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [
+      { ...changedFile, linesAdded: 10, linesRemoved: 1 },
+      { ...changedFile, path: 'b.ts', linesAdded: 4, linesRemoved: 2 },
+      { ...changedFile, path: 'c.ts', linesAdded: 0, linesRemoved: 3 },
+    ], reasons: [] } };
   const { reviewRound, updateHandle } = await prepareReviewRoundV1({
     reviewInput: start({}), comparison,
     reviewStart: { reviewId: 'pr', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [], initialState: 'completed',
@@ -58,13 +62,27 @@ it('retains the captured PR head per round, including a person-only reround', as
   expect(updateHandle?.header).not.toHaveProperty('reviewedHead');
 
   await prepareReviewHumanRoundV1(first!, { reviewRecords: records, startedAt: 2,
-    captureComparison: async () => ({ ...comparison, endpoints: { after: oid('3') } }) });
+    captureComparison: async () => ({ ...comparison, endpoints: { after: oid('3') }, inventory: {
+      ...comparison.inventory, files: [{ ...changedFile, linesAdded: 2, linesRemoved: 0 }],
+    } }) });
   await prepareReviewHumanRoundV1((await records.read('pr'))!, { reviewRecords: records, startedAt: 3,
-    captureComparison: async () => ({ ...comparison, endpoints: {} }) });
+    captureComparison: async () => ({ ...comparison, endpoints: {}, inventory: {
+      ...comparison.inventory, files: [{ ...changedFile, linesAdded: 2 }],
+    } }) });
+  await prepareReviewHumanRoundV1((await records.read('pr'))!, { reviewRecords: records, startedAt: 4,
+    captureComparison: async () => ({ ...comparison, inventory: {
+      state: 'incomplete', files: comparison.inventory.files.slice(0, 1), reasons: ['paged index'],
+    } }) });
   const reopened = await records.read('pr');
   expect(reopened?.rounds[0]).toMatchObject({ reviewedHead: oid('2') });
   expect(reopened?.rounds[1]).toMatchObject({ reviewedHead: oid('3') });
   expect(reopened?.rounds[2]).not.toHaveProperty('reviewedHead');
+  expect(reopened?.rounds.map(round => round.subjectCoverage)).toEqual([
+    { totalFiles: 3, lineChanges: { additions: 14, deletions: 6 } },
+    { totalFiles: 1, lineChanges: { additions: 2, deletions: 0 } },
+    { totalFiles: 1 },
+    undefined,
+  ]);
   expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
 });
 
@@ -130,7 +148,8 @@ it.each(['Agents', 'a person'])('starts no later round by %s when all changes ar
   expect((await records.read('gone'))?.rounds).toHaveLength(1);
   // A list that couldn't be read to its end says nothing about whether changes exist.
   if (by === 'a person') await again(comparison('incomplete', []));
-  await again(initial);
+  await again({ ...initial, inventory: { ...initial.inventory, files: [{ ...changedFile, linesAdded: 4, linesRemoved: 1 }] } });
+  expect((await records.read('gone'))?.rounds.at(-1)?.subjectCoverage).toEqual({ totalFiles: 1, lineChanges: { additions: 4, deletions: 1 } });
   expect((await records.read('gone'))?.rounds.length).toBe(by === 'Agents' ? 2 : 3);
 });
 

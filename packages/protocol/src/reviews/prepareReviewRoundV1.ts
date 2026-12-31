@@ -154,6 +154,19 @@ async function captureNewReviewCommits(input: Readonly<{
   return readRoundRange({ ...captureInput, source: range.data }, input);
 }
 
+function readCapturedSubjectCoverage(inventory: ScmComparison['inventory'] | undefined): ReviewRoundStartV1['subjectCoverage'] {
+  if (inventory?.state !== 'complete') return undefined;
+  const totalFiles = inventory.files.length;
+  let additions = 0;
+  let deletions = 0;
+  for (const { linesAdded, linesRemoved } of inventory.files) {
+    if (linesAdded === undefined || linesRemoved === undefined) return { totalFiles };
+    additions += linesAdded;
+    deletions += linesRemoved;
+  }
+  return { totalFiles, lineChanges: { additions, deletions } };
+}
+
 /** A person-only Review repeats its record and evidence without inventing execution. */
 export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: Readonly<{
   reviewRecords: Pick<ReviewRecordPortV1, 'start'>;
@@ -190,6 +203,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   if (newCommits && !retained) refuseNewCommits('baseline_unavailable');
   if (previous.comparisonId && !retained) throw new RpcError('invalid_parameters', 'invalid_parameters');
   let comparison: ScmComparison | undefined;
+  let scopeInventory: RangeCapture['scopeInventory'] | undefined;
   if (retained) {
     const { comparisonId: _priorId, ...input } = retained.input;
     const captureComparison: CaptureRoundComparison = request => deps.captureComparison(request, retained.target);
@@ -201,13 +215,15 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
         readHistory: readHistory && (request => readHistory(request, retained.target)),
       });
       if (!captured.scopeInventory.files.length) refuseNewCommits('no_changes_in_scope');
-      comparison = captured.comparison;
+      ({ comparison, scopeInventory } = captured);
     } else {
       comparison = await captureComparison(pullRequest ? { ...input, source: livePullRequestSource(pullRequest) } : input);
       if (isEmptyReviewComparisonV1(comparison)) throw new RpcError('no_changes_in_scope', 'no_changes_in_scope');
     }
   }
+  const subjectCoverage = readCapturedSubjectCoverage(scopeInventory ?? comparison?.inventory);
   const { reviewRound } = await deps.reviewRecords.start({ reviewId: review.reviewId, title: review.title,
+    ...(subjectCoverage ? { subjectCoverage } : {}),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     subjectKind: subject ? 'document' : (newCommits || comparison?.source.kind === 'pullRequest') ? 'pull_request'
       : comparison ? 'comparison' : 'repository',
@@ -410,7 +426,9 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
   const replayWorkflowRunId = isNewRound ? readRecord(input.previousRoundContext).runId : undefined;
   const title = ('reviewStart' in input ? input.reviewStart.title : undefined)
     ?? preparedReviewTitleV1(input.reviewInput, comparison, comparisonCapture?.source, comparisonCapture?.cwd ?? deps.cwd);
+  const subjectCoverage = readCapturedSubjectCoverage(scopeInventory ?? comparison?.inventory);
   const started = 'reviewStart' in input ? await deps.reviewRecords.start({ ...input.reviewStart,
+    ...(subjectCoverage ? { subjectCoverage } : {}),
     title, reviewerIds, tryItReviewerIds,
     ...(skipSummary ? { summary: skipSummary } : {}),
     originRunId: input.reviewInput.originRunId,
@@ -424,6 +442,7 @@ export async function prepareReviewRoundV1(input: ReviewRoundPreparationInputV1,
       : comparison ? 'comparison' : 'repository',
     ...(subject ? { subject } : {}),
     sourceKind: deps.sourceKind ?? 'workflow', reviewedHead: readReviewedHead(comparison),
+    ...(subjectCoverage ? { subjectCoverage } : {}),
     ...(deps.workflowRunId ? { workflowRunId: deps.workflowRunId } : {}),
     reviewerIds, tryItReviewerIds, replayOfRoundOrdinal: input.reviewRound.roundOrdinal,
     ...(skipSummary ? { summary: skipSummary } : {}),

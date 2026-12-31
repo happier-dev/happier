@@ -211,7 +211,7 @@ function readAcceptedReviewVerification(leaf: WorkflowActionLeafV1, input: unkno
   // Without the scope the verifier would run as an ordinary Review.
   if (!round?.success) throw createActionExecuteFailureError({ ok: false,
     errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' });
-  return { reviewId: round.data.reviewId, verify: true };
+  return { reviewId: round.data.reviewId, verify: true, roundOrdinal: round.data.roundOrdinal };
 }
 
 function matchesWorkflowDispatchInput(dispatch: Readonly<{

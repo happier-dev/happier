@@ -37,6 +37,7 @@ export type ReviewCommentActionExecutionOptions = Readonly<{
     serverId?: string | null;
     principal?: ReviewCommentPrincipalHeaderV1;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     /** Signs each request for the admitted requester. The installed Account's own sign-in is then never used. */
     authorizationHeaders?: ReviewCommentAuthorizationHeaders;
 }>;
@@ -506,6 +507,7 @@ function createCliReviewCommentActionExecutor(params: ReviewCommentExecutorOptio
                 return executeReviewCommentTransportV1({
                     actionId: parsedActionId, input: parsedInput,
                     checkedFinding: options?.checkedFinding,
+                    checkedRoundOrdinal: options?.checkedRoundOrdinal,
                     context,
                     actor: originalPrincipal?.actor ?? { kind: 'user', userId: context.accountId },
                     ...(options?.signal ? { signal: options.signal } : {}),

@@ -2425,6 +2425,7 @@ export type ActionExecutorDeps = Readonly<{
     serverId?: string | null;
     reviewCommentPrincipal?: ReviewCommentPrincipalHeaderV1 | null;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     /** Present for an API token or a connected assistant: its own signed authority makes the calls. */
     context?: ActionExecutorContext;
     signal?: AbortSignal;

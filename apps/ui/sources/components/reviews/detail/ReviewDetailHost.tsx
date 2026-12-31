@@ -104,6 +104,7 @@ import { useWorkflowRunComposerModal } from '@/components/workflows/run/useWorkf
 import { presentWorkflowRunPlacementSelection } from '@/components/workflows/run/presentWorkflowRunPlacementSelection';
 import { countReviewDoubleCheck, countReviewReviewerFindings, reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict, type ReviewReviewerFindingCount } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
+import { projectReviewRoundFindingChecks, type RoundFindingCheckWindow } from './reviewRoundFindingChecks';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -204,13 +205,18 @@ export function projectRound(
     reviewers: readonly ReviewRoundReviewer[];
     unfinished: readonly ReviewRetriedReviewer[];
   }>,
-  /** `countReviewReviewerFindings` of this round, once all its findings are here. */
-  findingCounts?: ReadonlyMap<string, ReviewReviewerFindingCount> | null,
+  findingWindow?: RoundFindingCheckWindow & Readonly<{ reviewerCounts?: ReadonlyMap<string, ReviewReviewerFindingCount> | null }>,
 ): ReviewDetailRound {
+  const coverage = round.subjectCoverage;
+  const facts = { ordinal: round.ordinal, state: round.state,
+    ...(coverage ? { size: { fileCount: coverage.totalFiles,
+      ...(coverage.lineChanges ? { lineChanges: coverage.lineChanges } : {}) } } : {}),
+    ...(findingWindow ? { findingChecks: projectReviewRoundFindingChecks(round, findingWindow, roster) } : {}) };
+  const findingCounts = findingWindow?.reviewerCounts;
   // A round only people review has no agent or engine row; its people row says who was asked.
-  if (round.reviewerIds.length === 0) return { ordinal: round.ordinal, state: round.state, groups: [] };
+  if (round.reviewerIds.length === 0) return { ...facts, groups: [] };
   const reviewers = precomputed ? precomputed.reviewers : projectReviewRoundReviewers(round, reads, roster);
-  if (reviewers.length === 0) return { ordinal: round.ordinal, state: round.state, groups: [] };
+  if (reviewers.length === 0) return { ...facts, groups: [] };
   const unfinishedList = precomputed ? precomputed.unfinished : reviewRoundUnfinishedReviewers(round, reviewers);
   const unfinished = new Set(unfinishedList.map(reviewer => reviewer.reviewerId));
   // Places alone ("Reviewer 1 · Reviewer 2") repeat the count above them; the row names reviewers only when the round
@@ -266,7 +272,7 @@ export function projectRound(
     if (step === undefined) { steps.clear(); break; }
     steps.set(step, [...(steps.get(step) ?? []), reviewer]);
   }
-  if (steps.size > 1) return { ordinal: round.ordinal, state: round.state,
+  if (steps.size > 1) return { ...facts,
     groups: [...steps.entries()].sort(([a], [b]) => a - b).map(([step, members]) => ({
       id: `step:${step + 1}`,
       title: stepTitle(step, members),
@@ -276,8 +282,7 @@ export function projectRound(
       participants: members.map(reviewer => participantOf(reviewer, true)),
     })) };
   return {
-    ordinal: round.ordinal,
-    state: round.state,
+    ...facts,
     groups: [
       {
         id: 'reviewers',
@@ -865,6 +870,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
   }, [questionRuns.runs, reviewerProgress, reviewerSteps, roster, round]);
+  const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
+    reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
+    serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
+    onDecideComment: decide, onUndoDecision: comments.undoDecision, onReplyComment: keepQuestion, onRefreshComments: comments.refresh,
+    onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
+  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const askPeople = React.useMemo(() => canEdit && humanActions.setReviewers ? <TextLinkButton size="meta"
     testID="review-detail:people:ask" label={t('reviewWalkthrough.detail.askPeople')} disabled={!humanActions.ready}
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
@@ -878,10 +889,20 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   )) ?? [], [questionRuns.runs, presentedRecord, roster, round?.ordinal, selectedRoundProjection]);
   const findingCounts = React.useMemo(() => round && round.state !== 'running' && comments.status === 'loaded' && !comments.cursor
     ? countReviewReviewerFindings(comments.comments, round) : null, [comments.comments, comments.cursor, comments.status, round]);
-  // Only the opened round draws the numbers, so findings that land don't project the other rounds again.
-  const countedRounds = React.useMemo(() => round && findingCounts && selectedRoundProjection ? projectedRounds.map(item => item.ordinal === round.ordinal
-    ? projectRound(round, undefined, roster, selectedRoundProjection, findingCounts) : item) : projectedRounds,
-  [findingCounts, projectedRounds, roster, round, selectedRoundProjection]);
+  const findingWindow = React.useMemo(() => ({
+    comments: findings.rows.flatMap(row => {
+      const comment = commentById.get(row.rowId);
+      return comment ? [comment] : [];
+    }),
+    complete: comments.status === 'loaded' && !comments.cursor && findings.unavailableFindings.length === 0,
+    reviewerCounts: findingCounts,
+  }), [commentById, comments.cursor, comments.status, findingCounts, findings.rows, findings.unavailableFindings.length]);
+  // Only the opened round uses the findings read, so arrivals don't project the other rounds again.
+  const countedRounds = React.useMemo(() => round && selectedRoundProjection && (findingWindow.comments.length > 0 || findingWindow.reviewerCounts)
+    ? projectedRounds.map(item => item.ordinal === round.ordinal
+      ? projectRound(round, undefined, roster, selectedRoundProjection, findingWindow) : item)
+    : projectedRounds,
+  [findingWindow, projectedRounds, roster, round, selectedRoundProjection]);
   const rounds = React.useMemo(() => countedRounds.map(item => {
     // The People row keeps its place (FINALISE B2): held while its read is on its way, and saying so when nobody was
     // asked, so the tabs under it never move when the read lands.
@@ -908,11 +929,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
   const failedSignInRoute = round?.state === 'failed' ? signInRoutes.values().next().value : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
-  const findings = useReviewFindingsModel<ReviewFindingsMember>({ members: questionRuns.members, record: findingRound, openedReviewers,
-    reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
-    serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
-    onDecideComment: decide, onUndoDecision: comments.undoDecision, onReplyComment: keepQuestion, onRefreshComments: comments.refresh,
-    onReopenComment: reopen, onBulkDecideComments: comments.decideMany });
   const firstRound = record?.rounds[0];
   const handOver = !embedded && canEdit && scope && binding && record && round && round.ordinal === lastOrdinal
     && round.state !== 'running' && !improveRunRead.running
@@ -946,7 +962,6 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const walkOpen = openedWalk === selectionKey && findings.rows.length > 0;
   if (props.oneByOne && openedWalk !== selectionKey && comments.status === 'loaded' && !comments.cursor) setOpenedWalk(selectionKey);
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
-  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const tryIt = useReviewTryIt({ outcomes: round?.reviewerOutcomes, reviewers: selectedRoundProjection?.reviewers, rows: findings.rows, commentById });
   // Part of the findings can't say how many were verified, so the count waits until all of them are here.
   const doubleCheck = React.useMemo(() => round && comments.status === 'loaded' && !comments.cursor ? countReviewDoubleCheck(findings.rows.flatMap(row => {
@@ -1223,23 +1238,27 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requesterByline = formatReviewRequesterByline(requester, names, scope?.accountId);
   const meta = React.useMemo(() => {
     if (!record) return [];
-    const subjectFact = review ? reviewSubjectFact(review.subjectKind, record.rounds.at(-1)?.comparisonCapture?.input.source) : null;
-    const lastRound = record.rounds.at(-1);
-    const commit = lastRound?.reviewedHead ? formatCodeCommitShortOid(lastRound.reviewedHead) : null;
-    const steps = projectedRounds.at(-1)?.groups.filter(group => group.id.startsWith('step:')).length ?? 0;
+    const subjectFact = review ? reviewSubjectFact(review.subjectKind, round?.comparisonCapture?.input.source) : null;
+    const commit = round?.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null;
+    const projectedRound = projectedRounds.find(item => item.ordinal === round?.ordinal);
+    const steps = projectedRound?.groups.filter(group => group.id.startsWith('step:')).length ?? 0;
+    const size = projectedRound?.size;
+    const files = size ? t('scmComparison.fileCount', { count: size.fileCount }) : null;
+    const lines = size?.lineChanges;
+    const sizeText = files && lines ? `${files}, +${lines.additions} −${lines.deletions}` : files;
     return [
       // What it read: a branch Review by its refs ("04996b5 vs main", U8 R5 L1), a PR or repository by its subject word.
       ...(subjectFact ? [{ key: 'subject', ...subjectFact }] : []),
       // The commit it read, unless the refs above already name it.
       ...(commit && !subjectFact?.text.includes(commit) ? [{ key: 'commit', text: commit, mono: true }] : []),
-      ...(lastRound ? [{ key: 'round', text: joinHappierFacts(t('reviewWalkthrough.detail.round', { round: lastOrdinal }),
-        steps > 1 ? t('reviewWalkthrough.detail.roundSteps', { count: steps }) : null) }] : []),
+      ...(round ? [{ key: 'round', text: joinHappierFacts(t('reviewWalkthrough.detail.round', { round: round.ordinal }),
+        steps > 1 ? t('reviewWalkthrough.detail.roundSteps', { count: steps }) : null, sizeText) }] : []),
       ...(requesterByline === null ? [] : [{ key: 'requester', text: requesterByline }]),
       // Who it reaches, once it reaches anyone (the Artifact audience owner's words); a private Review says nothing.
       ...(audience?.shared ? [{ key: 'audience', icon: 'users' as const, text: audience.team
         ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
     ];
-  }, [audience?.shared, audience?.team, lastOrdinal, projectedRounds, record, requesterByline, review]);
+  }, [audience?.shared, audience?.team, projectedRounds, record, requesterByline, review, round]);
   const openReviewRun = useOpenReviewRun(scope);
   const waitingReviewer = round?.state === 'running'
     ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;

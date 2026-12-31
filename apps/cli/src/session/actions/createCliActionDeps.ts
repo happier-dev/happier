@@ -2672,7 +2672,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       }));
     } } : {}),
     ...(loadReviewCommentAction ? {
-      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, checkedFinding, context, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
+      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, checkedFinding, checkedRoundOrdinal, context, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) => {
         const actor = reviewCommentPrincipal?.actor;
         const scope = reviewCommentPrincipal?.workflowScope;
         // The workflow principal already names this step. The held Run supplies the key for its Review.
@@ -2684,6 +2684,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return execute(actionId, input, {
           ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
           ...(checkedFinding ? { checkedFinding } : {}),
+          ...(checkedRoundOrdinal === undefined ? {} : { checkedRoundOrdinal }),
           ...(context?.externalActionCredential && !replayCredentials ? { authorizationHeaders: (request: Readonly<{ method: string; path: string; body?: unknown }>) =>
             requireAccountStorageHeaders(context, actionId, request) } : {}),
           ...(signal ? { signal } : {}),

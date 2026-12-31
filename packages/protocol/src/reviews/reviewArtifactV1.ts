@@ -137,14 +137,24 @@ export const ReviewRoundReviewerOutcomeV1Schema = lazyZodSchema(() => z.strictOb
   tryIt: ReviewReviewerOutcomeV1Schema.shape.tryIt,
 }));
 export type ReviewRoundReviewerOutcomeV1 = z.infer<typeof ReviewRoundReviewerOutcomeV1Schema>;
-/** File coverage and independence recorded by the round's settlement owner. */
-const ReviewSubjectCoverageV1Schema = z.strictObject({
-  filesRead: z.number().check(z.int(), z.nonnegative()),
+// Capturing the comparison establishes its size before any reviewer reads it.
+const ReviewCapturedCoverageV1Schema = z.strictObject({
   totalFiles: z.number().check(z.int(), z.nonnegative()),
-  scope: z.enum(['whole', 'partial']),
-  independent: z.boolean(),
-}).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
-  && (scope !== 'whole' || filesRead === totalFiles)));
+  lineChanges: z.optional(z.strictObject({
+    additions: z.number().check(z.int(), z.nonnegative()),
+    deletions: z.number().check(z.int(), z.nonnegative()),
+  })),
+});
+const ReviewSubjectCoverageV1Schema = z.union([
+  z.strictObject({
+    ...ReviewCapturedCoverageV1Schema.shape,
+    filesRead: z.number().check(z.int(), z.nonnegative()),
+    scope: z.enum(['whole', 'partial']),
+    independent: z.boolean(),
+  }).check(z.refine(({ filesRead, totalFiles, scope }) => filesRead <= totalFiles
+    && (scope !== 'whole' || filesRead === totalFiles))),
+  ReviewCapturedCoverageV1Schema,
+]);
 
 export const ReviewArtifactBodyV1Schema = z.strictObject({ v: z.literal(1), rounds: z.array(z.strictObject({
   subject: z.optional(ReviewDocumentSubjectV1Schema),
@@ -272,6 +282,7 @@ export type ReviewRoundStartV1 = Readonly<{ reviewId: string; title: string; sub
   /** The composed round can run in a child of the source Workflow. */
   roundWorkflowRunId?: string;
   comparisonCapture?: ReviewRoundComparisonCaptureV1; sourceSessionId?: string; originRunId?: string; reviewedHead?: string;
+  subjectCoverage?: z.infer<typeof ReviewCapturedCoverageV1Schema>;
   reviewerIds: readonly string[]; reviewerDisplayNames?: Readonly<Record<string, string>>;
   reviewerAgentIds?: Readonly<Record<string, string>>; reviewerEngineIds?: Readonly<Record<string, ReviewEngineId>>;
   startedAt: number; initialState?: 'running' | 'completed'; newRound?: boolean;
@@ -496,6 +507,7 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
             ...(input.subject ? { subject: input.subject } : {}),
             ...(comparisonId ? { comparisonId } : {}),
             ...(input.reviewedHead ? { reviewedHead: input.reviewedHead } : {}),
+            ...(input.subjectCoverage ? { subjectCoverage: input.subjectCoverage } : {}),
             ...(input.comparisonCapture ? { comparisonCapture: input.comparisonCapture } : {}), state: reviewMetadata.state, startedAt: input.startedAt,
             finishedAt: reviewMetadata.finishedAt, reviewerIds: [...reviewerIds],
             ...(input.summary === undefined ? {} : { summary: input.summary }),

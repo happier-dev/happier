@@ -66,7 +66,10 @@ export const ReviewBoundVerificationScopeV1Schema = lazyZodSchema(() => z.strict
   /** A failed host open leaves the checker's suggestion advisory with this diagnostic. */
   comparisonUnavailableReason: z.optional(z.string().check(z.minLength(1))),
 }));
-export type ReviewBoundVerificationScopeV1 = z.infer<typeof ReviewBoundVerificationScopeV1Schema>;
+export type ReviewBoundVerificationScopeV1 = z.infer<typeof ReviewBoundVerificationScopeV1Schema> & {
+  /** Native host context from a resolved Review round, never part of signed Session metadata. */
+  roundOrdinal?: number;
+};
 
 /** Locator repair can use its assigned Browser views with the profile retained for each view. */
 const BrowserVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
@@ -80,7 +83,7 @@ const BrowserVerificationScopeV1Schema = lazyZodSchema(() => z.strictObject({
 export const ReviewVerificationScopeV1Schema = lazyZodSchema(() => z.union([
   ReviewBoundVerificationScopeV1Schema, BrowserVerificationScopeV1Schema,
 ]));
-export type ReviewVerificationScopeV1 = z.infer<typeof ReviewVerificationScopeV1Schema>;
+export type ReviewVerificationScopeV1 = ReviewBoundVerificationScopeV1 | z.infer<typeof BrowserVerificationScopeV1Schema>;
 
 export function matchesAdmittedReviewVerificationAction(
   scope: ReviewVerificationScopeV1 | undefined,

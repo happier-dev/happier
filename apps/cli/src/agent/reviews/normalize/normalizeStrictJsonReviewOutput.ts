@@ -2,7 +2,7 @@ import type { BackendTargetRefV1, ExecutionRunRetentionPolicy, ReviewFinding } f
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { hasOwn, isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { ReviewAssumptionSchema } from '@happier-dev/protocol/reviews/ReviewAssumption';
-import { ReviewFindingSchema } from '@happier-dev/protocol/reviews/ReviewFinding';
+import { ReviewFindingSchema, ReviewFindingTestEvidenceV1Schema } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { ReviewQuestionSchema } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import { ReviewQualityV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
 import { ReviewCommentProposalsV1Schema } from '@happier-dev/protocol/reviews/comments/proposals';
@@ -44,7 +44,11 @@ function parseModelFinding(value: unknown) {
     finding.suggestion = [finding.suggestion, `${fence}\n${finding.patch.replace(/\n$/, '')}\n${fence}`].filter(Boolean).join('\n\n');
     delete finding.patch;
   }
-  const parsed = ReviewFindingSchema.safeParse(decodeReviewModelValue(finding, ReviewFindingSchema));
+  const decoded = decodeReviewModelValue(finding, ReviewFindingSchema);
+  if (isRecord(decoded) && decoded.test !== undefined && !ReviewFindingTestEvidenceV1Schema.safeParse(decoded.test).success) {
+    delete decoded.test;
+  }
+  const parsed = ReviewFindingSchema.safeParse(decoded);
   return parsed.success ? { ...parsed, data: redactTranscriptSecretsExcept(parsed.data,
     ['id', 'severity', 'category', 'filePath', 'startLine', 'endLine', 'confidence', 'earlierFindingId']) } : parsed;
 }

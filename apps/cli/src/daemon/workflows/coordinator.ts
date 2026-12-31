@@ -781,7 +781,7 @@ export function doesWorkflowImmediateEligibleStepTargetSession(input: Readonly<{
 }
 
 async function resolveWorkflowReviewVerification(
-  leaf: Pick<WorkflowStep | WorkflowActionLeafV1, 'id' | 'reviewVerification'>,
+  leaf: WorkflowStep | WorkflowActionLeafV1,
   runtime: ReturnType<typeof createResolutionRuntime>,
   reviewStep?: ReturnType<typeof readWorkflowSessionReviewStep>,
   reviewRoundAdmitted?: true,
@@ -806,8 +806,8 @@ async function resolveWorkflowReviewVerification(
       || source.source.kind === 'test_mock') throw new WorkflowInputResolutionError('invalid_reference_scope');
     return prepared.data;
   }
-  const { reviewId } = ReviewRoundBindingV1Schema.parse(binding);
-  return { reviewId, verify: true };
+  const { reviewId, roundOrdinal } = ReviewRoundBindingV1Schema.parse(binding);
+  return { reviewId, verify: true, ...('actionId' in leaf ? { roundOrdinal } : {}) };
 }
 
 async function readInvocationResult(

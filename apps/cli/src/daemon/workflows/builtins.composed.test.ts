@@ -3,6 +3,9 @@ import { projectWorkflowGoalCriterionV1 } from '@happier-dev/protocol/workflows/
 import { buildImplementReviewFindingsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/implementReviewFindings';
 import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { createReviewCommentListPredicate } from '@happier-dev/protocol/reviews/comments/queries';
+import { readReviewFindingChecksV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { createSessionMediaScreenshotWriter } from '@/daemon/browser/context/cdp/screenshotMedia';
+import { createTransferPathAllowanceRegistry } from '@/transfers/targets/createTransferPathAllowanceRegistry';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import axios from 'axios';
 import { z } from 'zod';
@@ -3609,6 +3612,19 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       const machineAdmission = { actorAccountId: requester, custodianAccountId: custodian,
         machineId: 'machine', installationId, role: 'manage' as const, encryptionMode: mode };
       const findingIds = ['finding', 'another-finding', 'third-finding'];
+      const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+      const screenshotWriter = createSessionMediaScreenshotWriter({
+        workingDirectory: homeDir,
+        pathAllowanceRegistry: createTransferPathAllowanceRegistry(),
+        resolveTarget: () => ({ sessionId: 'checker-session', messageLocalId: 'ledger-reload' }),
+      });
+      const captured = await screenshotWriter.write({
+        browserSessionId: 'checker-session', viewId: 'ledger', navigationGeneration: 1, pngBase64,
+      });
+      if (!captured.ok) throw new Error('Expected the checker screenshot to persist');
+      const tried = { kind: 'tried', evidence: { kind: 'test', testResultRef: 'ledger-reload', status: 'failed',
+        summary: 'Reloaded the filtered Ledger view.', expected: 'The saved Open filter stays active.',
+        observed: 'All invoice statuses appeared.', picture: captured.media } };
       const defaultActions = ActionsSettingsV1Schema.parse({ v: 1 });
       const tokenFor = (id: string) => `header.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`;
       const secret = new Uint8Array(32).fill(19);
@@ -3780,6 +3796,8 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           const decisionFor = (commentId: string) => ({
             reviewId: binding.reviewId, commentId, expectedServerRevision: findings.get(commentId)!.structural.serverRevision,
             disposition: first ? 'suggest_fix' : 'suggest_ignore', reason: `${verdict} evidence for ${commentId}`,
+            ...(first && commentId === findingIds[0] ? { check: tried } : {}),
+            ...(first && commentId === findingIds[1] ? { check: { kind: 'read' } } : {}),
             clientMutationId: `verdict-${runId}-${commentId}`,
           });
           for (const id of findingIds) {
@@ -3840,6 +3858,18 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       };
       const reread = await readAgain(reopened);
       expect(reread.map(comment => comment.id)).toEqual(findingIds);
+      const checks = reread.map(readReviewFindingChecksV1);
+      const checker = { kind: 'workflow', runId: admittedVerifierWorkflowRunId, executionRunId: verifierRunIds[0] };
+      expect(checks).toEqual([
+        [expect.objectContaining({ by: checker, roundOrdinal: persistedRound?.ordinal, check: tried })],
+        [expect.objectContaining({ by: checker, roundOrdinal: persistedRound?.ordinal, check: { kind: 'read' } })],
+        [],
+      ]);
+      const reopenedCheck = checks[0]?.[0]?.check;
+      const reopenedPicture = reopenedCheck?.kind === 'tried' && reopenedCheck.evidence.kind === 'test'
+        ? reopenedCheck.evidence.picture?.file : undefined;
+      if (!reopenedPicture) throw new Error('Expected to reopen the checker screenshot');
+      expect(await readFile(join(homeDir, reopenedPicture.path))).toEqual(Buffer.from(pngBase64, 'base64'));
       for (const saved of reread) {
         const firstKey = `workflow:${admittedVerifierWorkflowRunId}:executionRun:${verifierRunIds[0]}`;
         const secondKey = `workflow:${admittedVerifierWorkflowRunId}:executionRun:${verifierRunIds[1]}`;
@@ -4371,12 +4401,12 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         { kind: 'verify', reviewers, instructions: 'Verify persisted findings' },
       ] })).resolves.toMatchObject({ state: 'succeeded' });
       const [review, judge] = verifiedReview.launches.filter(({ request }) => request.intent === 'review');
-      const { reviewId } = ReviewRoundBindingV1Schema.parse(
+      const { reviewId, roundOrdinal } = ReviewRoundBindingV1Schema.parse(
         (judge?.request.intentInput as { reviewRound?: unknown } | undefined)?.reviewRound,
       );
       expect(review?.options).not.toHaveProperty('reviewVerification');
       expect(judge?.request.permissionMode).toBe('read_only');
-      expect(judge?.options?.reviewVerification).toEqual({ reviewId, verify: true });
+      expect(judge?.options?.reviewVerification).toEqual({ reviewId, roundOrdinal, verify: true });
     });
 
   it('verifies an authored pass in the selected Session and saves its suggestion without another panel', async () => {

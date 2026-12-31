@@ -5,6 +5,10 @@ import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountSc
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import {
   createReviewCommentLinkedIssueIdV1,
+  formatReviewCommentActorDispositionKey,
+  readReviewFindingChecksV1,
+  REVIEW_FINDING_CHECKS_EXTENSION_V1,
+  REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1,
   type ReviewCommentEventV1,
   type ReviewCommentV1,
 } from './v1.js';
@@ -95,6 +99,39 @@ describe('canonical confidential structural indexes', () => {
       randomBytes: size => new Uint8Array(size).fill(2) });
     const opened = openReviewCommentSensitiveEnvelopeV1({ structural: split.structural, envelope, mode: 'e2ee', material: MATERIAL });
     expect(opened).toMatchObject({ status: 'available', comment: { scopeAttribution: finding.scopeAttribution, extensions: finding.extensions } });
+  });
+  it('omits private check evidence when reopening a finding redacted by an older computer', () => {
+    const picture = { mediaId: 'private-capture', mediaKind: 'image', width: 800, height: 600, sizeBytes: 37,
+      file: { sessionId: 'try-it-session', storage: 'session', path: 'media/private-browser-picture.png',
+        sha256: 'a'.repeat(64), mimeType: 'image/png' } };
+    const evidence = { kind: 'test', testResultRef: 'Reload the saved filter', status: 'failed',
+      summary: 'Reload the saved filter', expected: 'Saved filter', observed: 'All statuses', picture };
+    const check = { kind: 'tried', evidence };
+    const checker = { kind: 'workflow' as const, runId: 'verifier', executionRunId: 'checker-run' };
+    const checkerKey = formatReviewCommentActorDispositionKey(checker);
+    const unrelated = { 'acme.reviewer': { retained: true } };
+    const original = comment({ projectId: undefined, reviewId: 'review-1', bodyVersion: 1,
+      dispositions: { [checkerKey]: 'suggest_fix' }, dispositionNotes: { [checkerKey]: { reason: 'Confirm the reset', by: checker, at: 1_003 } },
+      extensions: { ...unrelated,
+        [REVIEW_FINDING_CHECKS_EXTENSION_V1]: { [checkerKey]: { at: 1_003, bodyVersion: 1, check, roundOrdinal: 1 } },
+        [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: { bodyVersion: 1, roundOrdinal: 1, evidence },
+      } });
+    const reopen = (value: ReviewCommentV1) => {
+      const split = splitReviewCommentV1(value);
+      const sensitiveEnvelope = sealReviewCommentSensitiveEnvelopeV1({ ...split, mode: 'e2ee', material: MATERIAL,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        randomBytes: size => new Uint8Array(size).fill(2) });
+      const opened = openStoredReviewCommentV1({ stored: { v: 1, structural: split.structural, sensitiveEnvelope }, mode: 'e2ee', material: MATERIAL });
+      if (opened.status !== 'available') throw new Error(opened.reason);
+      return opened.comment;
+    };
+    expect(readReviewFindingChecksV1(reopen(original))).toMatchObject([{ by: checker, check }, { source: 'reviewer', check }]);
+
+    // Earlier writers kept unknown extensions and the body version during redaction.
+    const redacted = reopen({ ...original, body: '', flags: { redacted: true }, dispositions: {}, dispositionNotes: undefined,
+      serverRevision: original.serverRevision + 1, updatedAt: 1_004, tombstone: { deletedAt: 1_004, deletedBy: original.author, redacted: true } });
+    expect(redacted.extensions).toEqual(unrelated);
+    expect(readReviewFindingChecksV1(redacted)).toEqual([]);
   });
   it('keeps raw paths and message hashes within sensitive content', () => {
     const split = splitReviewCommentV1(comment());

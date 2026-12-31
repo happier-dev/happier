@@ -1480,6 +1480,13 @@ without the field refuses the whole Review and can't start its next round, so
 matching 0.3 readers load together. Rounds saved without the field still open.
 The encrypted envelope and revision checks are unchanged.
 
+A Review round can record the captured comparison's file count and optional
+`lineChanges` before a reviewer reads it. Rounds without coverage and rounds with
+earlier reviewer coverage still open. Earlier strict 0.3 development readers
+reject the whole Review if coverage includes `lineChanges` or contains only the
+captured counts. Reload matching 0.3 readers and writers together under the
+unpublished direct cut.
+
 A Review started by a Workflow can add its admitted composed child's Run ID to
 the same Home round association. The existing `workflowRunId` reverse lookup
 matches either Run under normal Review access. The additive column remains

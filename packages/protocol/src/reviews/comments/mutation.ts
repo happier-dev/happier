@@ -19,8 +19,8 @@ import {
   ReviewCommentAttachEvidenceRequestV1Schema,
   ReviewCommentEventV1Schema,
   formatReviewCommentActorDispositionKey, isReviewCommentSuggestionDispositionV1, latestReviewFindingStateTransitionV1,
-  REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1,
-  reviewCommentStateTransitionRequiresEvidenceV1,
+  REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1, REVIEW_FINDING_CHECKS_EXTENSION_V1, REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1,
+  retainReviewFindingCheckV1, reviewCommentStateTransitionRequiresEvidenceV1,
   validateReviewCommentScopeV1,
   type ReviewCommentActorRefV1, type ReviewCommentV1, type ReviewCommentStateV1, type ReviewFindingCheckedVersionV1,
 } from './v1.js';
@@ -43,7 +43,7 @@ const { body: _replyBody, evidence: _replyEvidence, eventEnvelope: _replyEvent,
   ...replyStructural } = ReviewCommentReplyRequestV1Schema.shape;
 const { reason: _redactReason, eventEnvelope: _redactEvent,
   ...redactStructural } = ReviewCommentRedactRequestV1Schema.shape;
-const { reason: _dispositionReason, suggestionReason: _suggestionReason, eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
+const { reason: _dispositionReason, suggestionReason: _suggestionReason, check: _check, eventEnvelope: _dispositionEvent, ...dispositionStructural } = ReviewCommentSetDispositionRequestV1Schema.shape;
 const { evidence: _attachEvidence, eventEnvelope: _attachEvent,
   ...attachStructural } = ReviewCommentAttachEvidenceRequestV1Schema.shape;
 const { reason: _bulkReason, evidence: _bulkEvidence, eventEnvelope: _bulkEvent,
@@ -123,7 +123,7 @@ export function projectReviewCommentStructuralMutationV1(actionId: z.input<typeo
   const { anchor, snapshot: _snapshotValue, body: _bodyValue, nextBody: _nextBodyValue,
     reason, evidence, fingerprint, linkedRefs: _refsValue, suggestedFix: _fixValue,
     metadata: _metadataValue, scopeAttribution: _scopeAttributionValue, extensions: _extensionsValue,
-    finding: _findingValue, suggestionReason: _suggestionReasonValue,
+    finding: _findingValue, suggestionReason: _suggestionReasonValue, check: _checkValue,
     eventEnvelope: _eventValue, ...structural } = input;
   return ReviewCommentStructuralMutationV1Schema.parse({ actionId, input: {
     ...structural,
@@ -312,6 +312,7 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
   mutation: ReviewCommentStructuralMutationV1; input: Record<string, unknown>;
   prepared: ReviewCommentPreparedRecordV1; previous?: ReviewCommentV1;
   checkedFinding?: ReviewFindingCheckedVersionV1;
+  checkedRoundOrdinal?: number;
 }>): ReviewCommentSensitiveContentV1 {
   const { mutation, prepared, previous } = params;
   const input = params.input;
@@ -319,10 +320,15 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
   let sensitive: Record<string, unknown>;
   if (mutation.actionId === 'reviews.comments.create') {
     const parsed = ReviewCommentCreateRequestV1Schema.parse(input);
+    const { test, ...finding } = parsed.finding ?? {};
+    const extensions = parsed.appearance && test
+      ? { ...parsed.extensions, [REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1]: {
+        bodyVersion: prepared.structural.bodyVersion, roundOrdinal: parsed.appearance.roundOrdinal, evidence: test,
+      } } : parsed.extensions;
     sensitive = { anchor: parsed.anchor, snapshot: plainMutationContent(parsed.snapshot), body: plainMutationContent(parsed.body), edits: [],
       evidence: parsed.evidence, transitions: prepared.structural.transitionHistory.map((item) => ({ ...item, evidence: parsed.evidence })),
       fingerprint: parsed.fingerprint, linkedRefs: parsed.linkedRefs, suggestedFix: parsed.suggestedFix, metadata: parsed.metadata,
-      scopeAttribution: parsed.scopeAttribution, extensions: parsed.extensions, finding: parsed.finding };
+      scopeAttribution: parsed.scopeAttribution, extensions, finding: parsed.finding ? finding : undefined };
   } else {
     if (!prior || !previous) throw new Error('Review Comment mutation requires its opened previous record');
     sensitive = { ...prior };
@@ -339,14 +345,14 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
     } else if (mutation.actionId === 'reviews.comments.redact') {
       if (mutation.input.redactBody !== false) { sensitive.body = ''; sensitive.edits = []; delete sensitive.finding; }
       delete sensitive.dispositionNotes;
-      if (prior.extensions?.[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1] !== undefined) {
-        const extensions = { ...prior.extensions };
-        delete extensions[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1];
-        sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
-      }
+      const extensions = { ...prior.extensions };
+      delete extensions[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1];
+      delete extensions[REVIEW_FINDING_CHECKS_EXTENSION_V1];
+      delete extensions[REVIEW_FINDING_REVIEWER_CHECK_EXTENSION_V1];
+      sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
       sensitive.tombstone = { ...prepared.structural.tombstone, reason: input.reason };
     } else if (mutation.actionId === 'reviews.comments.setDisposition') {
-      const { reason, suggestionReason } = ReviewCommentSetDispositionRequestV1Schema.parse(input);
+      const { reason, suggestionReason, check } = ReviewCommentSetDispositionRequestV1Schema.parse(input);
       const event = prepared.event;
       if (!event) throw new Error('Review Comment disposition requires its prepared event');
       const key = formatReviewCommentActorDispositionKey(event.actor);
@@ -355,28 +361,39 @@ export function applyReviewCommentPreparedSensitiveMutationV1(params: Readonly<{
       else notes[key] = { reason, by: event.actor, at: event.createdAt };
       sensitive.dispositionNotes = Object.keys(notes).length > 0 ? notes : undefined;
       // The sensitive extension bag is preserved by readers that only understand the original note.
+      const extensions: Record<string, unknown> = { ...prior.extensions };
+      const { checkedFinding, checkedRoundOrdinal } = params;
+      const currentVersion = checkedFinding?.bodyVersion === previous.bodyVersion
+        && checkedFinding.expectedServerRevision === mutation.input.expectedServerRevision;
       const namespace = REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1;
-      const previousReasons = readRecord(prior.extensions?.[namespace]);
+      const previousReasons = readRecord(extensions[namespace]);
       if (suggestionReason || Object.hasOwn(previousReasons, key)) {
         const reasons = { ...previousReasons };
         if (suggestionReason) {
-          const { checkedFinding } = params;
           const resolution = latestReviewFindingStateTransitionV1(previous);
           const confirms = suggestionReason.kind === 'already_fixed' && mutation.input.disposition === 'suggest_ignore'
             && event.actor.kind === 'workflow' && event.actor.executionRunId
             && previous.state === 'resolved' && resolution?.toState === 'resolved'
             && formatReviewCommentActorDispositionKey(resolution.transitionedBy) !== key
-            && checkedFinding?.bodyVersion === previous.bodyVersion
-            && checkedFinding.expectedServerRevision === mutation.input.expectedServerRevision;
+            && currentVersion;
           reasons[key] = { at: event.createdAt, value: suggestionReason, ...(confirms ? { checkedFinding } : {}) };
         } else delete reasons[key];
-        const extensions = { ...prior.extensions };
-        if (Object.keys(reasons).length > 0) sensitive.extensions = { ...extensions, [namespace]: reasons };
-        else {
-          delete extensions[namespace];
-          sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
-        }
+        if (Object.keys(reasons).length > 0) extensions[namespace] = reasons;
+        else delete extensions[namespace];
       }
+      const previousChecks = readRecord(extensions[REVIEW_FINDING_CHECKS_EXTENSION_V1]);
+      if (check || Object.hasOwn(previousChecks, key)) {
+        const checks = { ...previousChecks };
+        if (check) {
+          checks[key] = { at: event.createdAt, bodyVersion: previous.bodyVersion,
+            check: retainReviewFindingCheckV1(check),
+            ...(currentVersion && checkedFinding ? { comparison: checkedFinding.comparison } : {}),
+            ...(checkedRoundOrdinal !== undefined ? { roundOrdinal: checkedRoundOrdinal } : {}) };
+        } else delete checks[key];
+        if (Object.keys(checks).length > 0) extensions[REVIEW_FINDING_CHECKS_EXTENSION_V1] = checks;
+        else delete extensions[REVIEW_FINDING_CHECKS_EXTENSION_V1];
+      }
+      sensitive.extensions = Object.keys(extensions).length > 0 ? extensions : undefined;
     } else if (mutation.actionId === 'reviews.comments.attachEvidence') {
       const parsed = ReviewCommentAttachEvidenceRequestV1Schema.parse(input);
       sensitive.evidence = [...(prior.evidence ?? []), ...parsed.evidence];

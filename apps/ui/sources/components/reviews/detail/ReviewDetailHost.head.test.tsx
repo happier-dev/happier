@@ -92,6 +92,19 @@ it('says the undecided blockers first and lets Submit review lead while the verd
   } finally { await screen.unmount(); }
 });
 
+it('shows the opened round’s size and the file count alone for older coverage', async () => {
+  const { screen, view } = await open({ reviewId: 'head-round-size', needsDecision: 0, comments: [], rounds: [
+    { subjectCoverage: { filesRead: 2, totalFiles: 2, scope: 'whole', independent: true } },
+    { subjectCoverage: { totalFiles: 3, lineChanges: { additions: 14, deletions: 6 } } },
+  ] });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('3 files, +14 −6'));
+    await act(async () => view().onSelectRound(1));
+    expect(screen.getTextContent()).toContain('2 files');
+    expect(screen.getTextContent()).not.toContain('+14');
+  } finally { await screen.unmount(); }
+});
+
 it('leaves out a double-check that never answered, and one that only checked a later fix', async () => {
   const reviewId = 'head-unchecked';
   const { screen, view } = await open({ reviewId, needsDecision: 2, comments: [

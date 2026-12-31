@@ -115,6 +115,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
 }> & (Readonly<{
     actionId: Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
 }> | Readonly<{
@@ -244,6 +245,7 @@ async function readCommentHoldingRequestedState(params: MutationParams & Readonl
 type MutationParams = Readonly<{
     actionId: ReviewCommentMutationActionIdV1;
     checkedFinding?: ReviewFindingCheckedVersionV1;
+    checkedRoundOrdinal?: number;
     input: Record<string, unknown>;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
@@ -303,7 +305,8 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
             parent = previous;
         if (!record.event)
             return undefined; // Unchanged records keep their existing bound ciphertext.
-        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous, checkedFinding: params.checkedFinding });
+        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous,
+            checkedFinding: params.checkedFinding, checkedRoundOrdinal: params.checkedRoundOrdinal });
         const resource = params.context.resource;
         const plainSensitive = resource ? sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: 'plain' }) : null;
         const plainEvent = resource ? buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,

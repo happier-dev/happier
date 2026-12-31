@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReviewRecordPortV1, openReviewArtifactV1, projectReviewRoundQualityV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
+import { createReviewRecordPortV1, openReviewArtifactV1, projectReviewRoundQualityV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, ReviewRoundComparisonCaptureV1Schema, type ReviewArtifactV1, type ReviewArtifactTransportV1 } from './reviewArtifactV1.js';
 import { buildScmComparisonIdentity } from '../scm/comparison.js';
 import { projectReviewResultEvidenceV1 } from './reviewListV1.js';
 import { presentReviewRoundQualityV1 } from './reviewQualityPresentationV1.js';
@@ -676,7 +676,7 @@ describe('exact Review round evidence', () => {
   } } };
   const address = { reviewId: 'review', roundOrdinal: 1 };
   const facts = { roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false };
-  function open(coverage?: { scope: 'whole' | 'partial'; filesRead: number; totalFiles: number; independent: boolean }) {
+  function open(coverage?: ReviewArtifactV1['rounds'][number]['subjectCoverage']) {
     return openReviewArtifactV1({
       artifactId: address.reviewId,
       header: { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: address.reviewId, title: 'Review' },
@@ -742,6 +742,8 @@ describe('exact Review round evidence', () => {
     const whole = { scope: 'whole' as const, filesRead: 10, totalFiles: 10, independent: true };
     const input = { address, admitted: true, subject, facts, record: open(whole) };
     expect(projectReviewResultEvidenceV1(input)).toMatchObject({ kind: 'verified', coverage: { filesRead: 10, totalFiles: 10 } });
+    expect(projectReviewResultEvidenceV1({ ...input, record: open({ totalFiles: 10, lineChanges: { additions: 14, deletions: 6 } }) }))
+      .toMatchObject({ kind: 'checked', coverage: null });
     expect(projectReviewResultEvidenceV1({ ...input, record: open({ ...whole, scope: 'partial', filesRead: 2 }) }))
       .toMatchObject({ kind: 'checked', coverage: { filesRead: 2, totalFiles: 10 } });
     expect(projectReviewResultEvidenceV1({ ...input, record: open({ ...whole, independent: false }) })).toMatchObject({ kind: 'checked' });

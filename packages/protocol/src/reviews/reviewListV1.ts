@@ -71,7 +71,7 @@ export function projectReviewResultEvidenceV1(input: Readonly<{
   if (!input.admitted) return { ...address, kind: 'no_access' };
   const round = record?.reviewId === address.reviewId ? record.rounds.find(({ ordinal }) => ordinal === address.roundOrdinal) : undefined;
   if (!round) return { ...address, kind: 'unknown' };
-  const coverage = round.subjectCoverage;
+  const coverage = round.subjectCoverage && 'filesRead' in round.subjectCoverage ? round.subjectCoverage : undefined;
   const capture = round.comparisonCapture;
   const source = capture?.input.source;
   const observation = input.observedPullRequest;

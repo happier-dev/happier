@@ -288,6 +288,7 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
         }
         const requestContext = {
           ...(checkedFinding ? { checkedFinding } : {}),
+          ...(verification?.roundOrdinal === undefined ? {} : { checkedRoundOrdinal: verification.roundOrdinal }),
           ...(serverId ? { serverId } : {}),
           ...(reviewCommentPrincipal ? { reviewCommentPrincipal } : {}),
           ...(ctx.externalActionCredential ? { context: ctx } : {}),

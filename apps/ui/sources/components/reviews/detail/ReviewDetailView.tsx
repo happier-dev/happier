@@ -44,6 +44,8 @@ import { ITEM_SUBTITLE_TEXT_METRICS } from '@/components/ui/lists/itemDensityMet
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
+import type { ReviewDetailRoundFindingChecks } from './reviewRoundFindingChecks';
+
 export type ReviewDetailTabId = 'findings' | 'qa' | 'changes' | 'walkthrough' | 'runs' | 'activity';
 
 /** Someone or something that reviewed a round: an agent, an engine, a session or a person. */
@@ -84,6 +86,8 @@ export type ReviewDetailRound = Readonly<{
   ordinal: number;
   state: ReviewRoundStateV1;
   groups: readonly ReviewDetailRoundGroup[];
+  findingChecks?: ReviewDetailRoundFindingChecks;
+  size?: Readonly<{ fileCount: number; lineChanges?: Readonly<{ additions: number; deletions: number }> }>;
 }>;
 
 /** One verdict sentence and its facts: the shared Review glance (`HappierReviewGlance`). */
