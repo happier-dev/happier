@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Não foi possível carregar mais sessões associadas.",
   "plugins.triage.surface.sourcesUnreachable.title": "Não foi possível alcançar as suas origens",
   "plugins.triage.surface.sourcesUnreachable.description": "O Happier não alcançou nenhuma máquina para estas origens, por isso nada foi lido ainda. Os seus itens fixados continuam aqui e Atualizar tenta novamente.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "O Happier não alcançou nenhum computador para ler isto. A página volta a ler sozinha assim que um estiver disponível.",
   "plugins.triage.surface.waiting": "Aguardando antes da próxima leitura",
   "plugins.triage.surface.waiting.recent": "Estas origens foram lidas há pouco.",
   "plugins.triage.surface.waiting.source": "Uma origem pediu para aguardar antes de ser lida novamente.",

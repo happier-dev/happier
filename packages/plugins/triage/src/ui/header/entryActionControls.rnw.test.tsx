@@ -536,10 +536,20 @@ describe('the mounted configured entry action controls', () => {
         compact={compact} starting={starting} worked={{ title: 'Open Session', busy: false, open: opened }}
         onAction={(request) => { requests.push(request); }} />;
     };
+    let firstMenuItem: Readonly<{ label: string; icon?: string | undefined }> | undefined;
+    const Surface = () => {
+      const host = useOptionalPluginUiPresentationHost()!;
+      return <PluginUiPresentationHostProviderInternal host={{ ...host, renderPopover: (popover) => {
+        if (popover.menu?.accessibilityLabel === 'More actions') firstMenuItem = popover.menu.items[0];
+        return host.renderPopover(popover);
+      } }}>
+        <Controls />
+      </PluginUiPresentationHostProviderInternal>;
+    };
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'worked-issue', mountNonce: String(compact) },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' },
-      surface: defineUiSurface(Controls),
+      surface: defineUiSurface(Surface),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {},
@@ -554,7 +564,9 @@ describe('the mounted configured entry action controls', () => {
     await expect(fixture.queryByRole('button', { name: 'Ask' })).resolves.toBeUndefined();
     await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More actions' })); });
     await expect(fixture.queryByRole('menuitem', { name: 'Fix' })).resolves.toBeUndefined();
-    await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Ask' })); });
+    const askRow = await fixture.getByRole('menuitem', { name: 'Ask' });
+    expect(firstMenuItem).toMatchObject({ label: 'Ask', icon: 'chat' });
+    await act(async () => { await fixture.press(askRow); });
     expect(requests.map(request => request.action.actionId)).toEqual(['ask']);
   });
 

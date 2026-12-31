@@ -549,6 +549,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Nie udało się załadować kolejnych powiązanych sesji.",
   "plugins.triage.surface.sourcesUnreachable.title": "Nie udało się połączyć z twoimi źródłami",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier nie mógł połączyć się z żadną maszyną dla tych źródeł, więc nic nie zostało jeszcze odczytane. Twoje przypięcia są na miejscu, a Odśwież spróbuje ponownie.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier nie mógł połączyć się z żadnym komputerem, aby to odczytać. Strona odczyta to ponownie sama, gdy komputer wróci.",
   "plugins.triage.surface.waiting": "Czekamy przed kolejnym odczytem",
   "plugins.triage.surface.waiting.recent": "Te źródła zostały odczytane przed chwilą.",
   "plugins.triage.surface.waiting.source": "Źródło poprosiło o odczekanie przed ponownym odczytem.",

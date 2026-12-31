@@ -1627,6 +1627,59 @@ it.each([false, true])('switches rendered resource tabs without an app-page navi
     await expect(page.getByRole('tab', { name: 'Overview', state: { selected: true } })).resolves.toBeDefined();
 });
 
+it.each([
+    { step: 'resolve', recovery: 'readiness' },
+    { step: 'exact', recovery: 'readiness' },
+    { step: 'exact', recovery: 'Retry' },
+    { step: 'detail', recovery: 'readiness' },
+    { step: 'exact', recovery: 'refusal' },
+] as const)('handles the $step resource read through $recovery', async ({ step, recovery }) => {
+    const actionId = step === 'resolve' ? TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1
+        : step === 'exact' ? TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 : TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1;
+    let reads = 0;
+    let resolutionReads = 0;
+    let canRead = false;
+    const hostTarget = { ready: false, pending: false, executionReady: false };
+    const page = await mountShell({ resource: true, activeSurface: true, hostTarget,
+        detailHost: { executeAction: async ({ action }) => {
+            if (action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) resolutionReads += 1;
+            if (action !== actionId) return undefined;
+            reads += 1;
+            if (canRead) return undefined;
+            throw new PluginError({ code: recovery === 'refusal' ? 'denied' : 'plugin_action_machine_required', retryable: false });
+        } },
+    });
+    if (recovery === 'refusal') {
+        await expect(page.getByText("The source refused this entry's details. Details below say why.")).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Retry' })).resolves.toBeUndefined();
+    } else if (recovery === 'Retry') {
+        await expect(page.getByText('Your sources could not be reached')).resolves.toBeDefined();
+        canRead = true;
+        hostTarget.ready = true;
+        await act(async () => { await page.press(await page.getByRole('button', { name: 'Retry' })); });
+    } else {
+        await vi.waitFor(() => expect(reads).toBe(1));
+        await act(async () => {});
+    }
+    if (recovery !== 'Retry') {
+        const context = await page.context.hostApi.context();
+        canRead = true;
+        hostTarget.ready = true;
+        await act(async () => { await page.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: true }); });
+        // An unrelated context publication must not spend that admission twice.
+        await act(async () => { await page.updateSurface({ ...context, translations: { 'fixture.unrelated': 'Updated' },
+            machineConnectionPending: false, machineExecutionReady: true }); });
+    }
+    if (recovery === 'refusal') {
+        await expect(page.getByText("The source refused this entry's details. Details below say why.")).resolves.toBeDefined();
+        expect(reads).toBe(1);
+    } else {
+        await vi.waitFor(() => expect(reads).toBe(2));
+        await expect(page.queryByText('Your sources could not be reached')).resolves.toBeUndefined();
+    }
+    expect(resolutionReads).toBe(step === 'resolve' ? 2 : 1);
+});
+
 it('recovers failed fix PR links in a resource preview through its mounted Retry', async () => {
     const published: (PluginUiContextEnrichmentV1 | null)[] = [];
     const page = await mountShell({ resource: true, automaticDemandOnly: true, activeSurface: true,

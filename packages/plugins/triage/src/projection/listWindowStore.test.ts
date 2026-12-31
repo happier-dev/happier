@@ -667,14 +667,15 @@ function createHarness(options: Readonly<{
 }
 
 describe('the mounted PRs & Issues window store', () => {
-    it('opens the deferred source after the Machine is admitted without a new page-view demand', async () => {
+    it.each([true, false])('opens the deferred source after the Machine is admitted (initially pending: %s)', async pending => {
         const harness = createHarness();
         harness.state.sourceAContributionAvailable = false;
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
         try {
-            store.setSourceMachineReadiness({ pending: true, ready: false });
+            store.setSourceMachineReadiness({ pending, ready: false });
             await store.refresh('view');
-            expect(store.getSnapshot().sourceAdmissionPending).toBe(true);
+            expect(store.getSnapshot().sourceAdmissionPending).toBe(pending ? true : undefined);
+            expect(store.getSnapshot().sourceMachineUnavailable).toBe(pending ? undefined : true);
             expect(store.getSnapshot().window?.rows.some(row => row.entryRef.source.pluginId === SOURCE_A.pluginId)).toBe(false);
 
             harness.state.sourceAContributionAvailable = true;

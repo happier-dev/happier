@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "No se pudieron cargar más sesiones vinculadas.",
   "plugins.triage.surface.sourcesUnreachable.title": "No se pudo contactar con tus fuentes",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier no pudo contactar con ninguna máquina para estas fuentes, así que aún no se ha leído nada. Tus anclajes siguen aquí y Actualizar vuelve a intentarlo.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier no pudo contactar con ningún ordenador para leer esto. La página vuelve a leerlo sola en cuanto haya uno disponible.",
   "plugins.triage.surface.waiting": "Esperando antes de la próxima lectura",
   "plugins.triage.surface.waiting.recent": "Estas fuentes se leyeron hace un momento.",
   "plugins.triage.surface.waiting.source": "Una fuente pidió esperar antes de volver a leerla.",

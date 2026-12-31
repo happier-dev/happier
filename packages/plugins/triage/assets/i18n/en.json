@@ -548,6 +548,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "More linked Sessions could not be loaded.",
   "plugins.triage.surface.sourcesUnreachable.title": "Your sources could not be reached",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier could not reach a machine for these sources, so nothing has been read yet. Your pins are still here, and Refresh tries again.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier could not reach a computer to read this. The page reads again by itself as soon as one is back.",
   "plugins.triage.surface.waiting": "Waiting before the next read",
   "plugins.triage.surface.waiting.recent": "These sources were read a moment ago.",
   "plugins.triage.surface.waiting.source": "A source asked us to wait before reading it again.",

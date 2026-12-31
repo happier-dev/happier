@@ -549,6 +549,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Не удалось загрузить другие связанные сеансы.",
   "plugins.triage.surface.sourcesUnreachable.title": "Не удалось связаться с вашими источниками",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier не смог связаться ни с одной машиной для этих источников, поэтому пока ничего не прочитано. Ваши закладки на месте, а «Обновить» повторит попытку.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier не смог связаться ни с одним компьютером, чтобы это прочитать. Страница прочитает всё сама, как только компьютер вернётся.",
   "plugins.triage.surface.waiting": "Ожидание перед следующим чтением",
   "plugins.triage.surface.waiting.recent": "Эти источники были прочитаны только что.",
   "plugins.triage.surface.waiting.source": "Источник попросил подождать перед повторным чтением.",

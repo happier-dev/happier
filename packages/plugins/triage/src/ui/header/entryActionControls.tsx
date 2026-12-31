@@ -662,6 +662,7 @@ export function TriageEntryActionControls(
     const starts = props.withoutRepository === true && titleKey !== null && action.actionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
     return {
       id: actionItemId(action),
+      ...(readTriageActionIntentV1(action) === 'ask' ? { icon: 'chat' as const } : {}),
       label: (workflowSubject === 'errorIssue' && action === secondaryFix ? secondaryLabel : undefined)
         ?? (starts ? text('plugins.triage.surface.actions.start', 'Start')
           : titleKey === null ? action.label : text(titleKey, action.label)),

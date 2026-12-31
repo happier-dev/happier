@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Non è stato possibile caricare altre sessioni collegate.",
   "plugins.triage.surface.sourcesUnreachable.title": "Non è stato possibile raggiungere le tue origini",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier non ha raggiunto nessuna macchina per queste origini, quindi non è stato letto ancora nulla. I tuoi elementi fissati sono ancora qui e Aggiorna riprova.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier non ha raggiunto nessun computer per leggere questo contenuto. La pagina lo rilegge da sola appena un computer torna disponibile.",
   "plugins.triage.surface.waiting": "In attesa prima della prossima lettura",
   "plugins.triage.surface.waiting.recent": "Queste origini sono state lette un momento fa.",
   "plugins.triage.surface.waiting.source": "Un’origine ha chiesto di attendere prima di rileggerla.",

@@ -8,6 +8,7 @@ import { TriageStoryLoadingLines, triageSourcePanelActionIdV1 } from '@happier-d
 import { buildTriageEntryDetailLaunchInput, type TriageEntryDetailLaunchInputV1 } from '../composer/entryDetailLaunchInput.js';
 import type { TriageListLaneV1 } from '../projection/listWindow.js';
 import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1, TriageResolveResourceActionResultV1Schema } from '../actions/resolveResourceProtocol.js';
+import { useTriageMachineReadRecovery } from './detail/useTriageMachineReadRecovery.js';
 import { useTriagePostMutationRow } from './detail/useTriagePostMutationRow.js';
 import { renderTriageDetailHeaderV1, TriageDetailReadFailure, TriageDetailRegion } from './detail/region.js';
 import { TriagePaneMenuContext } from './header/entryActionControls.js';
@@ -65,6 +66,7 @@ function TriageResourceDetail({ resource }: Readonly<{ resource: PluginUiResourc
     setResult(null);
     setResolveGeneration(value => value + 1);
   }, []);
+  useTriageMachineReadRecovery(current?.failure, retryResolution);
   return <TriageEntryDetail launch={current?.launch ?? null} resource={resource}
     resolutionFailure={current?.launch === null ? current : null} retryResolution={retryResolution} />;
 }
@@ -114,7 +116,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
   const runOperation = React.useCallback(async (operation: TriageMountedUiOperationV1, signal: AbortSignal): Promise<TriageMountedUiResultV1> => {
     if (signal.aborted) return { status: 'unavailable' };
     if (operation.kind === 'refresh') {
-      if (unavailable && retryResolution) {
+      if (resolutionFailure != null && retryResolution) {
         retryResolution();
       } else if (readFailed || row !== null) {
         setRefreshGeneration(value => value + 1);
@@ -148,7 +150,7 @@ export function TriageEntryDetail({ launch, resource, resolutionFailure, retryRe
       default: return { status: 'unavailable' };
     }
     return { status: 'applied' };
-  }, [completePostMutation, fixRetry, host, loadMore, readFailed, resource, retryResolution, row, sessions, tabs, unavailable]);
+  }, [completePostMutation, fixRetry, host, loadMore, readFailed, resource, resolutionFailure, retryResolution, row, sessions, tabs, unavailable]);
   const operationRef = React.useRef(runOperation);
   React.useLayoutEffect(() => { operationRef.current = runOperation; }, [runOperation]);
   React.useLayoutEffect(() => scope === null || !activity.active ? undefined : bindTriageMountedUiActions(

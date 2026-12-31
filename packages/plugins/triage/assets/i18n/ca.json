@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "No s’han pogut carregar més sessions enllaçades.",
   "plugins.triage.surface.sourcesUnreachable.title": "No s’ha pogut contactar amb les teves fonts",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier no ha contactat amb cap màquina per a aquestes fonts, així que encara no s’ha llegit res. Els teus elements fixats hi són i Actualitza ho torna a provar.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier no ha pogut contactar amb cap ordinador per llegir això. La pàgina ho torna a llegir sola quan n’hi torna a haver un.",
   "plugins.triage.surface.waiting": "Esperant abans de la lectura següent",
   "plugins.triage.surface.waiting.recent": "Aquestes fonts s’han llegit fa un moment.",
   "plugins.triage.surface.waiting.source": "Una font ha demanat esperar abans de tornar-la a llegir.",

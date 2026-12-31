@@ -132,6 +132,7 @@ import {
   readTriageSourcePrepareReviewWorkspaceOperationV1,
   readTriageSourceGetOperationV1,
 } from './sourceSurface.js';
+import { isMachineUnreachable, readTriageMachineUnreachableNoticeV1 } from '../shell/windowState.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
 import { TriageLinkedSessions, TriageLinkedSessionsAttention } from './linkedSessions.js';
 import { TriageDetailWholeBody, TriageSessionPanel } from './sessionPanel.js';
@@ -1101,7 +1102,9 @@ export function TriageDetailReadFailure(props: Readonly<{
         : <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary" onPress={props.manageSources} />} />;
   }
   const refusal = presentInternalTaskReadFailure(code, text, accountEncryptionMode);
-  const canRetry = (failure?.data.retryable ?? rosterFailure?.retryable) !== false;
+  const machineUnreachable = isMachineUnreachable(sourceFailure ?? failure ?? rosterFailure ?? {});
+  const machineNotice = machineUnreachable ? readTriageMachineUnreachableNoticeV1(text) : null;
+  const canRetry = machineUnreachable || (failure?.data.retryable ?? rosterFailure?.retryable) !== false;
   const recovery = canRetry
     ? text('plugins.triage.surface.detail.accountError.description', "This entry's details are unavailable right now. Try again when the connection is available.")
     : text('plugins.triage.surface.detail.accountError.permanent', "The source refused this entry's details. Details below say why.");
@@ -1114,9 +1117,10 @@ export function TriageDetailReadFailure(props: Readonly<{
   });
   return <Stack gap="small">
     <ErrorState
-      titleKey={refusal === null ? 'plugins.triage.surface.detail.accountError.title' : undefined}
-      title={refusal?.title ?? 'These details could not be read'}
-      description={refusal === null ? [age, description].filter(Boolean).join(' ') : refusal.description}
+      titleKey={machineNotice === null && refusal === null ? 'plugins.triage.surface.detail.accountError.title' : undefined}
+      title={machineNotice?.title ?? refusal?.title ?? 'These details could not be read'}
+      description={machineUnreachable ? text('plugins.triage.surface.detail.machineUnreachable.description', 'Happier could not reach a computer to read this. The page reads again by itself as soon as one is back.')
+        : refusal === null ? [age, description].filter(Boolean).join(' ') : refusal.description}
       action={canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined}
     />
     {sourceFailure !== undefined ? <ActionFailureDetails code={sourceFailure.code} requestId={sourceFailure.requestId}

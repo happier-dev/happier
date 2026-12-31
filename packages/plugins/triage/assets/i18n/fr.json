@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Impossible de charger d’autres sessions liées.",
   "plugins.triage.surface.sourcesUnreachable.title": "Tes sources n’ont pas pu être atteintes",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier n’a joint aucune machine pour ces sources ; rien n’a donc encore été lu. Tes épingles sont toujours là et Actualiser réessaie.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier n’a joint aucun ordinateur pour lire ceci. La page relit d’elle-même dès qu’un ordinateur est de retour.",
   "plugins.triage.surface.waiting": "Attente avant la prochaine lecture",
   "plugins.triage.surface.waiting.recent": "Ces sources viennent d’être lues.",
   "plugins.triage.surface.waiting.source": "Une source a demandé d’attendre avant de la relire.",

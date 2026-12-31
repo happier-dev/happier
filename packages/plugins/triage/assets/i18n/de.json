@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "Weitere verknüpfte Sessions konnten nicht geladen werden.",
   "plugins.triage.surface.sourcesUnreachable.title": "Deine Quellen waren nicht erreichbar",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier konnte für diese Quellen keinen Computer erreichen. Daher wurde noch nichts gelesen. Deine Pins bleiben erhalten und „Aktualisieren“ versucht es erneut.",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier konnte keinen Computer erreichen, um das zu lesen. Die Seite liest von selbst neu, sobald wieder einer da ist.",
   "plugins.triage.surface.waiting": "Warten vor dem nächsten Lesevorgang",
   "plugins.triage.surface.waiting.recent": "Diese Quellen wurden gerade gelesen.",
   "plugins.triage.surface.waiting.source": "Eine Quelle hat darum gebeten, vor dem erneuten Lesen zu warten.",

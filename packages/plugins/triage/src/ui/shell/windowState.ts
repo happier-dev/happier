@@ -3,7 +3,7 @@ import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/c
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_LIST_NO_FILTERS_V1, type SurfaceFilterSelectionV1, type TriageListWindowV1 } from '../../projection/listWindow.js';
-import { UNREADABLE_IN_THIS_PASS_V1, type TriageListWindowErrorV1, type TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
+import { UNREADABLE_IN_THIS_PASS_V1, type TriageListWindowSnapshotV1 } from '../../projection/listWindowStore.js';
 import { TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1, TRIAGE_PR_VIEW_INVENTORY_V1, type TriageListViewInventoryV1 } from '../list/viewInventory.js';
 import { planTriageViewSourceSelectionV1 } from '../filters/plan.js';
 import { presentTriageSourceConnectionFailure } from '../configuration/sourceConnectionFailure.js';
@@ -63,9 +63,13 @@ const SOURCE_FAILURE_TRANSLATION_KEYS_V1: Readonly<Record<TriageSourceFailureV1[
   unsupportedContract: 'plugins.triage.surface.failure.unsupportedContract',
 });
 
-function isMachineUnreachable(error: Partial<Pick<TriageListWindowErrorV1, 'code' | 'diagnostics'>>): boolean {
+export function isMachineUnreachable(error: Readonly<{
+  code?: string;
+  diagnostics?: readonly (string | Readonly<{ code: string }>)[] | undefined;
+}>): boolean {
   const machineRequired = 'plugin_action_machine_required';
-  return error.code === machineRequired || error.diagnostics?.includes(machineRequired) === true;
+  return error.code === machineRequired || error.diagnostics?.some(diagnostic =>
+    (typeof diagnostic === 'string' ? diagnostic : diagnostic.code) === machineRequired) === true;
 }
 
 /** One configured connection that could not be read, named. */

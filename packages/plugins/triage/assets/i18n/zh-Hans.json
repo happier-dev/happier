@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "无法加载更多已关联的会话。",
   "plugins.triage.surface.sourcesUnreachable.title": "无法连接到你的来源",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier 未能连接到这些来源所在的任何机器，因此尚未读取任何内容。你的置顶项仍在，点击“刷新”可再次尝试。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 无法连接到任何电脑来读取此内容。电脑恢复连接后，页面会自动重新读取。",
   "plugins.triage.surface.waiting": "正在等待下一次读取",
   "plugins.triage.surface.waiting.recent": "这些来源刚刚已读取过。",
   "plugins.triage.surface.waiting.source": "有来源要求稍候再读取。",

@@ -14,6 +14,7 @@ import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js'
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import type { TaskList } from '../../internalTasks/source.js';
 import { observeTriageTaskRead } from './taskWrite.js';
+import { useTriageMachineReadRecovery } from './useTriageMachineReadRecovery.js';
 import { useTriageTaskInventory } from './job/useTriageTaskInventory.js';
 
 type TaskRevision = Readonly<{ version?: number; readiness: string | undefined }>;
@@ -171,6 +172,9 @@ export function useTriagePostMutationRow(
     readHost.current = hostApi;
     reobserveOnHostChange();
   }, [hostApi]);
+  useTriageMachineReadRecovery(state.ownerKey === ownerKey && state.readFailed ? state.failure : undefined, () => {
+    if (reobservation.current === null) void reobserveRow(row, true);
+  });
   const taskInventory = useTriageTaskInventory(
     observeTaskInventory && entryRef !== undefined && isInternalTaskReferenceV1(entryRef) ? sourceInstanceId ?? null : null,
     true,

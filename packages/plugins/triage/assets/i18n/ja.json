@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "ほかのリンク済みセッションを読み込めませんでした。",
   "plugins.triage.surface.sourcesUnreachable.title": "取得元に接続できませんでした",
   "plugins.triage.surface.sourcesUnreachable.description": "これらの取得元を扱うマシンにどれも接続できなかったため、まだ何も読み取れていません。ピン留めはそのまま残っており、「更新」で再試行できます。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "これを読み取るコンピューターに接続できませんでした。コンピューターが戻ると、このページは自動で読み直します。",
   "plugins.triage.surface.waiting": "次の読み取りまで待機しています",
   "plugins.triage.surface.waiting.recent": "これらの取得元はつい先ほど読み取りました。",
   "plugins.triage.surface.waiting.source": "ある取得元から、再読み取りまで待つよう求められています。",

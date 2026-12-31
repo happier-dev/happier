@@ -547,6 +547,7 @@
   "plugins.triage.surface.detail.sessionsLoadFailed": "無法載入更多已連結的工作階段。",
   "plugins.triage.surface.sourcesUnreachable.title": "無法連線到你的來源",
   "plugins.triage.surface.sourcesUnreachable.description": "Happier 未能連線到這些來源所在的任何機器，因此尚未讀取任何內容。你的釘選項目仍在，點選「重新整理」可再次嘗試。",
+  "plugins.triage.surface.detail.machineUnreachable.description": "Happier 無法連線到任何電腦來讀取此內容。電腦恢復連線後，頁面會自動重新讀取。",
   "plugins.triage.surface.waiting": "正在等待下一次讀取",
   "plugins.triage.surface.waiting.recent": "這些來源剛剛已讀取過。",
   "plugins.triage.surface.waiting.source": "有來源要求稍候再讀取。",
