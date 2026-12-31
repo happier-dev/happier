@@ -56,7 +56,7 @@ const TOOL_TIMELINE_ROW_HIGHLIGHT_RADIUS = 10;
 export const ToolTimelineRow = React.memo((props: {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
-    /** True when `children` include the result's media. */
+    /** True when `children` show the result's media, or say why they cannot. */
     hasResultMedia?: boolean;
     tool: ToolCall;
     metadata: Metadata | null;

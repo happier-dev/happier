@@ -63,7 +63,7 @@ const TOOL_VIEW_STATUS_GLYPH_PX = 20;
 interface ToolViewProps {
     /** Result content mounted only while this tool's existing disclosure is expanded. */
     children?: React.ReactNode;
-    /** True when `children` include the result's media. */
+    /** True when `children` show the result's media, or say why they cannot. */
     hasResultMedia?: boolean;
     metadata: Metadata | null;
     tool: ToolCall;

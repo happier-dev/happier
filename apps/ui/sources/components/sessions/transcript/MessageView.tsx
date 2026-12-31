@@ -1698,6 +1698,9 @@ function ToolCallBlock(props: {
     [props.message.meta],
   );
   const hasToolMedia = sessionMedia.inlineImages.length > 0 || sessionMedia.unavailableMedia.length > 0;
+  // Without previews an image is only an inert icon, which does not stand in for the result.
+  const showsToolMedia = sessionMedia.unavailableMedia.length > 0
+    || (sessionMedia.inlineImages.length > 0 && props.interaction.canPreviewMedia === true);
   const toolMedia = hasToolMedia ? (
     <SessionMessageMedia
       sessionId={props.sessionId}
@@ -1762,7 +1765,7 @@ function ToolCallBlock(props: {
           approvalRequests={props.approvalRequests}
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
-          hasResultMedia={hasToolMedia}
+          hasResultMedia={showsToolMedia}
         >
           {structuredNode}
           {toolMedia}
@@ -1779,7 +1782,7 @@ function ToolCallBlock(props: {
           approvalRequests={props.approvalRequests}
           forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
           interaction={props.interaction}
-          hasResultMedia={hasToolMedia}
+          hasResultMedia={showsToolMedia}
           embedded={props.layoutContext === 'tool_calls_group'}
         >
           {structuredNode}
