@@ -2350,7 +2350,8 @@ function ToolCallBlock(props: {
     </View>
   );
   return isChannelAnswerCall(message.tool) ? (
-    <ChannelAnswerAtItsCall tool={message.tool} sessionId={props.sessionId} serverId={props.toolChromeCommon.serverId ?? undefined} place={renderOwnRow}>
+    <ChannelAnswerAtItsCall tool={message.tool} sessionId={props.sessionId} serverId={props.toolChromeCommon.serverId ?? undefined}
+      canApprovePermissions={props.interaction.canApprovePermissions} disabledReason={props.interaction.permissionDisabledReason} place={renderOwnRow}>
       {toolRow}
     </ChannelAnswerAtItsCall>
   ) : toolRow;

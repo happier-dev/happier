@@ -52,5 +52,6 @@ export function selectComposerApprovalRequestsForSurface(
     setting: PermissionPromptSurfaceSetting,
 ): readonly OpenApprovalAttentionArtifactForSession[] {
     return requests.filter(({ approval }) => approval.status !== 'open'
-        || resolvePermissionPromptSurface(setting, undefined, approval.actionId) === 'composer');
+        || resolvePermissionPromptSurface(setting, undefined,
+            'actionId' in approval ? approval.actionId : approval.qualifiedActionId) === 'composer');
 }

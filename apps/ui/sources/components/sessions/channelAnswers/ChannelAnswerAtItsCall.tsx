@@ -1,8 +1,11 @@
 import * as React from 'react';
+import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ToolCall } from '@happier-dev/session-core/messages';
 
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
+import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
+import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 
 import { ChannelAnswerActionResultReference } from './ChannelAnswerActionResultReference';
 import { readAnswerApprovalArtifactId, readAnswerSentByItself } from './channelAnswerModel';
@@ -15,22 +18,36 @@ type Placed = Readonly<{
     children: React.ReactNode;
 }>;
 
-/** An answer that left, by itself or because the person sent it, stands as its letter where the agent wrote it. */
-export function ChannelAnswerAtItsCall(props: Placed & Readonly<{ tool: ToolCall; sessionId: string; serverId?: string }>) {
+type AnswerPlacement = Placed & Readonly<{
+    sessionId: string;
+    serverId?: string;
+    canApprovePermissions: boolean;
+    disabledReason?: TranscriptPermissionDisabledReason;
+}>;
+
+/** A waiting or sent letter stands where the agent wrote it. */
+export function ChannelAnswerAtItsCall(props: AnswerPlacement & Readonly<{ tool: ToolCall }>) {
     const { tool } = props;
     const byItself = React.useMemo(() => readAnswerSentByItself(tool) !== null, [tool]);
     const artifactId = React.useMemo(() => readAnswerApprovalArtifactId(tool), [tool]);
     if (byItself) return props.place(<ChannelAnswerActionResultReference tool={tool} sessionId={props.sessionId} serverId={props.serverId} />);
-    return artifactId ? <SentByPerson artifactId={artifactId} serverId={props.serverId ?? null} place={props.place}>{props.children}</SentByPerson> : props.children;
+    return artifactId ? <AnswerFromApproval {...props} artifactId={artifactId} /> : props.children;
 }
 
-function SentByPerson(props: Placed & Readonly<{ artifactId: string; serverId: string | null }>) {
-    const { artifact } = useApprovalArtifact({ artifactId: props.artifactId, serverId: props.serverId, includeAccountActorRoster: false });
+function AnswerFromApproval({ artifactId, serverId, sessionId, canApprovePermissions, disabledReason, place, children }:
+    AnswerPlacement & Readonly<{ artifactId: string }>) {
+    const { artifact } = useApprovalArtifact({ artifactId, serverId: serverId ?? null, includeAccountActorRoster: false });
     const request = React.useMemo(() => {
         const matched = artifact && typeof artifact.body === 'string'
             ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-        return matched?.family === 'target_action' && matched.request.execution?.ok === true ? matched.request : null;
+        return matched?.family === 'target_action' && matched.request.qualifiedActionId === SEND_CHANNEL_ANSWER_ACTION_REF
+            ? matched.request : null;
     }, [artifact]);
-    const answer = useHeldChannelAnswer(request, true);
-    return answer ? props.place(answer.letter({ head: true })) : props.children;
+    const answer = useHeldChannelAnswer(request?.execution?.ok === true ? request : null, true);
+    if (answer) return place(answer.letter({ head: true }));
+    if (artifact && request?.status === 'open') {
+        return place(<ApprovalPromptCard artifact={artifact} approval={request} sessionId={sessionId} chrome="inline" asLetter
+            canApprovePermissions={canApprovePermissions} disabledReason={disabledReason} />);
+    }
+    return children;
 }

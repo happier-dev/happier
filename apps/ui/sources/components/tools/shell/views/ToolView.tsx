@@ -13,7 +13,6 @@ import { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
-import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
 import { useToolKeptAnswer } from '../permissions/useToolKeptAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
@@ -414,11 +413,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         `${sessionId ?? 'no-session'}:${normalizedToolName}:${toolForRendering.createdAt}`;
 
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
-    const channelAnswerApproval = matchingApprovalRequests.some(({ approval }) => approval.actionId === SEND_CHANNEL_ANSWER_ACTION_REF)
-        ? SEND_CHANNEL_ANSWER_ACTION_REF : undefined;
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
         ? 'transcript'
-        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name, channelAnswerApproval);
+        : resolvePermissionPromptSurface(permissionPromptSurface, toolForRendering.name);
     const showPermissionPromptsInTranscript = resolvedPermissionPromptSurface === 'transcript';
     const approvalLocation = React.useMemo(
         () => buildApprovalToolCallLocation({ messageId }),

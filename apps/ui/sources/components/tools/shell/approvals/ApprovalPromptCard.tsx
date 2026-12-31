@@ -117,6 +117,8 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
     canApprove?: boolean;
     disabledReason?: TranscriptPermissionDisabledReason;
     chrome?: 'card' | 'inline';
+    /** In the conversation an answer to somebody outside is the letter itself, with its own head, beside the ones already sent. */
+    asLetter?: boolean;
     /** A declined request's tool row defers its output here: it stays reachable in Technical details. */
     toolOutput?: string | null;
     /** Whether the transcript row currently demands its visual body (an approved Agent visual reads as that visual). */
@@ -416,6 +418,12 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
     const answerFoot = heldAnswer && !decisionDisabled && !computerDeleted && !cannotRun && !checks.decision && viewerDecision.decision === 'reject'
         ? heldAnswer.foot({ decision: { busy: isDeciding,
             onSend: () => { void onDecision('approve'); }, onKeep: () => { void onDecision('reject'); } } }) : null;
+    if (props.asLetter && heldAnswer && answerFoot && !checksCard) return (
+        <View testID="approval-prompt-card">
+            {heldAnswer.letter({ head: true, ...(decisionRecorded ? {} : { foot: answerFoot }) })}
+            {computerNotice ? <Text style={styles.previewText}>{computerNotice.text}</Text> : null}
+        </View>
+    );
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-card"

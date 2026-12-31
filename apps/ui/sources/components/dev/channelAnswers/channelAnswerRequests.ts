@@ -1,5 +1,5 @@
 import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
-import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 
 const HANDLE = 'Hello Paul,\nI’m sorry about the handle. We’ll send you a new one. You don’t have to send the broken one back.\n\nNora and Sam';
 const ASKED = { question: 'My new cup arrived with a broken handle.', channel: 'telegram' };
@@ -20,8 +20,10 @@ function channelAnswerRequest(text: string, to: string | null, asked: Readonly<{
 
 const APPROVED = { decision: { kind: 'approve', decidedAtMs: SENT_AT } };
 
+type ChannelAnswerScene = 'waiting' | 'unnamed' | 'sent' | 'notSent' | 'kept';
+
 /** Requests to send an answer to somebody outside, as the Home keeps them. */
-export const CHANNEL_ANSWER_REQUESTS = {
+export const CHANNEL_ANSWER_REQUESTS: Readonly<Record<ChannelAnswerScene, readonly [TargetActionApprovalRequestV1]>> = {
     waiting: [channelAnswerRequest(HANDLE, 'Paul', ASKED)],
     unnamed: [channelAnswerRequest(HANDLE, null, { question: null, channel: null })],
     sent: [channelAnswerRequest(HANDLE, 'Paul', ASKED, { ...APPROVED, status: 'executed', updatedAtMs: SENT_AT,
@@ -29,4 +31,4 @@ export const CHANNEL_ANSWER_REQUESTS = {
     notSent: [channelAnswerRequest(HANDLE, 'Paul', ASKED, { ...APPROVED, status: 'failed', updatedAtMs: SENT_AT, execution: { executedAtMs: SENT_AT, ok: false,
         errorCode: 'channels_session_answer_binding_changed', error: 'channels_session_answer_binding_changed' } })],
     kept: [channelAnswerRequest(HANDLE, 'Paul', ASKED, { status: 'rejected', decision: { kind: 'reject', decidedAtMs: 2 } })],
-} as const;
+};

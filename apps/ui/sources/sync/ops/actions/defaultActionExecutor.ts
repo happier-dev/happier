@@ -6483,6 +6483,7 @@ function deferActionPort<T>(create: () => T): () => T {
         return { ok: false, errorCode: 'invalid_parameters', errorMessage: 'invalid_parameters', sessionId };
       }
       const approved = decision ? decision === 'approve' : true;
+      const decisionFields: { approved: true } | { approved: false } = approved ? { approved: true } : { approved: false };
       try {
         const answered = await withAccountLifetime(signal, ownedSignal => sessionRespondToUserAction(sessionId, disposition ? buildSessionUserActionDispositionRpcParamsV1({
           id: reqId, disposition, reason, turnId, requestCreatedAt, handover, handoverLocalId,
@@ -6491,9 +6492,8 @@ function deferActionPort<T>(create: () => T): () => T {
         }) : {
           id: reqId,
           ...(handoverLocalId ? { handoverLocalId } : {}),
-          ...(requestCreatedAt === undefined
-            ? (approved ? { approved: true as const } : { approved: false as const })
-            : { approved, requestCreatedAt }),
+          ...decisionFields,
+          ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
           ...(turnId ? { turnId } : {}),
           ...(Object.keys(normalizedAnswers).length > 0 ? { answers: normalizedAnswers } : {}),
           ...(Object.keys(answerDetails).length > 0 ? { answerDetails } : {}),

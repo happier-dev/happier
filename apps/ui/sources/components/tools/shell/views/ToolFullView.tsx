@@ -28,7 +28,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { TextSelectabilityScope } from '@/components/ui/text/Text';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { readHappierActionExecuteActionId } from '@/components/sessions/transcript/references/happierActionToolResult';
+import { isChannelAnswerCall } from '@/components/sessions/channelAnswers/channelAnswerModel';
 import {
     isSidechainHydrationPendingStatus,
     useEnsureSidechainsLoaded,
@@ -232,8 +232,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         normalizedSessionId !== null &&
         isSubAgentTranscriptTool &&
         (sidechainId !== null || messages.length > 0);
-    const channelAnswerActionId = readHappierActionExecuteActionId(toolForRendering.name, toolForRendering.input,
-        id => id === SEND_CHANNEL_ANSWER_ACTION_REF) ?? undefined;
+    const channelAnswerActionId = isChannelAnswerCall(toolForRendering) ? SEND_CHANNEL_ANSWER_ACTION_REF : undefined;
     const resolvedPermissionPromptSurface =
         forcePermissionFooterInTranscript
             ? 'transcript'

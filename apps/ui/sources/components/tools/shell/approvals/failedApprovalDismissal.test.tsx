@@ -3,7 +3,8 @@ import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { settingsParse } from '@/sync/domains/settings/settings';
-import { SEND_CHANNEL_ANSWER_ACTION_REF } from '@happier-dev/channels-protocol/v1';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { CHANNEL_ANSWER_REQUESTS } from '@/components/dev/channelAnswers/channelAnswerRequests';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -23,12 +24,12 @@ afterEach(() => {
     storage.setState(initialState, true);
 });
 
-function request(artifactId: string, settled: 'open' | 'failed', actionId = 'session.list'): OpenApprovalArtifactForSession {
+function request(artifactId: string, settled: 'open' | 'failed'): OpenApprovalArtifactForSession {
     const approval = settled === 'open'
         ? { v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId: 's' },
-            requestedSurface: 'agent', actionId, actionArgs: {}, summary: 'List sessions' }
+            requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'List sessions' }
         : { v: 1, status: 'executed', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId: 's' },
-            requestedSurface: 'agent', actionId, actionArgs: {}, summary: 'List sessions',
+            requestedSurface: 'agent', actionId: 'session.list', actionArgs: {}, summary: 'List sessions',
             decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: false, errorCode: 'boom', error: 'boom' } };
     return { artifact: { id: artifactId, header: { title: null } }, approval: approval as ApprovalRequest } as OpenApprovalArtifactForSession;
 }
@@ -99,7 +100,10 @@ describe('failed approval dismissal', () => {
 
     it('keeps the channel answer in the transcript even when ordinary approvals use the composer', () => {
         const requests = [
-            request('answer-1', 'open', SEND_CHANNEL_ANSWER_ACTION_REF),
+            {
+                artifact: { id: 'answer-1', header: { kind: APPROVAL_ARTIFACT_KINDS_V1.targetAction, title: null } },
+                approval: CHANNEL_ANSWER_REQUESTS.waiting[0],
+            },
             request('ordinary-1', 'open'),
         ];
         expect(selectComposerApprovalRequestsForSurface(requests, 'composer').map(item => item.artifact.id))

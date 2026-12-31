@@ -1,5 +1,5 @@
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
+import { makeToolCall, renderWithSessionTranscriptSource, createTestSessionTranscriptSource, createActionExecutorBoundaryFixture, expandDisclosureAsync } from '@/dev/testkit';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -1859,7 +1859,7 @@ describe('ApprovalPromptCard', () => {
         });
     });
 
-    it('sends an answer to somebody outside with the words the person changed, and never an empty one', async () => {
+    it('puts the waiting letter once in the conversation, with its own head, and sends only the edited words', async () => {
         const text = 'We deliver to Austria for 9.90.';
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
@@ -1887,14 +1887,28 @@ describe('ApprovalPromptCard', () => {
             return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide', requestId: request.requestId,
                 execution: { ok: true, result: { status: 'executed', execution: { executedAtMs: 2, ok: true } } } }) };
         } });
-        storage.setState({ sessions: { 'session-1': createSessionFixture({
-            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
-        }) } });
-        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
-            artifact={{ id: 'approval-1', header: { ...header, serverId: homeId } }}
-            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        storage.setState({
+            settings: { ...initialState.settings, permissionPromptSurface: 'composer' },
+            sessions: { 'session-1': createSessionFixture({
+                id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+            }) },
+        });
+        const { MessageView } = await import('@/components/sessions/transcript/MessageView');
+        const tool = makeToolCall({
+            name: 'mcp__happier__action_execute',
+            state: 'completed',
+            input: { actionId: SEND_CHANNEL_ANSWER_ACTION_REF, input: { text } },
+            result: { content: [{ type: 'text', text: JSON.stringify({
+                kind: 'approval_request_created', artifactId: 'approval-1', actionId: SEND_CHANNEL_ANSWER_ACTION_REF,
+            }) }] },
+        });
+        const screen = await renderWithSessionTranscriptSource(<MessageView
+            message={{ kind: 'tool-call', id: 'answer-call', localId: null, createdAt: 1, tool, children: [] }}
+            sessionId="session-1" serverId={homeId} metadata={null}
         />, { ...createApprovalTestSource(), serverId: homeId });
-        expect(screen.getTextContent()).toContain(text);
+        await vi.waitFor(() => expect(screen.findByTestId('channel-answer.change')).not.toBeNull());
+        expect(screen.getTextContent().split(text)).toHaveLength(2);
+        expect(screen.findByTestId('channel-answer.to')).not.toBeNull();
         // The person sees the account it goes out from before they send it.
         expect(screen.getTextContent()).toContain('From @littlekiln \u00B7\u00A0Nora');
         // Whether answers go out without asking is asked once, by the Bot, never beside a single answer.

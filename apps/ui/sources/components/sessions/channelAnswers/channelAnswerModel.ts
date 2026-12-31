@@ -39,7 +39,8 @@ function readText(input: unknown): string | null {
 export function readChannelAnswerApproval(request: ApprovalRequest | TargetActionApprovalRequestV1 | null): ChannelAnswer | null {
     if (!request || !('kind' in request) || request.kind !== 'plugin_target_action'
         || request.qualifiedActionId !== SEND_CHANNEL_ANSWER_ACTION_REF) return null;
-    const preview = SendChannelAnswerPreviewV1Schema.safeParse(request.approvalPreparation?.preview);
+    const preparation = request.approvalPreparation;
+    const preview = SendChannelAnswerPreviewV1Schema.safeParse(isRecord(preparation) ? preparation.preview : undefined);
     if (!preview.success) return null;
     const { from, to, question, channel, text } = preview.data;
     return {
