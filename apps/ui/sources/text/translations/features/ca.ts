@@ -26748,7 +26748,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         scheduledChooseDestination: "Tria una destinació",
         seriesViewNoPeriod: "Aquesta vista de dades no té números al llarg del temps. Tria’n una amb un període i un número.",
         scheduledDestinationUnavailable: "Obre una màquina connectada per triar una destinació.",
-        scheduledCredential: "Credencial de lliurament",
+        scheduledCredential: "Token del bot de Telegram",
         scheduledDigestDisclosure: "Envia només els camps que es mostren en aquesta vista.",
         scheduledMeter: "Cada comprovació consumeix un esdeveniment Always-On.",
         scheduledCheckNow: "Comprova-ho ara",

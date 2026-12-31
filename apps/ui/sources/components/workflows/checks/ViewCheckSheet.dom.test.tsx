@@ -5,6 +5,8 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { ANALYTICS_SELECTION_READING_ACTION_V1, encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { HostedWorkerSecretPinV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -28,6 +30,8 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createSharedChartCheckHttpBoundary } from '@/dev/testkit/harness/sharedChartCheckHttpBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
+import type { CustomModalInjectedProps } from '@/modal/types';
+import type { WindowCheckRecord } from './useCheckEdit';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 vi.mock('react-native', async () => {
@@ -45,7 +49,10 @@ const automations = createWorkflowAutomationHttpBoundary();
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ModalProvider } = await import('@/modal/ModalProvider');
-const { showExistingViewCheckSheet, showViewCheckSheet } = await import('./ViewCheckSheet');
+const { CheckForm, showExistingViewCheckSheet, showViewCheckSheet, VIEW_CHECK_SHEET } = await import('./ViewCheckSheet');
+const { HOME_CHANNEL } = await import('./useCheckEdit');
+const { AT_ONCE, defaultCheckSchedule } = await import('./viewCheck');
+const { Modal } = await import('@/modal');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
 const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
@@ -87,7 +94,7 @@ const ARTIFACT = 'daily-orders';
 const MACHINE = 'orders-computer';
 
 /** An Account with one saved View of daily orders and the computer that reads it. */
-async function restoreOrders(values: readonly number[], counted?: number, features?: ReturnType<typeof createRootLayoutFeaturesResponse>) {
+async function restoreOrders(values: readonly number[], counted?: number, features?: ReturnType<typeof createRootLayoutFeaturesResponse>, moreChannels: readonly Readonly<{ value: string; label: string }>[] = []) {
     const today = Math.floor(Date.now() / DAY) * DAY;
     const periods = values.map((value, index) => ({ period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY }, value,
         ...(counted === undefined ? {} : { sampleCount: counted }) }));
@@ -147,7 +154,7 @@ async function restoreOrders(values: readonly number[], counted?: number, featur
             return answers.length > 0 ? answers.shift() : series;
         } });
     await answerExternalActionAccountForHome(account.home, scope.serverId, { actionId: 'action.options.resolve', machineId: MACHINE, tokenEpoch: 0,
-        execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }] }) });
+        execute: () => ({ actionId: null, fieldPath: null, optionsSourceId: 'notifications.channels.available', options: [{ value: 'builtin:expo_push', label: 'Push notifications' }, { value: 'email', label: 'Email' }, ...moreChannels] }) });
     await account.publishMachines(scope.serverId, [createMachineFixture({ id: MACHINE, activeAt: Date.now(), accessClass: 'full', access: boundary.machine.access,
         installationId: boundary.machine.installationId, installationPublicKey: boundary.machine.installationPublicKey })]);
     return { invoked, answers,
@@ -382,6 +389,144 @@ it('shows the notice as it arrives, and names where it goes as chosen under Send
     expect(['inbox', 'phone', 'email'].map(ticked)).toEqual(['true', 'true', 'true']);
     await app.press('view-check.to:email');
     await app.until(() => app.find('view-check.where')?.textContent === 'On your phone and in your Inbox');
+});
+
+it('keeps the Home as the reader when the Channels picker returns a Telegram recipient', async () => {
+    await restoreOrders([60, 62, 41]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    const { useCheckEdit } = await import('./useCheckEdit');
+    const { useNotificationSendToChoice } = await import('../triggers/useNotificationSendToChoice');
+    const { Modal } = await import('@/modal');
+    const { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1 } = await import('@happier-dev/channels-protocol/v1');
+    const channelId = buildQualifiedPluginContributionKey(HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1);
+    const destination = { connectionId: 'orders-telegram', endpoint: { kind: 'direct', audience: 'direct', id: '61894' } } as const;
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('check-recipient');
+    const hook = await renderHook(() => {
+        const check = useCheckEdit({ artifactId: ARTIFACT, name: 'Orders', record: null, lifetime, canApprove: true, periods: null,
+            read: { source: { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' }, machineId: MACHINE, homeCanLook: true } });
+        const choice = useNotificationSendToChoice({ selected: check.sendTo, onChange: next => check.setSendTo([...next]), machineId: MACHINE });
+        return { check, choice };
+    });
+    try {
+        expect(hook.getCurrent().check.home).toBe(true);
+        await act(async () => { hook.getCurrent().check.onLimitChange(50); });
+        let picked!: Promise<void>;
+        await act(async () => { picked = hook.getCurrent().choice.toggle(channelId); });
+        const call = show.mock.lastCall?.[0];
+        if (!call || !('props' in call)) throw new Error('Expected the Channels picker to open');
+        const { form } = call.props as Pick<Parameters<typeof import('@/components/plugins/actions/presentActionInputForm').presentActionInputForm>[0], 'form'>;
+        await act(async () => {
+            form.replaceInput({ channel: { channelId, destination } });
+            await form.submit();
+            await picked;
+        });
+        expect(hook.getCurrent().check.sendTo).toEqual([{ channelId, destination }]);
+        expect(hook.getCurrent().check.home).toBe(true);
+        expect(hook.getCurrent().check.homeChannel).toMatchObject({ destination, credential: null });
+        expect(hook.getCurrent().check.built).toBeNull();
+        const { HostedWorkerSecretPinV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentV1');
+        const credential = HostedWorkerSecretPinV1Schema.parse({ resourceId: '4aba6c97-0885-4efe-a3ab-588ca6768cf2', resourceRevision: 3 });
+        await act(async () => { hook.getCurrent().check.homeChannel?.onCredentialChange(credential); });
+        expect(hook.getCurrent().check.built).toMatchObject({ ready: true, delivery: { kind: 'alert', destination, credential } });
+        await act(async () => { await hook.getCurrent().choice.toggle('email'); });
+        expect(hook.getCurrent().check.home).toBe(false);
+    } finally {
+        await hook.unmount();
+        show.mockRestore();
+    }
+});
+
+/** The window with numbers a Home can read, over an Account whose Channels pick `destination` for Telegram. */
+async function openHomeWindow(secrets: readonly Readonly<{ name: string; ref: string }>[], record: WindowCheckRecord | null = null) {
+    await restoreOrders([60, 62, 61, 64, 63, 47, 62], undefined, undefined, [{ value: HOME_CHANNEL, label: 'Telegram' }]);
+    const lifetime = captureActiveServerAccountScopeLifetime()!;
+    account.home.answer(lifetime.scope.serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: SharedSavedSecretListOutputV1Schema.parse({
+        resources: secrets.map(secret => ({ ...secret, source: 'shared_resource', relationship: 'owner', kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'telegram_automation_result' }] })) }) });
+    const today = Math.floor(Date.now() / DAY) * DAY;
+    const read: React.ComponentProps<typeof CheckForm>['read'] = { kind: 'ready', homeCanLook: true, machineId: MACHINE,
+        source: { viewRef: { artifactId: ARTIFACT, revision: { headerVersion: 1, bodyVersion: 1 } }, granularity: 'day' },
+        preview: { previewRange: { from: today - 2 * DAY, to: today }, series: { periods: [{ period: { from: today - 2 * DAY, to: today - DAY }, value: 60 }, { period: { from: today - DAY, to: today }, value: 41 }],
+            provenance: { queryRef: { rowId: 'orders' }, completeness: { complete: true } } } } };
+    const app = await openApp();
+    const Window = (modal: CustomModalInjectedProps) => <CheckForm {...modal}
+        artifactId={ARTIFACT} name="Orders" record={record} lifetime={lifetime} read={read} retry={() => {}} sealed={false} canApprove />;
+    await act(async () => { Modal.show({ component: Window, ...VIEW_CHECK_SHEET }); });
+    await app.until(() => app.find(`view-check.to:${HOME_CHANNEL}`));
+    return { ...app, status: () => app.find('view-check.status')?.textContent ?? null, canSave: () => app.find('view-check.submit')?.getAttribute('aria-disabled') !== 'true' && !(app.find('view-check.submit') as HTMLButtonElement).disabled,
+        chooseTelegram: async () => {
+            // The Channels plugin's own list of chats stands beyond this window; what it returns is what counts here.
+            const show = vi.spyOn(Modal, 'show').mockReturnValue('chats');
+            try {
+                await app.press(`view-check.to:${HOME_CHANNEL}`);
+                await vi.waitFor(() => expect(show).toHaveBeenCalled());
+                const { form } = (show.mock.lastCall![0] as unknown as { props: Pick<Parameters<typeof import('@/components/plugins/actions/presentActionInputForm').presentActionInputForm>[0], 'form'> }).props;
+                await act(async () => { form.replaceInput({ channel: { channelId: HOME_CHANNEL, destination: TELEGRAM_CHAT } }); await form.submit(); });
+            } finally { show.mockRestore(); }
+            await app.until(() => app.find(`view-check.to:${HOME_CHANNEL}`)?.textContent?.includes('Mia'));
+        } };
+}
+const optionNamed = (name: string) => [...document.querySelectorAll<HTMLElement>('[data-testid^="dropdown-option-"]:not([data-testid$=":scroll-frame"])')].find(option => option.textContent?.includes(name));
+const TELEGRAM_CHAT = { connectionId: 'orders-telegram', endpoint: { kind: 'direct', audience: 'direct', id: '61894', label: 'Mia' } } as const;
+const ORDERS_BOT = { name: 'Orders bot', ref: 'happier:shared-secret:v1:4aba6c97-0885-4efe-a3ab-588ca6768cf2' };
+const TEAM_BOT = { name: 'Team bot', ref: 'happier:shared-secret:v1:5cba6c97-0885-4efe-a3ab-588ca6768cf3' };
+
+it('lets the Home write to one Telegram chat once its saved secret is chosen, and says who looks for any further place', async () => {
+    const app = await openHomeWindow([ORDERS_BOT, TEAM_BOT]);
+    await app.type('view-check.limit-field', '50');
+    await app.until(() => app.canSave());
+    await app.chooseTelegram();
+    // It stays with the Home, and Save says what it waits for.
+    expect(app.find('view-check.when')?.textContent).toContain('your\u00a0Home\u00a0looks');
+    expect(app.status()).toBe('Choose or save the token of your Telegram bot');
+    expect(app.canSave()).toBe(false);
+    await app.until(() => app.find('view-check.secret'));
+    await app.press('view-check.secret');
+    await app.until(() => optionNamed('Team bot'));
+    await act(async () => optionNamed('Team bot')!.click());
+    await app.until(() => app.canSave());
+    expect(app.status()).toBeNull();
+    expect(app.find('view-check.where')?.textContent).toContain('Telegram');
+    expect(app.find('view-check.computer-sends')).toBeNull();
+    // Email is a place the Home doesn't reach: the computer takes over, and it is said there.
+    await app.press('view-check.to:email');
+    await app.until(() => app.find('view-check.computer-sends'));
+    expect(app.find('view-check.computer-sends')?.textContent).toMatch(/looks and sends instead of your Home, only while it’s on/);
+    expect(app.find('view-check.secret')).toBeNull();
+    expect(app.find('view-check.when')?.textContent).toContain('looks, while it is on');
+    expect(app.canSave()).toBe(true);
+    await app.press('view-check.to:email');
+    await app.until(() => !app.find('view-check.computer-sends') && app.find('view-check.secret'));
+});
+
+it('offers the computer where no token is saved for the Home', async () => {
+    const app = await openHomeWindow([]);
+    await app.type('view-check.limit-field', '50');
+    await app.chooseTelegram();
+    await app.until(() => app.find('view-check.secret.token'));
+    expect(app.canSave()).toBe(false);
+    await app.press('view-check.secret.instead');
+    await app.until(() => app.find('view-check.computer-sends') && app.canSave());
+    expect(app.find('view-check.secret.token')).toBeNull();
+});
+
+it('opens a check of the Home with its Telegram chat and secret, both to change, and offers no place it can\'t reach', async () => {
+    const pin = HostedWorkerSecretPinV1Schema.parse({ resourceId: '4aba6c97-0885-4efe-a3ab-588ca6768cf2', resourceRevision: 3 });
+    const triggerId = '3f1d4b0a-52f5-4c0e-8c1e-6e1f7f0a9b11' as WindowCheckRecord['triggerId'];
+    const record = { kind: 'window', looker: 'home', triggerId, set: { automationId: 'home-check', revision: 1, enabled: true, triggers: [{ id: triggerId, enabled: true }] },
+        value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' }, telegram: { destination: TELEGRAM_CHAT, credential: pin } } } as unknown as WindowCheckRecord;
+    const app = await openHomeWindow([ORDERS_BOT, TEAM_BOT], record);
+    expect(app.find(`view-check.to:${HOME_CHANNEL}`)?.getAttribute('aria-checked')).toBe('true');
+    expect(app.find(`view-check.to:${HOME_CHANNEL}`)?.textContent).toContain('Mia');
+    expect(app.find('view-check.to:email')).toBeNull();
+    await app.until(() => app.find('view-check.secret')?.textContent?.includes('Orders bot'));
+    expect(app.find('view-check.asks')).toBeNull();
+    // Without the chat, and with it again: the Home asks for the approval, and the chat for its secret.
+    await app.press(`view-check.to:${HOME_CHANNEL}`);
+    await app.until(() => !app.find('view-check.secret') && app.find('view-check.asks'));
+    await app.chooseTelegram();
+    await app.until(() => app.status() === 'Choose or save the token of your Telegram bot');
 });
 
 it('says that a view without a number over time has nothing to check, and offers no start', async () => {

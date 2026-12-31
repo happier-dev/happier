@@ -90,6 +90,7 @@ export const pluginUiFramework = {
         alwaysOnTokenUsedForDeploy: "desplegaments a {provider}, fins i tot amb els teus dispositius apagats",
         alwaysOnTokenUsedForOneOff: "crear, despertar i aturar {machine}",
         alwaysOnTokenUsedForStatusNotice: "avisa el teu xat quan {home} desperta la teva màquina o no la pot engegar",
+        alwaysOnTokenUsedForAutomationResult: "envia les comprovacions i els informes que aprovis al xat de Telegram que triïs per a cadascun",
         alwaysOnTokenReadable: "aquest token",
         alwaysOnTokenReadableAct: "{home} el pot llegir per actuar en nom teu; no està xifrat d’extrem a extrem",
         alwaysOnTokenReadableValue: "{home} el pot llegir per desplegar; no està xifrat d’extrem a extrem",

@@ -26667,7 +26667,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         scheduledChooseDestination: "通知先を選択",
         seriesViewNoPeriod: "このデータビューには時系列の数値がありません。期間と数値を含むものを選んでください。",
         scheduledDestinationUnavailable: "通知先を選ぶには、接続済みのマシンを開いてください。",
-        scheduledCredential: "配信用の認証情報",
+        scheduledCredential: "Telegram Bot トークン",
         scheduledDigestDisclosure: "このビューに表示しているフィールドだけを送信します。",
         scheduledMeter: "確認のたびに Always-On イベントを 1 件使います。",
         scheduledCheckNow: "今すぐ確認",

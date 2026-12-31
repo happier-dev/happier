@@ -164,6 +164,14 @@ describe('a check of a saved Data View', () => {
             kind: 'anomaly', series: built.delivery.condition.series, cooldownMs: day,
             robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday',
         } })).toMatchObject([{ kind: 'other' }]);
+        const withTelegram = buildHomeCheckWrite({ ...value, telegram: {
+            destination: { connectionId: 'orders-telegram', endpoint: { kind: 'direct', audience: 'direct', id: '61894' } },
+            credential: { resourceId: '4aba6c97-0885-4efe-a3ab-588ca6768cf2', resourceRevision: 3 },
+        } }, source.viewRef);
+        if (!withTelegram.ready) throw new Error(withTelegram.missing);
+        const [opened] = read(withTelegram.delivery);
+        if (opened?.kind !== 'window' || opened.looker !== 'home') throw new Error('Expected the Home check with Telegram to open');
+        expect(buildHomeCheckWrite(opened.value, source.viewRef)).toEqual(withTelegram);
         // A readable historical review after turning encryption back off must still open through the editor.
         const ended = { ...set, observationOnly: { ...set.observationOnly!, brokerDelivery: {} } } as WorkflowTriggerSetV1;
         expect(readViewChecks([ended], 'view-1', () => built.delivery)).toMatchObject([{ kind: 'sealed' }]);

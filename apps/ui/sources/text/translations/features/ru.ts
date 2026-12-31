@@ -26770,7 +26770,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         scheduledChooseDestination: "Выберите назначение",
         seriesViewNoPeriod: "В этом представлении данных нет чисел за период. Выберите представление с периодом и числом.",
         scheduledDestinationUnavailable: "Откройте подключённую машину, чтобы выбрать назначение.",
-        scheduledCredential: "Учётные данные для отправки",
+        scheduledCredential: "Токен бота Telegram",
         scheduledDigestDisclosure: "Отправлять только поля, показанные в этом представлении.",
         scheduledMeter: "Каждая проверка расходует одно событие Always-On.",
         scheduledCheckNow: "Проверить сейчас",

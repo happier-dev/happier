@@ -61,6 +61,8 @@ const en = {
   addChecksNoPrice: ({ count }: Count) => `Add ${count} cloud checks`,
   statusNoticeReason: ({ home }: Home) => `With this token, ${home} can tell your chat that it’s starting your machine. Without it, messages still arrive.`,
   statusNoticeE2eeUnavailable: `This Account is end-to-end encrypted, so the Home can’t read a bot token and won’t tell your chat when it starts your machine. Messages still arrive.`,
+  automationResultReason: ({ home }: Home) => `With this token, ${home} sends to the chosen Telegram chat itself, even while your computers are off.`,
+  automationResultPlaceholder: 'Paste the token from @BotFather',
   repair: machineRepairTranslations.en,
 };
 
@@ -113,6 +115,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Afegeix ${count} comprovacions al núvol`,
     statusNoticeReason: ({ home }: Home) => `Amb aquest token, ${home} pot dir al teu xat que està engegant la teva màquina. Sense ell, els missatges arriben igualment.`,
     statusNoticeE2eeUnavailable: `Aquest compte està xifrat d’extrem a extrem: el Home no pot llegir el token del bot ni avisar el teu xat quan engega la teva màquina. Els missatges arriben igualment.`,
+    automationResultReason: ({ home }: Home) => `Amb aquest token, ${home} envia ell mateix al xat de Telegram triat, fins i tot amb els teus ordinadors apagats.`,
+    automationResultPlaceholder: 'Enganxa el token de @BotFather',
     repair: machineRepairTranslations.ca,
   },
   de: {
@@ -160,6 +164,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `${count} Cloud-Prüfungen hinzufügen`,
     statusNoticeReason: ({ home }: Home) => `Damit kann ${home} deinem Chat sagen, dass dein Computer gerade gestartet wird. Ohne das Token kommen Nachrichten trotzdem an.`,
     statusNoticeE2eeUnavailable: `Dieses Konto ist Ende-zu-Ende-verschlüsselt. Das Home kann deshalb kein Bot-Token lesen und sagt deinem Chat nicht, wenn es deinen Computer startet. Nachrichten kommen trotzdem an.`,
+    automationResultReason: ({ home }: Home) => `Mit diesem Token sendet ${home} selbst in den gewählten Telegram-Chat, auch wenn deine Computer aus sind.`,
+    automationResultPlaceholder: 'Token von @BotFather einfügen',
     repair: machineRepairTranslations.de,
   },
   es: {
@@ -207,6 +213,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Añadir ${count} comprobaciones en la nube`,
     statusNoticeReason: ({ home }: Home) => `Con este token, ${home} puede avisar a tu chat de que está encendiendo tu máquina. Sin él, los mensajes llegan igualmente.`,
     statusNoticeE2eeUnavailable: `Esta cuenta está cifrada de extremo a extremo: el Home no puede leer el token del bot ni avisar a tu chat cuando enciende tu máquina. Los mensajes llegan igualmente.`,
+    automationResultReason: ({ home }: Home) => `Con este token, ${home} envía por sí mismo al chat de Telegram elegido, incluso con tus ordenadores apagados.`,
+    automationResultPlaceholder: 'Pega el token de @BotFather',
     repair: machineRepairTranslations.es,
   },
   fr: {
@@ -254,6 +262,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Ajouter ${count} vérifications cloud`,
     statusNoticeReason: ({ home }: Home) => `Avec ce jeton, ${home} peut dire à votre chat qu’il démarre votre machine. Sans lui, les messages arrivent quand même.`,
     statusNoticeE2eeUnavailable: `Ce compte est chiffré de bout en bout : le Home ne peut pas lire de jeton de bot ni prévenir votre chat quand il démarre votre machine. Les messages arrivent quand même.`,
+    automationResultReason: ({ home }: Home) => `Avec ce jeton, ${home} envoie lui-même dans la discussion Telegram choisie, même quand vos ordinateurs sont éteints.`,
+    automationResultPlaceholder: 'Colle le jeton fourni par @BotFather',
     repair: machineRepairTranslations.fr,
   },
   it: {
@@ -301,6 +311,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Aggiungi ${count} controlli cloud`,
     statusNoticeReason: ({ home }: Home) => `Con questo token, ${home} può dire alla tua chat che sta avviando la tua macchina. Senza, i messaggi arrivano comunque.`,
     statusNoticeE2eeUnavailable: `Questo account è crittografato end-to-end: la Home non può leggere il token del bot né avvisare la tua chat quando avvia la tua macchina. I messaggi arrivano comunque.`,
+    automationResultReason: ({ home }: Home) => `Con questo token, ${home} invia direttamente alla chat Telegram scelta, anche con i tuoi computer spenti.`,
+    automationResultPlaceholder: 'Incolla il token da @BotFather',
     repair: machineRepairTranslations.it,
   },
   ja: {
@@ -348,6 +360,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `クラウドチェックを ${count} 件追加`,
     statusNoticeReason: ({ home }: Home) => `設定すると、${home} がマシンを起動していることをチャットに知らせます。設定しなくてもメッセージは届きます。`,
     statusNoticeE2eeUnavailable: `このアカウントはエンドツーエンド暗号化されているため、Home はボットトークンを読み取れず、マシンの起動をチャットに知らせません。メッセージは届きます。`,
+    automationResultReason: ({ home }: Home) => `このトークンがあれば、コンピューターの電源が切れていても、${home} が選んだ Telegram チャットに直接送信します。`,
+    automationResultPlaceholder: '@BotFather のトークンを貼り付け',
     repair: machineRepairTranslations.ja,
   },
   pl: {
@@ -395,6 +409,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Dodaj ${count} sprawdzeń w chmurze`,
     statusNoticeReason: ({ home }: Home) => `Dzięki temu tokenowi ${home} może napisać na czacie, że uruchamia Twoją maszynę. Bez niego wiadomości i tak docierają.`,
     statusNoticeE2eeUnavailable: `To konto jest szyfrowane end-to-end, więc Home nie może odczytać tokenu bota ani napisać na czacie, że uruchamia Twoją maszynę. Wiadomości i tak docierają.`,
+    automationResultReason: ({ home }: Home) => `Dzięki temu tokenowi ${home} sam wysyła na wybrany czat Telegram, nawet gdy Twoje komputery są wyłączone.`,
+    automationResultPlaceholder: 'Wklej token od @BotFather',
     repair: machineRepairTranslations.pl,
   },
   pt: {
@@ -442,6 +458,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Adicionar ${count} verificações na nuvem`,
     statusNoticeReason: ({ home }: Home) => `Com este token, ${home} pode avisar o seu chat de que está a iniciar a sua máquina. Sem ele, as mensagens chegam na mesma.`,
     statusNoticeE2eeUnavailable: `Esta conta tem criptografia de ponta a ponta: o Home não consegue ler o token do bot nem avisar o seu chat quando inicia a sua máquina. As mensagens chegam na mesma.`,
+    automationResultReason: ({ home }: Home) => `Com este token, ${home} envia por conta própria ao chat do Telegram escolhido, mesmo com seus computadores desligados.`,
+    automationResultPlaceholder: 'Cole o token do @BotFather',
     repair: machineRepairTranslations.pt,
   },
   ru: {
@@ -489,6 +507,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `Добавить облачные проверки: ${count}`,
     statusNoticeReason: ({ home }: Home) => `С этим токеном ${home} сможет сообщить в чат, что запускает вашу машину. Без него сообщения всё равно приходят.`,
     statusNoticeE2eeUnavailable: `Эта учётная запись защищена сквозным шифрованием, поэтому Home не может прочитать токен бота и не сообщит в чат о запуске машины. Сообщения всё равно приходят.`,
+    automationResultReason: ({ home }: Home) => `С этим токеном ${home} сам отправляет в выбранный чат Telegram, даже когда ваши компьютеры выключены.`,
+    automationResultPlaceholder: 'Вставьте токен от @BotFather',
     repair: machineRepairTranslations.ru,
   },
   'zh-Hans': {
@@ -536,6 +556,8 @@ export const alwaysOnLookAfterTranslations = {
     addChecksNoPrice: ({ count }: Count) => `添加 ${count} 个云端检查`,
     statusNoticeReason: ({ home }: Home) => `填写后，${home} 可以在聊天中告知正在启动你的机器。不填写，消息也会照常送达。`,
     statusNoticeE2eeUnavailable: `此账户已启用端到端加密，Home 无法读取机器人令牌，因此启动你的机器时不会在聊天中告知。消息会照常送达。`,
+    automationResultReason: ({ home }: Home) => `有了这个令牌，即使你的电脑都关机，${home} 也会直接发送到所选的 Telegram 聊天。`,
+    automationResultPlaceholder: '粘贴来自 @BotFather 的令牌',
     repair: machineRepairTranslations['zh-Hans'],
   },
 } satisfies Record<string, Copy>;

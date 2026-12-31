@@ -497,6 +497,16 @@ describe('Looked after by', () => {
     view.unmount();
   });
 
+  it('a token for checks and reports says what is sent where, who reads it and how to take it back', () => {
+    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} purpose="automationResult" />);
+    const block = view.container.querySelector('[data-testid="home-token-information"]')!;
+    expect(block.textContent).toContain('How home.fathom.dev protects this token');
+    expect(block.textContent).toContain('sends the checks and reports you approve to the Telegram chat you choose for each');
+    expect(block.textContent).toContain('home.fathom.dev can read it to send only those messages; it is not end-to-end encrypted');
+    expect(block.textContent).toContain('Settings → Secrets');
+    view.unmount();
+  });
+
   it('a one-off machine\'s token says the Home creates, wakes and stops it (lab machine-pick-1204 o-2cloud)', () => {
     const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="oneOffMachine" machineName="docs-preview-box" />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;

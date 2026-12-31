@@ -61,7 +61,7 @@ import type { HostedCheckNowSigner } from './monitoringCheckNow';
 import { findMonitoringMetricCheck, monitoringMetricCheckActions, useMonitoringMetricCheckHistory, useMonitoringMetricChecks, type MetricCheckReading, type MetricCheckRow } from './monitoringMetricChecks';
 import { readCrossingEnd, readNumberCheckDays, readNumberCheckFacts } from './numberCheckFacts';
 import { buildNumberCheckHref, readNumberCheckCrossing } from './numberCheckRoute';
-import { checkMessageOf } from './useCheckEdit';
+import { checkMessageOf, readHomeSendTo, withHomeChannel } from './useCheckEdit';
 import { useMetricCheckLooks } from './useMetricCheckLooks';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { NUMBER_CHECK_LOOKS, useNumberCheckLooks } from './useNumberCheckLooks';
@@ -362,7 +362,7 @@ export function NumberCheckDetail(props: Readonly<{
                         title={kept?.title ?? t('viewChecks.defaultTitle', { name: title, ...sided })}
                         text={kept?.message ? checkMessageOf(kept.message, sided, '…') : t('viewChecks.messageWords', sided)} /> : null}
                 <View style={phone ? styles.stackedFields : styles.fields}>
-                    <CheckSendTo testID="number-check.to" options={props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? null}
+                    <CheckSendTo testID="number-check.to" options={withHomeChannel(props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? [], kept?.sendTo ?? [])}
                         selected={kept?.sendTo ?? []} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />
                     {meta(t(!metric.looksInto ? 'viewChecks.noAi' : metric.looksInto.improves ? props.sealed ? 'viewChecks.improveOrderApart' : 'viewChecks.improveOrder'
                         : props.sealed ? 'viewChecks.lookOrderApart' : 'viewChecks.lookOrder'), 'number-check.follows')}
@@ -391,7 +391,7 @@ function readRule(saved: ViewCheckRecord | null, unit: CheckUnit) {
     const { care } = saved.value;
     const own = saved.looker === 'computer' ? saved.value : null;
     const waits = care.readings > 1 ? { count: care.readings, unit } : null;
-    return { computer: own !== null, atLeast: care.atLeast, worse: care.secondLimit !== null, sendTo: own?.sendTo ?? [], title: own?.title ?? null, message: own?.message ?? null,
+    return { computer: own !== null, atLeast: care.atLeast, worse: care.secondLimit !== null, sendTo: saved.looker === 'home' ? readHomeSendTo(saved.value.telegram) : saved.value.sendTo, title: own?.title ?? null, message: own?.message ?? null,
         howLong: waits ? t('viewChecks.inARow', waits) : t('viewChecks.atOnce'), row: waits ? t('viewChecks.rowWords', waits) : null };
 }
 

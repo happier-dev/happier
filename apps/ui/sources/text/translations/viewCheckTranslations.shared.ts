@@ -124,6 +124,12 @@ export type ViewCheckCopy = Readonly<{
     homeSealed: string;
     /** A browser can't give the approval a check of the Home needs. */
     homeNeedsApp: string;
+    /** The Home writes to a Telegram chat with the bot's token; without one, a computer can look and send instead. */
+    needsSecret: string;
+    computerCanSend: (params: Readonly<{ computer: string }>) => string;
+    letComputerLook: (params: Readonly<{ computer: string }>) => string;
+    /** The chosen places are ones the Home doesn't reach. */
+    computerSends: (params: Readonly<{ computer: string }>) => string;
     /** A check the Home makes is one the person approved; `limit` is the one that counts until then. */
     approveLimit: (params: Pick<Limit, 'limit'>) => string;
     approveRule: string;

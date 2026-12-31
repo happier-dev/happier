@@ -43,6 +43,7 @@ import {
     BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BROKER_DATA_VIEW_READING_QUERY_PARAM_V1,
     BrokerDataViewDeliveryReadingAnswerV1Schema, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BrokerDataViewRunResultPayloadV1Schema,
     BrokerDataViewDeliveryResultV1Schema, BrokerDataViewSealedReadingV1Schema, createBrokerDataViewDeliveryOperandContextV1,
+    type BrokerDataViewDeliveryOperandV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
@@ -131,7 +132,10 @@ vi.mock('node:net', async importOriginal => {
     }) };
 });
 
+const encryptedTelegramCase = 'sends encrypted Analytics crossings to one Telegram chat through the signed report job';
+
 it.each([
+    [encryptedTelegramCase, 'e2ee', false, false, undefined],
     ['delivers and reopens every point of an hourly chart', 'plain', false, false, undefined],
     ['refuses missing and oversized chart output from the generic report job', 'plain', false, false, undefined],
     ['shortens oversized tables and reports the retained row count in Telegram', 'plain', false, false, undefined],
@@ -239,6 +243,7 @@ it.each([
         const outgoing: string[] = [];
         const reportAttempts: FormData[] = [];
         const outgoingAlerts: string[] = [];
+        const alertUsedReplacementBot: boolean[] = [];
         const replacementBotToken = '123456789:BBBBBBB_123456789012345678901234';
         const reportUsedReplacementBot: boolean[] = [];
         let telegramCalls = 0;
@@ -279,6 +284,9 @@ it.each([
                     expect(String(body.chat_id)).toBe('456');
                     expect(typeof body.text).toBe('string');
                     outgoingAlerts.push(body.text);
+                    if (_title === encryptedTelegramCase) {
+                        alertUsedReplacementBot.push(new URL(String(target)).pathname.includes(replacementBotToken));
+                    }
                     if (refuseChannel) {
                         return Response.json({ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' },
                             { status: 403 });
@@ -322,12 +330,13 @@ it.each([
                 if (analyticsUnavailable) return new Response(null, { status: 503 });
                 return new Response([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
-                    ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
-                        isTotal: 0, bucket: healthyBucket + offset * hourMs,
-                        events: (inboxOnly ? offset === 1 || healthyBucket + offset * hourMs === relapseBucket || (correctedPreviousPeriod && offset === 0) : offset === 4 || offset === 9 || offset === 17)
-                            ? observedValue : !inboxOnly && (offset === 11 || offset === 20) ? severeValue : limit + 1,
-                        actors: 0,
-                    })),
+                    ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => {
+                        const bucket = healthyBucket + offset * hourMs;
+                        const low = inboxOnly ? offset === 1 || bucket === relapseBucket || (correctedPreviousPeriod && offset === 0)
+                            : (_title === encryptedTelegramCase ? [4, 12, 20] : [4, 9, 17]).includes(offset);
+                        const severe = !inboxOnly && _title !== encryptedTelegramCase && (offset === 11 || offset === 20);
+                        return { isTotal: 0, bucket, events: low ? observedValue : severe ? severeValue : limit + 1, actors: 0 };
+                    }),
                 ].map(row => JSON.stringify(row)).join('\n'));
             }
             expect(url.host).toBe('broker.example.test');
@@ -1130,11 +1139,17 @@ it.each([
                     view?: { id: string; revision: number };
                     answerKey?: Uint8Array;
                     read?: true;
+                    telegram?: Readonly<{
+                        entry: Awaited<ReturnType<typeof addEntry>>;
+                        destination: NonNullable<BrokerDataViewDeliveryOperandV1['telegram']>['destination'];
+                    }>;
                 } = {},
             ) {
                 const permissionId = randomUUID();
                 const address = { projectId: environment.projectSourceId, environmentId: environment.id };
+                const { telegram } = details;
                 const operand = { view: details.view ?? analyticsView, delivery: details.read ? { kind: 'read' } : analyticsRule,
+                    ...(telegram ? { telegram: { entryDigest: telegram.entry.entryDigest, destination: telegram.destination } } : {}),
                     ...(details.answerKey ? { answerKey: encodeBase64(details.answerKey, 'base64url') } : {}),
                     source: details.source ?? {
                     kind: 'analytics_view', ...address,
@@ -1143,7 +1158,7 @@ it.each([
                 const sealedOperand = await sealBrokerEntrySecret(key, createBrokerDataViewDeliveryOperandContextV1(permissionId, keyId), operand);
                 const input = { sealedOperand };
                 return { input, approval: await prepareInstalledBrokerPermission(details.signer ?? analyticsAuthority, {
-                    brokerId, wrappingKey, actionId, input, entries: [], permissionId,
+                    brokerId, wrappingKey, actionId, input, entries: telegram ? [telegram.entry] : [], permissionId,
                     privateAnalytics: { address, sealedInput: sealedOperand },
                     startsAt: details.startsAt ?? analyticsStartsAt, endsAt: details.endsAt ?? Number.MAX_SAFE_INTEGER,
                     subject: { ...analyticsSubject, triggerRevision: details.triggerRevision ?? analyticsSubject.triggerRevision },
@@ -1222,6 +1237,116 @@ it.each([
                 }
                 return;
             }
+            if (_title === encryptedTelegramCase) {
+                const botToken = '123456789:AAAAAAA_123456789012345678901234';
+                const entry = await addEntry('telegram_automation_result', botToken);
+                const destination = {
+                    connection: { v: 1, connectionId: randomUUID(), providerConnectionKey: 'telegram-bot:123',
+                        providerConfigVersion: 1, providerConfig: { botUsername: 'HappierBot', canReadAllGroupMessages: false },
+                        credentialRef: { service: { pluginId: 'happier.channel.telegram', localId: 'telegram-bot' }, accountId: 'bot:123' } },
+                    endpoint: { kind: 'direct', audience: 'direct', id: '456' },
+                } as const;
+                const { input, approval } = await analyticsApproval(analyticsEnvironment, { telegram: { entry, destination } });
+                if (!approval?.withdrawalSeed) throw new Error('Expected the App to sign the Analytics report with the chosen chat');
+                const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, approval.enrollment);
+                expect(enrolled.statusCode, enrolled.body).toBe(201);
+                const armed = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
+                    brokerId, permission: approval.ref, input,
+                });
+                await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
+                expect(outgoingAlerts).toHaveLength(0);
+
+                const firstCrossing = analyticsStartsAt + analyticsCadence;
+                const first = await runDue(analyticsAutomation, firstCrossing, 'succeeded');
+                const expectCrossingMessage = (at: number, message: string | undefined) => {
+                    const periodEnd = new Date(at).toISOString();
+                    expect(message).toContain(String(observedValue));
+                    expect(message).toContain(`${periodEnd.slice(0, 10)} ${periodEnd.slice(11, 16)} UTC`);
+                };
+                expect(await readSettledReading(analyticsTrigger, first.id)).toMatchObject({
+                    outcome: 'crossed', period: { from: firstCrossing - hourMs, to: firstCrossing }, told: true,
+                });
+                expect(outgoingAlerts).toHaveLength(1);
+                expect(alertUsedReplacementBot).toEqual([false]);
+                expectCrossingMessage(firstCrossing, outgoingAlerts[0]);
+                const notices = await inbox();
+                expect(notices).toHaveLength(1);
+                const notice = await openNotice(notices[0]!);
+                expect(notice.header).toMatchObject({ title: 'Your alert was reached', type: 'blocked' });
+                expect(JSON.stringify(notice)).not.toContain(String(observedValue));
+                expect(phoneAlerts()).toEqual([expect.objectContaining({ to: pushToken, title: 'Happier', body: 'Your alert was reached.' })]);
+                expect(JSON.stringify(phoneAlerts())).not.toContain(String(observedValue));
+
+                const replay = await post(HOME_BROKER_JOBS_PATH_V1, {
+                    occurrence: { v: 1, kind: 'schedule', brokerId, homeId, ownerAccountId: accountId, permission: approval.ref,
+                        actionId, scheduledFor: firstCrossing },
+                    input,
+                });
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ ok: true, result: { decision: 'deliver', channel: { kind: 'delivered' } } });
+                expect(outgoingAlerts).toHaveLength(1);
+                expect(await inbox()).toHaveLength(1);
+
+                const recoveryAt = firstCrossing + analyticsCadence;
+                const successor = await changeSavedSecret(entry, botToken, replacementBotToken);
+                if (!successor) throw new Error('Expected the replacement token to be saved');
+                const revision = armed.triggers[0]!.revision;
+                const { input: renewedInput, approval: renewed } = await analyticsApproval(analyticsEnvironment, {
+                    telegram: { entry: successor, destination }, replaces: approval.ref, triggerRevision: revision + 1, startsAt: recoveryAt,
+                });
+                if (!renewed) throw new Error('Expected the App to renew the existing report with the new token');
+                const staged = await post(HOME_BROKER_PERMISSIONS_PATH_V1, renewed.enrollment);
+                expect(staged.statusCode, staged.body).toBe(201);
+                const updated = await api.inject({
+                    method: 'PUT', url: `/v3/automations/${analyticsAutomation}`, headers: { authorization: `Bearer ${token}` },
+                    payload: {
+                        name: 'Analytics check', description: null, enabled: true, assignments: [], removedTriggers: [],
+                        expectedTemplateVersion: armed.templateVersion,
+                        cloudDataView: { dataViewId: analyticsView.id, revision: analyticsView.revision },
+                        observationOnly: { kind: 'observationOnly', templateVersion: armed.templateVersion + 1,
+                            brokerDeliveryReview: 'YQ',
+                            brokerDelivery: { brokerId, permission: renewed.ref, input: renewedInput } },
+                        triggers: [{ kind: 'existing', triggerId: analyticsTrigger, expectedRevision: revision, enabled: true,
+                            intervalStartsAt: recoveryAt, trigger: { kind: 'schedule', schedule: analyticsSubject.schedule, advanceRevision: true } }],
+                    },
+                });
+                expect(updated.statusCode, updated.body).toBe(200);
+                expect(updated.json()).toMatchObject({ triggers: [{ revision: revision + 1, nextRunAt: recoveryAt }] });
+                const withdrawal = await signInstalledBrokerPermissionWithdrawal({ v: 1, brokerId, homeId,
+                    ownerAccountId: accountId, ...approval.ref }, approval.withdrawalSeed);
+                if (!withdrawal) throw new Error('Expected the App to withdraw the previous review');
+                expect((await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawal)).statusCode).toBe(200);
+
+                await runDue(analyticsAutomation, recoveryAt, 'succeeded');
+                const nextCrossing = recoveryAt + analyticsCadence;
+                const next = await runDue(analyticsAutomation, nextCrossing, 'succeeded');
+                expect(await readSettledReading(analyticsTrigger, next.id)).toMatchObject({ outcome: 'crossed', told: true });
+                expect(alertUsedReplacementBot).toEqual([false, true, true]);
+                expectCrossingMessage(nextCrossing, outgoingAlerts[2]);
+
+                await runDue(analyticsAutomation, nextCrossing + analyticsCadence, 'succeeded');
+                const refusedAt = nextCrossing + 2 * analyticsCadence;
+                refuseChannel = true;
+                const refused = await runDue(analyticsAutomation, refusedAt, 'failed');
+                expect(refused.errorCode).toBe('hosted_data_view_alert_not_delivered');
+                expect(retainedJobs.get(renewed.ref.permissionId)).toMatchObject({
+                    ok: true, result: { decision: 'deliver', channel: { kind: 'failed' } },
+                });
+                expect(alertUsedReplacementBot).toEqual([false, true, true, true, true]);
+                expectCrossingMessage(refusedAt, outgoingAlerts[4]);
+
+                const nextPlannedTime = refusedAt + analyticsCadence;
+                const before = { reads: analyticsReads, attempts: outgoingAlerts.length, runs: await db.automationRun.count({ where: { automationId: analyticsAutomation } }) };
+                vi.setSystemTime(nextPlannedTime - 1);
+                expect(await runAutomationScheduleWorkerPass({ now: new Date() }))
+                    .toMatchObject({ progressed: false, failed: false, nextDueAt: new Date(nextPlannedTime) });
+                expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+                expect({ reads: analyticsReads, attempts: outgoingAlerts.length, runs: await db.automationRun.count({ where: { automationId: analyticsAutomation } }) })
+                    .toEqual(before);
+                expect(await db.automationRun.findUnique({ where: { id: refused.id } })).toMatchObject({ state: 'failed', attempt: refused.attempt });
+                return;
+            }
+
             const readingAnswerKey = encryptionMode === 'e2ee' && !inboxOnly ? randomBytes(32) : undefined;
             const { input: analyticsInput, approval } = await analyticsApproval(analyticsEnvironment, { answerKey: readingAnswerKey });
             if (!approval) throw new Error('Expected the App to sign an Analytics alert without entries');

@@ -26239,7 +26239,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         scheduledChooseDestination: "Ziel wählen",
         seriesViewNoPeriod: "Diese Datenansicht enthält keine Zahlen über die Zeit. Wähle eine mit einem Zeitraum und einer Zahl.",
         scheduledDestinationUnavailable: "Öffne einen verbundenen Rechner, um ein Ziel zu wählen.",
-        scheduledCredential: "Zugangsdaten für die Zustellung",
+        scheduledCredential: "Telegram-Bot-Token",
         scheduledDigestDisclosure: "Sendet nur die Felder, die diese Ansicht zeigt.",
         scheduledMeter: "Jede Prüfung verbraucht ein Always-On-Ereignis.",
         scheduledCheckNow: "Jetzt prüfen",

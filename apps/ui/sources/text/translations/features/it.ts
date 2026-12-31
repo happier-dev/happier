@@ -26731,7 +26731,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         scheduledChooseDestination: "Scegli una destinazione",
         seriesViewNoPeriod: "Questa vista dati non ha numeri nel tempo. Scegline una con un periodo e un numero.",
         scheduledDestinationUnavailable: "Apri una macchina collegata per scegliere una destinazione.",
-        scheduledCredential: "Credenziale di consegna",
+        scheduledCredential: "Token del bot Telegram",
         scheduledDigestDisclosure: "Invia solo i campi mostrati in questa vista.",
         scheduledMeter: "Ogni controllo usa un evento Always-On.",
         scheduledCheckNow: "Controlla ora",

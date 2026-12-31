@@ -90,6 +90,7 @@ export const pluginUiFramework = {
         alwaysOnTokenUsedForDeploy: "развёртывания в {provider}, даже когда ваши устройства выключены",
         alwaysOnTokenUsedForOneOff: "создание, пробуждение и остановка: {machine}",
         alwaysOnTokenUsedForStatusNotice: "сообщает в чат, когда {home} пробуждает вашу машину или не может её запустить",
+        alwaysOnTokenUsedForAutomationResult: "отправляет одобренные вами проверки и отчёты в чат Telegram, выбранный для каждого",
         alwaysOnTokenReadable: "этот токен",
         alwaysOnTokenReadableAct: "{home} может читать его, чтобы действовать за вас; сквозного шифрования у него нет",
         alwaysOnTokenReadableValue: "{home} может читать его, чтобы развёртывать; сквозного шифрования у него нет",

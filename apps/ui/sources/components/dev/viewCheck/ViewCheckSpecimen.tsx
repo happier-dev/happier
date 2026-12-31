@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationScheduleTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { HostedWorkerSecretPinV1Schema, type HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { WorkflowResolvedInputsV1Schema } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -12,6 +13,7 @@ import { initialExperimentVisitorDraft } from '@/components/experiments/experime
 import { MetricCheckActionsContext, metricCheckListRows, type MetricCheckListRow, type MetricCheckLook } from '@/components/projects/deployments/metricCheckRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { CheckComputerCanSend, CheckComputerSends } from '@/components/workflows/checks/CheckHomeSecret';
 import { CheckSendTo } from '@/components/workflows/checks/CheckSendTo';
 import type { HomeCheckImprove, HomeCheckLook } from '@/components/workflows/checks/homeCheckLook';
 import type { MetricCheckReading, MetricCheckRow } from '@/components/workflows/checks/monitoringMetricChecks';
@@ -19,8 +21,9 @@ import { readCrossingEnd } from '@/components/workflows/checks/numberCheckFacts'
 import { NumberCheckDetail } from '@/components/workflows/checks/NumberCheckPage';
 import { CheckForm, VIEW_CHECK_SHEET } from '@/components/workflows/checks/ViewCheckSheet';
 import type { CheckPreviewRead } from '@/components/workflows/checks/useCheckPreview';
-import { createCheckLookStep } from '@/components/workflows/checks/useCheckEdit';
+import { createCheckLookStep, HOME_CHANNEL } from '@/components/workflows/checks/useCheckEdit';
 import { AT_ONCE, buildCheckMessage, defaultCheckSchedule, type ViewCheckRecord } from '@/components/workflows/checks/viewCheck';
+import { HostedDeliveryCredential } from '@/components/workflows/triggers/HostedDataViewScheduleFields';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
@@ -126,6 +129,11 @@ const HOME_CHECK_SET = {
 const HOME_CHECK = { kind: 'window', looker: 'home', triggerId: HOME_CHECK_TRIGGER_ID, set: HOME_CHECK_SET,
     value: { side: 'below', limit: 50, care: AT_ONCE, when: { ...defaultCheckSchedule('day'), timezone: 'UTC' } } } satisfies ViewCheckRecord;
 
+/** One that also writes to a Telegram chat itself. */
+const HOME_TELEGRAM = { destination: { connectionId: 'specimen', endpoint: { kind: 'direct', audience: 'direct', id: '61894', label: 'Mia' } },
+    credential: HostedWorkerSecretPinV1Schema.parse({ resourceId: '4aba6c97-0885-4efe-a3ab-588ca6768cf2', resourceRevision: 3 }) } as const;
+const HOME_TELEGRAM_CHECK = { ...HOME_CHECK, value: { ...HOME_CHECK.value, telegram: HOME_TELEGRAM } } satisfies ViewCheckRecord;
+
 /** One of a computer that asks an Agent about each crossing. */
 const lookRecord = (name: string): Extract<ViewCheckRecord, { kind: 'window' }> => ({ kind: 'window', looker: 'computer', triggerId: 'specimen' as never, machineId: 'specimen',
     set: { automationId: 'specimen', revision: 1, enabled: true, triggers: [{ id: 'specimen', enabled: true }] } as never,
@@ -157,7 +165,7 @@ const HOME_LOOK = (name: string): HomeCheckLook => ({ saved: {} as never, set: H
 function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: string }> & CustomModalInjectedProps) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const home = scene.startsWith('home');
-    const record = React.useMemo(() => scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name)
+    const record = React.useMemo(() => scene === 'home-saved-telegram' ? HOME_TELEGRAM_CHECK : scene.startsWith('home-saved') ? HOME_CHECK : scene === 'look' ? lookRecord(name)
         : scene.startsWith('improve') ? improveRecord(name, scene === 'improve-visitors') : null, [scene, name]);
     const homeLook = React.useMemo(() => scene.startsWith('home-improve') ? HOME_IMPROVE(name, scene === 'home-improve-visitors') : scene.startsWith('home-look') ? HOME_LOOK(name) : null, [scene, name]);
     return <CheckForm {...modal} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
@@ -178,12 +186,20 @@ export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string 
 
 const PLACES = [{ value: 'builtin:expo_push', label: 'Phone' }, { value: 'email', label: 'Email' }, { value: 'telegram', label: 'Telegram' }];
 
-/** The places a message goes to, once with only the Home telling and once with a computer that can send further. */
+const TELEGRAM_CHOSEN = [{ channelId: HOME_CHANNEL, destination: HOME_TELEGRAM.destination }];
+
+/** The places a message goes to: with only the Home telling, with a computer that can send further, and with a Telegram chat the Home writes to. */
 function SendToSpecimen() {
     const [selected, setSelected] = React.useState<React.ComponentProps<typeof CheckSendTo>['selected']>([]);
+    const lifetime = useActiveServerAccountScopeLifetime();
+    const [secret, setSecret] = React.useState<HostedWorkerSecretPinV1 | null>(null);
     return <ItemList testID="send-to.page"><ItemGroup surface="none" title={t('viewChecks.then')}><View style={{ gap: 12 }}>
         <CheckSendTo testID="send-to.home" options={PLACES} selected={selected} onChange={setSelected} machineId={null} homeTells failure={null} />
         <CheckSendTo testID="send-to.computer" options={PLACES} selected={[{ channelId: 'builtin:expo_push' }, { channelId: 'email' }]} onChange={null} machineId={null} homeTells={false} failure={null} />
+        <CheckSendTo testID="send-to.telegram" options={[PLACES[1]!, { value: HOME_CHANNEL, label: 'Telegram' }]} selected={TELEGRAM_CHOSEN} onChange={null} machineId={null} homeTells failure={null} />
+        {lifetime ? <HostedDeliveryCredential testID="send-to.secret" lifetime={lifetime} value={secret} onChange={setSecret} /> : null}
+        <CheckComputerCanSend computer="Studio Mac" onChoose={() => {}} />
+        <CheckComputerSends computer="Studio Mac" />
     </View></ItemGroup></ItemList>;
 }
 

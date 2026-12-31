@@ -26759,7 +26759,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         scheduledChooseDestination: "Wybierz miejsce docelowe",
         seriesViewNoPeriod: "Ten widok danych nie zawiera liczb w czasie. Wybierz widok z okresem i liczbą.",
         scheduledDestinationUnavailable: "Otwórz połączoną maszynę, aby wybrać miejsce docelowe.",
-        scheduledCredential: "Poświadczenie do wysyłki",
+        scheduledCredential: "Token bota Telegram",
         scheduledDigestDisclosure: "Wysyłaj tylko pola widoczne w tym widoku.",
         scheduledMeter: "Każde sprawdzenie zużywa jedno zdarzenie Always-On.",
         scheduledCheckNow: "Sprawdź teraz",

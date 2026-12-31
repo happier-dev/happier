@@ -90,6 +90,7 @@ export const pluginUiFramework = {
         alwaysOnTokenUsedForDeploy: "デバイスの電源が切れていても {provider} にデプロイ",
         alwaysOnTokenUsedForOneOff: "{machine} の作成・スリープ解除・停止",
         alwaysOnTokenUsedForStatusNotice: "{home} がマシンのスリープを解除したとき、または起動できないときにチャットへ知らせます",
+        alwaysOnTokenUsedForAutomationResult: "承認したチェックとレポートを、それぞれに選んだ Telegram チャットへ送信します",
         alwaysOnTokenReadable: "このトークン",
         alwaysOnTokenReadableAct: "{home} はあなたの代わりに操作するためにこれを読めます。エンドツーエンド暗号化ではありません",
         alwaysOnTokenReadableValue: "{home} はデプロイのためにこれを読めます。エンドツーエンド暗号化ではありません",

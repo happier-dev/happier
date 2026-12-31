@@ -2114,6 +2114,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         down: ({ duration }: { duration: string }) => `已中斷 ${duration}`,
         lastCheck: ({ when }: { when: string }) => `上次檢查：${when}`,
         toldYou: '已通知你',
+        automationResultReason: ({ home }: { home: string }) => `有了這個權杖，即使你的電腦都關機，${home} 也會直接傳送到所選的 Telegram 聊天。`,
+        automationResultPlaceholder: '貼上來自 @BotFather 的權杖',
         repair: machineRepairTranslations['zh-Hant'],
     },
     experiments,

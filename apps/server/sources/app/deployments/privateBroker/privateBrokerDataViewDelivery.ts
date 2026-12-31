@@ -15,7 +15,7 @@ import {
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriodLabel, observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -317,6 +317,9 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             // The chat is authorized independently of whether the Home may receive the facts.
             const presentation = facts && formatHostedDataViewAlertNotice(facts);
             let text = presentation?.body;
+            if (text !== undefined && source.kind === 'analytics_view' && latestReading) {
+                text = `${text} For the ${formatWorkflowMetricAlertPeriodLabel(latestReading.periodTo, latestReading.periodFrom)}.`;
+            }
             if (text === undefined) {
                 const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));
                 text = readings.map(reading => formatHostedDataViewAlert(

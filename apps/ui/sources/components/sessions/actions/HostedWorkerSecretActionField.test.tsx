@@ -397,3 +397,71 @@ it('marks the status notice token as optional and the account as needed when the
     await view.close();
   }
 });
+
+it.each(['plain', 'e2ee'] as const)('saves the token for checks and reports sent to Telegram on a(n) %s Account, after saying what it agrees to', async (mode) => {
+  const consent = { service: 'always_on', purpose: 'telegram_automation_result' } as const;
+  home = await createSecretSettingsTestHarness({
+    mode,
+    settings: settingsParse({ secrets: [] }),
+    handleRequest: async (path, init) => path !== CONSENTED || (init?.method && init.method !== 'GET') ? null : Response.json({
+      resources: home!.creations.map((created) => entry(created.resourceId, 'Telegram bot token', { revision: 1, hostedWorkerConsents: [consent] })) }),
+  });
+  const { HostedDeliveryCredential } = await import('@/components/workflows/triggers/HostedDataViewScheduleFields');
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const onChange = vi.fn();
+  const screen = await renderScreen(
+    <HostedDeliveryCredential testID="delivery" lifetime={context.accountLifetime} value={null} onChange={onChange} />,
+  );
+  const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+  const node = (id: string, handler: string) => screen.root.findAll((item) => item.props.testID === id && typeof item.props[handler] === 'function')[0]!;
+  try {
+    await settle(() => expect(node('delivery.save', 'onPress')).toBeDefined());
+    const text = screen.getTextContent();
+    expect(text).toContain('sends the checks and reports you approve to the Telegram chat you choose for each');
+    expect(text).toContain('can read it to send only those messages; it is not end-to-end encrypted');
+    expect(text).toContain('Settings → Secrets');
+    await act(async () => node('delivery.token', 'onChangeText').props.onChangeText('123:bot-token'));
+    await act(async () => node('delivery.save', 'onPress').props.onPress());
+    await settle(() => expect(onChange).toHaveBeenCalledWith({ resourceId: home!.creations[0]!.resourceId, resourceRevision: 1 }));
+    expect(home!.creations[0]!.storedContent).toMatchObject({ t: 'plain', v: { value: '123:bot-token', hostedWorkerConsents: [consent] } });
+  } finally {
+    await screen.unmount();
+    context.dispose();
+  }
+});
+
+it.each([
+  { purpose: 'channel_status_notice', shown: false },
+  { purpose: 'telegram_automation_result', shown: true },
+] as const)('shows a token whose value was replaced since it was chosen as chosen for $purpose: $shown', async ({ purpose, shown }) => {
+  const consent = { service: 'always_on', purpose } as const;
+  const resourceId = '4aba6c97-0885-4efe-a3ab-588ca6768cf2';
+  home = await createSecretSettingsTestHarness({
+    mode: 'plain',
+    settings: settingsParse({ secrets: [] }),
+    handleRequest: async (path) => path === CONSENTED
+      ? Response.json({ resources: [entry(resourceId, 'Orders bot', { revision: 3, hostedWorkerConsents: [consent] })] }) : null,
+  });
+  const { HostedWorkerSecretActionField } = await import('./HostedWorkerSecretActionField');
+  const { usePluginUiTheme } = await import('@/components/plugins/surfaces/pluginUiThemeProjection');
+  const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+  const { useUnistyles } = await import('react-native-unistyles');
+  const context = await captureLazyActionAccountContext(home.scope.serverId);
+  const onChange = vi.fn();
+  const Field = () => <CorePluginUiPresentationScope><HostedWorkerSecretActionField testID="token" lifetime={context.accountLifetime} consent={consent}
+    field={{ path: FIELD, title: 'Telegram bot token', widget: 'select', visible: true, required: true, disabled: false }}
+    value={{ resourceId, resourceRevision: 2 }} onChange={onChange} disabled={false} frame="field" theme={usePluginUiTheme(useUnistyles().theme)} /></CorePluginUiPresentationScope>;
+  const screen = await renderScreen(<Field />);
+  try {
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(screen.getTextContent()).not.toContain(t('common.loading'));
+      expect(screen.getTextContent()).toContain(shown ? 'Orders bot' : t('projects.deployments.platformLink.homeTokenChoose'));
+    });
+    expect(screen.getTextContent().includes('Orders bot')).toBe(shown);
+    expect(onChange).not.toHaveBeenCalled();
+  } finally {
+    await screen.unmount();
+    context.dispose();
+  }
+});

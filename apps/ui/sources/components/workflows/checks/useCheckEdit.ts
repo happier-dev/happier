@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1 } from '@happier-dev/channels-protocol/v1';
 import { deriveAutomationDefinitionDisplayV1 } from '@happier-dev/protocol/automations/automationDefinitionDisplayV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -10,13 +12,29 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import type { NotificationSendTo } from '../triggers/sessionTriggerForm';
 import { formatCheckNumber } from './checkFormat';
 import { readHomeLookSource, type HomeCheckLook, type HomeCheckLookEdit } from './homeCheckLook';
 import type { CheckThen } from './CheckLookInto';
 import type { CheckPreviewRead } from './useCheckPreview';
 import { readHomeCheckChange, useHomeCheckSave } from './useHomeCheck';
 import { AT_ONCE, CHECK_LOOK_STEP_ID, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, defaultCheckSchedule, homeCheckSchedule, isCheckOn, readCheckGranularity, readHomeCheckImproveSetup, renderCheckMessage, suggestCheckLimit, suggestCheckSide,
-    type CheckLookStep, type CheckPeriod, type CheckSide, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+    type CheckLookStep, type CheckPeriod, type CheckSide, type HomeCheckTelegramDelivery, type ViewCheckMissing, type ViewCheckRecord, type ViewCheckValue } from './viewCheck';
+
+/** The one further place the Home writes to itself. */
+export const HOME_CHANNEL = buildQualifiedPluginContributionKey(HOSTED_DATA_VIEW_DELIVERY_CHANNEL_V1);
+
+/** Where a check of the Home sends beyond the phone and the Inbox. */
+export const readHomeSendTo = (telegram: HomeCheckTelegramDelivery | undefined): NotificationSendTo[] => telegram ? [{ channelId: HOME_CHANNEL, destination: telegram.destination }] : [];
+
+/** A chosen chat of the Home keeps its name while no computer lists the channels. */
+export const withHomeChannel = <T extends Readonly<{ value: string; label: string }>>(options: readonly T[], sendTo: readonly NotificationSendTo[]): readonly (T | Readonly<{ value: string; label: string }>)[] =>
+    sendTo.some(({ channelId }) => channelId === HOME_CHANNEL) && !options.some(({ value }) => value === HOME_CHANNEL) ? [...options, { value: HOME_CHANNEL, label: 'Telegram' }] : options;
+
+function readHomeChannelDestination(sendTo: readonly NotificationSendTo[]) {
+    const [selected] = sendTo;
+    return sendTo.length === 1 && selected?.channelId === HOME_CHANNEL ? selected.destination ?? null : null;
+}
 
 export type WindowCheckRecord = Extract<ViewCheckRecord, { kind: 'window' }>;
 
@@ -100,15 +118,29 @@ export function useCheckEdit(props: Readonly<{
     const limit = chosenLimit === undefined ? suggested : chosenLimit;
     const texts = React.useMemo(() => defaultCheckTexts(name, side, limit), [name, side, limit]);
     const [own, setOwn] = React.useState<ReturnType<typeof readOwnTexts>>(() => record?.looker === 'computer' ? readOwnTexts(name, record.value) : { title: null, words: null, kept: null });
-    const [sendTo, setSendTo] = React.useState(record?.looker === 'computer' ? record.value.sendTo : []);
+    const homeRecord = record?.looker === 'home' ? record : null;
+    const savedTelegram = homeRecord?.value.telegram;
+    const [sendTo, setSendToSelection] = React.useState<readonly NotificationSendTo[]>(() => record?.looker === 'computer' ? record.value.sendTo
+        : readHomeSendTo(savedTelegram));
+    const [telegram, setTelegram] = React.useState<HomeCheckTelegramDelivery | undefined>(savedTelegram);
+    const homeDestination = readHomeChannelDestination(sendTo);
+    const setSendTo = React.useCallback((next: readonly NotificationSendTo[]) => {
+        setSendToSelection(next);
+        setTelegram(current => current && sameStrictJsonValue(current.destination, readHomeChannelDestination(next), { omitUndefinedObjectMembers: true })
+            ? current : undefined);
+        setStatus(null);
+    }, []);
+    const setHomeChannelCredential = React.useCallback((credential: HomeCheckTelegramDelivery['credential']) => {
+        if (homeDestination) setTelegram({ destination: homeDestination, credential });
+        setStatus(null);
+    }, [homeDestination]);
     const [care, setCare] = React.useState(stored?.care ?? AT_ONCE);
     const [chosenWhen, setWhen] = React.useState(stored?.when ?? null);
     const { source } = read;
     const granularity = source ? readCheckGranularity(source) : 'day';
     const defaultWhen = React.useMemo(() => defaultCheckSchedule(granularity), [granularity]);
     const machineId = homeLook?.machineId ?? read.machineId ?? (record?.looker === 'computer' ? record.machineId : null);
-    // The Home tells the phone and the Inbox itself; another place to send to is only reached from a computer.
-    const homeCanLook = read.homeCanLook && sendTo.length === 0;
+    const homeCanLook = read.homeCanLook && (sendTo.length === 0 || homeDestination !== null);
     const [computerInstead, setComputerInstead] = React.useState(false);
     // A saved check stays with who looks for it.
     const home = record ? record.looker === 'home' : homeCanLook && !(computerInstead && machineId !== null);
@@ -147,10 +179,12 @@ export function useCheckEdit(props: Readonly<{
         notifyOnMissingUpdates, investigation }), [side, limit, own, texts, sendTo, when, care, notifyOnMissingUpdates, investigation]);
     const byComputer = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
     const homeViewRef = source && 'viewRef' in source ? source.viewRef : null;
-    const homeRecord = record?.looker === 'home' ? record : null;
-    const byHome = React.useMemo(() => home && homeViewRef !== null
-        ? buildHomeCheckWrite({ ...homeRecord?.value, side, limit, when, care, notifyOnMissingUpdates }, homeViewRef) : null,
-    [home, homeViewRef, homeRecord, side, limit, when, care, notifyOnMissingUpdates]);
+    const homeChannel = home && homeDestination ? { destination: homeDestination, credential: telegram?.credential ?? null,
+        onCredentialChange: setHomeChannelCredential } : null;
+    const canBuildHome = home && (sendTo.length === 0 || (homeDestination !== null && telegram !== undefined));
+    const byHome = React.useMemo(() => canBuildHome && homeViewRef !== null
+        ? buildHomeCheckWrite({ ...homeRecord?.value, side, limit, when, care, notifyOnMissingUpdates, telegram }, homeViewRef) : null,
+    [canBuildHome, homeViewRef, homeRecord, side, limit, when, care, notifyOnMissingUpdates, telegram]);
     const execution = investigation && 'step' in investigation ? investigation.step.execution : undefined;
     const needsAgent = investigation !== undefined && 'step' in investigation && execution?.agentTarget === undefined && execution?.participant === undefined;
     const ready = home ? byHome : byComputer;
@@ -168,8 +202,8 @@ export function useCheckEdit(props: Readonly<{
     const locked = homeRecord !== null && !canApprove;
     const missing = built && !built.ready && built.missing !== 'too_often' ? t(MISSING[built.missing]) : null;
     // What was last saved, so that a page showing the check in place knows whether there is something to save.
-    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: null as HomeCheckImprove | null, keepsExperiment }));
-    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: keepsExperiment ? improvement : null, keepsExperiment }, { omitUndefinedObjectMembers: true });
+    const [saved, setSaved] = React.useState(() => ({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: null as HomeCheckImprove | null, keepsExperiment }));
+    const changed = !sameStrictJsonValue(saved, { side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: keepsExperiment ? improvement : null, keepsExperiment }, { omitUndefinedObjectMembers: true });
     const edit = React.useCallback(<Args extends readonly unknown[]>(set: (...args: Args) => void) => (...args: Args) => { setStatus(null); set(...args); }, []);
     const onSideChange = React.useMemo(() => edit(setSide), [edit]);
     const onCareChange = React.useMemo(() => edit(setCare), [edit]);
@@ -232,11 +266,11 @@ export function useCheckEdit(props: Readonly<{
                 }
             };
         if (!run || !await act('save', run, t('viewChecks.saveFailed'))) return false;
-        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation, improvement: keepsExperiment ? improvement : null, keepsExperiment });
+        setSaved({ side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement: keepsExperiment ? improvement : null, keepsExperiment });
         return true;
     }, [home, byHome, byComputer, built, homeRecord, addHome, changeHome, look, act, record, name, enabled, accountLifetime, lifetime,
-        side, limit, when, care, notifyOnMissingUpdates, investigation, improvement, keepsExperiment, storedWorkflow, selectedImprove, source, value]);
-    return { side, limit, texts, own, setOwn, sendTo, setSendTo, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
+        side, limit, when, care, notifyOnMissingUpdates, investigation, telegram, improvement, keepsExperiment, storedWorkflow, selectedImprove, source, value]);
+    return { side, limit, texts, own, setOwn, sendTo, setSendTo, homeChannel, care, when, home, homeCanLook, computerInstead, setComputerInstead, machineId, enabled, setEnabled,
         value, byComputer, built, asks, locked, missing, changed, status, pending, act, save, onSideChange, onCareChange, onLimitChange, onSecondLimitChange,
         notifyOnMissingUpdates, onNoNumberChange, canLookInto, onThenChange, onLookStepChange, improveSetup, readImproveForEdit, configureImprove, then, selectedImprove: selectedImprove ?? null,
         // The Home keeps its clock times in UTC, but the person's own zone stays theirs.

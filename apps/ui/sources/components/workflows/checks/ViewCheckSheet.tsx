@@ -46,13 +46,14 @@ import { CheckLimitChart, CheckMessageCurve, CHECK_PLOT_HEIGHT_PHONE_PX, CHECK_P
 import { CheckLooksInto, CheckThenChoice, openCheckImproveStart, type CheckVisitorSubject } from './CheckLookInto';
 import { CheckImproveSetup } from './CheckImproveSetup';
 import { checkSentenceText, CheckSentence } from './CheckSentence';
+import { CheckComputerSends, CheckHomeSecret } from './CheckHomeSecret';
 import { CheckSendTo } from './CheckSendTo';
 import { CheckSettings, checkLooksText } from './CheckSettings';
 import { formatCheckDays, formatCheckNumber, formatCheckPeriod } from './checkFormat';
 import { stopMonitoringMetricCheck, type MetricCheckIdentity } from './monitoringMetricChecks';
 import { SharedChecksPlace, useSharedViewChecks } from './SharedCheckRows';
 import { useCheckPreview, type CheckPreviewRead } from './useCheckPreview';
-import { checkMessageWith, defaultCheckTexts, useCheckEdit, type WindowCheckRecord } from './useCheckEdit';
+import { checkMessageWith, defaultCheckTexts, HOME_CHANNEL, useCheckEdit, withHomeChannel, type WindowCheckRecord } from './useCheckEdit';
 import { useHomeCheckLook, type HomeCheckLook } from './homeCheckLook';
 import { useOpenedHomeCheck } from './useHomeCheck';
 import { isCheckOn, NO_CHECK_DAYS, readCheckDays, readCheckGaps, readCheckGranularity, readCheckUnit, readViewChecks, renderCheckMessage,
@@ -245,7 +246,10 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     }, t('viewChecks.saveFailed'));
     const [undoStop, setUndoStop] = React.useState<(() => Promise<void>) | null>(null);
     const channels = useNotifyMeChannelOptions(true, accountLifetime);
-    const channelOptions = channels.result?.kind === 'ready' ? channels.result.options : [];
+    // A saved check of the Home stays with it, and without a computer nobody else can look: then only the place the Home reaches is offered.
+    const sendsFurther = !home || (!record && machineId !== null);
+    const everyPlace = channels.result?.kind === 'ready' ? channels.result.options : [];
+    const channelOptions = withHomeChannel(sendsFurther ? everyPlace : everyPlace.filter(({ value }) => value === HOME_CHANNEL && read.homeCanLook), sendTo);
     // Every check tells the phone and the Inbox; the chosen places come on top.
     const further = sendTo.filter(({ channelId }) => channelId !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID).map(({ channelId, destination }) =>
         formatNotificationSendTo(channelOptions.find(option => option.value === channelId)?.label ?? channelId, destination));
@@ -261,7 +265,7 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const row = care.readings > 1 ? t('viewChecks.rowWords', { count: care.readings, unit }) : null;
     const daily = granularity === 'day' || granularity === 'week'
         || (typeof granularity === 'number' && granularity >= 86_400_000);
-    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.missing;
+    const missing = read.kind === 'no_numbers' ? t('viewChecks.noNumbers') : edit.homeChannel?.credential === null ? t('viewChecks.needsSecret') : edit.missing;
     const submit = React.useCallback(async () => { if (await save()) onClose(); }, [save, onClose]);
     const stop = React.useCallback(async () => {
         if (!record || !lifetime) return;
@@ -319,8 +323,8 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
     const notice = !home ? value : bare ? { title: t('viewChecks.homeSealed'), message: null }
         : { title: defaultCheckTexts(record?.set.name ?? name, side, limit).title, message: checkMessageWith(texts.words) };
     const example = told.at(-1) ?? (limit === null ? undefined : periods?.at(-1));
-    /** The Home reaches only the phone and the Inbox; every other place needs a computer. */
-    const sendsFurther = !home || (!record && machineId !== null);
+    const homeSecret = edit.homeChannel && lifetime ? <CheckHomeSecret lifetime={lifetime} channel={edit.homeChannel}
+        instead={record || machineId === null ? null : { computer: machineName, onChoose: () => setComputerInstead(true) }} /> : null;
     return <CorePluginUiPresentationScope><ListPresentationProvider value="page" pageInsets="contained" sectionRhythm="column">
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
             <View style={styles.part}>
@@ -352,12 +356,15 @@ export function CheckForm(props: CheckWindowProps & Readonly<{
                                     onCommit={words => setOwn(current => ({ ...current, words: words || null, kept: words ? null : current.kept }))} /></>}
                                 <CheckSendTo testID="view-check.to" selected={sendTo} machineId={machineId} onChange={next => setSendTo([...next])}
                                     homeTells={home || (!record && read.homeCanLook && !computerInstead)}
-                                    options={sendsFurther ? channelOptions : null}
+                                    options={channelOptions}
                                     failure={sendsFurther && channels.result?.kind === 'failed'
                                         ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null} />
+                                {homeSecret}
+                                {!record && !home && read.homeCanLook && machineId !== null && further.length > 0 ? <CheckComputerSends computer={machineName} /> : null}
                                 <Text variant="meta" style={styles.quiet}>{t('viewChecks.noAi')}</Text>
                             </FieldCardRowsContext.Provider></View>
                         </View>}
+                    {edit.canLookInto && edit.then !== 'tell' && homeSecret ? <FieldCardRowsContext.Provider value>{homeSecret}</FieldCardRowsContext.Provider> : null}
                     {record && lifetime ? <TextLinkButton testID="view-check.workflow" size="body" icon="tree-structure" trailingIcon="caret-right" label={t('viewChecks.openWorkflow')} onPress={() => {
                         onClose();
                         router.push(resolveTriggerEditorHref({ automationId: record.set.automationId, serverId: lifetime.scope.serverId,

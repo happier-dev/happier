@@ -90,6 +90,7 @@ export const pluginUiFramework = {
         alwaysOnTokenUsedForDeploy: "部署到 {provider}，即使你的裝置已關閉",
         alwaysOnTokenUsedForOneOff: "建立、喚醒和停止 {machine}",
         alwaysOnTokenUsedForStatusNotice: "{home} 喚醒你的機器或無法啟動它時，在聊天中告知你",
+        alwaysOnTokenUsedForAutomationResult: "將你核准的檢查和報告傳送到你為每一項選擇的 Telegram 聊天",
         alwaysOnTokenReadable: "此權杖",
         alwaysOnTokenReadableAct: "{home} 可以讀取它來代你操作；它未經端對端加密",
         alwaysOnTokenReadableValue: "{home} 可以讀取它來部署；它未經端對端加密",

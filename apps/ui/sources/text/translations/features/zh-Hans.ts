@@ -26607,7 +26607,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         scheduledChooseDestination: "选择目标",
         seriesViewNoPeriod: "此数据视图没有随时间变化的数字。请选择包含时间段和数字的视图。",
         scheduledDestinationUnavailable: "打开一台已连接的机器来选择目标。",
-        scheduledCredential: "发送凭据",
+        scheduledCredential: "Telegram 机器人令牌",
         scheduledDigestDisclosure: "仅发送此视图中显示的字段。",
         scheduledMeter: "每次检查消耗一个 Always-On 事件。",
         scheduledCheckNow: "立即检查",

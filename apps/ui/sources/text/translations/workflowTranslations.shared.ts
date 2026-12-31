@@ -134,7 +134,7 @@ const biCopy = {
     scheduledChooseDestination: 'Choose a destination',
     seriesViewNoPeriod: 'This Data View has no numbers over time. Choose one with a period and a number.',
     scheduledDestinationUnavailable: 'Open a connected Machine to choose a destination.',
-    scheduledCredential: 'Delivery credential',
+    scheduledCredential: 'Telegram bot token',
     scheduledDigestDisclosure: 'Send only the fields displayed in this View.',
     scheduledMeter: 'Each check uses one Always-On event.',
     scheduledCheckNow: 'Check now',

@@ -121,8 +121,11 @@ export type ViewCheckValue = CheckDraftValue & Readonly<{
     investigation?: ViewCheckInvestigation;
 }>;
 type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
-/** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
-export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'> & { cooldownMs?: number };
+export type HomeCheckTelegramDelivery = Pick<Extract<HostedDataViewAutomationDelivery, { kind: 'alert'; destination: object }>, 'destination' | 'credential'>;
+export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'> & {
+    cooldownMs?: number;
+    telegram?: HomeCheckTelegramDelivery;
+};
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; looker: 'computer'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
     | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue; rearm?: Readonly<{ name?: string }> }>
@@ -200,9 +203,9 @@ export function buildHomeCheckWrite(value: HomeCheckValue, viewRef: AnalyticsVie
     const trigger: AutomationTriggerDefinitionInput | null = buildTriggerDefinition({ when: homeCheckSchedule(value.when), enabled: true, sessionId: null });
     if (trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return { ready: false, missing: 'schedule' } as const;
     if (trigger.schedule.kind === 'interval' && trigger.schedule.everyMs < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) return { ready: false, missing: 'too_often' } as const;
-    const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(
-        value.side, value.limit, value.care, value.cooldownMs, value.notifyOnMissingUpdates,
-    ) } satisfies HostedDataViewAutomationDelivery;
+    const condition = buildHomeCheckCondition(value.side, value.limit, value.care, value.cooldownMs, value.notifyOnMissingUpdates);
+    const delivery: HostedDataViewAutomationDelivery = value.telegram === undefined
+        ? { kind: 'alert', condition } : { kind: 'alert', condition, ...value.telegram };
     return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule, chartRef: viewRef } } as const;
 }
 
@@ -210,12 +213,13 @@ export function buildHomeCheckWrite(value: HomeCheckValue, viewRef: AnalyticsVie
 export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataViewAutomationDelivery): Extract<ViewCheckRecord, { looker: 'home' }> | null {
     const trigger = set.triggers.length === 1 ? set.triggers[0] : undefined;
     const when = trigger && readTriggerWhen(trigger);
-    if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.destination || delivery.condition.kind !== 'threshold') return null;
+    if (!trigger || when?.kind !== 'schedule' || when.once !== undefined || delivery.kind !== 'alert' || delivery.condition.kind !== 'threshold') return null;
     const { condition } = delivery;
     const { direction: side, threshold: limit, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
     return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs, notifyOnMissingUpdates), normalizeCheckCondition(condition, care))
         ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates,
+            ...(delivery.destination && { telegram: { destination: delivery.destination, credential: delivery.credential } }),
             ...(condition.cooldownMs === ONCE_PER_BREACH_MS ? {} : { cooldownMs: condition.cooldownMs }) } } : null;
 }
 

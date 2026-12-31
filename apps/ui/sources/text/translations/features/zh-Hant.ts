@@ -26628,7 +26628,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         scheduledChooseDestination: "選擇目標",
         seriesViewNoPeriod: "此資料檢視沒有隨時間變化的數字。請選擇包含時間段和數字的檢視。",
         scheduledDestinationUnavailable: "開啟一台已連線的機器來選擇目標。",
-        scheduledCredential: "傳送憑證",
+        scheduledCredential: "Telegram 機器人權杖",
         scheduledDigestDisclosure: "僅傳送此檢視中顯示的欄位。",
         scheduledMeter: "每次檢查消耗一個 Always-On 事件。",
         scheduledCheckNow: "立即檢查",

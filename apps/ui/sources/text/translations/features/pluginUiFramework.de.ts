@@ -90,6 +90,7 @@ export const pluginUiFramework = {
         alwaysOnTokenUsedForDeploy: "Bereitstellen bei {provider}, auch wenn deine Geräte aus sind",
         alwaysOnTokenUsedForOneOff: "{machine} erstellen, wecken und stoppen",
         alwaysOnTokenUsedForStatusNotice: "sagt deinem Chat, wenn {home} deinen Rechner weckt oder nicht starten kann",
+        alwaysOnTokenUsedForAutomationResult: "sendet die Prüfungen und Berichte, die du genehmigst, an den Telegram-Chat, den du jeweils wählst",
         alwaysOnTokenReadable: "dieses Token",
         alwaysOnTokenReadableAct: "{home} kann es lesen, um für dich zu handeln; es ist nicht Ende-zu-Ende-verschlüsselt",
         alwaysOnTokenReadableValue: "{home} kann es lesen, um bereitzustellen; es ist nicht Ende-zu-Ende-verschlüsselt",
