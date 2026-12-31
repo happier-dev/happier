@@ -88,8 +88,15 @@ function preparePrivateDraft(
     };
 }
 
-function pagePublication(audience: Audience, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
+function pagePublication(audience: Audience, serving: Serving | DeploymentVersionServingV1 | null, revision: number | undefined): PageEditorRecordSnapshot['publication'] {
     if (!audience || revision === undefined) return null;
+    const test = serving && 'test' in serving && serving.test?.state === 'running' ? serving.test : null;
+    if (test) {
+        // The running test alone decides who sees the change, whatever the rules around it say.
+        const changed = test.shares.reduce((sum, { versionId, percent }) => versionId === serving?.originalVersionId ? sum : sum + percent, 0);
+        const share = Math.round(changed * (test.participation ?? 100) / 100);
+        return { revision, audience: 'share', share: Math.min(99, Math.max(1, share)), named: [] };
+    }
     const named = [...audience.people.map(person => person.name ?? person.id), ...audience.groups.map(group => group.name)];
     const share = audience.share || null;
     if (named.length) return { revision, audience: null, share, named };
@@ -176,7 +183,7 @@ export function createPageEditorRecordTransport(
             content: prepared.result.content ?? current?.row.content ?? null }, draft: merged,
             publicationRevision: publication ? revision : current?.publicationRevision } };
         return publication
-            ? { ok: true as const, result: { ...receipt.result, publication: pagePublication(audience, revision) } }
+            ? { ok: true as const, result: { ...receipt.result, publication: pagePublication(audience, serving, revision) } }
             : receipt;
     }
 
@@ -214,7 +221,7 @@ export function createPageEditorRecordTransport(
                 ok: true,
                 result: {
                     revision: row.row.revision,
-                    publication: pagePublication(row.row.audience, row.publicationRevision),
+                    publication: pagePublication(row.row.audience, row.row.serving, row.publicationRevision),
                     draft: { ...row.draft.pageEditor, name: row.draft.title },
                 },
             };

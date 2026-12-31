@@ -1,3 +1,5 @@
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import * as React from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -250,10 +252,15 @@ function savedEvent(entry: PageEditorEntry | undefined): Readonly<{ code: string
         confirmation: rule.kind === 'submitConfirmed' ? { kind: 'text', tag: '', partName: null, target: rule.confirmation } : null };
 }
 
+/** The Home keeps a page as it is while a test on it runs. */
+function isTestRunning(result: PageEditorOperationResult): boolean {
+    return result.kind === 'changed' && readRecord(result.failure?.details).reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1;
+}
+
 export function operationWords(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string {
     switch (result.kind) {
         case 'approvalNeeded': return t('pageEditor.waitsForApproval');
-        case 'changed': return t('pageEditor.changedMeanwhile');
+        case 'changed': return t(isTestRunning(result) ? 'experimentVisitors.start.problems.test_running' : 'pageEditor.changedMeanwhile');
         case 'refused': return t(result.failure?.errorCode === 'deployment_access_denied' ? 'pageEditor.refused' : 'pageEditor.unavailable');
         case 'unavailable': return t('pageEditor.unavailable');
     }
@@ -283,7 +290,7 @@ export function NotPublished({ testID, words, action }: Readonly<{ testID: strin
 export function presentPageEditorOperationFailure(result: Exclude<PageEditorOperationResult, { kind: 'ok' }>): string | null {
     const fallbackMessage = operationWords(result);
     if ((result.kind === 'refused' || result.kind === 'changed') && result.failure
-        && result.failure.errorCode !== 'deployment_access_denied') {
+        && result.failure.errorCode !== 'deployment_access_denied' && !isTestRunning(result)) {
         alertActionExecutionFailure(result.failure, { title: t('pageEditor.notDone'), fallbackMessage, closedCodesOnly: true });
         return null;
     }

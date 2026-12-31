@@ -1,8 +1,10 @@
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionRefusalsV1';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { PageEditorOperationResult, PageEditorPublishInput, PageEditorPublishState } from '@/sync/domains/browser/pageEdits/types';
+import { t } from '@/text';
 
 const modal = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }));
 vi.mock('@/modal', () => modal.module);
@@ -34,6 +36,14 @@ it('publishes again to whoever gets the page now, until another share is chosen'
     await act(async () => next.screen.changeTextByTestId('page-publish.share', '80'));
     await next.screen.pressByTestIdAsync('page-publish.go');
     expect(next.published[0]).toMatchObject({ audience: 'share', share: 80 });
+});
+
+it('says that a running test keeps the page as it is', async () => {
+    const { screen } = await open(live, { kind: 'changed', failure: { ok: false, error: 'deployment_conflict', errorCode: 'deployment_conflict',
+        details: { reason: DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } } });
+    await screen.pressByTestIdAsync('page-publish.go');
+    expect(screen.findByTestId('page-publish.note')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('experimentVisitors.start.problems.test_running'));
 });
 
 it('says who was chosen by name and keeps them', async () => {

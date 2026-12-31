@@ -191,6 +191,13 @@ describe('changing a page in the Browser', () => {
                 writes.push([id, input]);
                 const revision = id === DEPLOYMENT_VERSION_START_ACTION_ID_V1 ? 5 : 4;
                 row = { ...live, revision, content: nextContent, latestPublication: { revision, publishedAtMs: 2, accountId } };
+                if (id === DEPLOYMENT_VERSION_START_ACTION_ID_V1) {
+                    // Home keeps the original for everybody outside the test, so only the test itself serves the change.
+                    const { shares, publication } = DeploymentVersionStartInputV1Schema.parse(input);
+                    if (!publication) throw new Error('Expected the compared page');
+                    row = { ...row, audience: { us: false, people: [], groups: [], share: 0 }, serving: { ...publication.serving,
+                        test: { id: 'test', ruleId: 'original', round: 1, state: 'running', shares, startedAtMs: 2, newVisitorsUntilMs: null, resultOnMs: null, allocationRevision: revision, endedAtMs: null, keptVersionId: null } } };
+                }
                 return { ok: true, result: { environmentId, key, revision } };
             }
             return { ok: false, errorCode: 'not_found', error: 'not_found' };
@@ -260,7 +267,7 @@ describe('changing a page in the Browser', () => {
         } });
         await waitForHomeGovernance(async () => {
             await act(async () => {});
-            expect(editor()?.publishState).toMatchObject({ revision: 5, changedSince: false });
+            expect(editor()?.publishState).toMatchObject({ audience: 'share', share: 25, revision: 5, changedSince: false });
         });
     });
 
