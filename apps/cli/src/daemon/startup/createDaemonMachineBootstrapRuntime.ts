@@ -75,6 +75,8 @@ import { readRestrictedSessionBirthCarrier } from '../sessionEncryption/restrict
 import { createRequesterAccountOperationContext } from '../externalActions/executionAdmission';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readMachineTargetedActionRpcInputV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { LocalServiceRunDatabaseStopInputV1Schema } from '@happier-dev/protocol/actions/specs/localServices';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 
 /** Retain the admitted birth and the original observed launch, including receipt binding. */
@@ -807,10 +809,54 @@ export function createDaemonMachineBootstrapRuntime(
                 machineActionDirectTargetTransport: {
                   machineId: registeredMachine.id,
                   machineServiceAction: request => apiMachine.executeMachineServiceAction(request),
-                  invoke: async (method, request, options) => await apiMachine.invokeLocalMachineAction(method, request, {
-                    ...options,
-                    ...(requesterWorkAttributionV1 ? { localActionContext: { ...options?.localActionContext, requesterWorkAttributionV1 } } : {}),
-                  }),
+                  invoke: async (method, request, options) => {
+                    const local = options?.localActionContext;
+                    const caller = local?.actionCaller;
+                    const recoveryStop = method === RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_STOP_MANAGED
+                      && local?.bypassApprovals && caller?.kind === 'workflowRun';
+                    const stamp = recoveryStop ? local.requesterWorkAttributionV1 ?? requesterWorkAttributionV1 : requesterWorkAttributionV1;
+                    const invokeOptions = { ...options, ...(stamp ? { localActionContext: { ...local, requesterWorkAttributionV1: stamp } } : {}) };
+                    if (!recoveryStop || options?.rpcContext || options?.admissionResult || !serverIdentityId || !requesterWorkAttributionV1
+                      || stamp?.accountId !== requesterWorkAttributionV1.accountId || stamp.serverId !== serverIdentityId
+                      || stamp.machineId !== registeredMachine.id || stamp.installationId !== requesterWorkAttributionV1.installationId) {
+                      return await apiMachine.invokeLocalMachineAction(method, request, invokeOptions);
+                    }
+                    const stop = LocalServiceRunDatabaseStopInputV1Schema.safeParse(readMachineTargetedActionRpcInputV1(request));
+                    if (!stop.success || stop.data.machineId !== registeredMachine.id || stop.data.correlation.runId !== caller.runId
+                      || local.executionRunWorkflowRunId !== caller.runId) {
+                      return await apiMachine.invokeLocalMachineAction(method, request, invokeOptions);
+                    }
+                    // Installed recovery reads only its authenticated Account's Runs. Lend that
+                    // same custody to this Run's database Stop, including its private Secret operation.
+                    const { accountId, machineId, installationId } = requesterWorkAttributionV1;
+                    const machineAdmission: NonNullable<RpcHandlerContext['machineAdmission']> = {
+                      actorAccountId: accountId, custodianAccountId: accountId, machineId, installationId,
+                      role: 'manage', encryptionMode: apiMachine.getMachineEncryptionMode(),
+                    };
+                    const signal = options?.signal;
+                    const isCurrent = () => !signal?.aborted && !workflowRecoveryCancellation.signal.aborted
+                      && connectedApiMachine === apiMachine && !params.isShuttingDown()
+                      && configuration.activeServerId === automationHomeId
+                      && readInstallationIdentityIfExistsSync()?.installationId === installationId;
+                    const verifyMachineAdmissionCurrent = async () => isCurrent()
+                      && await params.resolveCurrentServerIdentityId?.() === serverIdentityId && isCurrent();
+                    const { prepareRequesterSessionBootstrap } = await import('../sessionEncryption/requesterSessionCredentials');
+                    const prepared = await prepareRequesterSessionBootstrap({
+                      ownRequestEvidence: { kind: 'admitted' }, credentials: params.credentials,
+                      attribution: { ...requesterWorkAttributionV1, serverId: automationHomeId }, homeServerIdentityId: serverIdentityId,
+                      boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(), happyHomeDir: configuration.happyHomeDir },
+                      machineAdmission, verifyMachineAdmissionCurrent, ...(signal ? { signal } : {}),
+                    }).catch(() => null);
+                    try {
+                      return await apiMachine.invokeLocalMachineAction(method, request, {
+                        ...invokeOptions,
+                        rpcContext: { machineAdmission, verifyMachineAdmissionCurrent, callerAuthority: 'account_automation',
+                          ...(prepared ? { requesterSessionBootstrap: prepared.admitted } : {}) },
+                      });
+                    } finally {
+                      await prepared?.cleanupOnFailure();
+                    }
+                  },
                 },
               });
             })());
