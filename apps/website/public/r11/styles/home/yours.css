@@ -1,0 +1,13 @@
+/* Home, a third arm: the page's own ground, so it can stand beside a scene with a strong one. */
+.sc--yours { --floor: #211f1c; --hb: #f6f3ec; --hs: #17151b; --bd: #f6f3ec; --jt: #6f6a78; }
+:root[data-theme="light"] .sc--yours { --floor: #ece7dd; --hb: #1d1b22; --hs: #fff; --bd: #3a3742; --jt: #8f8a99; }
+.sc--yours .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: 34px; overflow-x: clip; }
+.sc--yours .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: 100%; margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--yours .yr__fl { fill: var(--floor); }
+.sc--yours .yr__say { position: absolute; z-index: 2; left: calc(50% + var(--x) * var(--u)); top: calc(var(--y) * var(--u)); translate: 0 -100%; margin: 0; padding: 10px 17px 11px; border-radius: 17px 17px 17px 4px; background: #ffd34d; color: #1c1a17; font-size: 19px; font-weight: 600; line-height: 1.3; white-space: nowrap; opacity: 0; transform: translateY(8px) scale(.9); transform-origin: 0 100%; transition: opacity .14s, transform .26s cubic-bezier(.3, 1.7, .5, 1); }
+.sc--yours .yr__say.is-on { opacity: 1; transform: none; }
+.sc--yours .yr__k { position: relative; z-index: 2; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 22px; padding: 0 16px clamp(64px, 8vh, 100px); }
+.sc--yours .yr__k button { min-height: 46px; padding: 0 20px; border-radius: 23px; font-size: 16px; font-weight: 500; color: var(--fg); background: var(--fill-2); transition: background-color .15s, color .15s, transform .12s; }
+.sc--yours .yr__k button[aria-pressed="true"] { background: var(--btn); color: var(--on-btn); } .sc--yours .yr__k button:active { transform: scale(.97); } .sc--yours .yr__k button:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+@media (max-width: 819px) { .sc--yours .crw { --u: .6px; margin-top: 76px; } .sc--yours .crw__d > g:nth-of-type(1) { display: none; } .sc--yours .yr__say { left: 20px; top: -8px; font-size: 17px; } .sc--yours .yr__dog { translate: 74px 0; } .sc--yours .yr__k button { padding: 0 15px; } }
+@media (prefers-reduced-motion: reduce) { .sc--yours .yr__say { opacity: 1; transform: none; } }

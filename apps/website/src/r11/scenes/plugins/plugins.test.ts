@@ -59,3 +59,40 @@ it('keeps your line or takes theirs, one choice at a time', () => {
     expect(says()).toBe('All theirs. Your own note goes.');
     expect(el.querySelector('.tn__v span:not([data-away])')!.textContent).toContain('500k rows');
 });
+
+it('adds up what you ask for, takes one of them back, and puts all of it back', () => {
+    const { el, button, says } = section('ask'), app = el.querySelector('.pq')!, has = () => ['button', 'panel', 'step', 'look'].filter((k) => app.hasAttribute(`data-${k}`));
+    button('Put it all back').click();
+    expect(has()).toEqual([]);
+    expect(says()).toContain('Back to how it was.');
+    button('My orders beside the chat').click();
+    expect(el.querySelector('.pq__you')!.textContent).toBe('Show me today’s orders beside every chat.');
+    button('A button of my own').click();
+    expect(has()).toEqual(['button', 'panel']);
+    button('My orders beside the chat').click();
+    expect(has()).toEqual(['button']);
+});
+
+it('grants every wish and says where it lands', () => {
+    const { el } = section('wishes'), wishes = [...el.querySelectorAll<HTMLButtonElement>('.pw__l button')];
+    expect(wishes).toHaveLength(12);
+    for (const wish of wishes) {
+        wish.click();
+        expect(el.querySelector('.pw__got')!.textContent).toBe(wish.querySelector('b')!.textContent);
+        expect(el.querySelector('.pw__ask')!.textContent).toBe(wish.querySelector('span')!.textContent);
+    }
+});
+
+it('washes the paint off, and the face under it is the same', () => {
+    const { el, button } = section('undo'), face = el.querySelector('.fp__face')!, before = face.innerHTML, painted = () => el.querySelector<SVGElement>('.fp__on')?.dataset.p;
+    button('Pirate').click();
+    expect(painted()).toBe('pirate');
+    button('Wash it off').click();
+    expect(painted()).toBeUndefined();
+    expect(face.innerHTML).toBe(before);
+});
+
+it('lets as many people laugh as you tell', () => {
+    const { el, button, says } = section('share'), laughing = () => el.querySelector<HTMLElement>('.ha')!.dataset.at;
+    for (const [name, at, words] of [['Only me', 'me', 'on your computer'], ['My team', 'team', 'your own registry'], ['Everybody', 'all', 'npm']]) { button(name!).click(); expect(laughing()).toBe(at); expect(says()).toContain(words); }
+});

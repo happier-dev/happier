@@ -68,6 +68,7 @@ import { html as firstDay } from './scenes/first-day.js';
 import { html as people } from './scenes/people.js';
 import { html as stamps } from './scenes/stamps.js';
 import { html as swiss } from './scenes/swiss.js';
+import { html as yours } from './scenes/yours.js';
 import { html as oldComputers } from './scenes/old-computers.js';
 
 const PAGES = FEATURE_GROUPS.flatMap((g) => g.items), ARROW = '<span aria-hidden="true">→</span>';
@@ -137,6 +138,7 @@ const SCENES = [
   { name: 'talk', id: 'talk', css: true, html: talk, more: feature('discussions', 'to-work') },
   { name: 'slack', id: 'slack', html: slack, more: feature('channels') },
   { name: 'first-day', id: 'first-day', css: true, html: firstDay, more: feature('teams', 'team-setup') },
+  { name: 'yours', id: 'yours-to-change', css: true, html: yours, more: feature('plugins', 'ask') },
   { name: 'store', id: 'store', css: true, html: store, more: link('/store', 'See what is in the Store') },
   { name: 'community', id: 'community', css: true, html: community, more: link('/community', 'Meet the community') },
   { name: 'people', id: 'people', html: people, more: link('/use-cases', 'See what people do with it') },

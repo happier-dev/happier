@@ -1,17 +1,22 @@
 import { NAMED_AGENTS, REVIEW_ENGINES } from '../agentRoster';
 import { BUNDLED_PLUGIN_COUNT, BUNDLED_VOICE_PROVIDER_COUNT } from '../generated/bundled-plugins';
 import { SURFACE_COUNTS, TOTAL } from '../generated/actions-catalog.js';
-// Plugins, MCP servers, Skills and Actions: whatever Happier doesn't have can be added, and is then everywhere. A live scene opens each
+// Plugins, MCP servers, Skills and Actions: whatever Happier doesn't have can be added, and is then everywhere. First what you can ask for in
+// plain words (#ask, #wishes, #undo, #share), then what comes ready made. A live scene opens each
 // chapter (../scenes/plugins); the real screenshots, details and facts follow it.
 // What the page may say: Antigravity (never Gemini CLI); $skill for skills, /template for prompts; plugins are trusted code and never
 // "sandboxed"; no ratings, no install counts. Code Mode is grounded in .project/plans/2026-11-26-code-mode, `happier tools run`
 // (apps/cli/src/cli/commands/toolsRun.ts) and the Session tools bridge: claim only what those ship.
+// Asking for a change: an Agent scaffolds, develops and reloads a plugin (plugins.scaffold, plugins.dev.*, plugins.reload); its install and
+// plugins.dev.submit wait for a person by default. Looks are appearance.themes.*, workflows workflow.definition.edit, custom CSS asks before it is
+// written. What a plugin can't change: who may do what, approvals and what Happier keeps for itself (the trust section).
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { head as auiHead, you as auiYou, say as auiSay, tools as auiTools } from '../engines/aui.js';
 import { PROVIDER_COUNT } from '../engines/machine-providers.js';
 import { PROVIDERS as MODEL_PROVIDERS } from '../engines/model-providers.js';
 import { facts } from '../scenes/markup.js';
+import * as ask from '../scenes/plugins/ask.js';
 import * as balloon from '../scenes/plugins/balloon.js';
 import * as garden from '../scenes/plugins/garden.js';
 import * as knife from '../scenes/plugins/knife.js';
@@ -19,10 +24,13 @@ import * as lights from '../scenes/plugins/lights.js';
 import * as magnet from '../scenes/plugins/magnet.js';
 import * as prompts from '../scenes/plugins/prompts.js';
 import * as script from '../scenes/plugins/script.js';
+import * as share from '../scenes/plugins/share.js';
 import * as stamp from '../scenes/plugins/stamp.js';
 import * as tin from '../scenes/plugins/tin.js';
 import * as towers from '../scenes/plugins/towers.js';
 import * as trips from '../scenes/plugins/trips.js';
+import * as undo from '../scenes/plugins/undo.js';
+import * as wishes from '../scenes/plugins/wishes.js';
 import { said } from '../shared/said.js';
 
 // One bundled plugin per model provider (MiniMax's two regions share one plugin).
@@ -123,6 +131,21 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'ask',
+      title: 'Ask Happier<br>to change itself.',
+      lede: 'Say it in a session, in your own words. An agent writes the plugin, you say yes, and your app has it.',
+      html: `${ask.html}${facts([
+        ['No code from you', 'The agent sets up the plugin, writes it, tests it and loads it again after every change. You say what you’d like different.'],
+        ['It asks before it goes in', 'You see what the plugin adds and what it wants to reach, and say yes or no in the session or your Inbox.'],
+        ['Workflows and looks, too', 'It edits the workflow you have, and tries a look on before you keep it. <a href="/features/desktop#ask-for-a-look">Ask for a new look</a>'],
+        ['From the first press', 'Choose Create with Agent in your plugin settings, or Edit with Agent on one of your own.'],
+      ])}`,
+      mount: ask.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'everywhere',
       title: 'Make it once.<br>It’s everywhere.',
       lede: 'One plugin brings a page, a button, a tool for every agent and a step for your workflows, on phone and desktop.',
@@ -133,6 +156,51 @@ export default {
         ['Its tools come along', 'Tools a plugin needs, like the GitHub CLI, are installed for you on each machine.'],
       ])}`,
       mount: stamp.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'wishes',
+      title: 'Three wishes?<br>Take as many as you&nbsp;like.',
+      lede: 'What people wish for, and what it becomes in Happier. Press one, or think of your own.',
+      html: `${wishes.html}${facts([
+        ['Wherever you look', 'A page, a tab beside the chat, a section in a session, a widget, a button in its header, something around the composer, a settings page.'],
+        ['What happens without you', 'Work that goes on in the background, steps at certain moments in a session, webhooks from other services.'],
+        ['What Happier works with', 'Agents, models, voices, code hosts, chat channels, places to deploy to, tools for reviews.'],
+        ['Even the look of all of it', 'Themes change colours, corners and typefaces. Your own CSS reaches the rest. <a href="/features/extensibility#surface-map">See every place on a map</a>'],
+      ])}`,
+      mount: wishes.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'undo',
+      title: 'It’s face paint.<br>Not a tattoo.',
+      lede: 'Switch a plugin off, go back to the version before, or take it out. Happier is still there underneath.',
+      html: `${undo.html}${facts([
+        ['Off is one switch', 'For your whole account or for one computer. Its data and sign-ins stay, in case you want it back.'],
+        ['The version before', 'Roll back an update, and the version you had is running again.'],
+        ['A mistake while it’s being written', 'If a change doesn’t build or load, the version that works keeps running.'],
+        ['If a look goes wrong', 'Undo brings the old one back. You can also reload the app without your own CSS.'],
+      ])}`,
+      mount: undo.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'share',
+      title: 'Keep it to yourself.<br>Or tell everybody.',
+      lede: 'A plugin you asked for is a real one. It runs on your computer, and it can go further when you want it to.',
+      html: `${share.html}${facts([
+        ['One file', 'Pack it, and a colleague installs it like any other plugin.'],
+        ['For the whole company', 'Offer your plugins on every work computer, and require some of them. <a href="/features/managed-sign-in#managed-devices">Company computers</a>'],
+        ['Published by you', 'Happier shows the files, the tests and the listing first. Publishing is a press of its own, and an agent has to ask.'],
+        ['Looks travel, too', 'Turn a theme you like into a plugin, and share that.'],
+      ])}`,
+      mount: share.mount,
       bleed: true,
     },
 
@@ -397,6 +465,12 @@ export default {
       lede: 'Pick one to jump to it.',
       items: [
         {
+          icon: 'spark',
+          href: '#ask',
+          title: 'Change Happier by asking',
+          text: 'Say what you’d like in a session. An agent builds the button, the page, the look or the workflow step, and asks before it goes in.',
+        },
+        {
           icon: 'apps',
           href: '#store-installed',
           title: 'One Store for every kind of tool',
@@ -563,6 +637,14 @@ export default {
       id: 'faq',
       title: 'Questions about plugins',
       items: [
+        [
+          'Do I have to write code to change Happier?',
+          'No. Tell an agent in Happier what you’d like: a button, a page, a panel beside the chat, another look, one more step in a workflow. It writes the plugin or makes the change, tests it, and asks before it installs anything. If you do write code, you use the same SDK and see every change as you save.',
+        ],
+        [
+          'What can a plugin change, and what can’t it?',
+          'It can add pages, panels, widgets, buttons, settings, Actions, agents, models, voices, workflows and work in the background. Themes and your own CSS change how everything looks. What stays with Happier: who may do what, which Actions ask you first, and the check before a plugin is installed.',
+        ],
         [
           'Are Happier plugins sandboxed?',
           'Plugins run as trusted package code. You review the publisher and what the plugin can reach before Install &amp; Trust. An update shows first what it newly asks for. The update command you type is your approval; updates started for you wait for it when they ask for more. The host enforces Account and Team boundaries, origin-scoped credentials, redirect guards, and human-only approvals.',
