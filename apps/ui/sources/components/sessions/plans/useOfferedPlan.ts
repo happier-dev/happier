@@ -53,14 +53,15 @@ function readTranscriptOffers(messages: readonly Message[]): NativeOffers {
     return offers;
 }
 
-/** The newest plan of a Run, as the process that has the Run answers. Null when it isn't known. */
+/** The newest plan of a Run. Null when the Run has none to give, undefined when it should have answered and didn't. */
 export async function readNewestRunPlan(
     sessionId: string, runId: string, options: Parameters<typeof sessionExecutionRunGet>[2],
-): Promise<PlanOutputV1 | null> {
+): Promise<PlanOutputV1 | null | undefined> {
     const result = await sessionExecutionRunGet(sessionId, { runId, includeStructured: true }, options);
-    const parsed = 'structuredMeta' in result && result.structuredMeta
-        ? createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload) : null;
-    return parsed?.success ? parsed.data : null;
+    if (!('run' in result)) return result.errorCode === 'execution_run_not_found' ? null : undefined;
+    if (!result.structuredMeta) return null;
+    const parsed = createStoredReadSchema(PlanOutputV1Schema).safeParse((result.structuredMeta as { payload?: unknown }).payload);
+    return parsed.success && parsed.data.runRef.runId === runId ? parsed.data : undefined;
 }
 
 const SHARED_TRANSCRIPT = Symbol();

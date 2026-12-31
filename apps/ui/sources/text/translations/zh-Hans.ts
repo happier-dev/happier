@@ -10878,6 +10878,7 @@ export const zhHans: TranslationStructure = {
       beginningOnlyAsk: '写下要修改的内容，或请求一份更短的计划。',
       taskTaken: '其中一项任务已有其他人在处理。尚未开始任何工作。',
       tasksUnavailable: '目前无法访问这些任务。尚未开始任何工作。请重试。',
+      newestUnknown: 'Happier 无法确认此计划是否有更新的版本。未保存也未开始任何内容。请重试。',
       howWeKnow: '如何判断已经成功',
       options: '选项',
       optionAgents: '由谁来做',

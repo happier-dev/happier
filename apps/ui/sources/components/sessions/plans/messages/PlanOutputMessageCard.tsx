@@ -211,9 +211,10 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         const account = taskSave?.account ?? (serverId ? readCurrentServerCredentialAccountScopeLifetime(serverId) : null);
         return start(async () => {
             if (runId) {
-                // Asked before any Task is saved. When nobody can say, the plan goes its ordinary way.
+                // Asked before any Task is saved. When the Run should say and doesn't, nothing is saved or sent.
                 const newest = await readNewestRunPlan(props.sessionId, runId, { serverId, scope: account?.scope });
-                if (newest?.runRef.runId === runId && newest.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
+                if (newest === undefined) throw new Error(t('session.planOutput.newestUnknown'));
+                if (newest && newest.generatedAtMs > props.payload.generatedAtMs) return 'overtaken';
             }
             if (account && !account.isCurrent()) return 'not_released';
             return perform(account);

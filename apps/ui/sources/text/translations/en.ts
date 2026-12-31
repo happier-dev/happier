@@ -11939,6 +11939,7 @@ const enSession = {
     beginningOnlyAsk: 'Write what to change, or ask for a shorter plan.',
     taskTaken: 'Somebody else is already working on one of these tasks. Nothing has started.',
     tasksUnavailable: 'These tasks can’t be reached right now. Nothing has started. Try again.',
+    newestUnknown: 'Happier couldn’t check whether there is a newer version of this plan. Nothing was saved or started. Try again.',
     howWeKnow: 'How we’ll know it worked',
     options: 'Options',
     optionAgents: 'Who works on it',

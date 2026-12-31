@@ -22,13 +22,13 @@ import { buildSessionApprovalConsentsHeaderV1, serializeSessionApprovalConsentsB
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const readRun = vi.fn<() => unknown>(() => ({ ok: true }));
+const readRun = vi.fn<() => unknown>(() => newestPlan(0));
 /** What the Session's process answers about the Run. */
-const newestPlan = (generatedAtMs: number) => ({
-    run: { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', intent: 'plan',
+const newestPlan = (generatedAtMs: number, runId = 'run_1') => ({
+    run: { runId, callId: 'call_1', sidechainId: 'call_1', intent: 'plan',
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
         runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: generatedAtMs },
-    structuredMeta: { kind: 'plan_output.v1', payload: { runRef: { runId: 'run_1', callId: 'call_1', backendId: 'codex' },
+    structuredMeta: { kind: 'plan_output.v1', payload: { runRef: { runId, callId: 'call_1', backendId: 'codex' },
         generatedAtMs, summary: 'Updated plan', sections: [] } },
 });
 installDisconnectedServerSocketBoundary(socket => {
@@ -78,7 +78,7 @@ vi.mock('@/utils/system/fireAndForget', () => ({
 
 const { PlanOutputMessageCard, projectPlanOutputFindText } = await import('./PlanOutputMessageCard');
 
-afterEach(async () => { readRun.mockReset().mockReturnValue({ ok: true }); await standardCleanup(); vi.restoreAllMocks(); await homes.reset(); });
+afterEach(async () => { readRun.mockReset().mockReturnValue(newestPlan(0)); await standardCleanup(); vi.restoreAllMocks(); await homes.reset(); });
 
 async function captureLeadMessage() {
   const { sync } = await import('@/sync/sync');
@@ -263,7 +263,7 @@ describe('PlanOutputMessageCard (selection)', () => {
       id: 's1', ...(accessLevel ? { accessLevel } : {}),
       metadata: { ...createSessionFixture().metadata!, approvalProfileId: 'lead-default' },
     } });
-    const admission = createDeferred<{ ok: true }>();
+    const admission = createDeferred<unknown>();
     readRun.mockReturnValue(admission.promise);
     const leadConsent = serializeSessionApprovalConsentsBodyV1('s1', [
       { actionId: 'tasks.internal.delete', audience: 'agent', mode: 'allowed' },
@@ -328,7 +328,7 @@ describe('PlanOutputMessageCard (selection)', () => {
       expect(rows.size).toBe(0);
       await screen.update(<></>);
     } finally {
-      admission.resolve({ ok: true });
+      admission.resolve(newestPlan(10));
       finishRead.resolve();
     }
     await waitForHomeGovernance(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));
@@ -399,16 +399,49 @@ describe('PlanOutputMessageCard (selection)', () => {
   });
 
   it.each([
+    { operation: 'start', name: 'the answer is refused', answer: { ok: false, errorCode: 'forbidden', error: 'forbidden' } },
+    { operation: 'save', name: 'the answer is refused', answer: { ok: false, errorCode: 'forbidden', error: 'forbidden' } },
+    { operation: 'start', name: 'the answer is about another Run', answer: newestPlan(20, 'run_2') },
+  ])('saves and sends nothing on $operation when $name, and can be pressed again', async ({ operation, answer }) => {
+    await loadSyncSingletonForTests();
+    const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-unchecked.test',
+      accountId: 'owner', currentAccount: true });
+    const sessionId = 'unchecked-plan';
+    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
+    readRun.mockReturnValue(answer);
+    const submit = await captureLeadMessage();
+    const screen = await renderScreen(<PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
+      runRef: { runId: 'run_1', callId: 'call_1', backendId: 'codex' }, generatedAtMs: 10, summary: 'This plan', sections: [],
+      tasks: [{ id: 'check', title: 'Check the plan' }],
+    }} />);
+    await screen.pressByTestIdAsync(`plan-card-${operation}`);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('plan-card-state')?.props.children)
+      .toBe('session.planOutput.newestUnknown'));
+    expect(submit).not.toHaveBeenCalled();
+    expect(homes.requests.filter(request => request.method !== 'GET' &&
+      (request.path.startsWith('/v1/tasks') || request.path === '/v1/kv'))).toEqual([]);
+
+    // Once it can be read, the same press finds the plan that another device changed.
+    readRun.mockReturnValue(newestPlan(20));
+    await screen.pressByTestIdAsync(`plan-card-${operation}`);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('session.planOutput.overtaken'));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each([
     { name: 'this version is the newest', answer: () => newestPlan(10) },
-    { name: 'the answer is refused', answer: () => ({ ok: false, errorCode: 'forbidden', error: 'forbidden' }) },
-  ])('sends the plan when $name', async ({ answer }) => {
+    { name: 'the Run no longer exists', session: { metadata: { path: '/repo', host: 'tester.local' } }, answer: () => ({ ok: false, errorCode: 'execution_run_not_found', error: 'Not found' }) },
+    { name: 'the Run holds no plan', answer: () => ({ run: newestPlan(10).run }) },
+  ])('sends the plan when $name', async ({ answer, session }) => {
     await loadSyncSingletonForTests();
     const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
     const { storage } = await import('@/sync/domains/state/storage');
     const serverId = await homes.addHome({ name: 'Plan Home', serverUrl: 'https://plan-current.test',
       accountId: 'owner', currentAccount: true });
     const sessionId = 'current-plan';
-    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId } });
+    installSessionActionFixture({ homes, storage, serverId, session: { id: sessionId, ...session } });
     readRun.mockReturnValue(answer());
     const submit = await captureLeadMessage();
     const screen = await renderScreen(<PlanOutputMessageCard sessionId={sessionId} serverId={serverId} canSendMessages payload={{
@@ -478,6 +511,7 @@ describe('PlanOutputMessageCard (selection)', () => {
 
   it('shows running work only for the turn started by this exact plan input, including on reopen', async () => {
     await loadSyncSingletonForTests();
+    readRun.mockReturnValue(newestPlan(42, 'test-run'));
     const submit = await captureLeadMessage();
     const { installSessionActionFixture } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
     const { storage } = await import('@/sync/domains/state/storage');
@@ -605,6 +639,7 @@ describe('PlanOutputMessageCard (selection)', () => {
       generatedAtMs: 123, summary: 'Adopt the captured plan', sections: [],
       tasks: [{ id: 'check', title: 'Check the plan' }],
     } satisfies PlanOutputV1 };
+    readRun.mockReturnValue(newestPlan(123, 'run1'));
     const interaction = deriveTranscriptInteractionFromSession(session);
     const card = surface === 'transcript'
       ? renderStructuredMessage({ sessionId, serverId, interaction, onJumpToAnchor: () => {},

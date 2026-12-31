@@ -9830,6 +9830,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             beginningOnlyAsk: '寫下要修改的內容，或要求一份更短的計畫。',
             taskTaken: '其中一項任務已有其他人在處理。尚未開始任何工作。',
             tasksUnavailable: '目前無法存取這些任務。尚未開始任何工作。請重試。',
+            newestUnknown: 'Happier 無法確認此計畫是否有更新的版本。未儲存也未開始任何內容。請重試。',
             howWeKnow: '如何判斷已經成功',
             options: '選項',
             optionAgents: '由誰來做',

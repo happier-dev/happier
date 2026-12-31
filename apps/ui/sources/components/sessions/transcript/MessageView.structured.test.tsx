@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { buildReviewCommentFixture, createSessionFixture, createRootLayoutFeaturesResponse, createTestSessionTranscriptSource, flushHookEffects, renderWithSessionTranscriptSource, storePlainReviewCommentFixture, wrapWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
+import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { loadReviewRunComments, resetReviewRunCommentsForTests } from '@/sync/domains/reviews/comments/reviewRunComments';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -22,6 +23,7 @@ import type { Message, UserTextMessage } from "@happier-dev/session-core/message
 import { resolveTranscriptToolRouteMessageId } from "@/components/sessions/transcript/transcriptSessionCommon";
 import type { MediaStageProps } from '@/components/ui/media/stage/mediaStageItems';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/payload/capabilities/sessionCapabilities';
 import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientCompatibility/primitives';
 import {
@@ -1808,6 +1810,32 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
 
     it('can adopt a plan by sending a structured user message to the parent session', async () => {
         submitMessageSpy.mockClear();
+        const plan = {
+            runRef: { runId: 'run_1', callId: 'call_1', backendId: 'b1' },
+            summary: 'Plan summary.',
+            sections: [{ title: 'Approach', items: ['Step 1'] }],
+            risks: [],
+            milestones: [],
+            generatedAtMs: 1,
+        };
+        // The Session's process says that this is still the Run's newest plan.
+        installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.timeout = vi.fn<typeof socket.timeout>(() => socket);
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, call: unknown) => {
+                if (event === SOCKET_RPC_EVENTS.CALL && call && typeof call === 'object' && 'method' in call
+                    && String(call.method).endsWith(':execution.run.get')) {
+                    return { ok: true, result: {
+                        run: { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1', intent: 'plan',
+                            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+                            retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                            status: 'succeeded', startedAtMs: 1, finishedAtMs: 1 },
+                        structuredMeta: { kind: 'plan_output.v1', payload: plan },
+                    } };
+                }
+                return { v: 1, ok: true, admittedSessionIds: [] };
+            });
+        });
         const served = await serveStructuredSubmitHome();
         const { MessageView } = await import('./MessageView');
 
@@ -1828,19 +1856,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
                 result: { ok: true },
             },
             children: [],
-            meta: {
-                happier: {
-                    kind: 'plan_output.v1',
-                    payload: {
-                        runRef: { runId: 'run_1', callId: 'call_1', backendId: 'b1' },
-                        summary: 'Plan summary.',
-                        sections: [{ title: 'Approach', items: ['Step 1'] }],
-                        risks: [],
-                        milestones: [],
-                        generatedAtMs: 1,
-                    },
-                },
-            },
+            meta: { happier: { kind: 'plan_output.v1', payload: plan } },
         };
 
         const screen = await renderScreen(
@@ -1855,7 +1871,7 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
         expect(screen.findByTestId('plan-card-start')).not.toBeNull();
         await screen.pressByTestIdAsync('plan-card-start');
 
-        expect(submitMessageSpy).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(submitMessageSpy).toHaveBeenCalledTimes(1));
         expect(submitMessageSpy.mock.calls[0]?.[0]).toBe('s1');
         expect(String(submitMessageSpy.mock.calls[0]?.[1] ?? '')).toContain('@happier/plan.adopt');
         await expect(submitMessageSpy.mock.results[0]!.value).resolves.toMatchObject({
