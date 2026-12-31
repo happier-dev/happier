@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { Platform, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
@@ -29,6 +30,8 @@ import { appendRecordedSteps, readRecordingOffer, type RecordedStep, type Record
 import { useStepRecording, type StepRecording } from './useStepRecording';
 
 const RAIL_WIDTH = 352;
+/** A step's three lines (lab `.q-card.tall .un`). Held from the start, so the picture the person aims at never moves. */
+const PANEL_HEIGHT = 159;
 const PILL_ALPHA = 0.72;
 type Ready = Extract<RecordingOffer, { kind: 'ready' }>;
 
@@ -105,6 +108,8 @@ function Recording(props: React.ComponentProps<typeof WorkflowRecordFromHere> & 
     const statusBarInset = useChromeSafeAreaInsets().top;
     const recording = useStepRecording({ draft, blocks: offer.blocks, project: props.project, lifetime: props.lifetime, onLeft: props.onCancel });
     const { recorded } = recording;
+    // A finger's control bar stands over the picture's foot, where the label is drawn: there the label stands in the header.
+    const labelInHeader = useHappierTouchPrimaryPointer(Platform.OS);
     const [gone, setGone] = React.useState(false);
     const [keeping, setKeeping] = React.useState(false);
     const { leaveRef } = props;
@@ -131,8 +136,8 @@ function Recording(props: React.ComponentProps<typeof WorkflowRecordFromHere> & 
     const keepSteps = <RoundButton testID={`${testID}-keep`} size={compact ? 'normal' : 'small'} title={t('recordFromHere.keep')} loading={keeping}
         disabled={recording.phase !== 'live' || !recorded.steps.length && !recorded.typing} onPress={() => { void keep(); }} />;
     const last = recorded.steps.at(-1) ?? null;
-    const stage = <View style={[styles.stage, compact ? styles.stageCompact : null]}>
-        <Stage recording={recording} draft={draft} testID={testID} />
+    const stage = <View testID={`${testID}-stage`} style={[styles.stage, compact ? styles.stageCompact : null]}>
+        <Stage recording={recording} draft={draft} labelled={!labelInHeader} testID={testID} />
     </View>;
     const rail = <View style={compact ? null : styles.rail}><Rail blocks={offer.blocks} steps={recorded.steps} live={recording.phase === 'live'} testID={testID} /></View>;
     const panel = <View style={styles.panel}>
@@ -145,23 +150,34 @@ function Recording(props: React.ComponentProps<typeof WorkflowRecordFromHere> & 
         <View style={[styles.header, compact ? styles.headerCompact : null]}>
             <View style={styles.title}>
                 <Text variant="heading" emphasis="semiBold" numberOfLines={1} style={styles.ink}>{name}</Text>
-                <Text variant="meta" style={styles.quiet}>{t('recordFromHere.notSaved')}</Text>
+                <View style={styles.facts}>
+                    <Text variant="meta" style={styles.quiet}>{t('recordFromHere.notSaved')}</Text>
+                    {labelInHeader && recording.phase === 'live' && recording.pageFound ? <RecordingLabel color={theme.colors.text.secondary} testID={testID} /> : null}
+                </View>
             </View>
             {compact ? null : <>{cancel}{keepSteps}</>}
         </View>
         {compact ? <ScrollView style={styles.fill} keyboardShouldPersistTaps="handled">
             <View style={styles.pageCompact}>{stage}{panel}{rail}</View>
         </ScrollView> : <View style={styles.page}>
-            <SurfaceCard padding="none" style={styles.card}>
+            <SurfaceCard padding="none" fill style={styles.card}><View style={styles.columns}>
                 <View style={styles.main}>{stage}<ScrollView style={styles.panelScroll} keyboardShouldPersistTaps="handled">{panel}</ScrollView></View>
                 <ScrollView style={[styles.railFrame, { borderLeftColor: theme.colors.border.default }]}>{rail}</ScrollView>
-            </SurfaceCard>
+            </View></SurfaceCard>
         </View>}
         {compact ? <PagePinnedBar testID={`${testID}-bar`} style={styles.bar}>{keepSteps}{cancel}</PagePinnedBar> : null}
     </View>;
 }
 
-function Stage(props: Readonly<{ recording: StepRecording; draft: WorkflowEditorDraft; testID: string }>) {
+function RecordingLabel(props: Readonly<{ color: string; testID: string }>) {
+    const { theme } = useUnistyles();
+    return <View testID={`${props.testID}-recording`} style={styles.recording}>
+        <StatusDot color={theme.colors.state.danger.foreground} size={7} />
+        <Text variant="meta" style={{ color: props.color }}>{t('recordFromHere.recording')}</Text>
+    </View>;
+}
+
+function Stage(props: Readonly<{ recording: StepRecording; draft: WorkflowEditorDraft; labelled: boolean; testID: string }>) {
     const { theme } = useUnistyles();
     const { draft, recording, testID } = props;
     const step = recording.atStep === null ? null : findWorkflowBlock(draft, recording.atStep);
@@ -186,9 +202,8 @@ function Stage(props: Readonly<{ recording: StepRecording; draft: WorkflowEditor
     }
     return <>
         <BrowserStreamedTarget testID={`${testID}-page`} runtime={runtime} agentName="" agentless onPagePress={recording.onPagePress} />
-        {recording.pageFound ? <View pointerEvents="none" style={styles.pill}>
-            <StatusDot color={theme.colors.state.danger.foreground} size={7} />
-            <Text variant="meta" style={{ color: theme.colors.overlay.mediaPaper }}>{t('recordFromHere.recording')}</Text>
+        {props.labelled && recording.pageFound ? <View pointerEvents="none" style={styles.pill}>
+            <RecordingLabel color={theme.colors.overlay.mediaPaper} testID={testID} />
         </View> : null}
     </>;
 }
@@ -244,19 +259,23 @@ const styles = StyleSheet.create(theme => ({
     header: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s24, paddingVertical: theme.space.s16 },
     headerCompact: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 },
     title: { flex: 1, minWidth: 0 },
+    facts: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12 },
     ink: { color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },
     page: { flex: 1, minHeight: 0, paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s24 },
     pageCompact: { paddingBottom: theme.space.s24 },
-    card: { flex: 1, minHeight: 0, flexDirection: 'row', overflow: 'hidden' },
+    card: { flex: 1, minHeight: 0, overflow: 'hidden' },
+    // The card takes the page's height, never its content's: a long rail or panel scrolls inside itself.
+    columns: { ...StyleSheet.absoluteFill, flexDirection: 'row' },
     main: { flex: 1, minWidth: 0 },
     stage: { flex: 1, minHeight: 240, justifyContent: 'center' },
     // The picture and what stands under it fit a phone together, the way the lab's card does.
     stageCompact: { flex: undefined, aspectRatio: 16 / 10, minHeight: 0 },
     stopped: { gap: theme.space.s12, padding: theme.space.s16 },
-    pill: { position: 'absolute', right: theme.space.s12, bottom: theme.space.s10, flexDirection: 'row', alignItems: 'center', gap: theme.space.s6,
+    pill: { position: 'absolute', right: theme.space.s12, bottom: theme.space.s10,
         paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8, backgroundColor: fadeThemeColor(theme.colors.overlay.stageImmersive, PILL_ALPHA) },
-    panelScroll: { flexGrow: 0, flexShrink: 1, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    recording: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    panelScroll: { flexGrow: 0, flexShrink: 1, flexBasis: PANEL_HEIGHT, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     panel: { gap: theme.space.s12, padding: theme.space.s16 },
     line: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12 },
     lineLabel: { width: 72, paddingTop: theme.space.s6, color: theme.colors.text.secondary },

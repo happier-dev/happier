@@ -159,6 +159,18 @@ it('finds what was pressed when the picture is smaller than the size the page wa
   await screen.unmount();
 });
 
+it.each([['on the picture for a mouse', false], ['beside it for a finger, whose control bar covers the picture’s foot', true]] as const)('says it is recording %s', async (_where, finger) => {
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: finger ? query === '(pointer: coarse)' || query === '(hover: none)' : query === '(pointer: fine)' || query === '(hover: hover)',
+    addEventListener: () => {}, removeEventListener: () => {} }));
+  try {
+    const { screen } = await record(finger);
+    await vi.waitFor(() => expect(screen.findHostByTestId('rec-recording')).not.toBeNull());
+    const onPicture = screen.findHostByTestId('rec-stage')!.findAll(node => node.props.testID === 'rec-recording').length > 0;
+    expect(onPicture).toBe(!finger);
+    await screen.unmount();
+  } finally { vi.unstubAllGlobals(); }
+});
+
 it('names the step the prefix stopped at, records nothing, and can try again', async () => {
   stopsAt = 'second';
   const { screen, onCancel } = await record();
