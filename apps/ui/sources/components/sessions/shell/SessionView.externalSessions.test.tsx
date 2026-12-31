@@ -4034,7 +4034,8 @@ describe('SessionView (direct sessions)', () => {
     });
 
     expect(screen.findByTestId('session-voice-send-refusal')).not.toBeNull();
-    expect(screen.getTextContent()).toContain('voice_send_failed');
+    expect(screen.getTextContent()).toContain('voicePresence.typedNotSent');
+    expect(screen.getTextContent()).not.toContain('voice_send_failed');
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(outboundMessageAckSpy).not.toHaveBeenCalled();
 
