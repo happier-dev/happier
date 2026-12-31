@@ -287,6 +287,29 @@ describe('DetailsPane (host details pane binding)', () => {
     view.unmount();
   });
 
+  it('leaves only the way to the place an item stands in to the bar that names it, and keeps the other facts’ links', () => {
+    const opened: string[] = [];
+    const header = (inBar: boolean) => mountWithPane(
+      <PushedDetailHeader title="Emails" onClose={() => undefined} subtitleLeading={<RNText>s</RNText>}
+        subtitle={['Happier tasks',
+          { key: 'job', text: 'Part of New checkout', place: true, onPress: () => { opened.push('job'); } },
+          { key: 'origin', prefix: 'From', text: 'Falling sales', onPress: () => { opened.push('origin'); } }]} />,
+      null,
+      { host: { pageChrome: { publishBack: () => undefined, ...(inBar ? { publishPlace: () => undefined } : {}) } as never } },
+    );
+    const links = (view: ReturnType<typeof header>) => [...view.container.querySelectorAll<HTMLElement>('[role="link"]')];
+    const bar = header(true);
+    expect(bar.container.textContent).toMatch(/Part of New checkout.*From.*Falling sales/u);
+    expect(links(bar).map(link => link.textContent)).toEqual(['Falling sales']);
+    act(() => { links(bar)[0]!.click(); });
+    expect(opened).toEqual(['origin']);
+    bar.unmount();
+
+    const own = header(false);
+    expect(links(own).map(link => link.textContent)).toEqual(['Part of New checkout', 'Falling sales']);
+    own.unmount();
+  });
+
   it('pins a pushed detail footer below the story, above the home indicator, and leaves the wide pane without one', async () => {
     const context = createSurfaceContext({ safeAreaInsets: { top: 47, right: 0, bottom: 34, left: 0 } });
     const detail = (

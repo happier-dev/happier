@@ -1182,7 +1182,7 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
   const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input, input.origin).map(fact => typeof fact === 'string' || 'onPress' in fact ? fact
-    : { key: triageEntryRowKey(fact.opens), text: fact.text, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
+    : { key: triageEntryRowKey(fact.opens), text: fact.text, place: true as const, onPress: () => { void openTriageLinkedEntry(input.host, fact.opens); } });
   // A reason that adds information, else the source's speaking status, leads the line as one word with its dot
   // (owner decision 4, polish-1130; lab p7Issues/issue).
   const lead = readTriageDetailLeadV1(input.header);

@@ -165,8 +165,9 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
 /**
  * A fact on the line under a detail's title; one with `onPress` leads to the thing it names ("Part of New checkout").
  * `prefix` holds plain words before the link ("From" before a conversation's name), so only the name is the link.
+ * `place` marks what the item stands inside ("Part of New checkout"): where a bar above names it, the way there is the bar's.
  */
-export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; prefix?: string; onPress: () => void }>;
+export type PluginUiDetailFact = string | Readonly<{ key: string; text: string; prefix?: string; place?: true; onPress: () => void }>;
 
 /**
  * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention

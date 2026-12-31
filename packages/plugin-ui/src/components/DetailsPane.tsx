@@ -475,7 +475,7 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
               ...(typeof fact === 'string' || fact.prefix === undefined ? { text: readFactText(fact) } : { text: fact.text, prefix: fact.prefix }),
               ...(index === 0 ? { icon: props.subtitleLeading } : {}),
               // Where the bar above names the item's place, the way there stands in the bar.
-              ...(typeof fact === 'string' || placeInBar ? {} : { onPress: fact.onPress }),
+              ...(typeof fact === 'string' || (placeInBar && fact.place) ? {} : { onPress: fact.onPress }),
             })),
           ] })}
         // A crumb title leads with a control only beside the list (the pane's band); the pushed page names itself.
