@@ -122,7 +122,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService' | 'durableWaitAccountId'>) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable' }, sessionId: string | null = null, useSetupTokens = false, afterRecoveryMaterialize?: (activationId: string) => Promise<void>, encryptionMode: 'plain' | 'e2ee' = 'plain', delayedQuota?: Parameters<typeof startClaudeModelPoolDaemon>[0]['delayedQuota'], daemonPublication?: Pick<Parameters<typeof startClaudeModelPoolDaemon>[0], 'beforeReady' | 'singleAccount' | 'durableWaitClock' | 'singleAccountService' | 'durableWaitAccountId' | 'resumePromptMode' | 'manualSelection' | 'reserveProfile'> & Readonly<{ sessionOwnerAccountId?: string }>) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -189,6 +189,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   };
   const boot = () => {
     const session = sessionId ? createMutableApiSessionClientFixture({ sessionId, overrides: {
+      ownAccountId: daemonPublication?.sessionOwnerAccountId ?? null,
       enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }),
       enqueueSessionUserMessageWithDisposition: async input => {
         if (input.recipient?.kind === 'execution_run') queueRunMessage(input.recipient.runId, input.localId, input.text);
@@ -396,6 +397,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
           await daemon.restoreRetainedRunWaits(host!, () => false);
         }
       },
+      async closeSession() { await host!.dispose('session_closed', true); },
       async replaceDaemon() { await daemon.dispose(); daemon = await bootDaemon(); },
       async loseDaemon() { await daemon.dispose(); },
       async startDaemon() { daemon = await bootDaemon(); },
@@ -418,6 +420,7 @@ type Computer = Readonly<{
   startWorkflowRun(workflowRunId: string, localInputId: string): Promise<string>;
   restoreWorkflowRunWait: RestoreWorkflowRunWait;
   restart(): Promise<void>;
+  closeSession(): Promise<void>;
   restartAfterHostLoss(whileSessionClosed?: () => Promise<void>, nextAccountId?: string): Promise<ExecutionRunHostBridge | null>;
   restartComputer(atBoot: () => void | Promise<void>, reopenSession?: boolean): Promise<void>;
   queueRunMessage(runId: string, localId: string, text: string): void;
@@ -1227,6 +1230,225 @@ it('changes to the other login at a limit, gives its one result to the person wh
     await finishWith(ask, engine, runId, 'I repaired the build');
   })), 60_000);
 
+it.each(['concurrent refusals', 'refusal after a committed switch'] as const)(
+  'continues both Runs of a Session on the same backup after %s', timing =>
+  withClaudeEngine(first => withClaudeEngine(second => {
+    // Each native process reports and resumes its own conversation.
+    const vendors = [first, second];
+    let next = 0;
+    let nextSession = 0;
+    const sessions = first.runtime.sessions!;
+    const open: typeof sessions.open = async (request, context) => {
+      const engine = request.kind === 'resume'
+        ? vendors.find(candidate => candidate.vendor.prompts[0]?.conversation === request.providerSessionId)
+        : vendors[nextSession++];
+      if (!engine?.runtime.sessions) throw new Error('Expected each Claude process to publish its own startup hook');
+      return await engine.runtime.sessions.open(request, context);
+    };
+    const exec = first.services.exec as ExecService;
+    const spawn: ExecService['clients']['spawn'] = async (request, options) => {
+      const args = request.launch.args ?? [];
+      const resumeId = args[args.indexOf('--resume') + 1];
+      const engine = args.includes('--resume')
+        ? vendors.find(candidate => candidate.vendor.prompts[0]?.conversation === resumeId)
+        : vendors[next++];
+      if (!engine) throw new Error('Expected a separate Claude process for each Run');
+      return await (engine.services.exec as ExecService).clients.spawn(request, options);
+    };
+    const engine = {
+      ...first,
+      runtime: { ...first.runtime, sessions: { ...sessions, open } },
+      services: { ...first.services, exec: { ...exec, clients: { ...exec.clients, spawn } } },
+    };
+    return withComputer(engine, async computer => {
+      const ask = computer.as(OWNER);
+      const start = async (engine: typeof first, instructions: string) => {
+        const { runId } = ExecutionRunStartResponseSchema.parse(await ask('execution.run.start', {
+          sessionId: RUNNER_SESSION, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+          modelId: engine.model, instructions, permissionMode: 'read_only', retentionPolicy: 'resumable',
+          runClass: 'bounded', ioMode: 'request_response', notifyParentOnCompletion: false,
+          connectedServices: claudeModelPoolBindings,
+        }));
+        await prompted(ask, engine, runId, 1);
+        expectReadOnlyOpening(engine.vendor.prompts[0]!.text, instructions);
+        await engine.vendor.say('The requested work started');
+        return { engine, runId, instructions };
+      };
+      const a = await start(first, 'Repair the build');
+      const b = await start(second, 'Check the artifacts');
+      expect(first.vendor.prompts[0]!.conversation).not.toBe(second.vendor.prompts[0]!.conversation);
+      expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'primary']);
+
+      const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+      const rateLimitInfo = { ...window?.rate_limit_info, resetsAt: Math.ceil(Date.now() / 1_000) + 60 };
+      const refuse = ({ engine }: typeof a) => engine.vendor.replay!([
+        { ...window, rate_limit_info: rateLimitInfo },
+        { ...assistant, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+        { ...result, api_error_params: { ...result?.api_error_params, rate_limit_info: rateLimitInfo } },
+      ]);
+      if (timing === 'concurrent refusals') {
+        await Promise.all([refuse(a), refuse(b)]);
+      } else {
+        await refuse(a);
+        await prompted(ask, first, a.runId, 2);
+        expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+        expect((await readRun(ask, b.runId)).run).toMatchObject({ status: 'running', turnInFlight: true });
+        await refuse(b);
+      }
+
+      for (const { engine, runId, instructions } of [a, b]) {
+        await prompted(ask, engine, runId, 2);
+        const [original, continuation] = engine.vendor.prompts;
+        expect(continuation).toMatchObject({ resumed: original!.conversation, conversation: original!.conversation });
+        expect(continuation!.text).not.toContain(instructions);
+        const answer = `${instructions} completed`;
+        await engine.vendor.say(answer);
+        await engine.vendor.finishTurn();
+        expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+        const { latestToolResult } = await readRun(ask, runId);
+        expect(String(latestToolResult).split(answer)).toHaveLength(2);
+        expect(latestToolResult).not.toContain(instructions === a.instructions ? b.instructions : a.instructions);
+        expect(engine.vendor.prompts).toHaveLength(2);
+      }
+      expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+      expect(computer.daemon.recoveryRequestsAtMs).toHaveLength(2);
+      expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'primary', 'backup', 'backup']);
+    }, undefined, RUNNER_SESSION);
+  }, false, { workspaceDirectory: first.cwd })), 60_000);
+
+it('ends with the native reopen refusal when the backup cannot find the Claude thread', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'failed' });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({
+      runtimeIssueV1: { code: 'AGENT_RESUME_PROVIDER_STATE_MISSING' },
+    });
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+    expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'backup']);
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }), false, { requireNativeResumeFile: true }), 60_000);
+
+it.each(['Stop', 'Session closure'] as const)('ends an attached Run on %s while Claude is reopening its thread', action => {
+  const opening = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  return withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', RUNNER_SESSION);
+    try {
+      await prompted(ask, engine, runId, 1);
+      await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+      await Promise.race([
+        opening.promise,
+        ask('execution.run.wait', { runId }).then(result => { throw new Error(`The Run ended before reopening: ${JSON.stringify(result)}`); }),
+      ]);
+      expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+      expect(engine.vendor.prompts).toHaveLength(1);
+      if (action === 'Stop') {
+        expect(await ask('execution.run.stop', { runId })).toMatchObject({ ok: true });
+        expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+      } else {
+        await computer.closeSession();
+      }
+    } finally {
+      release.resolve();
+    }
+    const { run } = await readRun(ask, runId);
+    expect(run.status).toBe('cancelled');
+    expect(engine.vendor.prompts).toHaveLength(1);
+  }, undefined, RUNNER_SESSION, false, undefined, 'plain', undefined, { sessionOwnerAccountId: OWNER }), false, { beforeResumeInitialize: async () => {
+    opening.resolve();
+    await release.promise;
+  } });
+}, 60_000);
+
+it('continues an ephemeral Claude Run in its own thread on the next pool account', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const { runId } = ExecutionRunStartResponseSchema.parse(await ask('execution.run.start', {
+      sessionId: null, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: engine.agentId },
+      modelId: engine.model, instructions: 'Repair the build', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', connectedServices: claudeModelPoolBindings,
+    }));
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('Half the build is repaired');
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    await vi.waitFor(async () => {
+      const { run } = await readRun(ask, runId);
+      expect({ status: run.status, logins: computer.daemon.readChanges(OWNER), prompts: engine.vendor.prompts.length })
+        .toEqual({ status: 'running', logins: ['backup'], prompts: 2 });
+    });
+    const [original, continuation] = engine.vendor.prompts;
+    expect(continuation).toMatchObject({ resumed: original!.conversation, conversation: original!.conversation });
+    expect(continuation!.text).not.toContain('Repair the build');
+    await engine.vendor.say('The build is repaired');
+    await engine.vendor.finishTurn();
+    expect(await ask('execution.run.wait', { runId })).toMatchObject({ ok: true, status: 'succeeded' });
+    expect(engine.vendor.prompts).toHaveLength(2);
+  })), 60_000);
+
+it.each([
+  { name: 'continuation disabled', settings: { resumePromptMode: 'off' as const }, commits: ['backup'] },
+  { name: 'manual selection', settings: { manualSelection: true }, commits: [] },
+])('keeps the original Claude refusal with $name', ({ settings, commits }) =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('Half the build is repaired');
+    await engine.vendor.replay!(recording.cases['the five-hour limit is used up'].frames);
+    await vi.waitFor(async () => {
+      const { run } = await readRun(ask, runId);
+      expect({ status: run.status, prompts: engine.vendor.prompts.length }).toEqual({ status: 'failed', prompts: 1 });
+    });
+    expect((await readRun(ask, runId)).run.error).toMatchObject({ runtimeIssueV1: { code: 'usage_limit' } });
+    expect(computer.daemon.readChanges(OWNER)).toEqual(commits);
+  }, undefined, null, false, undefined, 'plain', undefined, settings)), 60_000);
+
+it('continues a later turn on the third pool member after the backup reaches its limit', () =>
+  withClaudeEngine(engine => withComputer(engine, async computer => {
+    const ask = computer.as(OWNER);
+    const runId = await startRun(ask, engine, claudeModelPoolBindings, 'long_lived', null, 'streaming');
+    const [window, assistant, result] = recording.cases['the five-hour limit is used up'].frames;
+    const rateLimitInfo = { ...window?.rate_limit_info, resetsAt: Math.ceil(Date.now() / 1_000) + 60 };
+    const refuse = () => engine.vendor.replay!([
+      { ...window, rate_limit_info: rateLimitInfo },
+      { ...assistant, api_error_params: { ...assistant?.api_error_params, rate_limit_info: rateLimitInfo } },
+      { ...result, api_error_params: { ...result?.api_error_params, rate_limit_info: rateLimitInfo } },
+    ]);
+    await prompted(ask, engine, runId, 1);
+    await engine.vendor.say('The requested work started');
+    await refuse();
+    await prompted(ask, engine, runId, 2);
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
+    await engine.vendor.say('The build is ready');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+      status: 'running', turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: expect.stringContaining('The build is ready') } } },
+    }));
+    expect(await ask('execution.run.send', { runId, message: 'Run the tests', delivery: 'prompt', localInputId: 'second-login' }))
+      .toMatchObject({ ok: true });
+    await prompted(ask, engine, runId, 3);
+    await engine.vendor.say('The tests are running');
+    await refuse();
+    await vi.waitFor(() => expect({ requests: computer.daemon.recoveryRequestsAtMs.length, switched: computer.daemon.readChanges(OWNER) })
+      .toEqual({ requests: 2, switched: ['backup', 'reserve'] }));
+    await prompted(ask, engine, runId, 4);
+    const [opening, , second, continuation] = engine.vendor.prompts;
+    expect(second).toMatchObject({ text: 'Run the tests', conversation: opening!.conversation });
+    expect(continuation).toMatchObject({ resumed: opening!.conversation, conversation: opening!.conversation });
+    expect(continuation!.text).not.toContain('Run the tests');
+    expect(computer.daemon.readChanges(OWNER)).toEqual(['backup', 'reserve']);
+    expect(computer.logins.map(login => login && basename(login))).toEqual(['primary', 'backup', 'reserve']);
+    await engine.vendor.say('The tests passed');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => expect(turnResult((await readRun(ask, runId)).run))
+      .toEqual({ kind: 'text', value: expect.stringContaining('The tests passed') }));
+  }, undefined, null, true, undefined, 'plain', undefined, { reserveProfile: 'reserve' })), 60_000);
+
 it('continues a streaming Run on the next setup-token account after a timed limit', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const { vendor } = engine;
@@ -1297,8 +1519,10 @@ it('keeps the interrupted and queued turns in order when the second login stays 
       await refuse();
       await vi.waitFor(async () => expect((await readRun(ask, runId)).run.usageLimitRecovery)
         .toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs }));
-      const queuedThird = send('Check the artifacts');
-      const queuedFourth = send('Summarize the result');
+      const queued = new Map([
+        ['Check the artifacts', { ack: send('Check the artifacts'), answer: 'The artifacts are valid' }],
+        ['Summarize the result', { ack: send('Summarize the result'), answer: 'The build, tests and artifacts are ready' }],
+      ]);
 
       await prompted(ask, engine, runId, 4);
       expect(computer.daemon.exhaustedAdmissionsAtMs).toHaveLength(1);
@@ -1324,14 +1548,17 @@ it('keeps the interrupted and queued turns in order when the second login stays 
       expect(computer.logins.at(-1)).toBe(backup);
       await finish('The tests pass');
 
-      expect(await queuedThird).toMatchObject({ ok: true });
-      await prompted(ask, engine, runId, attempts + 1);
-      expect(vendor.prompts[attempts]).toMatchObject({ text: 'Check the artifacts', conversation });
-      await finish('The artifacts are valid');
-      expect(await queuedFourth).toMatchObject({ ok: true });
-      await prompted(ask, engine, runId, attempts + 2);
-      expect(vendor.prompts[attempts + 1]).toMatchObject({ text: 'Summarize the result', conversation });
-      await finish('The build, tests and artifacts are ready');
+      // Independent sends can finish admission in either order. Claude answers the prompt it receives.
+      for (let index = attempts; queued.size > 0; index++) {
+        await prompted(ask, engine, runId, index + 1);
+        const prompt = vendor.prompts[index]!;
+        expect(prompt.conversation).toBe(conversation);
+        const input = queued.get(prompt.text);
+        if (!input) throw new Error(`Unexpected prompt after recovery: ${prompt.text}`);
+        expect(await input.ack).toMatchObject({ ok: true });
+        await finish(input.answer);
+        queued.delete(prompt.text);
+      }
       expect(vendor.prompts.filter(prompt => prompt.text === 'Run the tests')).toHaveLength(1);
       expect(computer.daemon.readChanges(OWNER)).toEqual(['backup']);
     }, undefined, null, true, undefined, 'plain', { backupAvailableAtMs: () => availableAtMs });

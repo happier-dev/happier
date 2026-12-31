@@ -75,6 +75,8 @@ export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
   init: Readonly<{
+    workspaceDirectory?: string;
+    beforeResumeInitialize?: () => Promise<void>;
     beforePromptWrite?: (text: string) => Promise<void>;
     beforePromptRead?: (text: string) => Promise<void>;
     afterPromptRead?: (text: string) => Promise<void>;
@@ -88,7 +90,7 @@ export const withClaudeEngine = (
   }> = {},
   acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const { initializeAccount, initializeModels, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, onLaunch, ...sessionInit } = init;
+  const { workspaceDirectory = cwd, initializeAccount, initializeModels, beforeResumeInitialize, beforePromptWrite, beforePromptRead, afterPromptRead, requireNativeResumeFile, onLaunch, ...sessionInit } = init;
   const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts, initializeAccount, initializeModels });
   let args: readonly string[] = [];
   let sessionId = '';
@@ -123,7 +125,7 @@ export const withClaudeEngine = (
   // Claude Code runs its start hook, writes the prompt to its own transcript and only then calls the model.
   const acceptPrompt = async (text: string) => {
     if (!startHook) return;
-    const event = { session_id: sessionId, cwd,
+    const event = { session_id: sessionId, cwd: workspaceDirectory,
       transcript_path: requireNativeResumeFile ? nativeTranscriptPath(sessionId) : join(cwd, `${sessionId}.jsonl`) };
     if (!started) await startHook(sessionId, { ...event, hook_event_name: 'SessionStart', source: flag(args, '--resume') ? 'resume' : 'startup' });
     started = true;
@@ -163,7 +165,7 @@ export const withClaudeEngine = (
         await acceptPrompt(text);
         if (afterPromptRead) await afterPromptRead(text);
         if (!withholdPromptIdentity) {
-          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd, tools: [], mcp_servers: [], model: flag(args, '--model'), ...(initializeModels ? { fast_mode_state: fast ? 'on' : 'off' } : {}), ...sessionInit });
+          await sdk.emit({ type: 'system', subtype: 'init', session_id: sessionId, uuid: randomUUID(), cwd: workspaceDirectory, tools: [], mcp_servers: [], model: flag(args, '--model'), ...(initializeModels ? { fast_mode_state: fast ? 'on' : 'off' } : {}), ...sessionInit });
         }
         withholdPromptIdentity = false;
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
@@ -254,6 +256,10 @@ export const withClaudeEngine = (
     void client.wait().then(() => { running -= 1; });
     return { ...client, client: { ...client.client, async write(value: Parameters<typeof client.client.write>[0]) {
       const resumeId = flag(args, '--resume');
+      if (beforeResumeInitialize && resumeId && isRecord(value) && value.type === 'control_request'
+        && isRecord(value.request) && value.request.subtype === 'initialize') {
+        await beforeResumeInitialize();
+      }
       if (requireNativeResumeFile && resumeId && isRecord(value) && value.type === 'control_request'
         && isRecord(value.request) && value.request.subtype === 'initialize') {
         try {
@@ -403,7 +409,7 @@ export const withClaudeEngine = (
       }
       const emit = async (interrupt?: string) => {
         for (const record of fillRecording<WireRecord>(frames, {
-          conversation: sessionId, workspace: cwd, file: join(cwd, 'sample-file'),
+          conversation: sessionId, workspace: workspaceDirectory, file: join(workspaceDirectory, 'sample-file'),
           ...(promptUuid === undefined ? {} : { prompt: promptUuid }),
           ...(previousPromptUuid === undefined ? {} : { previousPrompt: previousPromptUuid }),
           ...(interrupt === undefined ? {} : { interrupt }),
