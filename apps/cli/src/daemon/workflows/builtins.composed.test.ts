@@ -351,6 +351,7 @@ type Fixtures = {
   nativeDetachedRuns?: Pick<ActionExecutorDeps, 'executionRunStart' | 'executionRunGet'>;
   projectDirectory?: string;
   additionalEngine?: string;
+  admitNativeRun?: NonNullable<ActionExecutorDeps['executionRunStart']>;
   deepSecEngine?: ReviewEngineListItem;
   savedDefinition?: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['definitions']['get'];
   requesterWorkAttributionV1?: ActionExecutorContext['requesterWorkAttributionV1'];
@@ -658,12 +659,17 @@ function harness(fixtures: Fixtures = {}) {
         return { ok: false, code: 'execution_run_target_unavailable',
           details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
       }
-      const runId = `native-${launches.length}`;
+      let runId = `native-${launches.length}`;
       launches.push({ sessionId, request, ...(options ? { options } : {}) });
       if (fixtures.nativeDetachedRuns?.executionRunStart && (fixtures.deepSecEngine
         ? request.intent === 'review' && buildBackendTargetKeyV2(request.backendTarget) === fixtures.deepSecEngine.engineId
         : sessionId === null)) {
         return await fixtures.nativeDetachedRuns.executionRunStart(sessionId, request, options);
+      }
+      if (fixtures.admitNativeRun) {
+        const admitted = await fixtures.admitNativeRun(sessionId, request, options);
+        if (!admitted || typeof admitted !== 'object' || !('runId' in admitted) || typeof admitted.runId !== 'string') return admitted;
+        runId = admitted.runId;
       }
       await fixtures.observeNativeStart?.(sessionId, request, options, runId);
       let value: JsonValue = 'native result';
@@ -722,13 +728,13 @@ function harness(fixtures: Fixtures = {}) {
         errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE',
         failureCause: { phase: 'acp_catalog.snapshot.source_stale', errorClass: 'Error', errorCode: 'ACP_CATALOG_UNAVAILABLE',
           nativeErrorReason: 'source-stale', httpStatus: null } });
-      return { items: [...(fixtures.deepSecEngine ? [fixtures.deepSecEngine] : []), ...[engine, otherEngine].map((value) => ({
+      return { items: [...(fixtures.deepSecEngine ? [fixtures.deepSecEngine] : []), ...[engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])].map((value) => ({
         value, engineId: value, label: value, enabled: true, capabilities: {
           structuredNarration: fixtures.startWalkthrough !== undefined,
           ...(fixtures.sessionTranscriptGet ? { sessionTranscript: true } : {}),
         } }))] } satisfies { items: ReviewEngineListItem[] };
     },
-    agentsBackendsList: async () => ({ items: [engine, otherEngine].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
+    agentsBackendsList: async () => ({ items: [engine, otherEngine, ...(fixtures.additionalEngine ? [fixtures.additionalEngine] : [])].map((targetKey) => ({ targetKey, label: targetKey, enabled: true })) }),
     sessionUserActionAnswer: fixtures.sessionUserActionAnswer,
     sessionStatusGet: async ({ sessionId }) => {
       return { session: { id: sessionId, title: 'Selected reviewer', createdAt: 1, updatedAt: 1,
@@ -3013,6 +3019,116 @@ describe('built-ins through accepted materialization and native leaf adapters', 
         expect(h.readReviewTransportCounts().creates).toBe(0);
       }
     })));
+  it.each(['yolo', 'safe-yolo'] as const)('starts the shipped Review the changes Workflow as a person with %s rights', async (callerPermissionMode) => {
+    const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
+    const runId = '16800000-0000-4000-8000-000000000001';
+    const start = await h.executeAction('workflow.run.start', {
+      runId, source: { kind: 'catalog', workflow: 'builtin:review-and-converge' },
+      inputs: { reviewSession: { serverId: 'home', sessionId: 'origin' },
+        reviewers: [{ kind: 'engine', engineId: engine }], then: 'report' },
+    }, { surface: 'ui', authority: 'present_user', callerPermissionMode,
+      serverId: 'home', defaultSessionId: 'origin', defaultSessionMachineId: workspace.machineId,
+      externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace },
+    });
+    expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const outcome = await h.runRetained(runId);
+    expect(outcome, JSON.stringify(h.store.list())).toMatchObject({ state: 'succeeded' });
+    expect(h.store.list().find(row => row.blockId === 'review')).toMatchObject({ lifecycle: 'completed' });
+    expect(h.launches.map(({ request }) => [request.intent, request.permissionMode])).toEqual([['review', 'read_only']]);
+  });
+  it.each([
+    { intent: 'review', mode: 'yolo', expected: 'read_only' },
+    { intent: 'review', mode: 'safe-yolo', expected: 'read_only' },
+    { intent: 'plan', mode: 'yolo', expected: 'read_only', detached: true },
+    { intent: 'plan', mode: 'safe-yolo', expected: 'read_only' },
+    { intent: 'review', mode: 'yolo', stepMode: 'yolo', expected: 'permission_denied' },
+    { intent: 'plan', mode: 'safe-yolo', requestMode: 'workspace_write', expected: 'permission_denied' },
+    { intent: 'review', mode: 'yolo', requestMode: 'no_tools', expected: 'no_tools' },
+    { intent: 'delegate', mode: 'yolo', expected: 'yolo' },
+    { intent: 'delegate', mode: 'safe-yolo', expected: 'workspace_write' },
+  ] as const)('admits a Workflow $intent with $mode as $expected ($detached)', async (testCase) => {
+    const literal = (value: WorkflowJsonValue) => ({ kind: 'literal' as const, value });
+    const { intent, mode, expected } = testCase;
+    const detached = 'detached' in testCase;
+    const nativeDetached = detached || intent === 'review';
+    await withAdmittedSessionRun({ directOwner: true, machineRunOwner: nativeDetached, machineId: defaultWorkspace.machineId,
+      prepareAccountRoleOverrides: true,
+      ...(intent === 'review' ? { runtimePluginIds: ['happier.scm.backend.git'] } : {}),
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+      }),
+      run: async fixture => {
+        const sessionId = nativeDetached ? null : fixture.session.sessionId;
+        if (intent === 'review') {
+          const file = join(fixture.directory, 'example.ts');
+          runGit(fixture.directory, ['init', '-b', 'main']);
+          await writeFile(file, 'export const value = 1;\n');
+          runGit(fixture.directory, ['add', '--', 'example.ts']);
+          runGit(fixture.directory, ['-c', 'user.name=Review fixture', '-c', 'user.email=review@example.test', 'commit', '-m', 'Initial work']);
+          await writeFile(file, 'export const value = 2;\n');
+        }
+        const target = { kind: 'agent' as const, identity: fixture.agentIdentity };
+        const targetKey = buildBackendTargetKeyV2(target);
+        const bridge = fixture.bridge!;
+        const native = createExecutionRunRpcActionDeps({ manager: bridge,
+          context: { sessionId, cwd: fixture.directory, machineId: defaultWorkspace.machineId, serverId: 'home',
+            serverUrl: fixture.serverHttpBaseUrl, runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+            readPromptCredentials: async () => fixture.credentials },
+          isExecutionRunsEnabled: () => true,
+          policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+        });
+        const admit = vi.fn(native.executionRunStart);
+        const accountId = fixture.requesterWorkAttributionV1.accountId;
+        const h = harness({ accountId,
+          projectDirectory: fixture.directory, requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+          additionalEngine: targetKey, admitNativeRun: admit,
+          ...(intent === 'review' ? {
+            scmComparison: async input => ScmComparisonCaptureOutputSchema.parse(await runWithScmAccountScope(accountId,
+              () => executeScmActionOperation({ actionId: 'scm.diffSummary.capture', input, workingDirectory: fixture.directory,
+                registry: createScmBackendRegistry([createGitBackend()]),
+                authorizeSession: async id => id === undefined || id === fixture.session.sessionId }))),
+          } : {}),
+        });
+        const actionId = intent === 'review' ? 'review.start'
+          : intent === 'plan' ? 'subagents.plan.start' : 'subagents.delegate.start';
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [],
+          defaults: { agentTarget: target, permissionMode: mode },
+          blocks: [{ kind: 'action', id: 'check', actionId,
+            ...('stepMode' in testCase ? { execution: { permissionMode: testCase.stepMode } } : {}),
+            input: {
+              instructions: literal('Check the workspace'),
+              ...(nativeDetached ? { target: literal({ kind: 'detached' }) } : { sessionId: literal(fixture.session.sessionId) }),
+              ...(intent === 'review' ? { reviewers: literal([{ kind: 'engine', engineId: targetKey }]) }
+                : { backendTargetKeys: literal([targetKey]) }),
+              ...('requestMode' in testCase ? { permissionMode: literal(testCase.requestMode) } : {}),
+            },
+          }],
+        });
+        const runId = '16800000-0000-4000-8000-000000000002';
+        const start = await h.executeAction('workflow.run.start', { runId, source: { kind: 'inline', definition } }, {
+          surface: 'ui', authority: 'present_user', callerPermissionMode: mode, serverId: 'home',
+          defaultSessionId: fixture.session.sessionId, defaultSessionMachineId: defaultWorkspace.machineId,
+          externalActionTarget: { kind: 'machine', machineId: defaultWorkspace.machineId,
+            project: { machineId: defaultWorkspace.machineId, directory: fixture.directory } },
+        });
+        expect(start, JSON.stringify(start)).toMatchObject({ ok: true, result: { admission: 'created' } });
+        const outcome = await h.runRetained(runId);
+        const attempts = h.store.list().filter(row => row.blockId === 'check');
+        expect(admit, JSON.stringify(attempts)).toHaveBeenCalledOnce();
+        expect(admit.mock.calls[0]?.[0]).toBe(sessionId);
+        const admitted = await admit.mock.results[0]?.value;
+        if (expected === 'permission_denied') {
+          expect(admitted).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+          expect(attempts[0]).toMatchObject({ lifecycle: 'failed', reason: 'permission_denied' });
+        } else {
+          expect(admitted, JSON.stringify({ admitted, attempts })).toMatchObject({ runId: expect.any(String) });
+          const nativeId = admitted && typeof admitted === 'object' && 'runId' in admitted ? String(admitted.runId) : '';
+          expect(bridge.get(nativeId)).toMatchObject({ intent, permissionMode: expected });
+          expect(outcome, JSON.stringify(attempts)).toMatchObject({ state: 'succeeded' });
+        }
+      },
+    });
+  });
   it('executes a newly authored review once without an automatic fix or model completion check', async () => {
     const h = harness({ reviewCounts: { total: 0, needsDecision: 0 } });
     const run = await h.run(builtin('review-and-converge'), { reviewers: [{ kind: 'engine', engineId: engine }] });

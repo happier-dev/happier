@@ -33,7 +33,7 @@ import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodin
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
 import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { isAgentStartActionV1, resolveActionAgentStartRequestsV1, workflowActionAwaitsAgentV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -5021,6 +5021,7 @@ async function executeActionBlock(
       const projected = resolveActionAgentStartRequestsV1({ actionId, input,
         context: { executionRunTargetMachineId: baseline.machineId, workflowDefaultSessionPresetId }, baseline,
         effectiveSelection: { selection: selected.selection,
+          inheritsPermissionMode: workflowActionInheritsRunPermissionModeV1(authored),
           overrideEngine: workflowActionSelectionOverridesEngineV1(context.authoredDefinition.defaults,
             authored.execution, selected.role !== undefined) } });
       if (!projected.ok) return await fail(projected.errorCode, 'failed', true);

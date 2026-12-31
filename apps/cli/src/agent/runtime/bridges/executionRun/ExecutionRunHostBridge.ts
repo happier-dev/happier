@@ -87,7 +87,7 @@ import {
   type SessionInputRequest,
   type SessionInputReturnedAnswerV1,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -4771,7 +4771,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 approvalProfileId: managedDefaults.approvalProfileId,
                 approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
                   ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,
-                permissionMode: usesBackgroundTaskRunner ? params.permissionMode : managedDefaults.permissionMode ?? params.permissionMode,
+                // Native Runs keep their permission vocabulary across Session defaults, especially no_tools.
+                permissionMode: usesBackgroundTaskRunner || params.permissionMode === 'no_tools' || !managedDefaults.permissionMode
+                  ? params.permissionMode : executionRunPermissionModeFromSessionModeV1(managedDefaults.permissionMode),
               } : {}),
               connectedServices: managedDefaults.connectedServices,
               ...(usesBackgroundTaskRunner ? {} : {

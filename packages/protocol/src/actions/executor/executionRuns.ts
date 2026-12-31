@@ -36,6 +36,7 @@ import { readInitiatingActionCallerV1 } from '../invocationAuthority.js';
 import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, resolveWorkflowAgentDefaultV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
+import { narrowInheritedExecutionRunPermissionMode } from '../../execution/runs/intentPolicyMatrix.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import { readAdmittedAgentStarterV1 } from './admittedAgentStarter.js';
@@ -232,7 +233,9 @@ async function prepareExecutionRunPresetV1(
   const admitted = ExecutionRunStartActionRequestSchema.safeParse({
     ...authored,
     launchProfileId: presetId,
-    permissionMode: selected.permissionMode ?? defaultExecutionRunPermissionMode(authored.intent),
+    permissionMode: authored.permissionMode ?? narrowInheritedExecutionRunPermissionMode(
+      authored.intent, selected.permissionMode ?? defaultExecutionRunPermissionMode(authored.intent),
+    ),
     ...(role ? { roleId: role.roleId } : {}),
     ...selected.secrets,
     ...selected.options,

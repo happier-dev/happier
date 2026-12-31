@@ -7,7 +7,7 @@ import { readRoleEngineSessionModelSelectionV1 } from '../prompts/roles/roleArti
 import type { SessionModelSelection } from '../providers/selection/v2.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
 import { readWorkflowValuePathV1 } from './workflowReferenceV1.js';
-import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowLiteralEngineSelectionV1, type WorkflowSelectionBindingV1 } from './workflowV1.js';
+import { WorkflowLiteralEngineSelectionV1Schema, type WorkflowActionLeafV1, type WorkflowLiteralEngineSelectionV1, type WorkflowSelectionBindingV1 } from './workflowV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { WorkflowMaterializedLeafV1 } from './workflowDefinitionV1.js';
@@ -88,6 +88,11 @@ export function readWorkflowEngineChoiceV1(defaults: WorkflowEngineChoiceFieldsV
   step?: WorkflowEngineChoiceFieldsV1): WorkflowEngineChoiceV1 | undefined {
   const owner = workflowSelectionChoosesEngineV1(step) ? step! : defaults;
   return owner.roleId !== undefined ? { roleId: owner.roleId } : owner.engine;
+}
+
+/** Preserve an authored step or request choice when projecting Workflow defaults. */
+export function workflowActionInheritsRunPermissionModeV1(leaf: Pick<WorkflowActionLeafV1, 'execution' | 'input'>): boolean {
+  return leaf.execution?.permissionMode === undefined && leaf.input.permissionMode === undefined;
 }
 
 /** A Workflow default Agent fills open Action targets; an authored choice replaces them. */

@@ -32,6 +32,7 @@ import { resolveExecutionBackendTargetSelectionForValue } from '../resolveAction
 import { TeamCredentialProviderModelSelectionV1Schema } from '../../teams/credentials/resourceV1.js';
 import { findAssignedProviderModelCredentialBinding, readAuthoredSessionModelSelection } from '../../teams/credentials/sessionBindingIntentV1.js';
 import { readRunConnectedServiceSelectionV1, ExecutionRunIntentSchema, type ExecutionRunIntent } from '../../execution/runs/runPrimitives.js';
+import { narrowInheritedExecutionRunPermissionMode } from '../../execution/runs/intentPolicyMatrix.js';
 import { executionRunKindForIntent } from '../../execution/runs/startRequest.js';
 import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails } from '../../execution/runs/responseSchemas.js';
@@ -782,7 +783,11 @@ export function projectActionWorkflowSelectionInputV1(
                 ? [{ kind: 'engine', engineId: buildBackendTargetKeyV2(selected.agentTarget) }]
                 : [buildBackendTargetKeyV2(selected.agentTarget)];
     }
-    for (const key of ['permissionMode', 'allowedTools', 'unlistedTools', 'connectedServices', 'capabilitySelection', 'transcriptStorage'] as const) {
+    if (projected.permissionMode === undefined && selected.permissionMode !== undefined) {
+        projected.permissionMode = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || selected.permissionMode === null
+            ? selected.permissionMode : executionRunPermissionModeFromSessionModeV1(selected.permissionMode);
+    }
+    for (const key of ['allowedTools', 'unlistedTools', 'connectedServices', 'capabilitySelection', 'transcriptStorage'] as const) {
         if (projected[key] === undefined && selected[key] !== undefined) projected[key] = key === 'connectedServices'
             ? projectStartConnectedServicesV1(selected.connectedServices, actionId === 'session.spawn_new' ? 'spawn_new' : 'execution_run')
             : selected[key];
@@ -845,6 +850,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     effectiveSelection?: Readonly<{
         selection: WorkflowResolvedStepSelectionV1;
         overrideEngine?: boolean;
+        inheritsPermissionMode?: boolean;
     }>;
 }>): Readonly<{
     ok: true;
@@ -859,7 +865,8 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
     /** Concrete fan-out members still need Workflow admission while another member is deferred. */
     knownRequests?: readonly AgentStartRequestV1[];
 }> {
-    const { actionId, input: request, context, baseline } = params;
+    const { actionId, context, baseline } = params;
+    let request = params.input;
     if (actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1) {
         if (actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 && request.runId) return { ok: true, requests: [], effectiveInput: request };
         const field = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation' : 'start';
@@ -888,7 +895,19 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             ...(continuation.data.roleId ? { roleId: continuation.data.roleId } : {}),
         }] };
     }
+    const action = readAgentStartActionV1(actionId);
+    if (!action)
+        return { ok: true, requests: [], effectiveInput: request };
     const selected = params.effectiveSelection?.selection;
+    if (params.effectiveSelection?.inheritsPermissionMode) {
+        const mode = request.permissionMode ?? selected?.permissionMode;
+        const intent = action.kind === 'review' ? 'review'
+            : action.kind === 'execution_run' ? action.intent ?? ExecutionRunIntentSchema.safeParse(request.intent).data : undefined;
+        if (intent && typeof mode === 'string') {
+            const permissionMode = narrowInheritedExecutionRunPermissionMode(intent, mode);
+            if (permissionMode !== mode) request = { ...request, permissionMode };
+        }
+    }
     const workflowModel = selected && normalizeWorkflowStartModelSelectionV1(readAuthoredSessionModelSelection(selected));
     const overrideEngine = params.effectiveSelection?.overrideEngine === true;
     let inheritWorkflowModel = true;
@@ -930,9 +949,6 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             transcriptStorage: facts.transcriptStorage ?? selection(SessionSpawnNewInputV2Schema.shape.transcriptStorage._zod.def.innerType, selected.transcriptStorage),
         };
     };
-    const action = readAgentStartActionV1(actionId);
-    if (!action)
-        return { ok: true, requests: [], effectiveInput: request };
     let selectedInput = projectActionWorkflowSelectionInputV1(actionId, request, selected);
     const projectSelectedEngine = (input: Readonly<Record<string, unknown>>, kind: 'spawn_new' | 'execution_run') => {
         if (!overrideEngine || !selected?.agentTarget)
@@ -1046,7 +1062,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
             const preservesReviewerModel = reviewer.kind === 'engine' && reviewerTarget && selected?.agentTarget
                 && buildBackendTargetKeyV2(reviewerTarget) === buildBackendTargetKeyV2(selected.agentTarget)
                 && (reviewer.modelId !== undefined || reviewer.modelSelection !== undefined || reviewer.teamCredentialModel !== undefined);
-            const nativeSelection = selected ? { ...params.effectiveSelection, selection: {
+            const nativeSelection = selected ? { selection: {
                 ...selected,
                 ...(reviewer.kind === 'engine' && typeof nativeInput.launchProfileId === 'string'
                     ? { profileId: nativeInput.launchProfileId } : {}),

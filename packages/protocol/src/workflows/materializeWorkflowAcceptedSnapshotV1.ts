@@ -39,7 +39,7 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowMaterializedLeafV1, type WorkflowResolvedInputsV1, type WorkflowRoleOverridesV1,
   type WorkflowReplayAgentOverrideV1,
   type WorkflowRunExecutionSeedV1, type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
-import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
+import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
@@ -397,7 +397,7 @@ export function projectWorkflowFiniteActionInputV1(input: Readonly<{
 
 function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineId' | 'workspaceTarget'>, leaf: WorkflowMaterializedLeafV1,
   overrideEngine = leaf.role !== undefined, deferAuthorityErrors = hasUnresolvedValue(leaf.actionInput),
-  permissionDefaults?: WorkflowMaterializationEffectsV1['sessionActionPermissionDefaults']): Readonly<{
+  permissionDefaults?: WorkflowMaterializationEffectsV1['sessionActionPermissionDefaults'], inheritsPermissionMode = false): Readonly<{
   leaves: readonly MaterializedWorkflowLeafV1[]; effectiveInput?: WorkflowMaterializedLeafV1['actionInput'];
 }> {
   if (leaf.actionId === 'projects.script.run' || leaf.actionId === 'projects.compute.exec') {
@@ -412,7 +412,7 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
   const pendingAgent = workflowActionAwaitsAgentV1(leaf.actionId, actionInput, selection);
   const requested = resolveActionAgentStartRequestsV1({ actionId: leaf.actionId, input: actionInput,
     context: { executionRunTargetMachineId: snapshot.machineId }, baseline,
-    effectiveSelection: { selection, overrideEngine } });
+    effectiveSelection: { selection, overrideEngine, inheritsPermissionMode } });
   let admittedPermission: AgentPermissionIntentV1 | undefined;
   const projectRequest = (request: AgentStartRequestV1): MaterializedWorkflowLeafV1[] => {
     if (request.kind !== 'spawn_new' && request.kind !== 'execution_run') return [];
@@ -2169,7 +2169,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             }
           }
           const projected = projectActionStart(input.context, sidecar, overrideEngine, hasDeferredBinding,
-            !replay && purpose === 'run' ? input.effects.sessionActionPermissionDefaults : undefined);
+            !replay && purpose === 'run' ? input.effects.sessionActionPermissionDefaults : undefined,
+            workflowActionInheritsRunPermissionModeV1(leaf));
           if (projected.effectiveInput) sidecar.actionInput = projected.effectiveInput;
         } catch (error) {
           if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };

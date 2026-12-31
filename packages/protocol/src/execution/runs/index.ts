@@ -7,7 +7,8 @@ export { formatExecutionRunTranscriptCallId, isSideQuestionTranscriptCallId } fr
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ExecutionRunResultContractV1Schema } from './resultContractV1.js';
 import { HappierStructuredInputV1Schema } from '../../runtime/input/structuredInputV1.js';
-export { EXECUTION_RUN_INTENT_POLICY_MATRIX, EXECUTION_RUN_INTENT_OPTIONS, type ExecutionRunIntentPolicyConstraint } from './intentPolicyMatrix.js';
+export { EXECUTION_RUN_INTENT_POLICY_MATRIX, EXECUTION_RUN_INTENT_OPTIONS, isSafePermissionModeForIntent,
+  type ExecutionRunIntentPolicyConstraint, type ExecutionRunIntentPermissionModePolicy } from './intentPolicyMatrix.js';
 export {
   ExecutionRunResolvedSelectionSchema,
   projectExecutionRunResolvedSelection,
