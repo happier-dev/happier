@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 
-import { act, createSessionAccessFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createSessionAccessFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 
@@ -24,6 +24,7 @@ const { ActivityPersonalSessionMembershipProvider, useActivityFollowRulesByServe
 const ruleMatching = await import('@/activity/source/readActivitySessionRulePolicies');
 const { SessionListSurfaceDataActiveProvider } = await import('./surface/sessionListSurfaceDataActive');
 const { SessionListRowViewModelBoundary } = await import('./SessionListRowViewModelBoundary');
+const { useVisibleSessionListViewState } = await import('@/hooks/session/useVisibleSessionListViewState');
 const initialState = storage.getState();
 
 type BoundaryProps = React.ComponentProps<typeof SessionListRowViewModelBoundary>;
@@ -48,9 +49,7 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
-it('shows a responsible person who only follows by default what is unread, and works for the changed row alone', async () => {
-    const accountId = 'responsible-person';
-    const serverUrl = 'https://list-default-follow.test';
+async function connectDefaultFollowHome(serverUrl: string, accountId: string) {
     const serverId = await home.addHome({ name: 'Default Follow Home', serverUrl, accountId, currentAccount: true, followingEnabled: true });
     const noSessions = { sessions: [], hasNext: false, nextCursor: null };
     home.answer(serverId, '/v2/sessions', { body: noSessions });
@@ -61,6 +60,13 @@ it('shows a responsible person who only follows by default what is unread, and w
     home.answer(serverId, '/v2/account/session-delivery-mutes', { body: { scopes: [] } });
     const connection = await restoreServerAccountForTest({ serverUrl, accountId,
         credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) }, request: home.request });
+    return { serverId, connection };
+}
+
+it('shows a responsible person who only follows by default what is unread, and works for the changed row alone', async () => {
+    const accountId = 'responsible-person';
+    const serverUrl = 'https://list-default-follow.test';
+    const { serverId, connection } = await connectDefaultFollowHome(serverUrl, accountId);
 
     const row = (id: string, input: Readonly<{ assigned: boolean; unfollowed?: boolean; finished?: boolean; readState: SessionViewerProjectionV1['readState'] }>) =>
         createSessionListRenderableSessionFixture({
@@ -106,6 +112,44 @@ it('shows a responsible person who only follows by default what is unread, and w
         expect(unreadById.get('read-7')).toBe(true);
         expect({ matched: matching.mock.calls.length, rendered: Object.fromEntries(rendersById) }).toEqual({ matched: 1, rendered: { 'read-7': 1 } });
         await screen.unmount();
+    } finally {
+        await connection.dispose();
+    }
+});
+
+it('moves unread to Needs attention during background work for a responsible person who only follows by default', async () => {
+    const { serverId, connection } = await connectDefaultFollowHome('https://list-default-placement.test', 'responsible-for-background');
+    const nowMs = Date.now();
+    const row = (id: string, input: Readonly<{ read?: boolean; unfollowed?: boolean }> = {}) => createSessionListRenderableSessionFixture({
+        id, serverId, owner: 'other-person', access: createSessionAccessFixture('edit'), encryptionMode: 'plain', seq: 2,
+        active: true, activeAt: nowMs, presence: 'online', latestTurnStatus: 'completed', latestTurnStatusObservedAt: nowMs,
+        runtimeActivityState: 'active', runtimeActivityActiveCount: 1, runtimeActivityObservedAt: nowMs, runtimeActivityRevision: 1,
+        viewer: createSessionViewerFixture({
+            readState: { state: 'tracking', lastViewedSessionSeq: input.read ? 2 : 1, unreadSince: input.read ? null : 950 },
+            follow: { follows: false, notificationLevel: input.unfollowed ? 'none' : null,
+                defaultRelationships: { assigned: true, direct: false, team: false, group: false } } }),
+    });
+    let choices: ReturnType<typeof useActivityFollowRulesByServerId>;
+    try {
+        await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
+        await act(async () => {
+            storage.getState().applySettingsLocal({ sessionListLayoutV1: 'recent_activity', sessionListAttentionPlacementV1: 'top',
+                sessionListBackgroundWorkAttentionModeV1: 'showUnread' });
+            storage.getState().applyServerScopedSessionListRows(serverId,
+                [row('unread'), row('read', { read: true }), row('unfollowed', { unfollowed: true })], { source: 'ordinary', mode: 'replace' });
+        });
+        const hook = await renderHook(() => {
+            choices = useActivityFollowRulesByServerId();
+            return useVisibleSessionListViewState('all');
+        }, { wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider> });
+        const placed = () => Object.fromEntries((hook.getCurrent().visibleSessionListIndex ?? []).flatMap(item =>
+            item.type === 'session' ? [[item.sessionId, item.groupKind]] : []));
+        await vi.waitFor(() => expect(choices?.[serverId]?.status).toBe('ready'));
+        await vi.waitFor(() => expect(placed()).toEqual({ unread: 'attention', read: 'working', unfollowed: 'working' }));
+
+        await act(async () => { storage.getState().applySettingsLocal({ sessionListBackgroundWorkAttentionModeV1: 'keepWorkingUnread' }); });
+        expect(placed()).toEqual({ unread: 'working', read: 'working', unfollowed: 'working' });
+        await hook.unmount();
     } finally {
         await connection.dispose();
     }

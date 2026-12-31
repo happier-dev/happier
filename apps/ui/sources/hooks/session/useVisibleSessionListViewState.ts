@@ -2,6 +2,7 @@ import { startOfNextLocalDayMs } from '@/utils/time/localDay';
 import * as React from 'react';
 import { useCollapsedGroupKeys } from '@/sync/domains/state/disclosureUiState';
 import { buildSessionListCollapseKey, readSessionListCollapsedGroups } from '@/sync/domains/session/listing/sessionListCollapseState';
+import { areFollowRuleMatchSourcesEqual, isSessionUnreadByFollowRules, useSessionFollowRuleMatchSource } from '@/components/sessions/follow/useSessionFollowRuleMatches';
 import { normalizeSessionListBackgroundWorkAttentionMode, type SessionListBackgroundWorkAttentionMode } from '@/sync/domains/session/listing/sessionListBackgroundWorkAttention';
 import { SESSION_LIST_KINDS_V1, canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -387,6 +388,7 @@ function areNonRowProjectionInputsEqual(
         || left.attentionInteractionHeld !== right.attentionInteractionHeld
         || left.sessionListAttentionPlacementV1 !== right.sessionListAttentionPlacementV1
         || left.backgroundWorkAttentionMode !== right.backgroundWorkAttentionMode
+        || !areFollowRuleMatchSourcesEqual(left.followRuleSource, right.followRuleSource)
         || left.collapsedGroupKeysV1 !== right.collapsedGroupKeysV1
         || left.sessionFoldersFeatureEnabled !== right.sessionFoldersFeatureEnabled
         || left.selection.enabled !== right.selection.enabled
@@ -526,6 +528,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
     sessionListAttentionPlacementV1: 'both' | 'top' | 'inPlace';
     sessionAttentionStandingPolicy: SessionAttentionStandingPolicy;
     backgroundWorkAttentionMode: SessionListBackgroundWorkAttentionMode;
+    followRuleSource: ReturnType<typeof useSessionFollowRuleMatchSource>;
     normalizedGroupOrder: SessionListGroupOrderV1;
     sessionListGroupOrderV1: SessionListGroupOrderV1;
     normalizedWorkspaceOrder: SessionWorkspaceOrderV1;
@@ -557,6 +560,7 @@ function buildVisibleSessionListIndex(params: Readonly<{
         sessionId,
         resolveScopeId,
     );
+    const { followRuleSource } = params;
     const projectSource = () => projectSessionListAcceptedProjects({
         source: params.source, workspaceRefs: params.workspaceRefs,
         censusServerId: params.selection.activeServerId ?? '', resolveSessionRow,
@@ -615,6 +619,8 @@ function buildVisibleSessionListIndex(params: Readonly<{
             standingPolicy: params.sessionAttentionStandingPolicy,
         },
         backgroundWorkAttentionMode: params.backgroundWorkAttentionMode,
+        isUnreadByFollowRules: followRuleSource
+            ? (session, nowMs) => isSessionUnreadByFollowRules(followRuleSource, session, nowMs) : undefined,
         workingPlacement: {
             mode: 'global',
             retainSessionKeys: params.retainWorkingSessionKeys,
@@ -980,6 +986,9 @@ export function useVisibleSessionListViewState(
     // The Bot roster supplies its own activity ordering and counts qualified entities, not column mirrors.
     const sessionListAttentionPlacementV1 = options.botsRoster === true ? 'inPlace' : attentionStanding.placementMode;
     const sessionAttentionStandingPolicy = attentionStanding.policy;
+    // Unread moves a Session with background work only in this mode; the rows read their own Follow choices.
+    const followRuleSource = useSessionFollowRuleMatchSource(surfaceDataActive
+        && backgroundWorkAttentionMode === 'showUnread' && sessionListAttentionPlacementV1 !== 'inPlace');
     const pinnedSessionKeysV1 = organizationListViewState.pinnedSessionKeysV1 as PinnedSessionKeysV1;
     const sessionListGroupOrderV1 = organizationListViewState.sessionListGroupOrderV1;
     const sessionWorkspaceOrderV1 = organizationListViewState.sessionWorkspaceOrderV1;
@@ -1098,6 +1107,7 @@ export function useVisibleSessionListViewState(
         sessionListAttentionPlacementV1,
         sessionAttentionStandingPolicy,
         backgroundWorkAttentionMode,
+        followRuleSource,
         normalizedGroupOrder,
         sessionListGroupOrderV1,
         normalizedWorkspaceOrder,
@@ -1140,6 +1150,7 @@ export function useVisibleSessionListViewState(
         sessionListLayoutChoice,
         sessionListAttentionPlacementV1,
         backgroundWorkAttentionMode,
+        followRuleSource,
         sessionWorkspaceOrderV1,
         source,
         storageFilter,

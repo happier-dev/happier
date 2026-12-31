@@ -109,6 +109,7 @@ export type ComputeVisibleSessionListIndexParams = Readonly<{
     /** Exact currently applied structural query pages that proved the fixed Team. */
     fixedTeamQueryServerIds?: ReadonlySet<string>;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
+    isUnreadByFollowRules?: (session: SessionListRenderableSession, nowMs: number) => boolean;
     attentionPlacement?: SessionListAttentionPlacementOptions;
     workingPlacement?: SessionListWorkingPlacementOptions;
     presentation: Readonly<{
@@ -1322,6 +1323,7 @@ function buildVisibleSessionListGlobalPlacementPlan(params: Readonly<{
         holdMembership: params.options.attentionInteractionHeld,
         supplementalNeedsYouSessionKeys: params.options.supplementalNeedsYouSessionKeys,
         backgroundWorkAttentionMode: params.options.backgroundWorkAttentionMode,
+        isUnreadByFollowRules: params.options.isUnreadByFollowRules,
         attentionOptions: { ...params.options.attentionPlacement, mode: 'global' },
         workingOptions: { ...params.options.workingPlacement, mode: 'global' },
         resolveSessionRow: params.options.resolveSessionRow,
@@ -2019,7 +2021,7 @@ function readVisibleSessionListRowFacts(
         ...readSessionListRowPlacementFacts({ session: row,
             sessionKey: normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey ?? '',
             standingPolicy: params.attentionPlacement?.standingPolicy, nowMs,
-            backgroundWorkAttentionMode: params.backgroundWorkAttentionMode }),
+            backgroundWorkAttentionMode: params.backgroundWorkAttentionMode, isUnreadByFollowRules: params.isUnreadByFollowRules }),
         ordering.updated.bucket, ordering.updated.createdAtSecondary, ordering.createdAt, readSessionListMeaningfulActivityAt(row),
         row.active === true, row.keepVisibleWhenInactive === true, row.archivedAt != null, row.archiving === true,
         row.metadata == null, row.origin?.kind ?? null, row.origin?.kind === 'run_step' ? row.origin.runId ?? null : null,
