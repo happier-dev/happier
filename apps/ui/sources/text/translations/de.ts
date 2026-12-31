@@ -10997,6 +10997,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             executionRun: ({ runId }: { runId: string }) => `Lauf ${runId}`,
             cardTo: ({ label }: { label: string }) => `An: ${label}`,
             teamForwarding: 'Claude wird gebeten, diese Nachricht weiterzuleiten.',
+            recipientUnreachable: ({ name }: { name: string }) => `${name} kann gerade keine Nachrichten empfangen. Deine Nachricht wurde nicht gesendet. Wähle ein anderes Ziel oder sende sie später noch einmal.`,
             unsupportedAttachmentsOrReviewComments: 'Das Senden an eine Empfängerin oder einen Empfänger unterstützt derzeit keine Anhänge oder Review-Kommentare.',
             talk: {
                 title: 'Mit anderen Sessions sprechen',

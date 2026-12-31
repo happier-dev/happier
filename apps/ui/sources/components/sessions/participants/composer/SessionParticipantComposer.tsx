@@ -38,6 +38,7 @@ import {
 } from '@/components/sessions/agentInput/agentInputContracts';
 import type { AgentInputSendOptions } from '@/components/sessions/agentInput/agentInputSendOptions';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
+import { useUnreachableRecipientRefusal } from '@/components/sessions/agentInput/routing/useUnreachableRecipientRefusal';
 import { createAttachmentActionChip } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
 import {
     buildStructuredInputMetaOverrides,
@@ -205,6 +206,7 @@ type SessionParticipantComposerProps = Readonly<{
     /** The destination’s rich expression admission. Session input supports a separate send. */
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
+    recipientUnreachable?: boolean;
     /** On an Execution Run's own page: the Run whose requests wait in this composer, whoever the message goes to. */
     requestsOfRunId?: string;
     executionRunRequestedAction?: PendingMessageRequestedActionV1;
@@ -353,6 +355,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         draftRevision: number;
         command: SpecialCommandType;
     } | null>(null);
+    const { refuse: refuseUnreachableRecipient, notice: unreachableRecipientNotice } = useUnreachableRecipientRefusal({
+        recipient: props.recipient, unreachable: props.recipientUnreachable === true });
     const readSubmittedCount = () => detachedRunComposer ? participantComposerDocumentOwner.readSubmitted?.().size ?? 0 : 0;
     const submittedCount = React.useSyncExternalStore(participantComposerDocumentOwner.observe, readSubmittedCount, readSubmittedCount);
     const { onDraftRetentionChange } = props;
@@ -777,6 +781,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             }
         }
 
+        if (refuseUnreachableRecipient()) return;
+
         const currentSnapshot = readParticipantComposerSnapshot();
         const snapshot = preserveDraft ? {
             ...currentSnapshot,
@@ -1137,6 +1143,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         readParticipantComposerSnapshot,
         runDraftAddress,
         runRecipientId,
+        refuseUnreachableRecipient,
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,
         transferDraftManager.hasSendableAttachments,
@@ -1196,6 +1203,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         : resolveActionExecutionErrorMessage(sendFailure, t('errors.failedToSendMessage'))}
                     diagnosticCode={typeof sendFailure === 'string' ? undefined : sendFailure.errorCode} />
             ) : null}
+            {unreachableRecipientNotice}
             <ParticipantAgentInput
                 requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
                 statusRegions={participantComposerPresentation.statusRegions}

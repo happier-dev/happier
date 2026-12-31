@@ -11659,6 +11659,7 @@ const enSession = {
     executionRun: ({ runId }: { runId: string }) => `Run ${runId}`,
     cardTo: ({ label }: { label: string }) => `To: ${label}`,
     teamForwarding: 'Claude is asked to forward this message.',
+    recipientUnreachable: ({ name }: { name: string }) => `${name} can’t take messages right now. Your message wasn’t sent. Choose another recipient, or send it again later.`,
     unsupportedAttachmentsOrReviewComments:
       'Sending to a recipient currently doesn’t support attachments or review comments.',
     talk: {

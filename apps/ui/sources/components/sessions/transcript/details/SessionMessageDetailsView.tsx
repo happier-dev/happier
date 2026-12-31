@@ -269,6 +269,7 @@ function ToolCallDetailsView(props: Readonly<{
             serverId={props.session.serverId}
             canSendMessages={interaction.canSendMessages}
             recipient={recipientState.recipient}
+            recipientUnreachable={recipientState.recipientUnreachable}
             requestsOfRunId={executionRunRecipient?.runId}
             executionRunRequestedAction={recipientState.executionRunRequestedAction}
             onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}

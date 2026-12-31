@@ -11488,6 +11488,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           executionRun: ({ runId }: { runId: string }) => `Запуск ${runId}`,
           cardTo: ({ label }: { label: string }) => `Кому: ${label}`,
           teamForwarding: 'Claude получает просьбу переслать это сообщение.',
+          recipientUnreachable: ({ name }: { name: string }) => `${name} сейчас не может принимать сообщения. Сообщение не отправлено. Выберите другого получателя или отправьте его позже.`,
           unsupportedAttachmentsOrReviewComments: 'Отправка получателю пока не поддерживает вложения или комментарии ревью.',
           talk: {
             title: 'Говорить с другими сессиями',

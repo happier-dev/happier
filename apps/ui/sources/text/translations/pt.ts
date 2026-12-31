@@ -11037,6 +11037,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
           executionRun: ({ runId }: { runId: string }) => `Execução ${runId}`,
           cardTo: ({ label }: { label: string }) => `Para: ${label}`,
           teamForwarding: 'É pedido a Claude que encaminhe esta mensagem.',
+          recipientUnreachable: ({ name }: { name: string }) => `${name} não consegue receber mensagens neste momento. A sua mensagem não foi enviada. Escolha outro destinatário ou envie-a novamente mais tarde.`,
           unsupportedAttachmentsOrReviewComments: 'Enviar para um destinatário ainda não suporta anexos nem comentários de revisão.',
           talk: {
             title: 'Falar com outras sessões',

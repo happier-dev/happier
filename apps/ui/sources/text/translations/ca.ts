@@ -10322,6 +10322,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     executionRun: ({ runId }: { runId: string }) => `Execució ${runId}`,
                     cardTo: ({ label }: { label: string }) => `A: ${label}`,
                     teamForwarding: 'Es demana a Claude que reenviï aquest missatge.',
+                    recipientUnreachable: ({ name }: { name: string }) => `${name} no pot rebre missatges ara mateix. El missatge no s’ha enviat. Tria un altre destinatari o torna-ho a provar més tard.`,
                     unsupportedAttachmentsOrReviewComments: 'L’enviament a un destinatari encara no admet adjunts ni comentaris de revisió.',
                     talk: {
                         title: 'Parla amb altres sessions',

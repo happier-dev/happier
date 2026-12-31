@@ -2234,6 +2234,75 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it.each([
+        { chosen: 'team', end: 'stopped', file: false }, { chosen: 'team', end: 'out of reach', file: false },
+        { chosen: 'team', end: 'stopped', file: true }, { chosen: 'team', end: 'out of reach', file: true },
+        { chosen: 'helper', end: 'stopped', file: false }, { chosen: 'helper', end: 'out of reach', file: false },
+        { chosen: 'helper', end: 'stopped', file: true }, { chosen: 'helper', end: 'out of reach', file: true },
+    ] as const)('keeps the draft and the chosen $chosen when its Session is $end (file: $file), and sends once the main Agent is chosen', async ({ chosen, end, file }) => {
+        enqueuePendingMessageSpy.mockClear();
+        sendMessageSpy.mockClear();
+        uploadSpy.mockClear();
+        modalAlertSpy.mockClear();
+        pendingFireAndForget.length = 0;
+        const now = Date.now();
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: false, presence: now - 600_000, activeAt: now - 600_000,
+            ...(end === 'stopped' ? { workerQuestionHandling: { explicitlyStopped: true } } : {}) });
+        const teamCreated = createRunningSubAgentRunMessage('team-a-create');
+        const teammateSpawned = createRunningSubAgentRunMessage('team-a-alpha');
+        sessionSubagentSourceMessagesState.current = [
+            { ...teamCreated, tool: { ...teamCreated.tool, name: 'AgentTeamCreate', state: 'completed',
+                completedAt: teamCreated.createdAt, input: { team_name: 'team-a' } } },
+            { ...teammateSpawned, tool: { ...teammateSpawned.tool, name: 'Task', id: 'team-a-alpha',
+                input: { team_name: 'team-a', name: 'alpha' },
+                result: { tool_use_result: { status: 'teammate_spawned', agent_id: 'alpha@team-a', team_name: 'team-a', name: 'alpha' } } } },
+        ];
+        const recipient = chosen === 'team' ? { kind: 'agent_team_broadcast' as const, teamId: 'team-a' }
+            : { kind: 'agent_team_member' as const, teamId: 'team-a', memberId: 'alpha@team-a', memberLabel: 'alpha' };
+        writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient', recipient);
+
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            tree = (await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>)).tree;
+            const mounted = tree;
+            if (!mounted) throw new Error('SessionView test renderer did not mount');
+            const input = () => findTestInstanceByTypeWithProps(mounted, 'AgentInput' as any, {}) as any;
+            const send = async () => {
+                pendingFireAndForget.length = 0;
+                await act(async () => { invokeTestInstanceHandler(input(), 'onSend', undefined, 'AgentInput'); });
+                await act(async () => { for (const settled of pendingFireAndForget) await settled; });
+            };
+            await act(async () => {
+                invokeTestInstanceHandler(input(), 'onChangeText', 'for you only', 'AgentInput');
+                if (file) invokeTestInstanceHandler(input(), 'onAttachmentsAdded', [
+                    new File([new Uint8Array([97])], 'a.txt', { type: 'text/plain' }),
+                ], 'AgentInput');
+            });
+            const refusals = () => mounted.root.findAll(node => node.props.testID === 'session-recipient-unreachable');
+            expect(refusals()).toHaveLength(0);
+            await send();
+
+            expect(uploadSpy).not.toHaveBeenCalled();
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
+            expect(sendMessageSpy).not.toHaveBeenCalled();
+            expect(refusals().length).toBeGreaterThan(0);
+            expect(readComposerText(input())).toBe('for you only');
+            expect(input().props.hasSendableAttachments).toBe(file);
+            expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient')).toEqual(recipient);
+
+            await act(async () => { writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient', null); });
+            expect(refusals()).toHaveLength(0);
+            if (!file) {
+                await send();
+                expect(relayedWriterArgs(expectSingleRelayedSend())[1]).toBe('for you only');
+            }
+        } finally {
+            act(() => { tree?.unmount(); });
+            sessionSubagentSourceMessagesState.current = [];
+            pendingFireAndForget.length = 0;
+        }
+    });
+
     it('edits a queued message from what the transcript showed, not the expanded transport text', async () => {
         const queuedMessage: PendingMessage = {
             id: 'p-display',

@@ -63,6 +63,8 @@ export function useSessionRecipientState(params: Readonly<{
     draftPersistence?: SessionRecipientDraftPersistence;
 }>): Readonly<{
     recipient: ParticipantRecipientV1 | null;
+    /** The recipient is still the person's choice, but nothing sent to it now would reach it. */
+    recipientUnreachable: boolean;
     didManualOverride: boolean;
     setManualRecipient: (next: ParticipantRecipientV1 | null) => void;
     clearPersistedManualRecipient: () => void;
@@ -209,29 +211,8 @@ export function useSessionRecipientState(params: Readonly<{
             return;
         }
 
-        const recipient = persistedRecipient.recipient;
-
-        if (
-            recipient !== null
-            && recipient.kind !== 'execution_run'
-            && !isParticipantRecipientAvailable({ targets: params.targets, recipient })
-        ) {
-            applyHydratedRecipient(null, false);
-            return;
-        }
-
-        applyHydratedRecipient(recipient, true);
-    }, [applyHydratedRecipient, params.targets, persistedSessionId, persistenceEnabled, routingSnapshot, scope]);
-
-    // Team selection follows the roster. A Run's missing local roster entry cannot
-    // authorize routing its message to the parent Agent; Pending decides Run availability.
-    React.useEffect(() => {
-        if (!manualRecipient) return;
-        if (manualRecipient.kind === 'execution_run') return;
-        if (isParticipantRecipientAvailable({ targets: params.targets, recipient: manualRecipient })) return;
-        setManualRecipientState(null);
-        setDidManualOverride(false);
-    }, [manualRecipient, params.targets]);
+        applyHydratedRecipient(persistedRecipient.recipient, true);
+    }, [applyHydratedRecipient, persistedSessionId, persistenceEnabled, routingSnapshot, scope]);
 
     const effectiveRecipient = React.useMemo(() => {
         if (persistedRouting?.mode === 'scm_diff_summary') return persistedRouting.recipient;
@@ -243,6 +224,11 @@ export function useSessionRecipientState(params: Readonly<{
         if (!isParticipantRecipientAvailable({ targets: params.targets, recipient: auto })) return null;
         return auto;
     }, [didManualOverride, manualRecipient, params.autoRecipient, params.targets, persistedRouting]);
+
+    // The roster says who may be chosen now; it never undoes a choice, or the message would go to the parent Agent.
+    // Pending decides whether a Run can take one.
+    const recipientUnreachable = effectiveRecipient !== null && effectiveRecipient.kind !== 'execution_run'
+        && !isParticipantRecipientAvailable({ targets: params.targets, recipient: effectiveRecipient });
 
     const setManualRecipient = React.useCallback((next: ParticipantRecipientV1 | null) => {
         setDidManualOverride(true);
@@ -316,6 +302,7 @@ export function useSessionRecipientState(params: Readonly<{
 
     return {
         recipient: effectiveRecipient,
+        recipientUnreachable,
         didManualOverride: scmDiffSummaryDiscussion !== null || didManualOverride,
         scmDiffSummaryDiscussion,
         clearScmDiffSummaryStops,

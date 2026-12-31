@@ -250,6 +250,7 @@ import { fireAndForget } from "@/utils/system/fireAndForget";
 import type { ModelMode, PermissionMode } from "@/sync/domains/permissions/permissionTypes";
 import { getPermissionModeOverrideForSpawn } from "@/sync/domains/permissions/permissionModeOverride";
 import { useSessionRecipientState } from "@/components/sessions/agentInput/routing/useSessionRecipientState";
+import { useUnreachableRecipientRefusal } from "@/components/sessions/agentInput/routing/useUnreachableRecipientRefusal";
 import { resolveParticipantRoutedSend } from "@/sync/domains/input/participants/resolveParticipantRoutedSend";
 import { useSessionAgentInputRoutingControls } from "@/components/sessions/agentInput/routing/useSessionAgentInputRoutingControls";
 import { selectBrowserContextComposerAttachments, type BrowserContextState } from "@/sync/domains/browser/context";
@@ -3359,6 +3360,8 @@ export function useSessionComposerController({
             surface: 'mainComposer',
         },
     });
+    const unreachableRecipientRefusal = useUnreachableRecipientRefusal({
+        recipient: recipientState.recipient, unreachable: recipientState.recipientUnreachable });
 
     useScmSessionAutoRefresh({ sessionId, serverId: sessionRouteServerId, intervalMs: SCM_SESSION_REFRESH_INTERVAL_MS });
 
@@ -8019,6 +8022,9 @@ export function useSessionComposerController({
                     />
                 </ComposerAuxiliaryFrame>
             ) : null}
+            {unreachableRecipientRefusal.notice ? (
+                <ComposerAuxiliaryFrame>{unreachableRecipientRefusal.notice}</ComposerAuxiliaryFrame>
+            ) : null}
             {currentModelAskFailure ? (
                 <ComposerAuxiliaryFrame>
                     <RowStatusLine testID="session-model-ask-failure" tone="bad" text={currentModelAskFailure.message} />
@@ -9234,6 +9240,8 @@ export function useSessionComposerController({
                             } finally { if (composerPresentationMountedRef.current) setIsComposerSending(false); }
                             return;
                         }
+
+                        if (unreachableRecipientRefusal.refuse()) return;
 
                         const outboundBase = shouldSendReviewComments
                             ? { kind: 'review_comments' as const }

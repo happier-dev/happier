@@ -27,7 +27,7 @@ export function resolveRecipientLabel(
     if (target) return resolveSessionParticipantTargetLabel(target);
     if (recipient.kind === 'execution_run') return t('session.participants.executionRun', { runId: recipient.runId });
     if (recipient.kind === 'agent_team_broadcast') return t('session.participants.broadcast', { teamId: recipient.teamId });
-    return recipient.memberId;
+    return recipient.memberLabel ?? recipient.memberId;
 }
 
 export function resolveRecipientControlLabel(

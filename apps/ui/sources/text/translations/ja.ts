@@ -11251,6 +11251,7 @@ localTailscale: {
           executionRun: ({ runId }: { runId: string }) => `実行 ${runId}`,
           cardTo: ({ label }: { label: string }) => `宛先: ${label}`,
           teamForwarding: 'Claude にこのメッセージの転送を依頼します。',
+          recipientUnreachable: ({ name }: { name: string }) => `${name} は現在メッセージを受け取れません。メッセージは送信されていません。別の宛先を選ぶか、後でもう一度送信してください。`,
           unsupportedAttachmentsOrReviewComments: '宛先指定での送信は現在、添付ファイルやレビューコメントに対応していません。',
           talk: {
             title: '他のセッションと話す',

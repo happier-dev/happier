@@ -10782,6 +10782,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
             executionRun: ({ runId }: { runId: string }) => `Exécuter ${runId}`,
             cardTo: ({ label }: { label: string }) => `À : ${label}`,
             teamForwarding: 'Claude est invité à transmettre ce message.',
+            recipientUnreachable: ({ name }: { name: string }) => `${name} ne peut pas recevoir de messages pour le moment. Votre message n’a pas été envoyé. Choisissez un autre destinataire ou renvoyez-le plus tard.`,
             unsupportedAttachmentsOrReviewComments: 'L’envoi à un destinataire ne prend pas encore en charge les pièces jointes ni les commentaires de review.',
             talk: {
               title: 'Parler à d’autres sessions',

@@ -45,7 +45,7 @@ installSessionActionRpcBoundary(request => daemonAnswer(request));
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { createExistingSessionComposerDocumentOwner } = await import('./existingSessionComposerDocumentOwner');
-const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests } =
+const { captureSessionDraftCurrentness, getOrCreateSessionMessagingDraftMutationAttempt, resetSessionDraftRepositoryForTests, writeExistingSessionDraft } =
     await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { writeSessionAttachmentDrafts, readSessionAttachmentDrafts, resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } =
     await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
@@ -820,6 +820,24 @@ describe('submitSessionDraft', () => {
             structuredInput: { sessionAttachments: [folder.folder!.attachmentHandle] } } }]);
         expect(owner.read().document.text).toBe('');
         expect(readSessionAttachmentDrafts(draftScope)).toEqual([]);
+    });
+
+    it('never sends an unmounted draft that was addressed to somebody else to the main Agent', async () => {
+        const scope = target();
+        const owner = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId } });
+        owner.replaceDocument({ text: 'For alpha only', structuredInputMentions: [], composerAttachments: [] });
+        writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: { mode: 'manual',
+            recipient: { kind: 'agent_team_member', teamId: 'team-a', memberId: 'alpha@team-a' } } } } });
+        let sent = 0;
+        homes.answer(serverId, '/v1/actions/session.message.send', { select: () => {
+            sent += 1;
+            return { body: {} };
+        } });
+        expect(await submitSessionDraft({ sessionTarget: scope })).toMatchObject({ ok: false, errorCode: 'session_input_target_unavailable' });
+        expect(sent).toBe(0);
+        expect(owner.read().document.text).toBe('For alpha only');
+        writeExistingSessionDraft({ scope, sessionId, patch: { routing: { recipient: null } } });
+        owner.replaceDocument({ text: '', structuredInputMentions: [], composerAttachments: [] });
     });
 
     it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {

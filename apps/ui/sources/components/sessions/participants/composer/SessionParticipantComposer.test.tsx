@@ -2269,6 +2269,22 @@ describe('SessionParticipantComposer', () => {
         expect(sessionExecutionRunSendSpy).not.toHaveBeenCalled();
     });
 
+    it('keeps the words and says so when the chosen helper cannot be reached', async () => {
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const recipient = { kind: 'agent_team_member', teamId: 'qa-team', memberId: 'alpha@qa-team', memberLabel: 'alpha' } as const;
+        const screen = await renderScreen(<SessionParticipantComposer sessionId="s1" canSendMessages recipient={recipient} recipientUnreachable />);
+        await act(async () => { agentInputSpy.mock.lastCall?.[0].onChangeText('For alpha only'); });
+        expect(screen.findByTestId('session-recipient-unreachable')).toBeNull();
+        await act(async () => {
+            agentInputSpy.mock.lastCall?.[0].onSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+        expect(screen.findByTestId('session-recipient-unreachable')).not.toBeNull();
+        expect(agentInputSpy.mock.lastCall?.[0].value).toBe('For alpha only');
+    });
+
     it('merges attached browser context metadata into participant message sends', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
 
