@@ -38,7 +38,7 @@ export function startComputerRegionWatch(
 }
 
 type ComputerFrameSource = Readonly<{
-    read(): Pick<LiveStreamPlayerState, 'lastFrameUrl' | 'phase' | 'diagnostic'> | undefined;
+    read(): Pick<LiveStreamPlayerState, 'lastFrameUrl' | 'phase' | 'diagnostic'> | null | undefined;
     subscribe(listener: () => void): () => void;
 }>;
 
