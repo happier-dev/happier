@@ -430,6 +430,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     { queued: 3, terminal: 'account_then_model' },
     { queued: 3, terminal: 'daemon_shutdown' },
     { queued: 1, terminal: 'pool_moves' },
+    { queued: 1, terminal: 'isolated_during_restart' },
   ] as const)('holds own next-turn input across an acknowledged account choice ($terminal, $queued waiting)', async ({ queued, terminal }) => {
     const sessionId = 'sess_1';
     const serviceId = 'happier.agent.codex/openai-codex';
@@ -477,7 +478,7 @@ describe('switchSessionConnectedServiceAuth', () => {
     queue.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
     pending.push(...waiting.slice(0, -1));
     let received: Awaited<ReturnType<typeof switchSessionConnectedServiceAuthImpl>> | undefined;
-    const choice = switchSessionConnectedServiceAuth({
+    const switchInput: SwitchTestInput = {
       core: createCore(), getChildren: () => [tracked], turnDeferral,
       postSwitchVerificationMode: testOnlyPostSwitchVerificationBypass(),
       api: { listConnectedServiceProfiles: async () => ({ serviceId,
@@ -499,7 +500,8 @@ describe('switchSessionConnectedServiceAuth', () => {
       request: { sessionId, agentId: 'codex', bindings: poolChoice ? { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'pool-a' },
       } } : codexBindings('backup') },
-    }).then(result => { received = result; });
+    };
+    const choice = switchSessionConnectedServiceAuth(switchInput).then(result => { received = result; });
     void choice.catch(() => undefined);
     try {
       await new Promise(resolve => setTimeout(resolve, 1_000));
@@ -507,6 +509,20 @@ describe('switchSessionConnectedServiceAuth', () => {
       await vi.waitFor(() => expect(received).toMatchObject({ ok: true }));
       expect(activeAccount).toBe('original');
       expect(pending).toEqual(waiting);
+      if (terminal === 'isolated_during_restart') {
+        await expect(switchSessionConnectedServiceAuth({
+          ...switchInput,
+          request: { sessionId, agentId: 'codex', bindings: { v: 2, bindingsByServiceId: {
+            [serviceId]: { source: 'native' },
+          } } },
+          resolveContinuity: async () => resolveSharedStateRequiredSwitchContinuity({
+            agentId: 'codex', serviceId,
+            accountSettings: { connectedServicesProviderStateSharingSettingsV1: {
+              v: 1, defaults: { configMode: 'linked', stateMode: 'isolated' }, byAgentId: {},
+            } },
+          }),
+        })).resolves.toMatchObject({ ok: false, errorCode: 'provider_state_sharing_required' });
+      }
       if (poolChoice) {
         expect(received).toMatchObject({ normalizedBindings: { bindingsByServiceId: { [serviceId]: { selection: 'group', groupId: 'work' } } } });
         activePoolAccount = 'pool-b';

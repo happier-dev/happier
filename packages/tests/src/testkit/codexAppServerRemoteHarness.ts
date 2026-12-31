@@ -208,7 +208,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'const readTurnResponse = async (userText) => {',
     '  if (!refusedSignIn?.vendorUrl) return { status: refusedAccessTokens.has(accessToken) ? 401 : 200 };',
     '  const response = await fetch(refusedSignIn.vendorUrl, { method: "POST", headers: { authorization: `Bearer ${accessToken}` },',
-    '    body: JSON.stringify({ accessToken, userText }) });',
+    '    body: JSON.stringify({ accessToken, userText, pid: process.pid, threadId: activeTurn?.threadId }) });',
     '  if (refusedSignIn.readNativeHome && response.status === 401) {',
     '    const vendorError = await response.json().catch(() => null);',
     '    return { status: response.status, code: vendorError?.error?.code };',

@@ -1864,6 +1864,40 @@ async function maybeMaterializeRuntimeAuthSelection(input: Readonly<{
 }
 
 
+type SwitchContinuityInput = Parameters<SwitchSessionConnectedServiceAuthInput['resolveContinuity']>[0];
+
+function trackedSwitchContinuityInput(input: Readonly<{
+  tracked: TrackedSession;
+  sessionId: string;
+  agentId: CatalogAgentId;
+  previousBindings: ConnectedServiceBindingsV2;
+  normalizedBindings: ConnectedServiceBindingsV2;
+}>): Omit<SwitchContinuityInput, 'serviceId' | 'previous' | 'next'> {
+  const connectedServiceMaterializationIdentityV1 = resolveMaterializationIdentityForAcceptedBindings({
+    existingIdentity: input.tracked.spawnOptions?.connectedServiceMaterializationIdentityV1,
+    normalizedBindings: input.normalizedBindings,
+  });
+  const vendorResumeId = resolveTrackedVendorResumeId({ agentId: input.agentId, tracked: input.tracked });
+  return {
+    ...input,
+    ...(connectedServiceMaterializationIdentityV1 ? { connectedServiceMaterializationIdentityV1 } : {}),
+    ...(vendorResumeId ? { vendorResumeId } : {}),
+  };
+}
+
+function continuityFailure(
+  serviceId: ConnectedServiceId,
+  continuity: Extract<SessionConnectedServiceSwitchContinuity, { mode: 'unsupported' }>,
+  reason: ConnectedServiceSessionAuthSwitchReason,
+): SessionConnectedServiceAuthSwitchFailure {
+  return failureResult(continuity.errorCode, {
+    serviceId,
+    failurePhase: 'continuity',
+    diagnosticSource: resolveSwitchUxDiagnosticSource(reason),
+    ...(continuity.diagnostics ? { continuity: continuity.diagnostics } : {}),
+  });
+}
+
 export type ApplyConnectedServiceAuthGenerationToTrackedSessionInput =
   Omit<SwitchSessionConnectedServiceAuthInput, 'core'>;
 
@@ -2092,14 +2126,11 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
   let allChangedServicesHotApply = true;
   const runtimeAuthSelectionsByServiceId = new Map<ConnectedServiceId, unknown>();
   const previousSpawnOptions = tracked.spawnOptions;
-  const connectedServiceMaterializationIdentityV1 = resolveMaterializationIdentityForAcceptedBindings({
-    existingIdentity: previousSpawnOptions?.connectedServiceMaterializationIdentityV1,
-    normalizedBindings: normalized.normalized,
+  const continuityInput = trackedSwitchContinuityInput({
+    tracked, sessionId: input.request.sessionId, agentId: trackedAgentId,
+    previousBindings, normalizedBindings: normalized.normalized,
   });
-  const trackedVendorResumeId = resolveTrackedVendorResumeId({
-    agentId: trackedAgentId,
-    tracked,
-  });
+  const { connectedServiceMaterializationIdentityV1 } = continuityInput;
   for (const serviceId of serviceIdsToPrepare) {
     const next = nextByServiceId.get(serviceId);
     if (!next) continue;
@@ -2173,28 +2204,12 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       runtimeAuthSelectionsByServiceId.set(serviceId, runtimeAuthSelection);
     }
     const continuity = await input.resolveContinuity({
-      tracked,
-      sessionId: input.request.sessionId,
-      agentId: trackedAgentId,
-      serviceId,
-      previous,
-      next,
-      previousBindings,
-      normalizedBindings: normalized.normalized,
+      ...continuityInput, serviceId, previous, next,
       ...(runtimeAuthSelection === null || runtimeAuthSelection === undefined ? {} : { runtimeAuthSelection }),
-      ...(connectedServiceMaterializationIdentityV1 ? { connectedServiceMaterializationIdentityV1 } : {}),
-      ...(trackedVendorResumeId ? { vendorResumeId: trackedVendorResumeId } : {}),
     });
     continuityByServiceId[serviceId] = continuity.mode;
     warnings.push(...(continuity.warnings ?? []));
-    if (continuity.mode === 'unsupported') {
-      return failureResult(continuity.errorCode, {
-        serviceId,
-        failurePhase: 'continuity',
-        diagnosticSource,
-        ...(continuity.diagnostics ? { continuity: continuity.diagnostics } : {}),
-      });
-    }
+    if (continuity.mode === 'unsupported') return continuityFailure(serviceId, continuity, switchReason);
     if (continuity.mode !== 'hot_apply') {
       allChangedServicesHotApply = false;
     } else if (transcriptUnavailable) {
@@ -2500,6 +2515,7 @@ export async function switchSessionConnectedServiceAuth(
   const { sessionId } = input.request;
   const apply = (signal?: AbortSignal, acknowledgeBoundary?: () => void,
     heldAdmission?: SessionRunnerRestartAdmissionRelease,
+    resolveContinuity = input.resolveContinuity,
   ) => runSerializedConnectedServiceTransition({
     core,
     transitionLockMode,
@@ -2519,6 +2535,7 @@ export async function switchSessionConnectedServiceAuth(
         return await applyConnectedServiceAuthGenerationToTrackedSession({
           ...applyInput,
           reason: switchReason,
+          resolveContinuity,
           ...(releaseReplacedUsageLimitWait && persistSessionBindings
             ? { persistSessionBindings: async (bindings) => {
                 const persisted = await persistSessionBindings(bindings);
@@ -2550,17 +2567,47 @@ export async function switchSessionConnectedServiceAuth(
         prepareRunnerHold || readConnectedServiceAccountSwitchTiming(agentId, serviceId) === 'turn_end');
       if (selection) {
         const [serviceId, binding] = selection;
+        const previousBindings = readConnectedServiceBindingsOrEmpty(resolveTrackedConnectedServiceBindingsRaw(tracked));
+        const previousByServiceId = readTrackedEffectiveBindings(tracked, previousBindings);
         const admittedSelection = prepareRunnerHold ? await normalizeRequestedBindings({
           api: input.api,
           qualifiedConnectedAccountApi: input.qualifiedConnectedAccountApi,
           agentId,
-          previousByServiceId: readTrackedEffectiveBindings(tracked),
+          previousByServiceId,
           ownMachine: input.ownMachine ?? true,
           request: input.request,
         }) : undefined;
+        if (admittedSelection && !admittedSelection.ok) {
+          if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');
+          return await settleEvidence(admittedSelection);
+        }
+
+        // A native leg has no credential staging. Settle its continuity before
+        // acknowledging the runner hold and carry the admitted result to apply.
+        const admittedContinuity = new Map<ConnectedServiceId, Readonly<{
+          basis: SwitchContinuityInput;
+          result: SessionConnectedServiceSwitchContinuity;
+        }>>();
+        if (admittedSelection) {
+          const nextByServiceId = resolveNextEffectiveBindings({
+            previousByServiceId, requestedByServiceId: admittedSelection.effectiveByServiceId,
+          });
+          const continuityInput = trackedSwitchContinuityInput({
+            tracked, sessionId, agentId, previousBindings, normalizedBindings: admittedSelection.normalized,
+          });
+          for (const [serviceId, next] of nextByServiceId) {
+            const previous = previousByServiceId.get(serviceId) ?? null;
+            if (next.source !== 'native' || !effectiveBindingChanged(previous, next)) continue;
+            const basis = { ...continuityInput, serviceId, previous, next };
+            const result = await input.resolveContinuity(basis);
+            if (result.mode === 'unsupported') {
+              return await settleEvidence(continuityFailure(serviceId, result, switchReason));
+            }
+            admittedContinuity.set(serviceId, { basis, result });
+          }
+        }
         // A live choice may have taken the queue while the saved choice was being validated.
         if (confirmSavedChoice && turnDeferral.queue.hasRunnerHeldSwitch(sessionId)) return failureResult('switch_cancelled');
-        if (admittedSelection && !admittedSelection.ok) return await settleEvidence(admittedSelection);
         const receipt = admittedSelection && {
           ok: true, action: 'restart_requested', normalizedBindings: admittedSelection.normalized,
           continuityByServiceId: {}, warnings: [],
@@ -2611,7 +2658,13 @@ export async function switchSessionConnectedServiceAuth(
           requestIdentity: randomUUID(),
           signal: turnDeferral.signal,
           runnerHold,
-          runSwitch: apply,
+          runSwitch: (signal, acknowledge, admission) => apply(signal, acknowledge, admission, (current) => {
+            const admitted = admittedContinuity.get(current.serviceId);
+            if (admitted && current.tracked === tracked && isDeepStrictEqual(admitted.basis, current)) {
+              return Promise.resolve(admitted.result);
+            }
+            return input.resolveContinuity(current);
+          }),
         }).catch((error: unknown): SessionConnectedServiceAuthSwitchResult => {
           if (error instanceof ConnectedServiceSwitchDeferralConflictError && error.code === 'switch_cancelled') {
             return { ok: false, errorCode: error.code, serviceId };
