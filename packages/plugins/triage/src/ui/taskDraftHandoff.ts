@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { usePluginUiEphemeralSharedScope } from '@happier-dev/plugin-ui';
 import type { RenderContext, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageEntryRefV1, TriageTaskCreationPlaceV1 } from '@happier-dev/triage-protocol/v1';
 import type { PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import { TriageTaskDraftLaunchV1Schema, type TriageTaskDraftV1 } from '../actions/tasksProtocol.js';
 import { mintTriageOpaqueIdV1 } from '../opaqueId.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
-import type { TriageCreatedTask, TriageCreatedTaskStart } from './detail/taskCreatedParticipant.js';
+import type { TaskParticipantChoice, TriageCreatedTask, TriageCreatedTaskStart } from './detail/taskCreatedParticipant.js';
 
 function acquireCreatedTaskStarts(scope: PluginEphemeralSharedScope | null) {
   return scope?.acquireAccountBound?.('tasks/created-start-handoff/v1', () => {
@@ -47,11 +47,45 @@ export function takeTriageCreatedTaskStart(
   return start;
 }
 
-/** Draft text stays on this client; navigation carries only its address. */
+type TriageTaskDraftWhere = Readonly<{
+  sourceInstanceId: string;
+  kindId: string;
+  place?: TriageTaskCreationPlaceV1;
+  child?: TriageTaskCreationPlaceV1;
+}>;
+
+type TriageTaskDraftFormState = Readonly<{
+  fields: TriageTaskDraftV1 & Readonly<Record<string, unknown>>;
+  where: TriageTaskDraftWhere | null | undefined;
+  leftOut: ReadonlySet<string>;
+  linkSession: boolean;
+  participant: TaskParticipantChoice | null;
+}>;
+
+/** The same form state is used by every presentation of a staged draft. */
+export function createTriageTaskDraftForm(fields: TriageTaskDraftV1 = {}) {
+  let state: TriageTaskDraftFormState = {
+    fields, where: undefined, leftOut: new Set(), linkSession: fields.linkSession !== undefined, participant: null,
+  };
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    update(patch: Partial<TriageTaskDraftFormState>) {
+      state = { ...state, ...patch };
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** Draft state stays on this client; navigation carries only its address. */
 function acquireDrafts(scope: PluginEphemeralSharedScope | null) {
   // The Action and destination can come from independent artifacts on one Account.
   return scope?.acquireAccountBound?.('tasks/create-draft-handoff/v1', () => {
-    const drafts = new Map<string, TriageTaskDraftV1>();
+    const drafts = new Map<string, ReturnType<typeof createTriageTaskDraftForm>>();
     return { value: drafts, retainWhenIdle: true, dispose: () => drafts.clear() };
   }) ?? null;
 }
@@ -60,12 +94,21 @@ export function stageTriageTaskDraft(scope: PluginEphemeralSharedScope | null, f
   const lease = acquireDrafts(scope);
   if (lease === null) return null;
   const draftId = mintTriageOpaqueIdV1();
-  lease.value.set(draftId, fields);
+  lease.value.set(draftId, createTriageTaskDraftForm(fields));
   lease.release();
   return {
     input: { v: 1 as const, kind: 'createTask' as const, draftId },
     discard: () => { lease.value.delete(draftId); },
   };
+}
+
+export function readTriageTaskDraftForm(scope: PluginEphemeralSharedScope | null, draftId: string | undefined) {
+  if (draftId === undefined) return undefined;
+  const lease = acquireDrafts(scope);
+  if (lease === null) return undefined;
+  const form = lease.value.get(draftId);
+  lease.release();
+  return form;
 }
 
 export type TriageTaskDraftLaunch =
@@ -79,10 +122,12 @@ export function readTriageTaskDraftLaunch(scope: PluginEphemeralSharedScope | nu
   if (!parsed.success) return { status: 'none' };
   const lease = acquireDrafts(scope);
   if (lease === null) return { status: 'unavailable' };
-  const fields = lease.value.get(parsed.data.draftId);
+  const form = lease.value.get(parsed.data.draftId);
   lease.release();
-  return fields === undefined ? { status: 'unavailable' } : {
-    status: 'ready', fields, discard: () => { lease.value.delete(parsed.data.draftId); },
+  return form === undefined ? { status: 'unavailable' } : {
+    status: 'ready',
+    get fields() { return form.getSnapshot().fields; },
+    discard: () => { lease.value.delete(parsed.data.draftId); },
   };
 }
 

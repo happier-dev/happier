@@ -1201,17 +1201,19 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
         tabKey,
     });
     const launch = staged ?? (deliveredIsCurrent ? currentDelivered : null);
-    // A staged launch or a directly addressed Task can hand its tab back to the Details owner.
+    // A staged launch or an addressed Triage Task or draft can hand its tab back to the Details owner.
     const closeTab = props.details.callbacks.closeTab;
     const launchBinding = launch?.binding;
     const launched = launch?.input !== undefined || launchBinding?.openableWorkspaceFile !== undefined;
-    const restoredTask = React.useMemo(() =>
-        readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey)?.kind === 'task', [resource]);
+    const addressedTriageTask = React.useMemo(() => {
+        const address = readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey);
+        return address?.kind === 'task' || (address?.kind === 'transient' && resource.instanceKey !== undefined);
+    }, [resource]);
     const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
         binding: launchBinding,
         openSurface,
-        ...((launched || restoredTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
-    }), [closeTab, launchBinding, launched, openSurface, restoredTask, tabKey]);
+        ...((launched || addressedTriageTask) && closeTab ? { closeOwnTab: () => closeTab(tabKey) } : {}),
+    }), [closeTab, launchBinding, launched, openSurface, addressedTriageTask, tabKey]);
     const fileHead = React.useMemo(() => launch?.renderFrame && launch.binding?.openableContent
         ? createPluginSurfaceHostedFileHead() : undefined, [launch]);
     const fileHeadBinding = React.useMemo(() => fileHead && surfaceBinding

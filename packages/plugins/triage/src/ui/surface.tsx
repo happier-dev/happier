@@ -95,11 +95,11 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
 
   // A task draft opened over a Session (a message's Create task) lands in this Session details tab: the Tasks lens
   // with the draft as its open detail, through the same draft adoption as the Tasks page.
-  const draft = useTriageTaskDraftLaunch(context.launchInput);
+  const tabDraftId = detailsAddress?.kind === 'transient' && mount.kind === 'destination' ? mount.instanceKey : undefined;
+  const draft = useTriageTaskDraftLaunch(context.launchInput, tabDraftId);
   // That details instance exists only for its draft. When the draft ends (Cancel, or Create handing the task to its
   // source), the mount is settled so the pane owner returns the pane to what it showed before, and the whole Tasks
   // list never takes the draft's place. `cancelled` because the mount hands no input back to its opener.
-  const draftLaunched = React.useMemo(() => TriageTaskDraftLaunchV1Schema.safeParse(context.launchInput).success, [context.launchInput]);
   const [draftEnded, setDraftEnded] = React.useState(false);
   const draftClose = draft.status === 'ready' ? draft.shellProps.onCreateDraftClose : null;
   const endDraft = React.useCallback(() => {
@@ -111,24 +111,21 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
   }, [context.hostApi, context.signal, draftClose]);
 
   if (resource !== null) return <TriageResourceSurface resource={resource} />;
-  if (draftLaunched) {
-    if (draftEnded) return <></>;
-    if (draft.status === 'unavailable') return draft.notice;
-    if (draft.status === 'ready') {
-      const detailsTab = draft.shellProps.createDraft.originDiscussion && mount.kind === 'destination'
-        && mount.container === 'detailsTab' && mount.instanceKey
-        ? { destination: mount.destination, instanceKey: `${mount.instanceKey}:saved` }
-        : undefined;
-      const ownPage = mount.kind === 'destination' && mount.container === 'detailsTab';
-      return <TriageListShell tasksPage {...(ownPage ? { draftPage: true as const } : {})} {...draft.shellProps} onCreateDraftClose={endDraft}
-        onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
-          entryRef: created.entryRef,
-          sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },
-          detailsTab,
-          signal: context.signal,
-        })} />;
-    }
-    return <></>;
+  if (draftEnded) return <></>;
+  if (draft.status === 'unavailable') return draft.notice;
+  if (draft.status === 'ready') {
+    const detailsTab = draft.shellProps.createDraft.originDiscussion && mount.kind === 'destination'
+      && mount.container === 'detailsTab' && mount.instanceKey
+      ? { destination: mount.destination, instanceKey: `${mount.instanceKey}:saved` }
+      : undefined;
+    const ownPage = mount.kind === 'destination' && mount.container === 'detailsTab';
+    return <TriageListShell tasksPage {...(ownPage ? { draftPage: true as const } : {})} {...draft.shellProps} onCreateDraftClose={endDraft}
+      onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
+        entryRef: created.entryRef,
+        sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },
+        detailsTab,
+        signal: context.signal,
+      })} />;
   }
 
   if (detailsAddress !== null) {

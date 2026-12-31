@@ -28,11 +28,12 @@ export type TriageTaskDraftLaunchState =
  */
 export function useTriageTaskDraftLaunch(
   launchInput: unknown,
+  tabDraftId?: string,
 ): TriageTaskDraftLaunchState {
   const scope = usePluginUiEphemeralSharedScope();
   const text = usePluginTranslation();
   const parsedDraft = TriageTaskDraftLaunchV1Schema.safeParse(launchInput);
-  const draftId = parsedDraft.success ? parsedDraft.data.draftId : null;
+  const draftId = parsedDraft.success ? parsedDraft.data.draftId : tabDraftId ?? null;
   const [dismissedDraftId, setDismissedDraftId] = React.useState<string | null>(
     null,
   );
@@ -54,7 +55,7 @@ export function useTriageTaskDraftLaunch(
     createDraft.discard();
     setDismissedDraftId(draftId);
   }, [createDraft, draftId]);
-  if (createDraft.status === 'unavailable')
+  if (createDraft.status === 'unavailable' && parsedDraft.success)
     return {
       status: 'unavailable',
       notice: (

@@ -82,10 +82,13 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     }), {});
 }
 
-function createDetailsTabProjection(targetKind: 'session' | 'app' = 'session') {
+function createDetailsTabProjection(
+    targetKind: 'session' | 'app' = 'session',
+    destination = { pluginId: 'com.example.viewer', localId: 'workspace-file' },
+) {
     const binding = normalizePluginUiDestinationBindingV1({
-        pluginId: 'com.example.viewer',
-        destinationId: 'workspace-file',
+        pluginId: destination.pluginId,
+        destinationId: destination.localId,
         rendererId: 'workspace-file-renderer',
         container: 'detailsTab',
         target: targetKind === 'app' ? { kind: 'app' } : { kind: 'session', sessionIdPath: '/session/id' },
@@ -93,11 +96,11 @@ function createDetailsTabProjection(targetKind: 'session' | 'app' = 'session') {
     });
     if (!binding) throw new Error('details-tab binding fixture must be admitted');
     const placement = {
-        id: 'surfacePlacement:com.example.viewer:workspace-file',
-        pluginId: 'com.example.viewer',
+        id: `surfacePlacement:${destination.pluginId}:${destination.localId}`,
+        pluginId: destination.pluginId,
         occurrenceId: 'com-example-viewer-occurrence',
         contributionKind: 'surfacePlacement' as const,
-        descriptorId: 'workspace-file',
+        descriptorId: destination.localId,
         binding,
         target: binding.target,
         renderer: { kind: 'reactNative', contributionId: 'workspace-file-renderer' },
@@ -114,7 +117,7 @@ function createDetailsTabProjection(targetKind: 'session' | 'app' = 'session') {
             executionOrigin: {
                 serverIdentityId: 'srv_account_one',
                 materializationRef: {
-                    pluginId: 'com.example.viewer',
+                    pluginId: destination.pluginId,
                     machineId: 'machine-1',
                     materializationId: 'viewer-install-1',
                 },
@@ -1378,6 +1381,50 @@ describe('a launched Details tab settling its mount', () => {
             ?.createMountedHostApiHandlers?.({ isCurrent: () => true }).handlers;
         expect(await settleOn(handlers, { kind: 'cancelled' })).toBeNull();
         expect(closeTab).toHaveBeenCalledExactlyOnceWith(details.tab.key);
+    });
+
+    it.each(['phone', 'tablet'] as const)('closes the Discussion draft when its remounted %s Details surface settles', async formFactor => {
+        const destination = { pluginId: 'happier.triage', localId: 'discussion-task-details' };
+        const { placement, projection } = createDetailsTabProjection('app', destination);
+        const instanceKey = 'draft-1';
+        const launchInput = { v: 1, kind: 'createTask', draftId: instanceKey };
+        const closeTab = vi.fn();
+        const initial = createDetailsRenderInput();
+        const scope = { kind: 'global' as const };
+        const details: DetailsSurfaceRenderInputV1 = {
+            ...initial, scope, descriptor: { ...initial.descriptor, scope }, callbacks: { closeTab },
+            tab: { ...createPluginDetailsDestinationTab({ destination, instanceKey, title: 'New task' }), isPinned: true, isPreview: false },
+        };
+        let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging> | null = null;
+        function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
+        function Destination({ presentation }: Readonly<{ presentation: 'phone' | 'tablet' }>) {
+            const renderer = createPluginDetailsDestinationSurfaceRenderer({
+                targetKind: 'app', projection,
+                mount: { machineId: 'machine-1', serverId: runtime.serverId, platform: 'web', formFactor: presentation,
+                    projectionPhase: 'current', projectionInteractionEnabled: true },
+                renderFallback: () => null,
+            });
+            return renderer.render(details) as React.ReactElement | null;
+        }
+        const view = (presentation?: 'phone' | 'tablet') => React.createElement(PluginDetailsDestinationLaunchScope, null,
+            React.createElement(Launcher), presentation && React.createElement(Destination, { key: presentation, presentation }));
+        const screen = await renderScreen(view());
+        try {
+            await act(async () => {
+                if (!stage) throw new Error('Expected scoped Details launcher');
+                expect(stage({ placement, targetKind: 'app', instanceKey, input: launchInput })).not.toBeNull();
+            });
+            await screen.update(view('tablet'));
+            expect(screen.root.findByType(PluginSurfacePlacementHost).props.launchInput).toEqual(launchInput);
+            await screen.update(view('phone'));
+            if (formFactor === 'tablet') await screen.update(view('tablet'));
+            const host = screen.root.findByType(PluginSurfacePlacementHost);
+            expect(host.props.launchInput).toBeUndefined();
+            expect(await settle(host.props.binding, () => true, { kind: 'cancelled' })).toBeNull();
+            expect(closeTab).toHaveBeenCalledExactlyOnceWith(details.tab.key);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('delivers a message action launch to the phone Details scene across the Chat pane host', async () => {
