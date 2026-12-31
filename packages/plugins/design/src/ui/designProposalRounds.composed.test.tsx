@@ -651,3 +651,66 @@ it('advances the reviewed proposal when its requested adjustment arrives', async
     const secondDelivered = await home.resolveAttachment(secondSent.input.attachments![0]!);
     expect(JSON.parse(secondDelivered.attachments[0]!.context!)).toMatchObject({ parentMessageRef: result.message.messageRef });
 });
+
+
+it.each([['First', 'Second', 'the Ask'], ['Second', 'First', 'the Ask'], ['First', 'Second', 'more words in its Side Chat']] as const)(
+    'follows the newest Ask when replies arrive in the order %s, %s, the second after %s', async (firstReply, secondReply, after) => {
+        const inputIds = { First: 'first-input', Second: 'second-input' };
+        const home = await createDesignMixFixture({
+            proposalSessionId: session.sessionId,
+            sessionSendReceipt: write => ({ status: 'accepted',
+                localId: write.message === 'First request' ? inputIds.First : write.message === 'Second request' ? inputIds.Second : 'follow-up-input' }),
+            proposalReplySource: localId => ({
+                sourceSessionId: localId?.startsWith('make-Other') ? 'another-maker' : session.sessionId,
+                sourceInputId: localId === 'make-First' ? inputIds.First : after === 'the Ask' ? inputIds.Second : 'typed-in-its-side-chat',
+            }),
+        });
+        onTestFinished(home.dispose);
+        const first = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('Opening idea'), target: target() } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
+        const parent = first.firstMessage.messageRef;
+        let notify!: (event: MountedAction) => void;
+        const view = surface();
+        await act(async () => { view.detach = mountDesignEditor({
+            element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'details', canEdit: true, onStatus: vi.fn(),
+            executeAction: homeActions(home), opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
+            initialProposalRef: parent, refinement: true,
+            hostApi: { publishCurrentUiContext: vi.fn(), openSideChat: vi.fn(async () => {}),
+                watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
+        }); });
+
+        for (const name of ['First', 'Second']) {
+            await view.askAgain(`${name} request`);
+            const sent = home.sends.at(-1)!;
+            expect(sent.session).toEqual(session);
+            const [attachment] = (await home.resolveAttachment(sent.input.attachments![0]!)).attachments;
+            expect(JSON.parse(attachment!.context!)).toMatchObject({ parentMessageRef: parent, target: target() });
+        }
+
+        expect(home.sends.map(({ input }) => input.text)).toEqual(['First request', 'Second request']);
+
+        let reviewed = 'Opening idea';
+        let latestRef!: ProposalRef;
+        for (const reply of ['Other', firstReply, secondReply, 'Other later'] as const) {
+            const proposed = { ...change(reply), target: target(), parentMessageRef: parent };
+            const result = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, proposed as Invocation) as { message: { messageRef: ProposalRef } };
+            await act(async () => notify({ action: DESIGN_ACTION_IDS.proposalsCreate, input: proposed as JsonValue, result }));
+            if (reply === 'Second') {
+                reviewed = reply;
+                latestRef = result.message.messageRef;
+            }
+            expect.soft(view.element.querySelector('.dce-propchanges .why')?.textContent).toContain(reviewed);
+        }
+        expect(home.revisions.get(ref.artifactId)).toEqual(revision);
+
+        await view.askAgain('Follow-up request');
+        const followUp = home.sends.at(-1)!;
+        expect(followUp).toMatchObject({ session, input: { text: 'Follow-up request' } });
+        const [attachment] = (await home.resolveAttachment(followUp.input.attachments![0]!)).attachments;
+        expect(JSON.parse(attachment!.context!)).toMatchObject({ parentMessageRef: latestRef });
+
+        const other = [...view.element.querySelectorAll('button')].find(button => button.textContent?.includes('proposed a change · Review'));
+        expect(other).toBeDefined();
+        await act(async () => other!.click());
+        expect(view.review()).toContain('Other later');
+    },
+);

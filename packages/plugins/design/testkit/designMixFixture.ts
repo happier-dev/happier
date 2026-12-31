@@ -60,7 +60,7 @@ export function work(text: string, address = pinned('fixture')) {
     });
 }
 
-export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, designBuilds, reviewedHandoffInput }: {
+export async function createDesignMixFixture({ team = false, firstVariant = pinned('first'), targetSession = session, proposalSessionId, pictures = [], fontFaces = [], beforeAction, sessionSendRefusal, sessionSendReceipt, proposalReplySource, designBuilds, reviewedHandoffInput }: {
     team?: boolean;
     designBuilds?: PluginAccountActionContext['services']['designBuilds'];
     targetSession?: ActionSessionAddressV1;
@@ -71,7 +71,9 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
     beforeAction?: (id: string) => Promise<void> | void;
     reviewedHandoffInput?: JsonValue;
     sessionSendRefusal?: () => ActionExecuteFailure | undefined;
-    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>;
+    sessionSendReceipt?: Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>
+        | ((write: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0]) => Awaited<ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>>);
+    proposalReplySource?: (localId: string | null | undefined) => { sourceSessionId: string; sourceInputId: string };
     firstVariant?: ReturnType<typeof pinned>;
 } = {}) {
     const accountScope = { serverId, accountId: 'requester' };
@@ -172,6 +174,7 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
             const refusal = sessionSendRefusal?.();
             if (refusal) return refusal;
             messageWrites.push(write);
+            if (typeof sessionSendReceipt === 'function') return sessionSendReceipt(write);
             return sessionSendReceipt ?? { status: 'accepted', localId: 'pending' };
         },
     });
@@ -286,8 +289,10 @@ export async function createDesignMixFixture({ team = false, firstVariant = pinn
                     const thread = threads.get(reply.discussionId);
                     const seq = (thread?.messages.length ?? 1) + 1;
                     const messageId = seq === 2 ? 'proposal-message' : `proposal-message-${seq}`;
+                    const source = proposalReplySource?.(reply.localId);
                     const producerV1 = proposalSessionId && 'docEditProposalDispositionV1' in disposition(reply.content)
-                        ? { v: 1, kind: 'agent', sessionId: proposalSessionId } : null;
+                        ? { v: 1, kind: 'agent', sessionId: source?.sourceSessionId ?? proposalSessionId,
+                            ...(source ? { sourceSession: { ...source, sourceTurnId: `turn-${seq}`, via: 'action' } } : {}) } : null;
                     const posted = DiscussionPostResultV1Schema.parse({
                         v: 1, serverId, messageSeq: seq,
                         message: { id: messageId, seq, discussionId: reply.discussionId, createdAt: thread ? nextAt() : 2,

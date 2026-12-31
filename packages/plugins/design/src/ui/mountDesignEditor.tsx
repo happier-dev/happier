@@ -581,7 +581,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let discussionChanges = 0;
   let selectedThread: ReturnType<typeof DiscussionMessageRefV1Schema.parse> | undefined;
   /** The agent proposes in Refine and while Studio awaits a decision on an adjustment. */
-  type ProposalContinuation = Pick<DesignProposalReviewItem, 'ref' | 'target'> & { adjustment?: DesignProposalReviewItem['ref'] };
+  type ProposalContinuation = Pick<DesignProposalReviewItem, 'ref' | 'target'> & {
+    adjustment?: DesignProposalReviewItem['ref'];
+    /** Who was asked. Another maker's proposal waits in the list for its own Review. */
+    sessionId?: string;
+    /** The Ask as its Session received it, and the Asks it took over from: a late answer to one of those is not this one's. */
+    inputId?: string;
+    replaces?: ProposalContinuation;
+  };
   let continuation: ProposalContinuation | undefined;
   const isProposing = () => input.refinement === true || continuation !== undefined;
   let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
@@ -971,6 +978,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return () => { lifetime.abort(); void dispose?.(); };
   }
 
+  function answersContinuation({ producerV1: producer }: DiscussionOpenedMessageV1, asked: ProposalContinuation) {
+    const agent = producer?.kind === 'agent' ? producer : undefined;
+    if (asked.sessionId !== undefined && agent?.sessionId !== asked.sessionId) return false;
+    const cause = agent?.sourceSession?.sourceInputId;
+    for (let earlier = asked.replaces; earlier && cause; earlier = earlier.replaces) if (earlier.inputId === cause) return false;
+    return true;
+  }
+
   function storeMessage(discussion: Discussion, message: DiscussionOpenedMessageV1, order = ++messageOrder, reactionWriteStart?: number) {
     const present = discussion.messages.get(message.id);
     if (present && present.order > order) return false;
@@ -985,6 +1000,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const adjustment = continuation.adjustment && discussion.messages.get(continuation.adjustment.messageId);
       if (disposition === 'open' && message.replyTarget?.kind === 'message'
           && message.replyTarget.messageId === continuation.ref.messageId
+          && answersContinuation(message, continuation)
           && target?.baseRevision.bodyVersion === continuation.target.baseRevision.bodyVersion
           && pluginJsonValuesEqual({ ...target, baseRevision: continuation.target.baseRevision }, continuation.target)
           && (!adjustment || message.seq > adjustment.row.seq)) {
@@ -1912,7 +1928,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     const target = { ...proposal.target, ...nodeRef(proposal.target) };
     const previousContinuation = continuation;
-    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target };
+    const nextContinuation: ProposalContinuation = { ref: proposal.ref, target, sessionId: proposal.producerSessionId, replaces: previousContinuation };
     continuation = nextContinuation;
     const restoreContinuation = () => {
       if (continuation !== nextContinuation) return;
@@ -1934,6 +1950,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     const accepted = handoff.delivered && handoff.sendResult !== undefined;
     if (!accepted) restoreContinuation();
+    else if (handoff.sendResult && 'localId' in handoff.sendResult) nextContinuation.inputId = handoff.sendResult.localId;
     if (accepted && handoff.session && root && !observationSignal.aborted) {
       try {
         await host.openSideChat({ kind: 'existing', ...handoff.session, record: refinementRecord }, { signal: observationSignal });
