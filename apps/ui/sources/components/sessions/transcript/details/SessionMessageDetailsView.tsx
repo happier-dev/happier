@@ -21,6 +21,8 @@ import {
 } from '@/sync/domains/session/participants/deriveSessionParticipantTargets';
 import { resolveSessionSubagentVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 import { deriveExecutionRunPollingRefreshKey } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
+import { deriveEndedSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
+import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
 import type { SessionParticipantTarget } from '@/sync/domains/session/participants/participantTargets';
 import { shouldEnableExecutionRunPolling } from '@/sync/domains/session/participants/shouldEnableExecutionRunPolling';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -235,13 +237,20 @@ function ToolCallDetailsView(props: Readonly<{
         });
     }, [accountScope, committedMessages, focusedTool, props.message.children, props.session, listedExecutionRuns]);
 
-    const participantTargets = React.useMemo(() => {
-        return props.recipientOverride
-            ? ensureAutoRecipientTarget([], props.recipientOverride)
-            : ensureAutoRecipientTarget(baseParticipantTargets, autoRecipient);
-    }, [autoRecipient, baseParticipantTargets, props.recipientOverride]);
+    const helpers = React.useMemo(() => props.recipientOverride ? [] : deriveSessionSubagents({
+        accountScope, session: props.session, messages: committedMessages, activeExecutionRuns: listedExecutionRuns,
+    }), [accountScope, committedMessages, listedExecutionRuns, props.recipientOverride, props.session]);
+    const endedRecipients = React.useMemo(() => deriveEndedSessionSubagentRecipients(helpers), [helpers]);
 
-    const recipientState = useSessionRecipientState({ targets: participantTargets, autoRecipient });
+    const participantTargets = React.useMemo(() => {
+        if (props.recipientOverride) return ensureAutoRecipientTarget([], props.recipientOverride);
+        // The roster decides about a helper it knows: one that isn't at work must not count as reachable here.
+        const known = autoRecipient?.kind === 'agent_team_member'
+            && helpers.some(({ recipient }) => recipient && participantRecipientsMatch(recipient, autoRecipient));
+        return known ? baseParticipantTargets : ensureAutoRecipientTarget(baseParticipantTargets, autoRecipient);
+    }, [autoRecipient, baseParticipantTargets, helpers, props.recipientOverride]);
+
+    const recipientState = useSessionRecipientState({ targets: participantTargets, autoRecipient, endedRecipients });
     const routingControls = useSessionAgentInputRoutingControls({
         isReadOnly: !canShowComposer,
         participantTargets,
@@ -270,6 +279,7 @@ function ToolCallDetailsView(props: Readonly<{
             canSendMessages={interaction.canSendMessages}
             recipient={recipientState.recipient}
             recipientUnreachable={recipientState.recipientUnreachable}
+            recipientEnded={recipientState.recipientEnded}
             requestsOfRunId={executionRunRecipient?.runId}
             executionRunRequestedAction={recipientState.executionRunRequestedAction}
             onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}

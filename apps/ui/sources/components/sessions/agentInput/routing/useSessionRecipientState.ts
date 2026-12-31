@@ -223,13 +223,10 @@ export function useSessionRecipientState(params: Readonly<{
         if (persistedRouting?.recipient?.kind === 'execution_run') return persistedRouting.recipient;
         if (manualRecipient) return manualRecipient;
         if (didManualOverride) return null;
-        const auto = params.autoRecipient;
-        if (!auto) return null;
-        if (!isParticipantRecipientAvailable({ targets: params.targets, recipient: auto })) return null;
-        return auto;
-    }, [didManualOverride, manualRecipient, params.autoRecipient, params.targets, persistedRouting]);
+        return params.autoRecipient;
+    }, [didManualOverride, manualRecipient, params.autoRecipient, persistedRouting]);
 
-    // The roster says who may be chosen now; it never undoes a choice, or the message would go to the parent Agent.
+    // The roster says who may be chosen now; it never undoes a choice or the page's own recipient, or the message would go to the parent Agent.
     // Pending decides whether a Run can take one.
     const recipientUnreachable = effectiveRecipient !== null && effectiveRecipient.kind !== 'execution_run'
         && !isParticipantRecipientAvailable({ targets: params.targets, recipient: effectiveRecipient });

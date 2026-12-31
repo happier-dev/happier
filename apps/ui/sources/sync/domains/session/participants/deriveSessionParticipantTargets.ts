@@ -7,6 +7,7 @@ import { resolveSessionSubagentAutoRecipient } from '@/sync/domains/session/suba
 import { deriveSessionSubagentRecipients } from '@/sync/domains/session/subagents/deriveSessionSubagentRecipients';
 import { deriveSessionSubagents } from '@/sync/domains/session/subagents/deriveSessionSubagents';
 import type { SessionSubagentActiveExecutionRunState } from '@/sync/domains/session/subagents/types';
+import { readSessionOwnWorkEnd } from '@/sync/domains/session/control/sessionStopHold';
 import { deriveProviderParticipantTargets } from '@/sync/domains/session/providers/sessionProviderBehaviorRegistry';
 
 import type { SessionParticipantTarget } from './participantTargets';
@@ -22,6 +23,8 @@ export function deriveSessionParticipantTargets(params: Readonly<{
         canControlExecutionRuns: params.canControlExecutionRuns !== false,
     });
     const targets = [...deriveSessionSubagentRecipients(subagents)];
+    // A whole team lives in the Session's own process, as its members do.
+    if (readSessionOwnWorkEnd(params.session, Date.now()) !== null) return targets;
     return [
         ...deriveProviderParticipantTargets({
             accountScope: params.accountScope,

@@ -103,6 +103,7 @@ import { useComposerScopePluginPresentation } from '@/components/sessions/presen
 import { Modal } from '@/modal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/ComposerAuxiliaryFrame';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { randomUUID } from '@/platform/randomUUID';
 import {
@@ -207,6 +208,7 @@ type SessionParticipantComposerProps = Readonly<{
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
     recipientUnreachable?: boolean;
+    recipientEnded?: boolean;
     /** On an Execution Run's own page: the Run whose requests wait in this composer, whoever the message goes to. */
     requestsOfRunId?: string;
     executionRunRequestedAction?: PendingMessageRequestedActionV1;
@@ -356,7 +358,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         command: SpecialCommandType;
     } | null>(null);
     const { refuse: refuseUnreachableRecipient, notice: unreachableRecipientNotice } = useUnreachableRecipientRefusal({
-        recipient: props.recipient, unreachable: props.recipientUnreachable === true });
+        recipient: props.recipient, unreachable: props.recipientUnreachable === true, ended: props.recipientEnded });
     const readSubmittedCount = () => detachedRunComposer ? participantComposerDocumentOwner.readSubmitted?.().size ?? 0 : 0;
     const submittedCount = React.useSyncExternalStore(participantComposerDocumentOwner.observe, readSubmittedCount, readSubmittedCount);
     const { onDraftRetentionChange } = props;
@@ -1203,7 +1205,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         : resolveActionExecutionErrorMessage(sendFailure, t('errors.failedToSendMessage'))}
                     diagnosticCode={typeof sendFailure === 'string' ? undefined : sendFailure.errorCode} />
             ) : null}
-            {unreachableRecipientNotice}
+            {unreachableRecipientNotice ? <ComposerAuxiliaryFrame>{unreachableRecipientNotice}</ComposerAuxiliaryFrame> : null}
             <ParticipantAgentInput
                 requestsOfRunId={props.sessionId === null ? undefined : props.requestsOfRunId}
                 statusRegions={participantComposerPresentation.statusRegions}
