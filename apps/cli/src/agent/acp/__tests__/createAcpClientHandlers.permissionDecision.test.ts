@@ -578,14 +578,14 @@ describe('Gemini ACP permission publication', () => {
       toolCalls: handlerContext.toolCalls,
       lastSelectedPermissionOptionIdByToolCallId: new Map(),
     });
-    const answer = client.requestPermission({
+    const answer = Promise.resolve(client.requestPermission({
       sessionId,
       toolCall: { toolCallId, kind, title },
       options: [
         { optionId: 'allow_once', kind: 'allow_once', name: 'Allow once' },
         { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
       ],
-    });
+    }));
     try {
       const offer = await Promise.race([
         vi.waitFor(() => {
