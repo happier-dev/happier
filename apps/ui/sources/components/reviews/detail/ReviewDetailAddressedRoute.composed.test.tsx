@@ -20,6 +20,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { createDeferred } from '@/dev/testkit';
 import { chooseReviewRound } from '@/dev/testkit/harness/chooseReviewRound';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -89,7 +90,7 @@ async function addReviewHome(reviewId: string, accountId: string, summary: strin
         ...(runsWorkflows ? { hostedEscrowEnabled: false } : {}) });
     const currentRoundOrdinal = recorded.roundCount ?? 1;
     const rounds = Array.from({ length: currentRoundOrdinal }, (_, index) => ({
-        ordinal: index + 1, state: 'completed', startedAt: 1, finishedAt: 2,
+        ordinal: index + 1, state: 'completed', startedAt: index * 10 + 1, finishedAt: index * 10 + 2,
         reviewerIds: [], runs: [], summary, comparisonCapture, ...roundEvidence,
     }));
     const artifact = createPlainArtifactHttpFixture({
@@ -979,7 +980,7 @@ it('asks for the sign-in of the Team that shares the Review instead of saying it
     }
 });
 
-it('opens an editable Session handover from a saved Review whose worker is gone', async () => {
+it.each(['answers', 'fails'] as const)('opens an editable Session handover from a saved Review whose worker is gone when the pending page %s', async pendingPage => {
     const id = 'handover-review';
     const home = await addReviewHome(id, 'handover-home', 'Review the sync fix', true, Promise.resolve(), {
         target: { kind: 'machine', machineId: 'gone-machine' },
@@ -1019,17 +1020,19 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
             severity: 'high', category: 'correctness', filePath: 'src/emit.ts' },
     });
     const displayContinuation = createDeferred<void>();
-    const continuationIncludesHistory: boolean[] = [];
+    let firstPages = 0;
+    let continuations = 0;
     homes.answer(home.serverId, 'GET /v1/reviews/comments', { select: (_input, request) => {
         const query = new URL(request.url).searchParams;
-        if (!query.has('cursor')) return {
-            body: { items: [storePlainReviewCommentFixture(open), storePlainReviewCommentFixture(dismissed)], cursor: 'next-page' },
-        };
-        const includeHistory = query.get('includeHistory') === 'true';
-        continuationIncludesHistory.push(includeHistory);
+        if (!query.has('cursor')) {
+            firstPages += 1;
+            return { body: { items: [storePlainReviewCommentFixture(open), storePlainReviewCommentFixture(dismissed)], cursor: 'next-page' } };
+        }
+        continuations += 1;
+        if (continuations === 1 && pendingPage === 'fails') return { status: 500, body: { error: 'internal' }, respondAfter: displayContinuation.promise };
         return {
             body: { items: [storePlainReviewCommentFixture(later), storePlainReviewCommentFixture(fixed)], cursor: null },
-            ...(includeHistory ? { respondAfter: displayContinuation.promise } : {}),
+            ...(continuations === 1 ? { respondAfter: displayContinuation.promise } : {}),
         };
     } });
     const previous = storage.getState();
@@ -1044,7 +1047,22 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
         expect(screen.getTextContent()).not.toContain('Retry also duplicates events');
         await screen.pressByTestIdAsync('review-detail:more.trigger');
         await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:hand-over')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(continuations).toBe(1));
+        const firstPagesOfThePage = firstPages;
         await screen.pressByTestIdAsync('review-detail:hand-over');
+        // It reads everything itself and joins the page's own request for the second page.
+        await waitForHomeGovernance(() => expect(firstPages).toBeGreaterThan(firstPagesOfThePage));
+        expect(navigator.push).not.toHaveBeenCalled();
+        await act(async () => displayContinuation.resolve());
+        if (pendingPage === 'fails') {
+            // The shared failure is said, and pressing again reads anew.
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.error')));
+            expect(continuations).toBe(1);
+            expect(navigator.push).not.toHaveBeenCalled();
+            await screen.pressByTestIdAsync('review-detail:more.trigger');
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:hand-over')).not.toBeNull());
+            await screen.pressByTestIdAsync('review-detail:hand-over');
+        }
         await waitForHomeGovernance(() => expect(navigator.push).toHaveBeenCalledWith({
             pathname: '/new', params: expect.objectContaining({ draftServerId: home.serverId, draftAccountId: home.accountId }),
         }));
@@ -1056,7 +1074,9 @@ it('opens an editable Session handover from a saved Review whose worker is gone'
         expect(draft?.input).toEqual(expect.stringContaining('Reconnect before retrying: failed (checked) — Cursor reset'));
         expect(draft?.input).toEqual(expect.stringContaining('The next fetch drops the saved cursor.'));
         expect(draft?.input).toEqual(expect.stringContaining('The retry emits the event twice.'));
-        expect(continuationIncludesHistory).toEqual(expect.arrayContaining([true, false]));
+        if (pendingPage === 'answers') expect(continuations).toBe(1);
+        expect(draft?.input).toContain(`- ${t('reviewWalkthrough.detail.testers.place', { count: 1 })}: failed`);
+        expect(draft?.input).not.toContain('test-reviewer');
         expect(draft?.input).not.toEqual(expect.stringContaining('The retry wait was unbounded'));
         expect(draft?.input).not.toEqual(expect.stringContaining('Old diagnosis'));
         expect(draft?.selectedMachineId).toBeNull();
@@ -1154,19 +1174,35 @@ const LIMIT = { kind: 'exhausted', rounds: 4 };
 async function openImproveReview(id: string, runs: Readonly<Record<string, ImproveRun | 'unreachable'>>, viewer: 'starter' | 'colleague' = 'starter',
     reviewerOutcomes: ReviewArtifactBodyV1['rounds'][number]['reviewerOutcomes'] = [],
     computerOnline = true, roundCount = 1, activeHome?: { serverId: string; accountId: string },
-    initialHistory?: Parameters<typeof homes.answer>[2]) {
+    initialHistory?: Parameters<typeof homes.answer>[2], workerSessionId?: string) {
     const machineId = 'improve-machine';
     const accountId = `${id}-home`;
     const home = await addReviewHome(id, accountId, 'Review the totals', activeHome === undefined, Promise.resolve(), computerOnline ? undefined : {
         target: { kind: 'machine', machineId },
         input: { cwd: '/repo', comparisonId: 'e'.repeat(64), source: { kind: 'workingTree' } },
-    }, undefined, {
+    }, workerSessionId, {
         reviewerIds: ['step-1-reviewer-1'], reviewerOutcomes, runs: [{ kind: 'workflow', runId: IMPROVE_RUN }],
     }, true, { roundCount, findings: roundCount > 1 ? 2 : 1, requestedBy: { actorKind: 'person', accountId: viewer === 'starter' ? accountId : 'starter-account' } });
     homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    if (workerSessionId) {
+        // The Session is only listed; nobody opened it.
+        const row = createSessionListRenderableSessionFixture({ id: workerSessionId, serverId: home.serverId });
+        storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId,
+            [home.serverId]: { [row.id]: { ...row, metadata: { ...row.metadata!, flavor: 'claude' } } } } }));
+    }
+    const appearance = (roundOrdinal: number) => ({ roundOrdinal, reviewerId: 'step-1-reviewer-1', runId: `reviewer-run-${roundOrdinal}` });
+    const fixer = { kind: 'agent', agentId: 'claude', sessionId: 'worker-session' } as const;
     let currentFinding = buildReviewCommentFixture({
-        id: 'open-finding', reviewId: id, accountId: home.accountId, roundOrdinal: roundCount, findingIdentity: 'a'.repeat(64), reviewTriageStatus: 'accept',
-        appearances: [{ roundOrdinal: roundCount, reviewerId: 'step-1-reviewer-1', runId: 'reviewer-run-last' }],
+        id: 'open-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64), reviewTriageStatus: 'accept',
+        // With more rounds: marked fixed after round 1, and the last round found it again.
+        appearances: roundCount === 1 ? [appearance(1)] : [appearance(1), appearance(roundCount)],
+        ...(roundCount === 1 ? {} : { serverRevision: 3, transitions: [
+            { transitionId: 'found', toState: 'open', transitionedAt: 1, transitionedBy: { kind: 'plugin', pluginId: 'review' }, serverRevision: 1 },
+            { transitionId: 'fixed', fromState: 'open', toState: 'resolved', transitionedAt: 5, transitionedBy: fixer, serverRevision: 2,
+                reason: 'Rounds once, at the end.', evidence: [{ kind: 'commit', sha: 'c'.repeat(40) }] },
+            { transitionId: 'again', fromState: 'resolved', toState: 'open', transitionedAt: 25, transitionedBy: { kind: 'plugin', pluginId: 'review' },
+                serverRevision: 3, reason: 'Found again in round 3' },
+        ] }),
         finding: { id: 'rounding', title: 'Totals round twice', summary: 'Each line is rounded first.', severity: 'high', category: 'correctness' },
     });
     const addressedFinding = buildReviewCommentFixture({
@@ -1423,8 +1459,19 @@ it('keeps continuation and dismissal off an earlier round', async () => {
     } finally { await page.close(); }
 });
 
-it('carries only findings left open after the latest full recheck into handover', async () => {
-    const page = await openImproveReview('limit-handover-findings', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 3);
+it('names the listed Agent that worked on it in the ways on, without its Session being open', async () => {
+    const page = await openImproveReview('listed-worker', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter', [], true, 1,
+        undefined, undefined, 'worker-session');
+    try {
+        await page.says(t('reviewImprove.takeOverLine', { name: 'Claude' }));
+        await page.says(t('reviewImprove.anotherRoundLine', { name: 'Claude', count: 1 }));
+        expect(storage.getState().sessions['worker-session']).toBeUndefined();
+    } finally { await page.close(); }
+});
+
+it('hands over the open findings, the checks by reviewer name and what was already tried', async () => {
+    const page = await openImproveReview('limit-handover-findings', { [IMPROVE_RUN]: { state: 'succeeded', outcome: LIMIT } }, 'starter',
+        [{ reviewerId: 'step-1-reviewer-1', agentId: 'happier.agent.codex/codex', outcome: 'completed' }], true, 3);
     navigator.push.mockClear();
     try {
         await waitForHomeGovernance(() => expect(page.handOverDisabled()).toBe(false));
@@ -1446,7 +1493,17 @@ it('carries only findings left open after the latest full recheck into handover'
         expect(draft?.input).toContain('Totals round twice');
         expect(draft?.input).toContain('Check the subtotal before rounding.');
         expect(draft?.input).not.toContain('Check the totals.');
-        expect(draft?.input).not.toContain('Missing tax on export');
+        expect(draft?.input).toContain('- Codex: completed');
+        expect(draft?.input).not.toContain('step-1-reviewer-1');
+        const [before = '', open = ''] = draft?.input?.split('Open findings:') ?? [];
+        // A finding that is gone is part of what was tried, never of what is open.
+        expect(open).toContain('Totals round twice');
+        expect(open).not.toContain('Missing tax on export');
+        expect(before.split('Tried so far:\n')[1]?.trim().split('\n')).toEqual([
+            `- After round 1, Claude marked as fixed: Totals round twice (commit ${'c'.repeat(40)}). Rounds once, at the end.`,
+            expect.stringMatching(/^- Round 2, no longer found: .*Missing tax on export/u),
+            '- Round 3, found again: Totals round twice',
+        ]);
         expect(navigator.push.mock.calls.filter(([navigation]) => navigation.pathname === '/new')).toHaveLength(1);
     } finally { await page.close(); }
 });

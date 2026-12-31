@@ -2,16 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import { useSideChatRecordHistory } from '@/components/sessions/sideChat/useSideChatRecordHistory';
+import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
-import { useSessionSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { reviewHandoverRecord } from './reviewHandover';
 
 const MARK_PX = 34;
@@ -53,11 +51,8 @@ type ReviewHandedOverProps = Readonly<{
 /** Show who has the round, or offer the ways on once history confirms it is still open. */
 export function ReviewHandedOver({ scope, history, round, worker, children }: ReviewHandedOverProps) {
     const { sessionId, loading, failed, retry } = history;
-    const address = React.useMemo(() => sessionId === null ? [] : [{ sessionId, serverId: scope.serverId }], [scope.serverId, sessionId]);
-    useSessionContentDemand(address, { tag: 'reviews.handedOver', hydrate: 'unsettled', contentDemand: 'list-display' });
-    const agentId = useSessionSelector(sessionId ?? '', scope.serverId, session => session ? readSessionPresentationAgentId(session) : null);
-    const name = useSessionSelector(sessionId ?? '', scope.serverId, session => session ? readSessionAgentLabel(session) : null);
-    const holder = sessionId === null ? null : <ReviewHolderCard name={name ?? t('newSession.wizardSection.agent')} round={round} worker={worker}
+    const { agentId } = useTranscriptSessionIdentity(sessionId, scope.serverId);
+    const holder = sessionId === null ? null : <ReviewHolderCard name={agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent')} round={round} worker={worker}
         mark={<SessionAgentCatalogIdentityIcon agentId={agentId ?? ''} machineId={null} serverId={scope.serverId} size={MARK_PX} />} />;
     if (failed) return <>{holder}<ReviewHolderUnknown checking={loading} onRetry={retry} /></>;
     if (holder) return holder;

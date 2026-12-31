@@ -111,7 +111,6 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useReviewCompare } from './useReviewCompare';
-import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { useReviewNewRound } from './useReviewNewRound';
 import type { ReviewRoundChoice } from './ReviewRoundPicker';
 import { projectTryItExpectations, testersOf, type TryItSelection } from '../tryIt/tryItReport';
@@ -139,9 +138,10 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { useSessionSelector, useWorkflowRun } from '@/sync/store/hooks';
+import { useWorkflowRun } from '@/sync/store/hooks';
 import { useArtifactBody } from '@/components/artifacts/useArtifactBody';
-import { readSessionAgentLabel } from '@/components/sessions/companion/summary/useSessionSummaryModel';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
+import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useReviewImproveRun } from './useReviewImproveRun';
 import { ReviewHandedOver, useReviewHandoverHistory } from '../handover/ReviewHandedOver';
 import type { ReviewHandoverAttempt } from '../handover/reviewHandover';
@@ -842,9 +842,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     ? improveRun?.detail?.run.machineId ?? null : null;
   const { reachability: continuationMachineReachability } = useMachinePresenceSummary(scope?.serverId, continuationMachineId, binding);
   const workerSessionId = detail.data?.review.sourceSessionId ?? '';
-  const workerName = useSessionSelector(workerSessionId, scope?.serverId, session => session ? readSessionAgentLabel(session) : null)
-    ?? t('newSession.wizardSection.agent');
-  const workerAgentId = useSessionSelector(workerSessionId, scope?.serverId, session => session ? readSessionPresentationAgentId(session) : null);
+  const { agentId: workerAgentId } = useTranscriptSessionIdentity(presented && workerSessionId ? workerSessionId : null, scope?.serverId ?? null);
+  const workerName = workerAgentId ? resolveAgentCatalogTitle(workerAgentId) : t('newSession.wizardSection.agent');
   const decide = React.useCallback((target: ReviewFindingDecisionTarget, decision: 'accept' | 'reject' | 'defer') =>
     comments.decide(target.comment.id, decision), [comments.decide]);
   const keepQuestion = React.useCallback((target: ReviewFindingDecisionTarget, body: string, clientMutationId?: string) =>

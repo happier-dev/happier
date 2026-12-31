@@ -7,8 +7,11 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
@@ -16,6 +19,7 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { SessionAgentCatalogIdentityIcon } = await import('@/components/sessions/presentation/SessionAgentCatalogIdentityIcon');
 const { ReviewLimitReached } = await import('../detail/ReviewLimitReached');
 const { useReviewHandoverHistory } = await import('./ReviewHandedOver');
 const { reviewHandoverRecord } = await import('./reviewHandover');
@@ -61,6 +65,27 @@ it('waits for handover history and offers Give only after retry confirms it is e
     } finally {
         releaseRead.resolve();
         await screen.unmount();
+    }
+});
+
+it.each([
+    { layout: 'older', metadataLayoutVersion: 0 }, { layout: 'current', metadataLayoutVersion: 1 },
+])('names the Agent that has it from its Session list row ($layout layout), without that Session being open', async ({ layout, metadataLayoutVersion }) => {
+    const scope = await addHome(`listed-holder-${layout}`);
+    homes.answer(scope.serverId, path, { body: { sessions: [{ sessionId: 'listed-holder', createdAt: 1 }], nextCursor: null } });
+    const row = createSessionListRenderableSessionFixture({ id: 'listed-holder', serverId: scope.serverId, metadataLayoutVersion });
+    const previous = storage.getState().sessionListRowsByServerId;
+    storage.setState({ sessionListRowsByServerId: { ...previous,
+        [scope.serverId]: { [row.id]: { ...row, metadata: { ...row.metadata!, flavor: 'claude' } } } } });
+    const screen = await renderScreenWithHappierUi(<Limit scope={scope} />);
+    try {
+        await waitForHomeGovernance(() => expect(screen.findHostByTestId(holderTestId)).not.toBeNull());
+        expect(storage.getState().sessions['listed-holder']).toBeUndefined();
+        expect(screen.getTextContent()).toContain(t('reviewImprove.hasIt', { name: 'Claude' }));
+        expect(screen.findByType(SessionAgentCatalogIdentityIcon).props.agentId).toBe('claude');
+    } finally {
+        await screen.unmount();
+        storage.setState({ sessionListRowsByServerId: previous });
     }
 });
 

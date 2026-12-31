@@ -12,7 +12,7 @@ import { isExecutionRunActive } from '@happier-dev/protocol/execution/runs/respo
 import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import type { ReviewQuestion } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import type { PluginUiNewSessionSeedV1 } from '@happier-dev/protocol/plugins/ui';
-import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { isReviewFindingFixedV1, readReviewFindingFixCommitV1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1, type ReviewTriageStatus } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 import { ReviewCommentListResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { readReviewFindingFixCheckV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
@@ -22,7 +22,7 @@ import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtif
 import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { formatCodeCommitShortOid } from '@/components/projects/files/code/codeEntryHistoryPresentation';
-import { reviewHandoverRecord, type ReviewHandover } from '../handover/reviewHandover';
+import { describeReviewFixesSoFar, reviewHandoverRecord, type ReviewHandover } from '../handover/reviewHandover';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
@@ -898,9 +898,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         openingHandover.current = true;
         setError(null);
         try {
-            // The draft starts from saved Review evidence, regardless of which finding pages the screen has read.
+            // The draft starts from saved Review evidence, regardless of which finding pages the screen has read. The
+            // fixed findings are only in the history.
             const [comments, firstRun] = await Promise.all([
-                followUpExecution.executeValue('reviews.comments.list', { reviewId, allPages: true }),
+                followUpExecution.executeValue('reviews.comments.list', { reviewId, includeHistory: true, allPages: true }),
                 firstWorkflowRunId ? followUpExecution.execute(WORKFLOW_RUN_GET_ACTION_ID_V1,
                     { runId: firstWorkflowRunId, includeUsage: false }).catch(() => null) : null,
             ]);
@@ -910,15 +911,20 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 decodeLegacyReviewStartInput(accepted?.acceptedContext.inputs.reviewInput),
             ).data?.instructions;
             const { items } = ReviewCommentListResponseV1Schema.parse(comments);
-            const { rows, unavailableFindings } = projectReviewFindingRoots(reviewId, items, round.ordinal);
+            const { rows, unavailableFindings } = projectReviewFindingRoots(reviewId,
+                items.filter(comment => !comment.tombstone && !comment.flags.redacted), round.ordinal);
+            const someUnavailable = unavailableFindings.some(({ state }) => !REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.some(ended => ended === state));
             const roundContext = { ...round, reviewId, roundOrdinal: round.ordinal };
             const openFindings = rows.filter(({ comment }) => isOpenReviewFinding({
                 appearance: projectReviewFindingRoundStatusV1(comment, roundContext, rounds),
                 decision: readReviewFindingDecision(comment.reviewTriageStatus, comment.state),
                 fixed: isReviewFindingFixedV1(comment.state),
             }));
+            const tried = describeReviewFixesSoFar(reviewId, rounds, rows.filter(({ comment }) =>
+                readReviewFindingDecision(comment.reviewTriageStatus, comment.state) !== 'reject'));
+            const roster = reviewRosterOf(rounds);
             const checks = round.reviewerOutcomes?.flatMap(reviewer => [
-                `- ${reviewer.displayName ?? reviewer.reviewerId}: ${reviewer.outcome}`,
+                `- ${reviewRoundReviewerName(round, reviewer.reviewerId, roster)}: ${reviewer.outcome}`,
                 ...(reviewer.tryIt?.steps.map(step => {
                     const verification = step.verification ? ` (${step.verification})` : '';
                     const detail = step.observed ?? step.reason;
@@ -935,9 +941,10 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 inPlaceCapture ? `Use the current branch in ${inPlaceCapture.input.cwd}.` : null,
                 round.reviewedHead ? `Reviewed commit: ${round.reviewedHead}` : null,
                 checks.length ? `Recorded checks:\n${checks.join('\n')}` : null,
+                tried,
                 openFindings.length ? `Open findings:\n${openFindings.map(({ finding, comment }) =>
                     `- ${finding.title}${finding.filePath ? ` (${finding.filePath})` : ''}: ${readReviewFindingRevisedBodyV1(comment) ?? finding.summary}`).join('\n')}` : null,
-                unavailableFindings.length ? 'Some saved findings could not be opened.' : null,
+                someUnavailable ? 'Some saved findings could not be opened.' : null,
             ].filter(Boolean).join('\n\n');
             const placement = inPlaceCapture ? {
                 ...buildProjectNewSessionSeed({ serverId: scope.serverId, machineId: inPlaceCapture.target.machineId, rootPath: inPlaceCapture.input.cwd }),
