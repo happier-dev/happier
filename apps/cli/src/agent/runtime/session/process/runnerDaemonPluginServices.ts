@@ -507,6 +507,12 @@ export function readRunnerDaemonMemberTranscriptFilesystem(services: PluginServi
     return memberTranscriptFilesystems.get(services);
 }
 
+/** Carry the invocation's private filesystem reader when its host narrows the Action service. */
+export function carryRunnerDaemonMemberTranscriptFilesystem(source: PluginServices, bound: PluginServices): void {
+    const reader = memberTranscriptFilesystems.get(source);
+    if (reader) memberTranscriptFilesystems.set(bound, reader);
+}
+
 export async function prepareRunnerDaemonPluginServices(
     input: Readonly<{
         invocationId: string;

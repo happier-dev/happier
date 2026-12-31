@@ -6622,10 +6622,20 @@ round settlement, including cancellation when the Session exits. On a shared
 Machine, Home verifies the finding signature against the installation in that
 Account's committed Session placement before applying ordinary Review access.
 
-In 0.3 development, a detached Workflow verifier can read durable findings and
-write verdicts through the installed Account's Review ports when Home admitted
-that Account as the Workflow requester. Its child Action carries that admission.
-A guest Workflow needs its own requester-scoped Review access on a shared Machine.
+An attached or detached Run admitted with `review` intent can contribute
+findings, suggestions and evidence on its Review. This includes a Judge launched
+with that intent. Accept, Reject and legacy Dismiss return
+`permission_exceeds_ceiling` through the Run's Actions. When a custom Role
+selects a generic Run intent, Review Start groups its result for display and
+the Run keeps its generic admission. An ordinary Session Agent, including a
+correcting lead or implementer, can decide within the person's existing Review
+access. A command entered directly in a shell uses the person's existing command
+authority.
+
+A signed Workflow verifier can read durable findings, record advice, and report
+that a checked fix still needs work through the Review ports Home admitted for
+the requester. Its child Action carries that admission. A guest Workflow needs
+its own requester-scoped Review access on a shared Machine.
 
 In unreleased 0.3, `readReviewFindingDecisionV1` projects a dismissed comment as Ignore even when a transition retained an older acceptance. UI decisions and Apply selection consume this projection without rewriting the saved status or hiding the finding. Choosing Implement again uses the existing transition to reopen the comment; a pending choice keeps its optimistic presentation. Resolved comments retain their existing status mapping. This correction changes no wire or persisted format; matching development Protocol and UI readers consume the shared projection.
 

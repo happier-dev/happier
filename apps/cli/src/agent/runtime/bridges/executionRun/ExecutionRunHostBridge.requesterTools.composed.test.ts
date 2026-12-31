@@ -30,6 +30,11 @@ import { createActionExecutor, readReviewStartActionResultV1 } from '@happier-de
 import { applyAcpSessionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
+import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
+import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema,
+  ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
+import { REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { accountSettingsParse, SessionMetadataTuplePatchV1Schema, type ActionExecutorDeps } from '@happier-dev/protocol';
@@ -272,6 +277,81 @@ it.each([
       }
     } finally { await parent.close(); }
   } });
+}, 60_000);
+
+it('keeps the finding open when an attached reviewer tries to accept', async () => {
+  const { updateMachineRegistration } = await import('@/daemon/machineIdentity/machineRegistrationStore');
+  await updateMachineRegistration(() => ({ machineId: 'admitted-machine' }));
+  const comment = ReviewCommentV1Schema.parse({
+    v: 1, id: 'finding', accountId: 'alice', sessionId: 'admitted-session', workspace: { machineId: 'admitted-machine', path: '/repository' },
+    findingIdentity: 'a'.repeat(64), body: 'A finding requiring a decision', bodyVersion: 1, edits: [],
+    anchor: { kind: 'file', filePath: 'review.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+    author: { kind: 'user', userId: 'alice' }, state: 'open', flags: {}, dispositions: {},
+    threadId: 'finding', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1,
+  });
+  const { structural, sensitive } = splitReviewCommentV1(comment);
+  let finding = { v: 1 as const, structural,
+    sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) };
+  let prepared: typeof structural | undefined;
+  const transition = { workspace: comment.workspace!, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open',
+    toState: 'open', reviewTriageStatus: 'accept', clientMutationId: 'session-verdict' } as const;
+
+  await withAdmittedSessionRun({ resume: true, parentPermissionMode: 'yolo', tools: accountTools,
+    parentMetadata: { machineId: 'admitted-machine' },
+    registerHomeRoutes(home, owner) {
+      registerHomeRoutes(home, owner);
+      home.get('/v1/reviews/comments', async () => ({ items: [finding], cursor: null }));
+      home.post('/v1/reviews/comments/mutations/prepare', async request => {
+        const principal = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
+          String(request.headers[REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
+        expect(principal).toMatchObject({ actor: { kind: 'agent', sessionId: 'admitted-session' }, proof: { method: 'POST' } });
+        const body = ReviewCommentPrepareMutationRequestV1Schema.parse(request.body);
+        const { records, failed } = deriveReviewCommentStructuralMutationV1({ mutation: body.mutation, accountId: 'alice',
+          actor: principal.actor, current: [finding.structural], runtime: { now: () => 2, createId: prefix => `${prefix}-1` } });
+        prepared = records[0]?.structural;
+        return { v: 1, request: body, receipt: 'session-verdict', failed, replayed: false,
+          records: records.map(item => ({ ...item, previous: { structural: finding.structural,
+            source: { v: 1, layout: 'canonical_v1', envelope: finding.sensitiveEnvelope } } })) };
+      });
+      home.post('/v1/reviews/comments/mutations/commit', async request => {
+        const commit = ReviewCommentCommitMutationRequestV1Schema.parse(request.body);
+        const updated = commit.records[0];
+        if (!prepared || updated?.commentId !== prepared.id) throw new Error('Review transition was not prepared');
+        finding = { v: 1, structural: prepared, sensitiveEnvelope: updated.sensitiveEnvelope };
+        return { v: 1, comments: [finding], failed: [], replayed: false };
+      });
+    },
+    async run(fixture) {
+      const sessionAgent = await openSessionAgent(fixture, 'alice');
+      try {
+        const reviewerAnswered: string[] = [];
+        const failures = serveRunAgents(fixture, async tools => {
+          const denied = await call(tools, 'reviews.comments.transition', transition);
+          expect(denied).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+          reviewerAnswered.push(denied.text);
+          const triage = await call(tools, 'execution.run.action', { sessionId: 'admitted-session', runId: 'stale-review-run',
+            actionId: 'review.triage', input: { findings: [{ id: 'existing', commentId: 'finding', status: 'accept' }] } });
+          expect(triage).toMatchObject({ isError: true, text: expect.stringContaining('permission_exceeds_ceiling') });
+        }, { summary: 'Reviewed.', overviewMarkdown: 'Reviewed.', findings: [], questions: [], assumptions: [] });
+        const launch = await call(sessionAgent.client, 'execution.run.start', {
+          intent: 'review', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Review the code.',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          modelSelection: null, connectedServices: null,
+        });
+        expect(launch, launch.text).toMatchObject({ isError: false });
+        const { runId } = ExecutionRunStartResponseSchema.parse(JSON.parse(launch.text));
+        await vi.waitFor(async () => expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+          { callerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } }), { timeout: 30_000 });
+        expect(failures).toEqual([]);
+        expect(reviewerAnswered).toHaveLength(1);
+        expect(finding.structural).toMatchObject({ state: 'open', serverRevision: 1 });
+        expect(finding.structural.reviewTriageStatus).toBeUndefined();
+
+      } finally {
+        await sessionAgent.close();
+      }
+    },
+  });
 }, 60_000);
 
 it('runs a read-only planning helper, returns its plan, and refuses writes or another launch', { timeout: 60_000 }, async () => {

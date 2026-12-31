@@ -50,6 +50,7 @@ import {
     type NativeAgentSessionContextLeaseFactory,
 } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
 import { decideExecutionRunRolePolicy } from '@/agent/runtime/bridges/executionRun/rolePolicy';
+import { bindReviewRunActionAdmission } from '@/agent/runtime/bridges/executionRun/reviewRunActionAdmission';
 import { readSavedReviewDocument } from '@/agent/executionRuns/profiles/review/savedReviewDocument';
 import { createLazyExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/hostRuntime/lazy';
 import type { ExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/executionRunHostRuntime';
@@ -575,7 +576,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             ? runtimeRegistry.createAgentInvocationServices.bind(runtimeRegistry)
                             : params.createNativeAgentInvocationServices;
                         const projectInvocations = new Set<ReturnType<typeof createRunnerAgentProjectLaunchInvocation>>();
-                        const createRunInvocationServices: CreateAgentInvocationServices | undefined = baseCreateRunInvocationServices
+                        const createInvocationServices: CreateAgentInvocationServices | undefined = baseCreateRunInvocationServices
                             ? async input => {
                                 const project = options.projectLaunchContext;
                                 const captured = project?.forRunLifetime?.(input.signal) ?? project;
@@ -637,6 +638,12 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                                 catch (error) { projectInvocations.delete(invocation); await invocation.disposeProjectAgentLaunch(); throw error; }
                             }
                             : undefined;
+                        // Both attached and detached Review/Judge Runs consume their own Action admission.
+                        const reviewActions = options.start?.intent === 'review' && createInvocationServices
+                            ? bindReviewRunActionAdmission(options.start.intentInput) : undefined;
+                        const createRunInvocationServices: CreateAgentInvocationServices | undefined = reviewActions && createInvocationServices
+                            ? async input => reviewActions(await createInvocationServices(input))
+                            : createInvocationServices;
                         const retainProjectLaunch = (runtime: ExecutionRunHostRuntime) => withExecutionRunHostRuntimeCleanup(runtime, async () => {
                             await Promise.all([...projectInvocations].map(invocation => invocation.disposeProjectAgentLaunch()));
                             projectInvocations.clear();

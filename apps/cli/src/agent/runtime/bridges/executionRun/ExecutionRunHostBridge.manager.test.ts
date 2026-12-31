@@ -1099,8 +1099,12 @@ function createReviewResumeRuntime(repairFollowUp = false): Readonly<{
 }
 
 describe('ExecutionRunManager (review intent)', () => {
-  it.each([{ mode: 'round', checkFix: false }, { mode: 'fix', checkFix: true }])(
-    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix }) => {
+  it.each([
+    { mode: 'round', checkFix: false, decides: false },
+    { mode: 'fix', checkFix: true, decides: false },
+    { mode: 'advisory review', checkFix: false, decides: true },
+  ])(
+    'carries the Team $mode verifier from the detached Run launch into native MCP', async ({ checkFix, decides }) => {
     vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const [
@@ -1120,7 +1124,7 @@ describe('ExecutionRunManager (review intent)', () => {
       import('@/session/actions/createCliActionDeps'), import('@/daemon/workflows/workflowActionContext'),
     ]);
     const accountId = 'team-reviewer';
-    const custodianAccountId = 'installed-account';
+    const custodianAccountId = decides ? accountId : 'installed-account';
     const serverId = 'verifier-home';
     const serverIdentityId = 'srv_verifier_home';
     const serverHttpBaseUrl = 'https://verifier-home.test';
@@ -1140,7 +1144,8 @@ describe('ExecutionRunManager (review intent)', () => {
       sensitiveEnvelope: reviewComments.sealReviewCommentSensitiveEnvelopeV1({ structural, sensitive, mode: 'plain' }) };
     let requesterToken: string | undefined;
     const home = await createProjectSessionRuntimeFixture({ accountId, serverId, serverUrl: serverHttpBaseUrl, homeServerIdentityId: serverIdentityId,
-      accountSettings: settings, machineAccess: { custodianAccountId, role: 'manage' }, additionalAccountCredentials: [installedCredentials],
+      accountSettings: settings, machineAccess: { custodianAccountId, role: 'manage', ...(decides ? { admitted: true } : {}) },
+      ...(decides ? { credentials: installedCredentials } : { additionalAccountCredentials: [installedCredentials] }),
       async readAdditionalHttpResponse(url, request) {
         const path = new URL(url).pathname;
         if (path === '/v1/reviews/comments') {
@@ -1173,7 +1178,7 @@ describe('ExecutionRunManager (review intent)', () => {
       expect(config?.headers?.Authorization === `Bearer ${requesterToken}`).toBe(true);
       const principal = commentPrincipal.ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(
         String(config?.headers?.[commentPrincipal.REVIEW_COMMENT_PRINCIPAL_HEADER_V1]), 'base64url').toString('utf8')));
-      expect(principal).toMatchObject({ actor: { kind: 'workflow', runId: workflowRunId, executionRunId: openedRunId },
+      expect(principal).toMatchObject({ actor: { kind: 'workflow', runId: workflowRunId, ...(decides ? {} : { executionRunId: openedRunId }) },
         proof: { machineId, installationId, method: 'POST', path } });
       if (path.endsWith('/prepare')) {
         const request = commentMutation.ReviewCommentPrepareMutationRequestV1Schema.parse(body);
@@ -1201,6 +1206,7 @@ describe('ExecutionRunManager (review intent)', () => {
     onTestFinished(() => { materializeRequesterHome.mockReset(); });
     const observations: unknown[] = [];
     let nativeFailure: unknown;
+    let attemptedDecisions: PromiseSettledResult<unknown>[] = [];
     const open: NonNullable<AgentRuntime['executionRuns']>['open'] = async (request, context) => {
       if (request.kind === 'fork') throw new Error('Unexpected native fork');
       openedRunId = request.runId;
@@ -1221,24 +1227,40 @@ describe('ExecutionRunManager (review intent)', () => {
               const suggestion = { reviewId, commentId: 'finding', expectedServerRevision: 1,
                 disposition: 'suggest_ignore', reason: 'Existing guard handles this path.', clientMutationId: 'verify-finding' };
               const execute = (args: unknown) => callSessionMcpTool({ source: 'happier', toolName: 'action_execute', args, sessionContext });
-              const write = await context.executionRun.services.permissions?.requestDecision({ toolCallId: 'write-review',
-                toolName: 'Write', source: 'happier.host_acp_fs_write.v1', input: { file_path: workspaceFile } });
-              if (write?.decision === 'approved') writeFileSync(workspaceFile, 'Unexpected workspace change');
-              expect(write).toMatchObject({ decision: 'denied' });
-              await expect(execute({ actionId: 'reviews.comments.setDisposition', input: { ...suggestion, reviewId: 'foreign-review' } }))
-                .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              await expect(execute({ actionId: 'reviews.comments.transition', input: {
-                reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
-                reason: suggestion.reason, clientMutationId: 'refused-transition',
-              } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-              if (checkFix) {
-                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
-                  toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
-                await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+              if (decides) {
+                const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open',
+                  toState: 'open', reviewTriageStatus: 'accept', reason: suggestion.reason, clientMutationId: 'reviewer-accept' } as const;
+                await expect(execute({ actionId: 'reviews.comments.transition', input: transition }))
                   .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
-                observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+                const { commentId, expectedServerRevision, ...bulkTransition } = transition;
+                attemptedDecisions = await Promise.allSettled([
+                  context.services.actions.execute('reviews.comments.transition', transition),
+                  context.services.actions.execute('reviews.comments.bulkTransition', { ...bulkTransition, reviewTriageStatus: 'reject',
+                    commentIds: [commentId], expectedServerRevisions: { [commentId]: expectedServerRevision } }),
+                  context.services.actions.execute('reviews.comments.transition', { ...transition, toState: 'dismissed', reviewTriageStatus: undefined }),
+                  context.services.actions.execute('execution.run.action', { sessionId: null, runId: request.runId,
+                    actionId: 'review.triage', input: { findings: [{ id: 'existing', commentId: 'finding', status: 'accept' }] } }),
+                ]);
               } else {
-                observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+                const write = await context.executionRun.services.permissions?.requestDecision({ toolCallId: 'write-review',
+                  toolName: 'Write', source: 'happier.host_acp_fs_write.v1', input: { file_path: workspaceFile } });
+                if (write?.decision === 'approved') writeFileSync(workspaceFile, 'Unexpected workspace change');
+                expect(write).toMatchObject({ decision: 'denied' });
+                await expect(execute({ actionId: 'reviews.comments.setDisposition', input: { ...suggestion, reviewId: 'foreign-review' } }))
+                  .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                await expect(execute({ actionId: 'reviews.comments.transition', input: {
+                  reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'open', toState: 'dismissed',
+                  reason: suggestion.reason, clientMutationId: 'refused-transition',
+                } })).resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                if (checkFix) {
+                  const transition = { reviewId, commentId: 'finding', expectedServerRevision: 1, expectedState: 'resolved',
+                    toState: 'open', reason: 'The committed guard misses an input.', clientMutationId: 'reopen-checked-finding' };
+                  await expect(execute({ actionId: 'reviews.comments.transition', input: { ...transition, commentId: 'unassigned' } }))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+                  observations.push(await execute({ actionId: 'reviews.comments.transition', input: transition }));
+                } else {
+                  observations.push(await execute({ actionId: 'reviews.comments.setDisposition', input: suggestion }));
+                }
               }
             } catch (error) { nativeFailure = error; }
             publish?.({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: '{"summary":"Verified","findings":[]}' });
@@ -1312,7 +1334,7 @@ describe('ExecutionRunManager (review intent)', () => {
           intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: 'verify' } }),
         instructions: 'Verify the selected finding.', cwd: home.directory,
         permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'streaming',
-        ...(!admitted ? { reviewVerification } : {}),
+        ...(!admitted && !decides ? { reviewVerification } : {}),
       } as const;
       return deps.executionRunStart(null, publicRequest, {
         exactMachineId: machineId, workflowRunId, requesterWorkAttributionV1: home.bootstrap.attribution,
@@ -1330,6 +1352,16 @@ describe('ExecutionRunManager (review intent)', () => {
       return result.runId;
     };
     try {
+      if (decides) {
+        const runId = await waitForRun(await start(allowed, false));
+        expect(openedRunId).toBe(runId);
+        expect(finding.structural).toMatchObject({ id: 'finding', state: 'open', serverRevision: 1 });
+        expect(finding.structural.reviewTriageStatus).toBeUndefined();
+        expect(attemptedDecisions).toEqual(Array.from({ length: 4 }, () => expect.objectContaining({
+          status: 'rejected', reason: expect.objectContaining({ code: 'permission_exceeds_ceiling' }),
+        })));
+        return;
+      }
       for (const refused of [foreign, unassigned]) {
         const refusal = await start(refused, true);
         expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable' });
