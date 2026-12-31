@@ -36,7 +36,7 @@ interface ElementBoundary {
     style: { cssText: string; minHeight?: string }; attributes: Record<string, string>;
     childNodes: ElementBoundary[];
     readonly firstElementChild?: ElementBoundary | null;
-    append(...children: ElementBoundary[]): void;
+    append(...children: Array<ElementBoundary | string>): void;
     replaceChildren(...children: ElementBoundary[]): void;
     insertBefore?(child: ElementBoundary, next: ElementBoundary): void;
     removeChild?(child: ElementBoundary): void;
@@ -73,7 +73,8 @@ function createBrowserBoundary(delivery?: string) {
             if (!attribute) throw new Error(`Unsupported test DOM selector: ${selector}`);
             return attachedElements(this.childNodes).find(child => child.hasAttribute(attribute)) ?? null;
         },
-        append(...children) { this.childNodes.push(...children); },
+        // Plain text needs no element here.
+        append(...children) { this.childNodes.push(...children.filter(child => typeof child !== 'string')); },
         replaceChildren(...children) { this.childNodes.splice(0, this.childNodes.length, ...children); },
         insertBefore(child, next) { this.childNodes.splice(this.childNodes.indexOf(next), 0, child); },
         removeChild(child) { this.childNodes.splice(this.childNodes.indexOf(child), 1); },
