@@ -1836,8 +1836,10 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
             : null,
       },
     }));
+    const onPersonStoppedTurn = vi.fn();
     const params: SessionLoopLifecycleParams = {
       ...baseParams,
+      onPersonStoppedTurn,
       opts: {
         ...baseParams.opts,
         startedBy: 'daemon',
@@ -1868,6 +1870,9 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     };
 
     await runSessionLoopLifecycle(params);
+
+    // The turn that asked and waits was not stopped by the person, so their answer isn't held back.
+    expect(onPersonStoppedTurn).toHaveBeenCalledTimes(outcome === 'other-question' ? 1 : 0);
 
     await vi.waitFor(() => expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenCalledTimes(2));
     expect(notifyDaemonConnectedServiceTurnLifecycleFn).toHaveBeenNthCalledWith(1, {

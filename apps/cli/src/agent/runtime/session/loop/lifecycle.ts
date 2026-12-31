@@ -1220,10 +1220,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         pendingTranscriptProjections: pendingRuntimeTranscriptProjections.size,
       });
     }
-    if (message.kind === 'turn-cancelled' && message.cause === 'user' && message.turnId === activeRuntimeTranscriptTurnId) {
+    const questionWaitTurnId = params.session.readQuestionWaitTurnId?.() ?? null;
+    // Asking and waiting also ends the turn. Nobody pressed Stop then, and the answer starts the next turn.
+    if (message.kind === 'turn-cancelled' && message.cause === 'user' && message.turnId === activeRuntimeTranscriptTurnId
+      && questionWaitTurnId !== message.turnId) {
       params.onPersonStoppedTurn?.();
     }
-    const questionWaitTurnId = params.session.readQuestionWaitTurnId?.() ?? null;
     if (message.kind === 'turn-start') {
       if (hostReadyCapture?.turnId === null && message.startedBy === 'host') {
         hostReadyCapture.turnId = message.turnId;

@@ -345,7 +345,9 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       }
     })();
     const admittedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
-    const returnedAnswer = admittedAnswer?.delivery === 'wake' && requestedAction?.kind === 'enqueue'
+    // A person who answers acts now, also after their Stop. Only what helpers bring back waits for their next message.
+    const answeredByPerson = admittedAnswer?.answeredBy?.kind === 'happierApp' && admittedAnswer.answeredBy.actor.kind === 'person';
+    const returnedAnswer = admittedAnswer?.delivery === 'wake' && !answeredByPerson && requestedAction?.kind === 'enqueue'
       && receipt.success && receipt.data.issuer === 'authenticatedMachine'
       && authority?.producer === 'sessionAction' && authority.caller?.kind === 'host' && opts.holdReturnedAnswer?.()
       ? { ...admittedAnswer, delivery: 'next_turn' as const }

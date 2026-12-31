@@ -20585,6 +20585,52 @@ describe('runHostSessionRuntime', () => {
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
   });
 
+  it.each([
+    { ending: 'waits for the answer', answeredBy: 'session', startsTurn: true },
+    { ending: 'was stopped by the person', answeredBy: 'person', startsTurn: true },
+    { ending: 'was stopped by the person', answeredBy: 'session', startsTurn: false },
+  ] as const)('takes the answer of a $answeredBy after a turn that $ending (starts a turn: $startsTurn)', async ({ ending, answeredBy, startsTurn }) => {
+    onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const { buildTrustedHostSessionInputAdmissionV1, SessionInputRequestV1Schema, settleSessionInputRequestV1, withSessionInputAuthority } =
+      await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+    const harness = createHarness();
+    const sessionId = harness.session.sessionId;
+    const turnId = 'asking-turn';
+    let nextInput: string | null | undefined;
+    let receive: ((message: import('@/api/types').UserMessage) => boolean | void) | null = null;
+    harness.deps.createPermissionModeQueueStateFn = createPermissionModeQueueState;
+    harness.session.onUserMessage = (handler: typeof receive) => { receive = handler; };
+    harness.session.hasPendingProviderInput = vi.fn(() => false);
+    if (ending === 'waits for the answer') harness.session.readQuestionWaitTurnId = () => turnId;
+    harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'current_window' });
+    const reportCancelled = (cause: 'user' | 'unknown') => harness.runtime.emitRuntimeMessage({
+      kind: 'turn-cancelled', sequence: 2, sessionId, emittedAtMs: 2, turnId, cause });
+    harness.runtime.cancelTurn = vi.fn(async () => {
+      reportCancelled('unknown');
+      return 'runtime_reports_outcome';
+    });
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      harness.runtime.emitRuntimeMessage({ kind: 'turn-start', sequence: 1, sessionId, emittedAtMs: 1, turnId, startedBy: 'provider' });
+      if (ending === 'waits for the answer') reportCancelled('user');
+      else await harness.handlers.get('abort')!(undefined, {
+        ...ownerRealtimeNetworkContext(sessionId, new AbortController().signal), callerAuthority: 'present_user' });
+      const request = SessionInputRequestV1Schema.parse({ ...buildTrustedHostSessionInputAdmissionV1('agent').request, returnedAnswer: {
+        requestSessionId: sessionId, requestLocalId: 'question', outcome: 'answer', delivery: 'wake',
+        ...(answeredBy === 'person'
+          ? { answeredBy: { v: 1, kind: 'happierApp', actor: { kind: 'person', accountId: 'owner' } } }
+          : { senderSessionId: 'helper', answeredBy: { v: 1, kind: 'happierSession', sourceSessionId: 'helper', via: 'action' } }),
+      } });
+      const inputAdmissionReceipt = { v: 1 as const, issuer: 'authenticatedMachine' as const };
+      receive!({ role: 'user', localId: 'answer', content: { type: 'text', text: 'Blue' }, pendingRequestedAction: { v: 1, kind: 'enqueue' },
+        inputAdmissionReceipt, meta: withSessionInputAuthority({}, settleSessionInputRequestV1({
+          request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' })) });
+      const next = await params.inputConsumer!.waitForNextInput({ abortSignal: AbortSignal.timeout(500) });
+      nextInput = next?.message.localId ?? null;
+    };
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+    expect(nextInput).toBe(startsTurn ? 'answer' : null);
+  });
+
   it.each(['present_user', 'account_automation'] as const)('routes a helper completion after cancellation by %s', async authority => {
     onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
     const directory = await mkdtemp(join(tmpdir(), 'happier-host-worker-after-stop-'));
