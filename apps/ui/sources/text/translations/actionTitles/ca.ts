@@ -1798,6 +1798,8 @@ export const ca = {
     review_prepare_round: "Prepara una ronda de revisió",
     review_settle_round: "Acaba la ronda de revisió",
     review_new_round: "Inicia una ronda de revisió nova",
+    review_tryIt_compare_start: "Compara un canvi amb l’aplicació d’abans",
+    review_tryIt_compare_get: "Consulta la comparació amb l’aplicació d’abans",
     reviews_list: "Llista les revisions",
     review_get: "Consulta una revisió",
     review_history_list: "Consulta l’historial de revisions",

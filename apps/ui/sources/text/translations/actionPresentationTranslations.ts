@@ -1814,6 +1814,8 @@ const en = {
         review_prepare_round: "Prepare Review round",
         review_settle_round: "Finish Review round",
         review_new_round: "New Review round",
+        review_tryIt_compare_start: "Compare a change with the app before it",
+        review_tryIt_compare_get: "Read the comparison with the app before",
         reviews_list: "List Reviews",
         review_get: "Read Review",
         review_history_list: "Read Review history",

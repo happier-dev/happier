@@ -1798,6 +1798,8 @@ export const it = {
     review_prepare_round: "Prepara un ciclo di revisione",
     review_settle_round: "Concludi il ciclo di revisione",
     review_new_round: "Avvia un nuovo ciclo di revisione",
+    review_tryIt_compare_start: "Confronta una modifica con l’app di prima",
+    review_tryIt_compare_get: "Leggi il confronto con l’app di prima",
     reviews_list: "Elenca le revisioni",
     review_get: "Leggi la revisione",
     review_history_list: "Leggi la cronologia della revisione",

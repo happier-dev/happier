@@ -1798,6 +1798,8 @@ export const ja = {
     review_prepare_round: "レビューラウンドを準備",
     review_settle_round: "レビューラウンドを終了",
     review_new_round: "新しいレビューラウンドを開始",
+    review_tryIt_compare_start: "変更を変更前のアプリと比較",
+    review_tryIt_compare_get: "変更前のアプリとの比較を表示",
     reviews_list: "レビューを一覧表示",
     review_get: "レビューを表示",
     review_history_list: "レビュー履歴を表示",

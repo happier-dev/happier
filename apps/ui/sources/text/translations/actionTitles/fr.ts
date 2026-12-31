@@ -1798,6 +1798,8 @@ export const fr = {
     review_prepare_round: "Préparer un tour de revue",
     review_settle_round: "Terminer un tour de revue",
     review_new_round: "Démarrer un nouveau tour de revue",
+    review_tryIt_compare_start: "Comparer une modification avec l’app d’avant",
+    review_tryIt_compare_get: "Consulter la comparaison avec l’app d’avant",
     reviews_list: "Lister les revues",
     review_get: "Consulter une revue",
     review_history_list: "Consulter l’historique des revues",

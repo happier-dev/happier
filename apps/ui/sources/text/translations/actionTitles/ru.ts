@@ -1798,6 +1798,8 @@ export const ru = {
     review_prepare_round: "Подготовить раунд проверки",
     review_settle_round: "Завершить раунд проверки",
     review_new_round: "Начать новый раунд проверки",
+    review_tryIt_compare_start: "Сравнить изменение с прежней версией приложения",
+    review_tryIt_compare_get: "Прочитать сравнение с прежней версией приложения",
     reviews_list: "Показать проверки",
     review_get: "Просмотреть проверку",
     review_history_list: "Прочитать историю проверок",

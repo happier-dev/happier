@@ -1798,6 +1798,8 @@ export const zhHant = {
     review_prepare_round: "準備審查回合",
     review_settle_round: "完成審查回合",
     review_new_round: "開始新的審查回合",
+    review_tryIt_compare_start: "將變更與變更前的應用程式比較",
+    review_tryIt_compare_get: "讀取與變更前應用程式的比較",
     reviews_list: "列出審查",
     review_get: "讀取審查",
     review_history_list: "讀取審查歷史記錄",

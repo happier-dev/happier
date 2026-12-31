@@ -1798,6 +1798,8 @@ export const es = {
     review_prepare_round: "Preparar una ronda de revisión",
     review_settle_round: "Finalizar una ronda de revisión",
     review_new_round: "Iniciar una ronda de revisión nueva",
+    review_tryIt_compare_start: "Comparar un cambio con la app de antes",
+    review_tryIt_compare_get: "Consultar la comparación con la app de antes",
     reviews_list: "Listar revisiones",
     review_get: "Consultar una revisión",
     review_history_list: "Consultar el historial de una revisión",

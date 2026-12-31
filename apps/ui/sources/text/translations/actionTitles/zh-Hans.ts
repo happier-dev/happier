@@ -1798,6 +1798,8 @@ export const zhHans = {
     review_prepare_round: "准备本轮审查",
     review_settle_round: "结束本轮审查",
     review_new_round: "开启新一轮审查",
+    review_tryIt_compare_start: "将更改与更改前的应用比较",
+    review_tryIt_compare_get: "读取与更改前应用的比较",
     reviews_list: "列出审查",
     review_get: "读取审查",
     review_history_list: "读取审查历史",
