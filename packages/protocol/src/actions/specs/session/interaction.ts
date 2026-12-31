@@ -576,7 +576,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },
     title: 'Ask the user',
-    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.',
+    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send. To ask for a key, token or password, set projectSecret and ask from a Session in the Project where the work will run; never ask anybody to write a value into the chat or an answer.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
@@ -595,6 +595,8 @@ function createSessionInteractionActionSpecs() {
       { path: 'title', title: 'Title', widget: 'text' },
       { path: 'questions', title: 'Questions', widget: 'json', description: 'A question needs an answer unless you set required: false. Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
       { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
+      { path: 'task', title: 'Task', widget: 'json', description: 'The Task the question is about: { taskId, ownerAccountId }. Leave ownerAccountId out for a Task of the Account this Session works for.' },
+      { path: 'projectSecret', title: 'Key for the Project', widget: 'json', description: 'One choice where the person adds the secret this Project asks for by name: { name, choiceId }. Use exactly one singleChoice question with at least two choices, without allowCustom, allowNote, isSecret or questionKind. Name what the key is for in that choice’s label and what needs it in its description. Declare the name first with projects.setup.set and intent {"kind":"addVariableNames","names":[name]}, which the person confirms and which reports names that are already there; a key for an undeclared name reaches nobody. Sessions started later get the key, this one doesn’t. An answer is no proof that the key was added or works.' },
       { path: 'recommendation', title: 'Recommendation', widget: 'text' },
       { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'lasting', title: 'Lasting decision', widget: 'boolean' },

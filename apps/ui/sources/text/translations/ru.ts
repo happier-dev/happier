@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.ru';
 import { reviewImprove } from './features/reviewImprove.ru';
 import { documentReview } from './features/documentReview.ru';
@@ -13063,6 +13064,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       turnDiffRecap: "Сводка изменений за этот ход",
     },
     askUserQuestion: {
+      projectKey: questionProjectKeyTranslations['ru'],
       attachedTerminalNotice: {
         openInHerdr: "Откройте эту сессию в Herdr, чтобы использовать её терминал.",
         header: 'Диалог терминала',

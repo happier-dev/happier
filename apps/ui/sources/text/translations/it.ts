@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.it';
 import { reviewImprove } from './features/reviewImprove.it';
 import { documentReview } from './features/documentReview.it';
@@ -13370,6 +13371,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
     askUserQuestion: {
+      projectKey: questionProjectKeyTranslations['it'],
       attachedTerminalNotice: {
         openInHerdr: "Apri questa sessione in Herdr per usare il suo terminale.",
         header: 'Finestra di dialogo del terminale',

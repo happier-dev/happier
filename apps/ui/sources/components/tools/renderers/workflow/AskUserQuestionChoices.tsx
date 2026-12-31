@@ -21,10 +21,14 @@ export type AskUserQuestionChoice = Readonly<{
   picture?: Readonly<{ description: string }>;
 }>;
 
+export type QuestionOwnRow = Readonly<{ choiceIndex: number; row: React.ReactNode }>;
+
 type ChoicesProps = Readonly<{
   questionIndex: number;
   questionLabel: string;
   choices: readonly AskUserQuestionChoice[];
+  /** One of a single answer's choices as a row of its own above the others, where the person does more than choose. */
+  ownRow?: QuestionOwnRow | null;
   multiSelect: boolean;
   selected: ReadonlySet<number>;
   /** The choice the agent recommends, marked beside its label; never chosen for the person. */
@@ -94,7 +98,8 @@ type ChoiceProps = Readonly<{
  * choice has focus, so typing in the composer is never read here.
  */
 export function AskUserQuestionChoices(props: ChoicesProps) {
-  const { choices, multiSelect } = props;
+  const { choices, multiSelect, ownRow } = props;
+  const firstIndex = ownRow?.choiceIndex === 0 ? 1 : 0;
   const [beside, setBeside] = React.useState(false);
   const rowsThatFit = React.useRef(new Set<() => boolean>()).current;
   const addRow = React.useCallback((fits: () => boolean) => {
@@ -112,7 +117,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
   const tiled = props.renderPicture !== undefined && choices.some((choice) => choice.picture !== undefined);
   const measured = plain && !tiled;
   React.useLayoutEffect(() => { if (measured) place(); }, [measured, place, choices, props.recommendedIndex, props.other?.description]);
-  const rendered = choices.map((choice, choiceIndex) => (
+  const rendered = choices.flatMap((choice, choiceIndex) => choiceIndex === ownRow?.choiceIndex ? [] : [
     <AskUserQuestionChoiceRow
       key={choiceIndex}
       accessibilityRole={multiSelect ? 'checkbox' : 'radio'}
@@ -135,9 +140,9 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       addRow={measured ? addRow : undefined}
       onPress={() => props.onToggle(choiceIndex)}
       onSubmitKey={props.onSubmitKey}
-      focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
-    />
-  ));
+      focusRef={choiceIndex === firstIndex ? props.firstChoiceRef : undefined}
+    />,
+  ]);
   const { other } = props;
   if (other) {
     rendered.push(
@@ -166,11 +171,12 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
   }
   if (paired && multiSelect) return <View style={styles.pairs}>{rendered}</View>;
   if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : null, props.prominent && styles.cards]}>{rendered}</View> : <View onLayout={measured ? place : undefined}>{rendered}</View>;
-  return (
+  return <>
+    {ownRow?.row}
     <HappierItemGroupBehavior
       accessibilityRole="radiogroup"
       accessibilityLabel={props.questionLabel}
-      selectableItemCount={choices.length + (other ? 1 : 0)}
+      selectableItemCount={rendered.length}
       renderContent={(projected) => (
         <View
           role="radiogroup"
@@ -184,7 +190,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
     >
       {rendered}
     </HappierItemGroupBehavior>
-  );
+  </>;
 }
 
 function AskUserQuestionChoiceRow(props: ChoiceProps) {

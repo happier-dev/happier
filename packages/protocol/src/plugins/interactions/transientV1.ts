@@ -6,6 +6,8 @@ import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValu
 import { isStructuredQuestionSelectionCountValid, StructuredQuestionSelectionConstraintsV1Schema } from '../../tools/structuredQuestionAnswersV1.js';
 import { PluginContributionLocalIdSchema } from '../contributionIdentity.js';
 import { PluginIdSchema } from '../pluginId.js';
+import type { QuestionProjectSecretV1 } from '../../sessions/permissions/questionV1.js';
+import type { TaskResourceAddressV1 } from '../../todos/taskResourceAddressV1.js';
 import { asProtocolZod } from "../actions/internalProtocolZodAdapter.js";
 import { PluginExecutionScopeV1Schema } from '../invocationScopeV1.js';
 import { PluginUiRuntimeOccurrenceIdV1Schema } from '../ui/runtimeOccurrenceV1.js';
@@ -300,9 +302,13 @@ export type InteractionTransientQuestionV1 = z.infer<typeof InteractionTransient
 export function toStructuredQuestionPermissionInput(request: Readonly<{
   title?: string;
   questions: readonly InteractionTransientQuestionV1[];
+  task?: TaskResourceAddressV1;
+  projectSecret?: QuestionProjectSecretV1;
 }>): unknown {
   return Object.freeze({
     ...(request.title ? { title: request.title } : {}),
+    ...(request.task ? { task: request.task } : {}),
+    ...(request.projectSecret ? { projectSecret: request.projectSecret } : {}),
     questions: request.questions.map((question) => Object.freeze({
       id: question.id,
       question: question.prompt,

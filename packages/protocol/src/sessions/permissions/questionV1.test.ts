@@ -68,6 +68,40 @@ describe('Session needs-you question input', () => {
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: [{ ...create.questions[0], picture }] }).success).toBe(false);
     });
 
+    describe('what a question is about', () => {
+        const choices = [{ id: 'add', label: 'The key for the list of products' }, { id: 'later', label: 'Not now' }];
+        const about = { ...create, task: { taskId: 'job', ownerAccountId: 'nora' },
+            projectSecret: { name: 'PRODUCTS_API_KEY', choiceId: 'add' },
+            questions: [{ id: 'key', type: 'singleChoice', prompt: 'I need the key.', choices }] };
+        const accepts = (input: unknown) => SessionNeedsYouRaiseInputV1Schema.safeParse(input).success;
+
+        it('names a Task and the one choice that gives the Project a key, and keeps both beside the questions', () => {
+            const input = SessionNeedsYouRaiseInputV1Schema.parse(about);
+            if (!('questions' in input)) throw new Error('Expected a new question');
+            const form = normalizeInteractionTransientQuestionsV1({ kind: 'questions', questions: input.questions });
+            expect(toStructuredQuestionPermissionInput({ ...form, task: { taskId: 'job', ownerAccountId: 'nora' }, projectSecret: input.projectSecret }))
+                .toMatchObject({ task: about.task, projectSecret: about.projectSecret, questions: [{ id: 'key', selection: 'single' }] });
+            expect(toStructuredQuestionPermissionInput(form)).not.toHaveProperty('task');
+            expect(accepts({ ...about, task: { taskId: 'job' } })).toBe(true);
+            expect(accepts({ ...about, projectSecret: undefined, questions: create.questions })).toBe(true);
+        });
+        it.each([
+            ['no such choice', { projectSecret: { name: 'PRODUCTS_API_KEY', choiceId: 'other' } }],
+            ['a name no environment has', { projectSecret: { name: 'products key', choiceId: 'add' } }],
+            ['a value beside the name', { projectSecret: { ...about.projectSecret, value: 'x' } }],
+            ['a kind an Agent may answer', { questionKind: 'wording' }],
+            ['only that choice', { questions: [{ ...about.questions[0], choices: choices.slice(0, 1) }] }],
+            ['a second question', { questions: [...about.questions, ...create.questions] }],
+            ['several choices at once', { questions: [{ ...about.questions[0], type: 'multipleChoice' }] }],
+            ['words of one’s own', { questions: [{ ...about.questions[0], allowCustom: true }] }],
+            ['a note', { questions: [{ ...about.questions[0], allowNote: true }] }],
+            ['a secret answer', { questions: [{ ...about.questions[0], isSecret: true }] }],
+            ['a Task without its id', { task: { ownerAccountId: 'nora' } }],
+        ])('refuses %s', (_, change) => {
+            expect(accepts({ ...about, ...change })).toBe(false);
+        });
+    });
+
     it('reuses the canonical question identifier and form bounds', () => {
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 32 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(true);
         expect(SessionNeedsYouRaiseInputV1Schema.safeParse({ ...create, questions: Array.from({ length: 33 }, (_, i) => ({ ...create.questions[0], id: `q${i}` })) }).success).toBe(false);

@@ -20,6 +20,7 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
+import { QuestionProjectKeyChoice } from '@/components/tools/renderers/workflow/QuestionProjectKeyRow';
 import { AskedQuestionCard } from './AskedQuestionCard';
 import { AskedFoot } from './AskedFoot';
 import { readAskedAnswerEntry, sendAskedAnswer, sendGivenAnswer, subscribeToAskedAnswers, type AskedQuestionRef } from './askedAnswers';
@@ -42,7 +43,8 @@ export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
     const phase = entry?.phase ?? 'writing';
 
     const waiting = useGivenQuestion(lifetime, route);
-    const questions = React.useMemo<readonly Question[]>(() => waiting.question ? normalizeAskUserQuestionInput(waiting.question.arguments)?.questions ?? [] : [], [waiting.question]);
+    const input = React.useMemo(() => waiting.question ? normalizeAskUserQuestionInput(waiting.question.arguments) : null, [waiting.question]);
+    const questions: readonly Question[] = input?.questions ?? NO_QUESTIONS;
     const formRequest = React.useMemo<QuestionFormRequest>(() => ({ id: route.requestId, ...(route.turnId ? { turnId: route.turnId } : {}),
         createdAt: route.requestCreatedAt, handoverLocalId: route.handoverLocalId }), [route]);
     const open = questions.length > 0;
@@ -90,8 +92,13 @@ export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
             const chosen = state.selections.get(index) ?? NOTHING;
             const notes = chosen.size > 0 && question.allowNote;
             const takesWords = open && (Boolean(question.freeform) || notes);
+            // Whoever a question was given to can't put a key into somebody else's Project.
+            const keyIndex = input?.projectSecret ? question.options.findIndex(option => 'answerValue' in option && option.answerValue === input.projectSecret?.choiceId) : -1;
+            const keyChoice = question.options[keyIndex];
             return <AskedQuestionCard key={index} testID={`${testID}.${index}`} messageId={messageId} index={index} from={request.sources[0]?.title}
                 question={question.question} description={question.description} choices={question.options.map(({ label, description }) => ({ label, description: description ?? '' }))}
+                ownRow={keyChoice ? { choiceIndex: keyIndex, row: <QuestionProjectKeyChoice choiceIndex={keyIndex} messageId={messageId}
+                    choice={{ label: keyChoice.label, description: keyChoice.description ?? '' }} note={t('tools.askUserQuestion.projectKey.ownerAdds')} /> } : null}
                 multiSelect={question.multiSelect} selected={chosen} closed={closed} onSubmit={submit}
                 onToggle={option => update(current => toggleQuestionOption(current, index, option, question.multiSelect))}
                 words={takesWords ? {
@@ -116,6 +123,7 @@ export function GivenRequestForm(props: React.PropsWithChildren<Readonly<{
 
 const styles = StyleSheet.create(() => ({ putAway: { alignSelf: 'flex-end' } }));
 const NOTHING: ReadonlySet<number> = new Set();
+const NO_QUESTIONS: readonly Question[] = [];
 
 type Given = Readonly<{ question: SessionPendingRequest | null; /** This device can read what waits in that Session. */ known: boolean }>;
 const NOT_YET: Given = { question: null, known: false };

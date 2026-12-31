@@ -86,7 +86,7 @@ function classifyQuestion(request: PendingPermissionRequest):
     if (!isAskUserQuestionToolName(request.tool)) return { exclusion: 'unsupported' };
     const input = normalizeAskUserQuestionInput(request.arguments);
     if (!input) return { exclusion: 'unsupported' };
-    if (input.questions.some(question => question.isSecret)) return { exclusion: 'secret' };
+    if (input.projectSecret || input.questions.some(question => question.isSecret)) return { exclusion: 'secret' };
     if (isRecord(input.happierDialog)) {
         if (input.happierDialog.mode === 'notice' && input.happierDialog.notice !== 'provider') return { exclusion: 'terminal' };
         if (input.questions.some(question => question.options.some(option => option.settingMutation !== undefined))) {

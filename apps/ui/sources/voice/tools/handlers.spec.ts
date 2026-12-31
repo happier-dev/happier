@@ -4445,6 +4445,18 @@ describe('voice tool handlers', () => {
     expect(daemonRpc).not.toHaveBeenCalled();
   });
 
+  it('leaves a question whose choice takes a key for the App', async () => {
+    state.sessions.s1.agentState.requests = { keyed: { id: 'keyed', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,
+      arguments: { projectSecret: { name: 'SHOP_KEY', choiceId: 'give' }, questions: [{ id: 'key', question: 'Can I have the key?', selection: 'single',
+        options: [{ id: 'give', label: 'Yes' }, { id: 'without', label: 'No' }] }] } } };
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1' });
+    for (const said of [{ decision: 'approve' }, { answers: [{ question: 'Can I have the key?', values: ['Yes'] }] }]) {
+      expect(JSON.parse(await tools.answerUserActionRequest({ requestId: 'keyed', ...said })))
+        .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+    }
+    expect(daemonRpc).not.toHaveBeenCalled();
+  });
+
   it('leaves a marked question for the App and keeps pass-up authority with its owner', async () => {
     state.sessions.s1.agentState.requests = {
       marked: { id: 'marked', tool: 'AskUserQuestion', kind: 'user_action', createdAt: 17,

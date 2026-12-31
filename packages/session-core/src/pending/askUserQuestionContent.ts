@@ -1,5 +1,7 @@
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { QuestionProjectSecretV1Schema, type QuestionProjectSecretV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
+import { TaskResourceAddressV1Schema, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import { InteractionTransientQuestionArtifactReferenceV1Schema, type InteractionTransientQuestionArtifactReferenceV1 } from '@happier-dev/protocol/plugins/interactions/transientV1';
 
 /** A kept file an agent put into its question: a picture, or the small page it made. */
@@ -47,6 +49,10 @@ export interface AskUserQuestionInput {
     title?: string;
     questions: Question[];
     happierDialog?: unknown;
+    /** The Task the question is about, always with its owner. */
+    task?: TaskResourceAddressV1;
+    /** The choice where the person gives the asking Session's Project the secret for one variable. */
+    projectSecret?: QuestionProjectSecretV1;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -60,6 +66,11 @@ function readOptionalString(value: unknown): string | undefined {
 function readArtifactReference(value: unknown): QuestionArtifactReference | undefined {
     const reference = InteractionTransientQuestionArtifactReferenceV1Schema.safeParse(value);
     return reference.success ? reference.data : undefined;
+}
+
+/** What a question is about, stored beside its questions. */
+export function readQuestionTask(value: unknown): TaskResourceAddressV1 | undefined {
+    return isRecord(value) ? TaskResourceAddressV1Schema.safeParse(value.task).data : undefined;
 }
 
 function normalizeQuestionOption(value: unknown, canonical: boolean): QuestionOption | null {
@@ -196,11 +207,17 @@ export function normalizeAskUserQuestionInput(value: unknown): AskUserQuestionIn
     });
     if (questions.some((question) => question === null)) return null;
     const title = readOptionalString(value.title);
+    const task = readQuestionTask(value);
+    const secret = QuestionProjectSecretV1Schema.safeParse(value.projectSecret).data;
+    const projectSecret = secret && questions.length === 1 && questions[0]?.selection === 'single'
+        && questions[0].options.some(option => option.answerValue === secret.choiceId) ? secret : undefined;
     return {
         // An agent often gives its only question as the title too: say it once.
         ...(title?.trim() && !questions.some((question) => question?.question.trim() === title.trim()) ? { title } : {}),
         questions: questions as Question[],
         ...('happierDialog' in value ? { happierDialog: value.happierDialog } : {}),
+        ...(task ? { task } : {}),
+        ...(projectSecret ? { projectSecret } : {}),
     };
 }
 

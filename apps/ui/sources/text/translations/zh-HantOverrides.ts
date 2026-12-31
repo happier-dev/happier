@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hant';
 import { reviewImprove } from './features/reviewImprove.zh-Hant';
 import { documentReview } from './features/documentReview.zh-Hant';
@@ -11042,6 +11043,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             turnDiffRecap: '本回合變更摘要',
         },
         askUserQuestion: {
+            projectKey: questionProjectKeyTranslations['zh-Hant'],
             yourAnswer: '你的回答',
             pageMade: '為這個問題製作的頁面',
             pageMadeBy: ({ agent }: { agent: string }) => `${agent} 為這個問題製作的頁面`,

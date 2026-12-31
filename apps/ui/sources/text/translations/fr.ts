@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.fr';
 import { reviewImprove } from './features/reviewImprove.fr';
 import { documentReview } from './features/documentReview.fr';
@@ -13039,6 +13040,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       turnDiffRecap: "Récapitulatif des changements survenus pendant ce tour",
     },
     askUserQuestion: {
+      projectKey: questionProjectKeyTranslations['fr'],
       attachedTerminalNotice: {
         openInHerdr: 'Ouvre cette session dans Herdr pour utiliser son terminal.',
         header: 'Dialogue du terminal',

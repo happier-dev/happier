@@ -1,4 +1,4 @@
-import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, isAnsweredOnlyInAppForm } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
@@ -1175,7 +1175,7 @@ export function createVoiceToolHandlers(
     const questions = requestRecord ? buildAgentRequestSemanticSummary({
       kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
     }).questions : [];
-    if (!disposition && hasSecretAgentRequestQuestion(questions)) {
+    if (!disposition && isAnsweredOnlyInAppForm(questions)) {
       return jsonError('action_interactive_review_required', 'action_interactive_review_required', { sessionId, requestId,
         details: { nextStep: ANSWER_USER_ACTION_IN_APP } });
     }

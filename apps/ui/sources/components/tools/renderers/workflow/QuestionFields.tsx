@@ -8,7 +8,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { ToolFindText } from '../core/ToolFindText';
-import { AskUserQuestionChoices } from './AskUserQuestionChoices';
+import { AskUserQuestionChoices, type QuestionOwnRow } from './AskUserQuestionChoices';
 import type { Question, QuestionArtifactReference } from './askUserQuestionContent';
 import { clearQuestionSelection, editFreeformAnswer, resolveFreeformAnswer, toggleQuestionOption } from './questionAnswers';
 import type { QuestionFormState } from './useQuestionForm';
@@ -45,6 +45,8 @@ type QuestionFieldsProps = Readonly<{
   /** Enter on a chosen answer or in a one-line typed answer; false leaves the key to the field. */
   onSubmitKey?(): boolean;
   ownAnswer?: OwnAnswerPlace;
+  /** The first question's choice that is a row of its own, above the others (`QuestionProjectKeyRow`). */
+  ownRow?: QuestionOwnRow | null;
   /** The card draws the note beside its buttons (`QuestionNoteField`). */
   noteInFoot?: boolean;
   primaryAnswerRef?: (node: unknown) => void;
@@ -234,6 +236,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                   questionIndex={qIndex}
                   questionLabel={questionLabel}
                   choices={options}
+                  ownRow={qIndex === 0 ? props.ownRow : null}
                   multiSelect={question.multiSelect}
                   selected={form.selections.get(qIndex) ?? NO_SELECTION}
                   recorded={recorded}

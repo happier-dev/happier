@@ -41,6 +41,7 @@ describe('summarizeQuestion', () => {
         { questions: [{ ...first, allowNote: true }] },
         { questions: [{ ...first, allowCustom: true }] },
         { questions: [{ ...first, isSecret: true }] },
+        { questions: [first], projectSecret: { name: 'SHOP_KEY', choiceId: 'server' } },
         { questions: [{ ...first, selection: 'multiple' }] },
         { questions: [{ ...first, options: [...first.options, { id: 'both', label: 'Both', description: 'Uses both.' }] }] },
         { questions: [{ ...first, options: [{ ...first.options[0], description: ' ' }] }] },

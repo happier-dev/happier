@@ -64,7 +64,7 @@ export function useProjectEnvironmentBindings(
     bindings: row?.value.environmentBindings?.bindings,
     available, status, pendingName: currentMutation?.pending ? currentMutation.name : null,
     error: currentMutation?.error ? { name: currentMutation.name, code: currentMutation.error } : null,
-    choose, remove: (name: string) => update(name, null),
+    choose, bind: update, remove: (name: string) => update(name, null),
   };
 }
 

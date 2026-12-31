@@ -6402,6 +6402,26 @@ A page can call `await window.happier.proposeAnswer({ values, freeText, note })`
 with the fields it wants to propose. `values` contains choice IDs. The person
 reviews the proposal in the question and sends their answer.
 
+### Questions about a Task, and keys for the Project (0.3 development)
+
+`session.needs_you.raise` takes two optional fields beside its questions. Both
+are stored in the pending question's `arguments`; no Task or Project record
+changes when a question is asked.
+
+- `task: { taskId, ownerAccountId? }` names the Task the question is about. The
+  raise fills a missing owner with the asking Session's Account, or refuses with
+  `question_task_owner_unavailable`. A `SessionQuestion` candidate with `task`
+  draws only a question about exactly that Task; without it, any question.
+- `projectSecret: { name, choiceId }` turns one choice of a single-choice
+  question into a field for a key. The App saves what the person pastes as their
+  own Saved Secret, binds it to `name` in the asking Session's Project through
+  the Project's environment bindings, and then answers with `choiceId`. The
+  value never enters the question, the answer or the transcript. Only the
+  Session's owner gets the field. Sessions started afterwards receive the key,
+  and only if the Project asks for `name`, in its own file, its Shared setup or
+  the person's private setup; the row says when it doesn't. An Agent declares
+  the name first with `projects.setup.set` and the `addVariableNames` intent.
+
 ### Next item that needs you (development)
 
 `session.pending.next` takes an empty input and navigates through the mounted

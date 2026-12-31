@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HappierFieldBoxHeightScope } from '@happier-dev/plugin-ui/presentation';
 
-import { AskUserQuestionChoices } from '@/components/tools/renderers/workflow/AskUserQuestionChoices';
+import { AskUserQuestionChoices, type QuestionOwnRow } from '@/components/tools/renderers/workflow/AskUserQuestionChoices';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 
@@ -16,6 +16,7 @@ export function AskedQuestionCard(props: React.PropsWithChildren<Readonly<{
     question: string;
     description?: string;
     choices: readonly Readonly<{ label: string; description: string }>[];
+    ownRow?: QuestionOwnRow | null;
     multiSelect: boolean;
     selected: ReadonlySet<number>;
     closed: boolean;
@@ -32,7 +33,7 @@ export function AskedQuestionCard(props: React.PropsWithChildren<Readonly<{
             <Text role="heading" aria-level={3} variant="heading">{question}</Text>
             {props.description ? <Text variant="body" style={styles.quiet}>{props.description}</Text> : null}
         </View>
-        {choices.length > 0 ? <AskUserQuestionChoices paired questionIndex={props.index} questionLabel={question} choices={choices} multiSelect={props.multiSelect}
+        {choices.length > 0 ? <AskUserQuestionChoices paired questionIndex={props.index} questionLabel={question} choices={choices} ownRow={props.ownRow} multiSelect={props.multiSelect}
             selected={props.selected} recommendedIndex={null} canInteract={!closed} messageId={props.messageId}
             onToggle={props.onToggle} onSubmitKey={props.onSubmit} /> : null}
         {words ? <HappierFieldBoxHeightScope heightPx={42}><FieldTextInput testID={`${testID}.words`} value={words.value} editable={!closed} accessibilityLabel={words.label}

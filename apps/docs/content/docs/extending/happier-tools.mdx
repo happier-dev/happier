@@ -72,6 +72,14 @@ In 0.3 development builds, an Agent with Happier Tools enabled can call
 work can continue. Use `continue` with an assumption when work can proceed.
 Supply the request ID when withdrawing a question that is no longer needed.
 
+To say which Task a question is about, add `task` with its `taskId`. To ask for a
+key, add `projectSecret` with the variable `name` and the `choiceId` of the choice
+that gives it. The person pastes the key into that choice. Happier keeps it as
+their Saved Secret and gives it to the Project the asking Session works in.
+Agents never see the value, and only Sessions started afterwards can use it. The
+Project has to know the variable first: the Agent asks to add its name with
+`projects.setup.set` and the `addVariableNames` intent.
+
 To illustrate a question, first publish an image or a self-contained HTML file
 with `artifact.publish_from_file`. Give a choice or question a `picture`, or put
 the HTML Artifact in the question's `page`. Set `artifactId`, the published

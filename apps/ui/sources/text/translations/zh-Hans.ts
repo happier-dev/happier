@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.zh-Hans';
 import { reviewImprove } from './features/reviewImprove.zh-Hans';
 import { documentReview } from './features/documentReview.zh-Hans';
@@ -12871,6 +12872,7 @@ export const zhHans: TranslationStructure = {
       turnDiffRecap: "本轮更改摘要",
     },
     askUserQuestion: {
+      projectKey: questionProjectKeyTranslations['zh-Hans'],
       attachedTerminalNotice: {
         openInHerdr: "请在 Herdr 中打开此会话以使用其终端。",
         header: '终端对话框',

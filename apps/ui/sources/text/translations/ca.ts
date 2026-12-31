@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.ca';
 import { reviewImprove } from './features/reviewImprove.ca';
 import { documentReview } from './features/documentReview.ca';
@@ -12498,6 +12499,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             turnDiffRecap: 'Recap dels canvis d’aquest torn',
         },
         askUserQuestion: {
+            projectKey: questionProjectKeyTranslations['ca'],
             attachedTerminalNotice: {
                 openInHerdr: 'Obre aquesta sessió a Herdr per fer servir el seu terminal.',
                 header: 'Diàleg del terminal',

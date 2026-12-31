@@ -35,7 +35,7 @@ import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/
 import { matchesQuestionFormRequest, PresentedQuestionRequest, useQuestionForm, type QuestionFormState } from './useQuestionForm';
 import { ReadyQuestionEntry, useQuestionFootNote, useQuestionSendGroup, WaitingQuestionEntry, type GroupedQuestionResult } from './QuestionSendGroup';
 import { watchQuestionWithdrawal } from './watchQuestionWithdrawal';
-import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer } from './questionAnswers';
+import { areAllQuestionsAnswered, buildQuestionFormAnswers, editFreeformAnswer, resolveFreeformAnswer, toggleQuestionOption } from './questionAnswers';
 import { describeQuestionResponseFailure, questionHandoverClaim, readQuestionSendFailure, sendQuestionAnswer } from './sendQuestionAnswer';
 import {
     botQuestionMemory, readBotQuestionMemoryDestination, type BotQuestionMemoryDecision,
@@ -81,6 +81,7 @@ import { useQuestionHelp } from '@/components/questions/askSomebody/useQuestionH
 import { QuestionAnswerPage, QuestionHeldAnswer, QuestionKeptPicture } from './QuestionAnswerMedia';
 import { answerFitsFoot, QuestionFields, QuestionNoteField, QuestionOwnAnswerField, type OwnAnswerPlace } from './QuestionFields';
 import { AnsweredQuestion } from './AnsweredQuestion';
+import { QuestionProjectKeyRow } from './QuestionProjectKeyRow';
 import { ForSessionOwner, QuestionCard, QuestionLine, QuestionStandsAlone } from './QuestionCard';
 import { canCorrect } from '@/sync/ops/questionCorrection/questionCorrection';
 import { readMemoryActionOutcome, type MemoryActionOutcome } from '@/sync/ops/promptLibrary/memoryDocuments';
@@ -814,8 +815,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         attachedSessionTerminal.unavailableReason,
     );
 
-    const allQuestionsAnswered = areAllQuestionsAnswered(questions, form);
     const firstQuestion = questions[0];
+    const keyChoiceIndex = input?.projectSecret
+        ? firstQuestion?.options.findIndex(option => option.answerValue === input.projectSecret?.choiceId) ?? -1 : -1;
+    // Advice or the question's page can select the choice that gives a key; only its row, which saves the key, answers with it.
+    const isAnswered = React.useCallback((candidate: QuestionFormState, givenChoiceIndex?: number) => areAllQuestionsAnswered(questions, candidate)
+        && (givenChoiceIndex === keyChoiceIndex || !candidate.selections.get(0)?.has(keyChoiceIndex)), [keyChoiceIndex, questions]);
+    const allQuestionsAnswered = isAnswered(form);
     const composerQuestion = canInteract && inTray && sendFooter?.single && !attachedTerminalNotice
         && questions.length === 1 && firstQuestion?.freeform && firstQuestion.selection !== 'multiple'
         && !firstQuestion.isSecret ? firstQuestion : null;
@@ -834,12 +840,13 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const handleSubmit = React.useCallback(async (composerText?: string, detached = false, remember?: Readonly<{
         decision: BotQuestionMemoryDecision;
         onSettled: (result: ActionExecuteResult) => void;
-    }>): Promise<GroupedQuestionResult> => {
+    }>, choiceIndex?: number): Promise<GroupedQuestionResult> => {
         if ((!sessionId && executionRun === undefined) || !canInteract || !isEditor(detached)) return 'replaced';
         if (composerText !== undefined && !composerQuestion) return 'replaced';
         const answerForm = composerText !== undefined && composerQuestion
-            ? editFreeformAnswer(form, composerQuestion, 0, composerText) : form;
-        if (!areAllQuestionsAnswered(questions, answerForm)) return 'replaced';
+            ? editFreeformAnswer(form, composerQuestion, 0, composerText)
+            : choiceIndex !== undefined ? toggleQuestionOption(form, 0, choiceIndex, false) : form;
+        if (!isAnswered(answerForm, choiceIndex)) return 'replaced';
         const { selections, freeformAnswers, notes } = answerForm;
 
         const { answers, answerDetails } = buildQuestionFormAnswers(questions, answerForm);
@@ -988,6 +995,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         suppliedSession,
         questions,
         form,
+        isAnswered,
         composerQuestion,
         input?.happierDialog,
         toolCallId,
@@ -1444,6 +1452,19 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
         return true;
     };
 
+    const keyChoice = firstQuestion?.options[keyChoiceIndex];
+    const keyRow = input?.projectSecret && keyChoice ? {
+        choiceIndex: keyChoiceIndex,
+        row: <QuestionProjectKeyRow sessionId={executionRun === undefined ? sessionId ?? null : null} serverId={source.serverId ?? null}
+            messageId={messageId} secret={input.projectSecret} choice={keyChoice} choiceIndex={keyChoiceIndex} canInteract={canInteract}
+            onKept={async () => {
+                const outcome = await handleSubmit(undefined, false, undefined, keyChoiceIndex);
+                const answered = outcome === 'sent' || outcome === 'waiting';
+                if (answered && grouped && groupedQuestionId) settleGroupedQuestion?.([groupedQuestionId], () => moveOnFromTranscriptAnswers(source));
+                return answered;
+            }} />,
+    } : null;
+
     const submitAction = grouped ? null : (
         <PermissionDecisionButton
             testID="ask-user-question.submit"
@@ -1549,6 +1570,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 <QuestionFields
+                    ownRow={keyRow}
                     leftToYou={presentedQuestion?.leftToYou}
                     // Somebody who may not answer still reads the choices, but gets no field to write in.
                     questions={canApprovePermissions ? questions : questions.map(q => q.options?.length ? { ...q, freeform: undefined } : q)}

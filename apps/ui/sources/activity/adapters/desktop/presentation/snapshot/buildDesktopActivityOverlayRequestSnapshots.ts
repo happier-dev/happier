@@ -1,6 +1,6 @@
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { t } from '@/text';
-import type { AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { isAnsweredOnlyInAppForm, type AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { formatPermissionRequestDisplaySummary } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { readActivityRequestSemanticSummary } from '@/activity/presentation/buildLiveActivitySessionFacts';
@@ -41,7 +41,8 @@ function buildAskUserQuestionDirectOptions(
     request: { arguments?: unknown },
     semantic: AgentRequestSemanticSummary,
 ): DesktopActivityOverlayRequestSnapshot['directOptions'] {
-    if (semantic.questions.length !== 1 || semantic.questions[0]?.selection !== 'single') return [];
+    if (semantic.questions.length !== 1 || semantic.questions[0]?.selection !== 'single'
+        || isAnsweredOnlyInAppForm(semantic.questions)) return [];
     const rawQuestions = Array.isArray((request.arguments as { questions?: unknown } | undefined)?.questions)
         ? ((request.arguments as { questions: ReadonlyArray<{
             question?: unknown;

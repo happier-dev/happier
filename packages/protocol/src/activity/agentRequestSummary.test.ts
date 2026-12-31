@@ -10,6 +10,8 @@ import {
   describeAgentRequestSubject,
   extractFirstUserActionQuestion,
   formatAgentRequestAskHeadline,
+  hasSecretAgentRequestQuestion,
+  requiresFullFormForRemoteUserAction,
   formatPermissionRequestHeadline,
   formatPermissionRequestSummary,
   summarizeToolInputForNotification,
@@ -120,6 +122,20 @@ describe('buildAgentRequestSemanticSummary', () => {
     } else {
       expect(projectNotificationQuestion(summary)?.descriptor).toEqual({ kind: 'text', questionKey: 'notes', allowEmpty: false });
     }
+  });
+
+  it('leaves a question whose choice takes a key to the App form', () => {
+    const questions = [{ id: 'key', question: 'Can I have the key?', selection: 'single',
+      options: [{ id: 'give', label: 'The key' }, { id: 'without', label: 'Go on without' }] }];
+    const read = (toolInput: unknown) => buildAgentRequestSemanticSummary({ kind: 'user_action', toolName: 'AskUserQuestion', toolInput });
+    const plain = read({ questions });
+    expect(requiresFullFormForRemoteUserAction(plain.questions)).toBe(false);
+    expect(projectNotificationQuestion(plain)).not.toBeNull();
+    const keyed = read({ questions, projectSecret: { name: 'SHOP_KEY', choiceId: 'give' } });
+    expect(requiresFullFormForRemoteUserAction(keyed.questions)).toBe(true);
+    expect(projectNotificationQuestion(keyed)).toBeNull();
+    // Its answer is no secret: it is kept and delivered like any other.
+    expect(hasSecretAgentRequestQuestion(keyed.questions)).toBe(false);
   });
 
   it('retains the live question answer semantics needed by a remote mediator', () => {

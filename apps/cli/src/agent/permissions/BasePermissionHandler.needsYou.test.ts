@@ -16,6 +16,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { createDeferred } from '@/testkit/async/deferred';
+import { readAgentQuestionAnswerRefusalV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 
 class QuestionSession {
@@ -90,6 +91,41 @@ const managerAnswerContext: RpcHandlerContext = { ...origin, callerAuthority: 'a
 const form = { type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] };
 
 describe('needs-you at the registered question owner', () => {
+    describe('a question about a Task that gives the Project a key', () => {
+        const about = { type: 'decision', mode: 'continue', assumption: 'the pages without prices', task: { taskId: 'job' },
+            projectSecret: { name: 'PRODUCTS_API_KEY', choiceId: 'add' },
+            questions: [{ id: 'key', type: 'singleChoice', prompt: 'I need the key.',
+                choices: [{ id: 'add', label: 'The key' }, { id: 'later', label: 'Not now' }] }] };
+        const raise = async (task: { taskId: string; ownerAccountId?: string }, authenticated: () => Promise<string | null>) => {
+            const session = Object.assign(new QuestionSession(), { getAuthenticatedAccountId: authenticated });
+            new QuestionHandler(session as never);
+            const result = await session.call({ ...about, task }, origin);
+            return { result, requests: Object.values(session.state.requests ?? {}) };
+        };
+
+        it('stores whose Task it is: the Account the Session works for, not the installed one', async () => {
+            // The Session's own manager snapshot carries the installed Account, `account`.
+            const { result, requests } = await raise({ taskId: 'job' }, async () => 'requester');
+            expect(result).toMatchObject({ ok: true });
+            expect(requests).toMatchObject([{ arguments: { task: { taskId: 'job', ownerAccountId: 'requester' }, projectSecret: about.projectSecret } }]);
+            expect(requests[0]!.questionV1).not.toHaveProperty('task');
+            expect(readAgentQuestionAnswerRefusalV1({ kind: 'user_action', questionV1: requests[0]!.questionV1, questionKind: requests[0]!.questionKind }))
+                .toBe('question_kind_unknown');
+        });
+        it('keeps the owner the Agent named', async () => {
+            const { requests } = await raise({ taskId: 'job', ownerAccountId: 'jonas' }, async () => 'requester');
+            expect(requests).toMatchObject([{ arguments: { task: { taskId: 'job', ownerAccountId: 'jonas' } } }]);
+        });
+        it.each([
+            ['is not known', async () => null],
+            ['cannot be read', async () => { throw new Error('offline'); }],
+        ])('asks nothing when the Task’s owner %s', async (_, authenticated) => {
+            const { result, requests } = await raise({ taskId: 'job' }, authenticated);
+            expect(result).toEqual({ ok: false, errorCode: 'question_task_owner_unavailable' });
+            expect(requests).toEqual([]);
+        });
+    });
+
     it.each(['answered', 'canceled', 'passed back then answered', 'secret answer refused after yield'] as const)('shows a raised question once and settles it in the shared transcript when %s', async outcome => {
         const transcript: NonNullable<ReturnType<typeof normalizeRawMessage>>[] = [];
         const published: ACPMessageData[] = [];

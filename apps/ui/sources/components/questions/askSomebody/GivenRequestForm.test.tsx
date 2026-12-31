@@ -28,7 +28,14 @@ it('keeps the quoted question visible without a words field while its Session fo
     } finally { await screen.unmount(); }
 });
 
-it('can be answered when only the list\'s short copy of its Session had arrived before', async () => {
+const trip = { questions: [{ question: 'Where should we go?', options: [{ label: 'Paris' }] }] };
+const projectKey = { projectSecret: { name: 'TRIP_KEY', choiceId: 'give' }, questions: [{ id: 'key', question: 'Can I have the key?', required: true, selection: 'single',
+    options: [{ id: 'give', label: 'The key' }, { id: 'without', label: 'Go on without' }] }] };
+
+it.each([
+    { name: 'can be answered', question: trip, shown: 'asked-request.giving.0.words' },
+    { name: 'leaves a key to the Session’s owner', question: projectKey, shown: 'ask-user-question.project-key.note' },
+])('$name when only the list\'s short copy of its Session had arrived before', async ({ question, shown }) => {
     const sessionId = 'trip';
     const answers = new Map<string, unknown>();
     // The Agent's own state stays with the owner: this person reads the question in the chat's messages.
@@ -39,7 +46,7 @@ it('can be answered when only the list\'s short copy of its Session had arrived 
         pendingUserActionRequestCount: 1, pendingPermissionRequestCount: 0, pendingRequestObservedAt: 1 } });
     const meta = { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: 'turn' };
     const stored = [
-        { type: 'tool-call', callId: 'question', id: 'ask', name: 'AskUserQuestion', input: { questions: [{ question: 'Where should we go?', options: [{ label: 'Paris' }] }] } },
+        { type: 'tool-call', callId: 'question', id: 'ask', name: 'AskUserQuestion', input: question },
         { type: 'tool-call', callId: 'question', id: 'permission-request:question:1:pending', name: 'AskUserQuestion', input: {}, permission: {
             id: 'question', toolCallId: 'question', turnId: 'turn', status: 'pending', kind: 'user_action',
             questionFormV1: [{ allowCustom: true, required: true, multiple: false }] } },
@@ -61,6 +68,11 @@ it('can be answered when only the list\'s short copy of its Session had arrived 
         name="Alex" lifetime={lifetime} repository={null}
     />);
     try {
-        await vi.waitFor(() => expect(screen.findByTestId('asked-request.giving.0.words')).not.toBeNull(), { timeout: 5_000 });
+        await vi.waitFor(() => expect(screen.findByTestId(shown)).not.toBeNull(), { timeout: 5_000 });
+        if (question === projectKey) {
+            expect(screen.findByTestId('ask-user-question.option:0:0')).toBeNull();
+            expect(screen.findByTestId('ask-user-question.option:0:1')).not.toBeNull();
+            expect(screen.findByTestId('ask-user-question.project-key.value')).toBeNull();
+        }
     } finally { await screen.unmount(); await connection.dispose(); }
 });

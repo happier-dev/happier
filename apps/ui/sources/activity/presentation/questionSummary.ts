@@ -21,7 +21,7 @@ export type QuestionSummary = Readonly<{
 }>;
 
 function readQuickChoiceQuestion(input: ReturnType<typeof normalizeAskUserQuestionInput>): Question | null {
-    if (!input || input.questions.length !== 1 || input.happierDialog !== undefined) return null;
+    if (!input || input.questions.length !== 1 || input.happierDialog !== undefined || input.projectSecret) return null;
     const [question] = input.questions;
     if (question.selection !== 'single' || question.freeform || question.isSecret || question.allowNote) return null;
     if (question.options.length < 1 || question.options.length > 2

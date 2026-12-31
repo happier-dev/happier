@@ -1874,6 +1874,9 @@ export abstract class BasePermissionHandler {
                 }
                 return { ok: true, requestId, mode: prior.questionV1?.mode ?? data.mode } as const;
             }
+            const ownerAccountId = data.task && (data.task.ownerAccountId
+                ?? await Promise.resolve(this.session.getAuthenticatedAccountId?.()).catch(() => null));
+            if (data.task && !ownerAccountId) return { ok: false, errorCode: 'question_task_owner_unavailable' } as const;
             const questionV1: SessionQuestionContextV1 = { mode: data.mode, type: data.type,
                 lasting: data.lasting ?? false, ...(data.assumption === undefined ? {} : { assumption: data.assumption }),
                 ...(data.recommendation === undefined ? {} : { recommendation: data.recommendation }),
@@ -1894,7 +1897,9 @@ export abstract class BasePermissionHandler {
                     return { ok: false, errorCode: 'question_turn_yield_unavailable' } as const;
                 }
                 await this.requestStore.publishRequestAndWait({ requestId, toolName: 'AskUserQuestion',
-                    toolInput: toStructuredQuestionPermissionInput(form), createdAt: Date.now(),
+                    toolInput: toStructuredQuestionPermissionInput({ ...form,
+                        ...(data.task && ownerAccountId ? { task: { taskId: data.task.taskId, ownerAccountId } } : {}),
+                        ...(data.projectSecret ? { projectSecret: data.projectSecret } : {}) }), createdAt: Date.now(),
                     turnId: origin.sourceTurnId, kind: 'user_action', source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
                     questionV1, questionKind: data.questionKind, currentHandler,
                     responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId, sourceTurnId: origin.sourceTurnId,

@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.ja';
 import { reviewImprove } from './features/reviewImprove.ja';
 import { documentReview } from './features/documentReview.ja';
@@ -13453,6 +13454,7 @@ localTailscale: {
       },
     },
     askUserQuestion: {
+      projectKey: questionProjectKeyTranslations['ja'],
       attachedTerminalNotice: {
         openInHerdr: "このセッションのターミナルを使うには、Herdr で開いてください。",
         header: 'ターミナルのダイアログ',

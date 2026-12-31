@@ -1,6 +1,6 @@
 import { readWorkerAnswerPreviewTextV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readHappierTextHead } from '@happier-dev/plugin-ui/presentation';
-import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion, type AgentRequestQuestionSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
+import { buildAgentRequestSemanticSummary, isAnsweredOnlyInAppForm, type AgentRequestQuestionSummary } from "@happier-dev/protocol/activity/agentRequestSummary";
 import { resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { Session } from "@/sync/domains/state/storageTypes";
 import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
@@ -220,7 +220,7 @@ export function summarizeAgentRequestForVoiceHuman(
     }
 
     const questions = buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions;
-    if (hasSecretAgentRequestQuestion(questions)) return t('voice.readiness.userActionPrivate');
+    if (isAnsweredOnlyInAppForm(questions)) return t('voice.readiness.userActionPrivate');
     if (questions.length > 0) {
         const spokenSentence = (text: string) => {
             const shared = maybeRedactVoiceString(text, resolved.voiceShareFilePaths);
@@ -359,7 +359,7 @@ export function formatUserActionRequest(
     const resolved = resolvePrefs(prefs);
     const questions = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName, toolInput: toolArgs }).questions;
     const sessionReference = formatSessionReference(sessionId, resolved, 'the Session with this request');
-    if (hasSecretAgentRequestQuestion(questions)) {
+    if (isAnsweredOnlyInAppForm(questions)) {
         return `A question is waiting in ${sessionReference}. Tell the person: "${ANSWER_USER_ACTION_IN_APP}"`;
     }
     const summary = collectUserActionSummary(questions, resolved);

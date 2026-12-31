@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.de';
 import { reviewImprove } from './features/reviewImprove.de';
 import { documentReview } from './features/documentReview.de';
@@ -13174,6 +13175,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             changeTitle: 'Titel ändern',
         },
         askUserQuestion: {
+            projectKey: questionProjectKeyTranslations['de'],
             attachedTerminalNotice: {
                 openInHerdr: 'Öffne diese Sitzung in Herdr, um ihr Terminal zu nutzen.',
                 header: 'Terminal-Dialog',

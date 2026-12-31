@@ -1,3 +1,4 @@
+import { questionProjectKeyTranslations } from './questionProjectKeyTranslations';
 import { reviewOneByOne } from './features/reviewOneByOne.en';
 import { reviewImprove } from './features/reviewImprove.en';
 import { documentReview } from './features/documentReview.en';
@@ -14080,6 +14081,7 @@ const enTools = {
     changeTitle: 'Change Title',
   },
   askUserQuestion: {
+    projectKey: questionProjectKeyTranslations['en'],
     attachedTerminalNotice: {
       openInHerdr: 'Open this session in Herdr to use its terminal.',
       header: 'Terminal dialog',
