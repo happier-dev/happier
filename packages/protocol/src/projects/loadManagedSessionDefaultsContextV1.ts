@@ -72,9 +72,6 @@ export async function loadScopedRunManagedDefaultsV1(input: Readonly<{
   const loaded = await loadManagedSessionDefaultsContextV1({
     ...selection, memberDefaults: input.memberDefaults, creationMachineApprovalProfileId: input.creationMachineApprovalProfileId,
   }, deps);
-  if (loaded.repairRequired || loaded.unavailableDefaults?.length) {
-    throw createActionExecuteFailureError(SCOPED_RUN_DEFAULTS_UNAVAILABLE);
-  }
   return loaded.context;
 }
 
@@ -159,38 +156,54 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
       const failure = parseActionExecuteFailure(error) ?? { ok: false, errorCode: 'defaults_unavailable',
         error: 'defaults_unavailable', effectAttempted: false };
       readFailures[source] = ActionExecuteFailureSchema.parse(failure);
-      unavailableDefaults.push(failure);
+      if (source === 'personal-project' || source === 'project') unavailableDefaults.push(failure);
       return null;
     }
   }
   const { projectRef, sourceRef } = input.workspace
     ? await resolveWorkspaceManagedSessionDefaultsSelection(input.workspace, deps) : input;
-  const [personalDefaultsRow, sourceRead] = await Promise.all([
-    projectRef && deps.readPersonalDefaults ? readOptional('personal-project', () => deps.readPersonalDefaults!(projectRef)) : null,
-    sourceRef ? readOptional('project', async () => {
-      const value = await deps.readSource(sourceRef);
-      if (!value.ok) {
-        const failure = ActionExecuteFailureSchema.safeParse(value);
-        throw createActionExecuteFailureError(failure.success ? failure.data
-          : { ok: false, errorCode: value.error, error: value.error, effectAttempted: false });
-      }
-      return value;
-    }) : null,
-  ]);
-  const source = sourceRead ? { id: sourceRead.source.id, revision: sourceRead.source.revision, name: sourceRead.source.name,
-    owner: sourceRead.source.owner } : null;
-  const sourceDefaultsRow = sourceRead?.sessionDefaults ?? null;
-  const projectSourceDefaults = source ? {
-    sourceId: source.id, owner: source.owner, defaults: sourceDefaultsRow?.defaults ?? null,
-  } : null;
-  const primaryTeamId = resolveManagedSessionDefaultsTeamId({ primaryTeamId: input.primaryTeamId,
-    sharedTeamIds: input.sharedTeamIds, projectSourceDefaults });
-  const team = primaryTeamId && deps.readTeam ? await readOptional('team', async () => {
-    const value = await deps.readTeam!(primaryTeamId);
-    if ('ok' in value) throw createActionExecuteFailureError(value);
-    return value;
+  const personalDefaults = projectRef && deps.readPersonalDefaults
+    ? readOptional('personal-project', () => deps.readPersonalDefaults!(projectRef)) : null;
+  const sharedSource = sourceRef ? readOptional('project', async () => {
+    const value = await deps.readSource(sourceRef);
+    if (!value.ok) {
+      const failure = ActionExecuteFailureSchema.safeParse(value);
+      throw createActionExecuteFailureError(failure.success ? failure.data
+        : { ok: false, errorCode: value.error, error: value.error, effectAttempted: false });
+    }
+    const { id, revision, name, owner } = value.source;
+    const sourceDefaultsRow = value.sessionDefaults ?? null;
+    return {
+      sourceRead: value,
+      source: { id, revision, name, owner },
+      sourceDefaultsRow,
+      projectSourceDefaults: { sourceId: id, owner, defaults: sourceDefaultsRow?.defaults ?? null },
+    };
   }) : null;
-  const home = !team && deps.readHome ? await readOptional('home', deps.readHome) : null;
+
+  const governance = (async () => {
+    const projectSourceDefaults = !input.primaryTeamId && sharedSource ? (await sharedSource)?.projectSourceDefaults : undefined;
+    const primaryTeamId = resolveManagedSessionDefaultsTeamId({ primaryTeamId: input.primaryTeamId,
+      sharedTeamIds: input.sharedTeamIds, projectSourceDefaults });
+    const team = primaryTeamId && deps.readTeam ? await readOptional('team', async () => {
+      const value = await deps.readTeam!(primaryTeamId);
+      if ('ok' in value) throw createActionExecuteFailureError(value);
+      return value;
+    }) : null;
+    const home = !team && deps.readHome ? await readOptional('home', deps.readHome) : null;
+    return { primaryTeamId, team, home };
+  })();
+
+  const [personalDefaultsRow, shared, { primaryTeamId, team, home }] =
+    await Promise.all([personalDefaults, sharedSource, governance]);
+  const { sourceRead, source = null, sourceDefaultsRow = null, projectSourceDefaults = null } = shared ?? {};
+  // Keep the first Project failure visible to the Save caller.
+  if (readFailures.team) unavailableDefaults.push(readFailures.team);
+  if (readFailures.home) unavailableDefaults.push(readFailures.home);
+  if (projectRef && !input.primaryTeamId && !primaryTeamId && readFailures.project && !readFailures.team) {
+    // The failed Source may identify a Team requirement, but only one read failed.
+    readFailures.team = readFailures.project;
+  }
   const context = buildManagedSessionDefaultsContext({ team: team ?? undefined, home: home?.homeDefaults,
     policy: input.policyDefaults, memberDefaults: input.memberDefaults,
     creationMachineApprovalProfileId: input.creationMachineApprovalProfileId,

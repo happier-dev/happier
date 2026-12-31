@@ -1399,6 +1399,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
               ? { requestedConfiguration: started.requestedConfiguration }
               : {}),
             ...(started.preparedInstructionsFor ? { preparedInstructionsFor: started.preparedInstructionsFor } : {}),
+            ...(started.quietReport ? { quietReport: started.quietReport } : {}),
             ...(started.voiceImageDestination && started.actionInvocation?.authority === 'present_user'
               ? { voiceImageDestination: started.voiceImageDestination } : {}),
             ...(started.voiceReady && started.actionInvocation?.authority === 'present_user'

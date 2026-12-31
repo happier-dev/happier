@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { qualifiedPurposeKey } from '../connect/connectedAccountPurposeBindings.js';
 import { readMachineIsolationV1 } from '../machines/machineIsolationV1.js';
-import { ManagedDefaultsV1Schema, projectManagedSessionDefaultsLayers, readManagedDefaultsV1, resolveInheritedManagedSessionDefaults, resolveManagedSessionDefaults } from './managedDefaults.js';
+import { ManagedDefaultsV1Schema, projectManagedSessionDefaultsLayers, readManagedDefaultsV1, resolveInheritedManagedSessionDefaults, resolveLeveledSettingV1, resolveManagedSessionDefaults } from './managedDefaults.js';
 import * as managedDefaults from './managedDefaults.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 
@@ -10,6 +11,27 @@ const mode = (permissionMode: 'read-only' | 'safe-yolo' | 'yolo') => ({ permissi
 const isolatedMachine = readMachineIsolationV1({ isolationV1: { environment: 'managed-guest', provisionerId: 'example.machine/guest' } });
 
 describe('managed Session defaults', () => {
+  it('holds a Project choice when the unread Source also leaves the Team lock unknown', () => {
+    const failure: ActionExecuteFailure = { ok: false, effectAttempted: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+    const result = resolveLeveledSettingV1({
+      readFailures: { team: failure },
+      personalProjectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      nearer: [{ source: 'request', settings: { coordinationHelperQuietReport: { afterMinutes: 1 } } }],
+      id: 'coordinationHelperQuietReport',
+    });
+    expect(result).toMatchObject({ status: 'unavailable', source: 'team', failure });
+    const companyLocked = resolveLeveledSettingV1({
+      readFailures: { team: failure },
+      policyDefaults: { locked: true, organization: 'Example Company', values: {
+        settings: { coordinationHelperQuietReport: { afterMinutes: 15 } },
+      } },
+      personalProjectDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+      nearer: [{ source: 'request', settings: { coordinationHelperQuietReport: { afterMinutes: 1 } } }],
+      id: 'coordinationHelperQuietReport',
+    });
+    expect(companyLocked).toMatchObject({ status: 'available', source: 'policy', value: { afterMinutes: 15 } });
+  });
+
   it('selects Project Start as and the closest unlocked Subagents reference with provenance', () => {
     const teamDefaults = ManagedDefaultsV1Schema.parse({
       team: { subagentsCrewId: 'team-crew' },

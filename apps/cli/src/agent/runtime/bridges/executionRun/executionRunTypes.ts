@@ -29,6 +29,7 @@ import type {
   ReviewCommentPrincipalHeaderV1,
 } from '@happier-dev/protocol';
 import type { ExecutionRunHostLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
+import type { ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import type { DurableProviderInputAcceptanceV1 } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -217,6 +218,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   notifyParentOnCompletion?: boolean;
   /** Admitted start value for a Run with a lead. */
   tellLeadWhenQuietAfterMs?: number | null;
+  /** The host's managed quiet-report choice for the start receipt. */
+  quietReport?: ExecutionRunStartResponse['quietReport'];
   /** Captured at creation by the owning Account host; never accepted from Run request input. */
   runReportPolicy?: FollowPolicyV1;
   profileId?: string | null;
@@ -262,7 +265,8 @@ export type ExecutionRunStartResult = Readonly<{
   resolvedSelection?: import('@happier-dev/protocol/execution/runs/requestedConfiguration').ExecutionRunResolvedSelection;
   preparedInstructionsFor?: import('@/agent/voice/agent/voiceAgentTypes').VoicePromptPreparation['preparedInstructionsFor'];
   voiceImageDestination?: string;
-  voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
+  voiceReady?: ExecutionRunStartResponse['voiceReady'];
+  quietReport?: ExecutionRunStartResponse['quietReport'];
 }>;
 
 export type ExecutionRunRuntimeSettings = Readonly<{
@@ -381,6 +385,7 @@ export type ExecutionRunState = Readonly<{
     runtimeDescriptorV1?: PortableRuntimeDescriptorV1;
     launchOrigin?: ExecutionRunHostLaunchOrigin;
     tellLeadWhenQuietAfterMs?: number | null;
+    quietReport?: ExecutionRunStartResponse['quietReport'];
     /** What whoever last gave this Run work may do at most. The host's own next turns and the finished update keep to it. */
     workPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
     /** An API token or a share limits what the sender of this work may choose. Stays on this computer. */

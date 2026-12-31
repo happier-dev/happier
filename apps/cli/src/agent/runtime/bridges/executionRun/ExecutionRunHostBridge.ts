@@ -5340,6 +5340,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
                 // An attached Run reads its own in its lead's Project, when it starts.
                 tellLeadWhenQuietAfterMs: params.tellLeadWhenQuietAfterMs !== undefined ? params.tellLeadWhenQuietAfterMs
                   : managedDefaults.quietReport.status === 'available' ? readAdmittedHelperQuietInterval(managedDefaults.quietReport) : undefined,
+                ...(params.tellLeadWhenQuietAfterMs === undefined && managedDefaults.quietReport.source !== 'default'
+                  ? { quietReport: managedDefaults.quietReport } : {}),
                 approvalProfileId: managedDefaults.approvalProfileId,
                 approvalProfileTeamOrGroupDerived: params.approvalProfileId === undefined
                   ? managedDefaults.approvalProfileTeamOrGroupDerived : params.approvalProfileTeamOrGroupDerived === true,

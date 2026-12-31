@@ -11,7 +11,7 @@ import { BackendTargetRefSchema } from '@happier-dev/protocol/backends/targets/b
 import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { ExecutionRunClassSchema, ExecutionRunIntentSchema, ExecutionRunIoModeSchema, ExecutionRunRetentionPolicySchema } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunDisplaySchema, ExecutionRunHostLaunchOriginSchema, ExecutionRunResumeHandleSchema, ExecutionRunVoiceAgentIntentInputV1Schema, readExecutionRunStartedByV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunStatusSchema, ExecutionRunInputTurnV1Schema, ExecutionRunErrorSchema, ExecutionRunPermissionAttentionSchema, ExecutionRunPublicStateSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { PortableRuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
@@ -92,6 +92,7 @@ const RetainedRunStateSchema = z.strictObject({
     cwd: z.optional(z.string()), capabilitySelection: z.optional(SessionCapabilitySelectionV1Schema), acpSessionModeId: z.optional(z.string()),
     runtimeDescriptorV1: z.optional(PortableRuntimeDescriptorV1Schema), launchOrigin: z.optional(ExecutionRunHostLaunchOriginSchema),
     tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
+    quietReport: ExecutionRunStartResponseSchema.shape.quietReport,
     actionRequestAttributionV1: z.optional(ActionRequestAttributionV1Schema),
     workPermissionAuthority: z.optional(asHostProtocolZod(SessionInputCausalPermissionAuthorityV1Schema)),
     workLimitedBySender: z.optional(z.literal(true)),

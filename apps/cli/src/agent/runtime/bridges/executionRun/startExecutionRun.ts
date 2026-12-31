@@ -225,6 +225,7 @@ export function projectExistingExecutionRunStartResult(run: ExecutionRunState): 
     callId: run.callId,
     sidechainId: run.sidechainId,
     ...(run.launch?.workspace ? { workspace: run.launch.workspace } : {}),
+    ...(run.launch?.quietReport ? { quietReport: run.launch.quietReport } : {}),
     ...(run.actionInvocation ? { actionInvocation: run.actionInvocation } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(run.launch?.selectionSource ? { resolvedSelection: projectExecutionRunResolvedSelection({
@@ -1015,6 +1016,7 @@ async function startAdmittedExecutionRunInWorkspace(
     callId,
     sidechainId,
     ...(args.params.workspace ? { workspace: args.params.workspace } : {}),
+    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
     ...(requestedConfiguration ? { requestedConfiguration } : {}),
     ...(resolvedSelection ? { resolvedSelection } : {}),
   };
@@ -1068,6 +1070,7 @@ async function startAdmittedExecutionRunInWorkspace(
       : {}),
     ...(retainedLaunchOrigin ? { launchOrigin: retainedLaunchOrigin } : {}),
     ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+    ...(args.params.quietReport ? { quietReport: args.params.quietReport } : {}),
     ...(args.params.actionRequestAttributionV1 ? { actionRequestAttributionV1: args.params.actionRequestAttributionV1 } : {}),
     workPermissionAuthority: readExecutionRunWorkAuthority(args.params, args.params.causalPermissionAuthority),
     ...(args.params.admittedRunPromptBehaviorOverrides !== undefined

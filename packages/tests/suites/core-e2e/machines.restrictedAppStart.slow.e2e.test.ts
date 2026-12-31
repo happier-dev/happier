@@ -34,6 +34,8 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
@@ -96,6 +98,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   permissionPrompt?: boolean;
   selectAgentKey?: boolean;
   openCode?: boolean;
+  lockedQuietReportMinutes?: number;
 }> = {}) {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
@@ -134,8 +137,26 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   await accept(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id, accountId: accountIdOf(member),
     role: 'member', historyAccess: 'all_existing' }), 'Team join');
   if (options.openCode) await writeOpenCodeResponsesBoundary(testDir, { echo: true });
+  const policyEnv = await (async () => {
+    if (options.lockedQuietReportMinutes === undefined) return {};
+    const preload = join(testDir, 'read-company-policy.mjs');
+    const policy = join(testDir, 'company-policy.json');
+    await writeFile(policy, JSON.stringify({ schemaVersion: 3, organization: 'Example Company',
+      sessionDefaults: { locked: true,
+        values: { settings: { coordinationHelperQuietReport: { afterMinutes: options.lockedQuietReportMinutes } } } } }));
+    // Redirect the installed policy's file path; the daemon runs its real policy loader.
+    await writeFile(preload, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+fs.readFileSync = function(path, ...args) {
+  return read.call(this, path === ${JSON.stringify(resolveOrganizationPolicyFilePath('linux'))} ? ${JSON.stringify(policy)} : path, ...args);
+};
+syncBuiltinESMExports();
+`);
+    return { NODE_OPTIONS: [fixture.sourceOptions, '--import', pathToFileURL(preload).href].join(' ') };
+  })();
   const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path,
-    env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: vendor.executablePath,
+    env: { ...AUTOMATIONS, ...policyEnv, HAPPIER_CLAUDE_PATH: vendor.executablePath,
       ...(options.openCode ? { HAPPIER_OPENCODE_BACKEND_MODE: 'server',
         HAPPIER_OPENCODE_PATH: join(testDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') } : {}) } });
 
@@ -199,6 +220,40 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   return { fixture, owner, member, machine, accept, grantMachine, grantFull, shareFull, start, takeSentActions, socketMessages, carriesSignIn, accountIdOf, workspace, testDir,
     vendor, permissionPath, operationReads: () => operationReads };
 }
+
+it.runIf(process.platform === 'linux').each([false, true])(
+  'returns a scoped detached Run quiet setting through CLI with Company lock %s',
+  async locked => {
+    const { accept, accountIdOf, fixture, grantMachine, machine, member, owner } = await shareMachineWithMember(undefined,
+      { plain: true, selectAgentKey: true, ...(locked ? { lockedQuietReportMinutes: 15 } : {}) });
+    const baseUrl = fixture.server.baseUrl;
+    await upsertPlainAccountSettingsV2({ baseUrl, token: owner.auth.token,
+      settings: { coordinationHelperQuietReport: { afterMinutes: 25 } } });
+    await upsertPlainAccountSettingsV2({ baseUrl, token: member.auth.token,
+      settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } });
+    expect(accountIdOf(member)).not.toBe(accountIdOf(owner));
+    await grantMachine('restricted');
+    const selectedKey = await selectOwnAgentKey(member, `${SYNTHETIC_CREDENTIAL_MARKER}run-requester`);
+    const scope = { executionRunTargetMachineId: machine.target.machineId,
+      externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+        project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } } satisfies Parameters<typeof member.executeAsPerson>[2];
+    const sourceId = randomUUID();
+    const sourceRef = { serverId: machine.target.serverId, sourceId };
+    const expected = locked
+      ? { status: 'available', source: 'policy', value: { afterMinutes: 15 }, lock: { organization: 'Example Company' } }
+      : { status: 'unavailable', source: 'project', failure: { ok: false, errorCode: 'source_unavailable' } };
+    const cli = await member.actionsFromAccountCli();
+    const result = await cli.execute('execution.run.start', { ...selectedKey, sessionId: null, intent: 'agent',
+      backendTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude },
+      instructions: 'Reply ready.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', cwd: machine.workspaceDir, projectContext: { sourceRef }, localInputId: randomUUID(),
+    }, scope);
+    if (!result.ok) throw new Error(`Scoped detached Run refused (${result.errorCode})`);
+    const started = ExecutionRunStartResponseSchema.parse(result.result);
+    await accept(cli.execute('execution.run.stop', { sessionId: null, runId: started.runId }, scope), 'Stop Run');
+    expect(started).toMatchObject({ quietReport: expected });
+    if (!locked) expect(started.quietReport?.value).toBeUndefined();
+  });
 
 it('lists only the encrypted requester’s current Session through its native Agent bridge', async () => {
   const { accept, fixture, grantMachine, machine, member, start, vendor } = await shareMachineWithMember();

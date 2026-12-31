@@ -1,9 +1,28 @@
+import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
-import { loadManagedSessionDefaultsContextV1, loadWorkspaceManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
-import { resolveManagedSessionDefaults } from '../teams/managedDefaults.js';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { loadManagedSessionDefaultsContextV1, loadScopedRunManagedDefaultsV1, loadWorkspaceManagedSessionDefaultsContextV1, ProjectSessionDefaultsGetOutputV1Schema, type ManagedSessionDefaultsContextLoaderV1 } from './loadManagedSessionDefaultsContextV1.js';
+import { ManagedSessionDefaultsContextV1Schema, resolveLeveledSettingV1, resolveManagedSessionDefaults } from '../teams/managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from '../teams/managedSessionDefaultsV1.js';
 
 describe('demanded project Session defaults context', () => {
+  it('retains the failed Source as an unread Team lock for a named Project without an explicit Team', async () => {
+    const failure: ActionExecuteFailure = { ok: false, effectAttempted: false, errorCode: 'source_unavailable', error: 'source_unavailable' };
+    const loaded = await loadManagedSessionDefaultsContextV1({
+      projectRef: { serverId: 'home', projectKey: 'named-project' },
+      sourceRef: { serverId: 'home', sourceId: 'unread-source' },
+    }, {
+      readPersonalDefaults: async () => null,
+      readSource: async () => failure,
+      readHome: async () => ({ homeDefaults: null }),
+    });
+    expect(loaded.unavailableDefaults).toEqual([failure]);
+    expect(loaded.context.readFailures).toMatchObject({ project: failure, team: failure });
+    expect(resolveLeveledSettingV1({ ...loaded.context, id: 'coordinationHelperQuietReport' })).toMatchObject({
+      status: 'unavailable', source: 'team', failure,
+    });
+  });
+
   it('uses the lead’s admitted Primary Team when reading its workspace defaults', async () => {
     const lead = { serverId: 'home', machineId: 'machine', checkoutRootPath: '/lead', primaryTeamId: 'selected-team' };
     const settings = { coordinationHelperQuietReport: { afterMinutes: 5 } };
@@ -119,6 +138,48 @@ describe('demanded project Session defaults context', () => {
     expect(reads).toEqual(['personal:selected', 'source:linked', 'team:owner-team']);
   });
 
+  it.each([
+    { primaryTeamId: 'explicit-team', selectedTeamId: 'explicit-team' },
+    { primaryTeamId: undefined, selectedTeamId: 'owner-team' },
+  ])('starts reading $selectedTeamId as soon as its address is known', async ({ primaryTeamId, selectedTeamId }) => {
+    const privateRow = Promise.withResolvers<{ revision: number; defaults: { approvalProfileId: string } }>();
+    const sharedSource = Promise.withResolvers<void>();
+    const reads: string[] = [];
+    const result = loadManagedSessionDefaultsContextV1({
+      projectRef: { serverId: 'home', projectKey: 'private' },
+      sourceRef: { serverId: 'home', sourceId: 'selected' },
+      primaryTeamId, sharedTeamIds: ['sole-fallback'],
+    }, {
+      readPersonalDefaults: async () => { reads.push('personal'); return privateRow.promise; },
+      readSource: async () => {
+        reads.push('source');
+        await sharedSource.promise;
+        return { ok: true, source: { id: 'selected', name: 'Shared', revision: 1,
+          owner: { kind: 'team', teamId: 'owner-team' } }, canManage: false };
+      },
+      readTeam: async teamId => {
+        reads.push(`team:${teamId}`);
+        return { id: teamId, policy: { managedDefaults: { team: { approvalProfileId: 'team-profile' }, groups: {} } } };
+      },
+      readHome: async () => { reads.push('home'); return { homeDefaults: null }; },
+    });
+    try {
+      // Drain the already runnable work while both storage reads are still held.
+      await setImmediate();
+      expect(reads.filter(read => read.startsWith('team:'))).toEqual(primaryTeamId ? [`team:${selectedTeamId}`] : []);
+      sharedSource.resolve();
+      await setImmediate();
+      expect(reads.filter(read => read.startsWith('team:'))).toEqual([`team:${selectedTeamId}`]);
+    } finally {
+      sharedSource.resolve();
+      privateRow.resolve({ revision: 1, defaults: { approvalProfileId: 'private-profile' } });
+    }
+    await expect(result).resolves.toMatchObject({ context: { primaryTeamId: selectedTeamId,
+      personalProjectDefaults: { approvalProfileId: 'private-profile' },
+      teamDefaults: { team: { approvalProfileId: 'team-profile' } } } });
+    expect(reads.toSorted()).toEqual(['personal', 'source', `team:${selectedTeamId}`]);
+  });
+
   it('uses explicit Team selection without discarding the admitted Project Source layer', async () => {
     const personalDefaults = { startAsPresetId: 'my-web-review' };
     const sharedDefaults = { startAsPresetId: 'web-review', subagentsCrewId: 'release' };
@@ -185,5 +246,66 @@ describe('demanded project Session defaults context', () => {
     expect(loaded.context).toMatchObject({ primaryTeamId: 'owner-team', projectDefaults: { approvalProfileId: null }, teamDefaults: null });
     expect(loaded.unavailableDefaults).toMatchObject([{ errorCode: 'team_not_found' }]);
     expect(loaded.canManageSource).toBe(false);
+  });
+});
+
+describe('scoped detached Run setting reads', () => {
+  const id = 'coordinationHelperQuietReport';
+  const failure: ActionExecuteFailure = { ok: false, effectAttempted: false, errorCode: 'team_not_found',
+    error: 'team_not_found', details: { teamId: 'owner-team' } };
+  const capture = () => loadScopedRunManagedDefaultsV1({
+    projectContext: { sourceRef: { serverId: 'home', sourceId: 'shared-project' } },
+    memberDefaults: { settings: { [id]: { afterMinutes: 5 } } },
+  }, {
+    readSource: async () => ({ ok: true, source: { id: 'shared-project', name: 'Shared Project', revision: 1,
+      owner: { kind: 'team', teamId: 'owner-team' } }, canManage: false }),
+    readTeam: async () => failure,
+    readHome: async () => ({ homeDefaults: null }),
+  });
+
+  it('carries a refused Team read across the scoped Run carrier and keeps the lower Account value unapplied', async () => {
+    const context = ManagedSessionDefaultsContextV1Schema.parse(JSON.parse(JSON.stringify(await capture())));
+    expect(resolveLeveledSettingV1({ ...context, id })).toMatchObject({
+      status: 'unavailable', source: 'team', failure,
+    });
+  });
+
+  const projectRef = { serverId: 'home', projectKey: 'named-project' };
+
+  it.each([
+    { source: 'personal-project', errorCode: 'project_storage_unavailable' },
+    { source: 'home', errorCode: 'home_governance_unavailable' },
+  ] as const)('carries the typed $source refusal', async ({ source, errorCode }) => {
+    const refusal = { ok: false as const, effectAttempted: false as const, errorCode, error: errorCode };
+    const refuse = () => { throw createActionExecuteFailureError(refusal); };
+    const context = await loadScopedRunManagedDefaultsV1({
+      projectContext: { projectRef }, memberDefaults: {},
+    }, {
+      readPersonalDefaults: async () => source === 'personal-project' ? refuse() : null,
+      readSource: async () => { throw new Error('No Source selected'); },
+      readTeam: async () => { throw new Error('No Team selected'); },
+      readHome: async () => source === 'home' ? refuse() : { homeDefaults: null },
+    });
+    expect(resolveLeveledSettingV1({ ...context, id })).toMatchObject({
+      status: 'unavailable', source, failure: refusal,
+    });
+  });
+
+  it('keeps missing requester custody as the requester refusal', async () => {
+    await expect(loadScopedRunManagedDefaultsV1({
+      projectContext: { projectRef }, memberDefaults: {},
+    }, {
+      readSource: async () => { throw new Error('No Source selected'); },
+      readTeam: async () => { throw new Error('No Team selected'); },
+      readHome: async () => ({ homeDefaults: null }),
+    })).rejects.toMatchObject({ errorCode: 'project_requester_credentials_unavailable', effectAttempted: false });
+  });
+
+  it('lets the receiving computer apply a readable Company lock after that same refusal', async () => {
+    const context = ManagedSessionDefaultsContextV1Schema.parse(JSON.parse(JSON.stringify(await capture())));
+    const value = { afterMinutes: 15 };
+    expect(resolveLeveledSettingV1({ ...context, id, policyDefaults: {
+      organization: 'Example Company', locked: true, values: { settings: { [id]: value } },
+    } })).toMatchObject({ status: 'available', source: 'policy', value, lock: { organization: 'Example Company' } });
   });
 });

@@ -15,6 +15,7 @@ import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js'
 import { FiniteCommandFailureDetailsV1Schema } from '../../actions/operations/finiteCommandFailureV1.js';
 import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { SessionStartFolderMissingDetailsSchema } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
+import { HelperQuietReportDecisionV1Schema } from '../../teams/managedDefaults.js';
 import { ExecutionRunPreparedInstructionsForSchema } from './runPrimitives.js';
 import { ExecutionRunAttentionKindSchema, ExecutionRunPermissionRequestIdentitySchema, projectExecutionRunPermissionRequestWitness } from './runPrimitives.js';
 import { ExecutionRunTransportErrorCodeSchema, ExecutionRunUsageV1Schema } from './runPrimitives.js';
@@ -726,6 +727,7 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
     requestedConfiguration: z.ZodMiniOptional<typeof ExecutionRunRequestedConfigurationSchema>;
     resolvedSelection: z.ZodMiniOptional<typeof ExecutionRunResolvedSelectionSchema>;
     wait: z.ZodMiniOptional<typeof ExecutionRunWaitResultSchema>;
+    quietReport: z.ZodMiniOptional<typeof HelperQuietReportDecisionV1Schema>;
     preparedInstructionsFor: z.ZodMiniOptional<typeof ExecutionRunPreparedInstructionsForSchema>;
     voiceImageDestination: z.ZodMiniOptional<z.ZodMiniString<string>>;
     voiceReady: z.ZodMiniOptional<z.ZodMiniObject<{
@@ -743,6 +745,8 @@ export const ExecutionRunStartResponseSchema: z.ZodMiniObject<{
   requestedConfiguration: z.optional(ExecutionRunRequestedConfigurationSchema),
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
+  /** The managed quiet-report choice made by the detached Run host. */
+  quietReport: z.optional(HelperQuietReportDecisionV1Schema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
   /** Model receiving prepared images on this live Voice Run, when supported. */
   voiceImageDestination: z.optional(z.string().check(z.minLength(1))),

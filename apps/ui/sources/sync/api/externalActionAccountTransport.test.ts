@@ -8737,18 +8737,34 @@ it.each([
     expect(result).toMatchObject({ ok: true, result: { runId: 'existing-run' } });
 });
 
-it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1])('Restricted Run uses plain authorization for %s', async actionId => {
+it.each([
+    { title: 'starts a Run', actionId: EXECUTION_RUN_START_ACTION_ID_V1 },
+    { title: 'starts a Review', actionId: REVIEW_START_ACTION_ID_V1 },
+    { title: 'returns the typed Project Source refusal', actionId: EXECUTION_RUN_START_ACTION_ID_V1, companyLocked: false },
+    { title: 'returns the Company lock when the Project Source is unreadable', actionId: EXECUTION_RUN_START_ACTION_ID_V1, companyLocked: true },
+])('Restricted plain Run $title', async ({ actionId, companyLocked }) => {
     if (!account) throw new Error('Expected the plain Account');
     const machineId = 'machine-1';
     const installationId = 'plain-restricted-run';
     const custodian = { accountId: 'custodian', displayName: 'Machine custodian' };
     const mode = 'plain';
     const root = { ...binding, actionId, requestId: 'restricted-plain-action' };
+    const sourceRef = { serverId: binding.serverIdentityId, sourceId: 'unreadable-project-source' };
+    const checkQuietReport = companyLocked !== undefined;
     const input = actionId === REVIEW_START_ACTION_ID_V1
         ? { target: { kind: 'detached' }, instructions: 'Review the working tree' }
-        : { machineId, intent: 'agent', instructions: 'Check the working tree' };
+        : { machineId, intent: 'agent', instructions: 'Check the working tree',
+            ...(checkQuietReport ? { projectContext: { sourceRef } } : {}) };
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
-    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+    homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain',
+        v: checkQuietReport ? { coordinationHelperQuietReport: { afterMinutes: 5 } } : {},
+    } } });
+    if (checkQuietReport) {
+        expect(account.accountId).not.toBe(custodian.accountId);
+        homes.answer(serverId, `GET /v1/projects/sources/${sourceRef.sourceId}`, {
+            status: 404, body: { ok: false, error: 'source_unavailable' },
+        });
+    }
     homes.answer(serverId, 'POST /v1/home/governance/get', { body: { homeDefaults: null } });
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
@@ -8770,11 +8786,23 @@ it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1])('Restrict
     const outcome = actionId === EXECUTION_RUN_START_ACTION_ID_V1
         ? { runId: 'plain-run', callId: 'call', sidechainId: 'sidechain', resolvedSelection: { source: 'inherited' } }
         : { runId: 'plain-run' };
+    const { resolveSessionBirthSettingsV1 } = await import('@happier-dev/protocol/teams/managedDefaults');
     homes.answer(serverId, actionPath, { select: body => {
         const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         expect(envelope).toMatchObject({ v: 1, input });
         expect(executionAuthorization?.binding.restrictedTarget).toBe(true);
         expect(executionAuthorization?.requesterAccountContext).toBeUndefined();
+        if (checkQuietReport) {
+            if (envelope.v !== 1 || !envelope.runManagedDefaults) throw new Error('Expected the requester’s settings');
+            const { quietReport } = resolveSessionBirthSettingsV1({ ...envelope.runManagedDefaults,
+                ...(companyLocked ? { policyDefaults: { locked: true, organization: 'Example Company',
+                    values: { settings: { coordinationHelperQuietReport: { afterMinutes: 15 } } },
+                } } : {}),
+            });
+            return { body: { v: 1, actionId, requestId: root.requestId,
+                execution: { ok: true, result: { ...outcome, quietReport } },
+            } };
+        }
         const result = outcome.resolvedSelection
             ? { ...outcome, resolvedSelection: { ...outcome.resolvedSelection, newerPresentation: true } }
             : outcome;
@@ -8783,6 +8811,13 @@ it.each([EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1])('Restrict
     const result = await executeOriginalAccountMachineAction({ account, actionId, requestId: root.requestId,
         machineId, authority: 'present_user', input, foreignTargetOnly: true,
     });
+    if (checkQuietReport) {
+        expect(result).toMatchObject({ ok: true, result: { runId: outcome.runId, quietReport: companyLocked
+            ? { status: 'available', source: 'policy', value: { afterMinutes: 15 }, lock: { organization: 'Example Company' } }
+            : { status: 'unavailable', source: 'project', failure: { ok: false, errorCode: 'source_unavailable' } },
+        } });
+        return;
+    }
     expect(result).toEqual({ ok: true, result: outcome });
 });
 
