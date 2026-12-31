@@ -229,6 +229,7 @@ type ConnectedAccountSourceGroup = Omit<DaemonProviderModelProjectionGroupV1, 'r
   application: ProviderBrokerSourceApplicationBindingV1;
   source: ConnectedAccountCatalogSource | BorrowedConnectedAccountCatalogSource;
   borrowedEndpointUrl?: string;
+  refreshFailure?: ProviderErrorV1;
   rows: ProviderSourceModelCatalog['rows'];
 }>;
 
@@ -304,7 +305,11 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
           machineId: input.request.machineId, connectedAccountTarget: target } };
         const observationId = observationTarget === target ? connectionId : connectedAccountCatalogConnectionId(application, observationTarget);
         const group = projection.groups.find(group => group.connectionId === observationId && group.catalogObserved);
-        if (group) observed = { rows: group.rows, candidate: false };
+        if (group) {
+          const refreshFailure = projection.refreshFailures?.find(({ error }) =>
+            pluginJsonValuesEqual(error.connectedAccountTarget, observationTarget))?.error;
+          observed = { rows: group.rows, candidate: false, ...(refreshFailure ? { refreshFailure } : {}) };
+        }
       }
       signal.throwIfAborted();
       return observed;
@@ -327,6 +332,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         const rows = new Map<string, Pick<ProviderSourceModelCatalog['rows'][number], 'descriptor' | 'catalog'>>();
         let anyObserved = false;
         let failure: ProviderErrorV1 | undefined;
+        let refreshFailure: ProviderErrorV1 | undefined;
         for (const list of lists) {
           if (list.status === 'rejected') {
             failure ??= providerErrorFromRpcFailure(list.reason, { connectedAccountTarget: target });
@@ -338,13 +344,16 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
             continue;
           }
           anyObserved = true;
+          refreshFailure ??= list.value.refreshFailure;
           for (const row of list.value.rows) {
             const previous = rows.get(row.descriptor.id);
             if (!previous || previous.catalog.stale && !row.catalog.stale) rows.set(row.descriptor.id, row);
           }
         }
         if (!anyObserved && failure) return { error: failure };
-        observed = anyObserved ? { rows: [...rows.values()], candidate: false } : null;
+        observed = anyObserved ? { rows: [...rows.values()], candidate: false,
+          ...(refreshFailure && [...rows.values()].some(row => row.catalog.stale) ? { refreshFailure } : {}),
+        } : null;
       } else {
         const list = await readObservation(selection.resolved.account, Boolean(input.pickPoolAccount));
         if (list && 'error' in list) return list;
@@ -398,6 +407,7 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
     ]);
     return {
       application,
+      ...(observed?.refreshFailure ? { refreshFailure: observed.refreshFailure } : {}),
       ...(borrowedEndpointUrl ? { borrowedEndpointUrl } : {}),
       connectionId, connectedAccountTarget: target, catalogObserved: observed !== null && !observed.candidate, providerName: provider.definition.name,
       connectionName: selection?.resolved.displayName ?? provider.definition.name,
@@ -542,6 +552,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
         ...(usageLimit ? { resetsAtUtc: usageLimit.resetsAtUtc } : {}) },
     };
   });
+  let refreshFailure: ProviderErrorV1 | undefined;
   const groups = source.groups.flatMap(group => {
     // A native Agent can use Machine candidates, but gateway declarations alone supply no native choices.
     if (input.agentPurpose && !group.catalogObserved && !(group.source.selection && group.source.family.catalogObservation)) return [];
@@ -569,7 +580,9 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
     if (group.connectedAccountTarget?.kind === 'group' && input.sessionPurpose && !input.request.sourceCatalog
       && !input.request.includeDirectMaterialization && !input.pickPoolAccount
       && !rows.some(row => row.compatibility.result.status !== 'incompatible')) return [];
-    const { application: _sourceApplication, source: _source, borrowedEndpointUrl: _borrowedEndpointUrl, ...presentation } = group;
+    const { application: _sourceApplication, source: _source, borrowedEndpointUrl: _borrowedEndpointUrl,
+      refreshFailure: groupFailure, ...presentation } = group;
+    refreshFailure ??= groupFailure;
     return [{ ...presentation, rows, suppressedConnectedServiceIds: input.support?.authIsolation.suppressConnectedServiceIds ?? [] }];
   });
   const current = input.request.currentSelection;
@@ -592,7 +605,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
       machineId: input.request.machineId, connectedAccountTarget: input.request.connectedAccountTarget,
     }) };
   }
-  if (!input.agentPurpose) return { ...source, groups };
+  if (!input.agentPurpose) return { ...source, groups, refreshFailure };
   // An Agent selection consumes one endpoint. Keep declaration order
   // among equally admitted rows, as launch does, without duplicating model refs.
   const selected = new Map<string, (typeof groups)[number]['rows'][number]>();
@@ -604,7 +617,7 @@ export async function projectConnectedAccountCatalog(input: ConnectedAccountCata
       }
     }
   }
-  return { ...source, groups: selected.size === 0 ? groups.slice(0, 1) : groups.flatMap(group => {
+  return { ...source, refreshFailure, groups: selected.size === 0 ? groups.slice(0, 1) : groups.flatMap(group => {
     const rows = group.rows.filter(row => selected.get(row.ref.modelId) === row);
     return rows.length ? [{ ...group, rows }] : [];
   }) };

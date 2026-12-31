@@ -1162,6 +1162,7 @@ describe('runtime provider model-management composition', () => {
         savedConnections: { status: 'success', groupCount: 1, catalogRevision: 1 },
         managedSources: { status: 'success' },
       } });
+      expect(listProfiles).toHaveBeenCalledWith(undefined, sourceService);
       const combinedWire = JSON.stringify(combined);
       expect(combinedWire.match(/"modelId":"model-a"/g) ?? []).toHaveLength(1);
       expect(combinedWire.match(/"modelId":"example"/g) ?? []).toHaveLength(1);
@@ -1181,8 +1182,6 @@ describe('runtime provider model-management composition', () => {
           managedSources: { status: 'error', error: { code: 'provider_catalog_unavailable' } },
         },
       });
-      expect(listProfiles.mock.calls.some(([, service]) => service?.localId === sourceService.localId
-        && service.pluginId === sourceService.pluginId)).toBe(false);
       const savedUnavailable = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId: fixture.machineId,
         featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
         getAccountSettingsSnapshot: () => ({ ...snapshot, providerConnectionsCatalog: { status: 'unavailable', reason: 'unreachable' } }),

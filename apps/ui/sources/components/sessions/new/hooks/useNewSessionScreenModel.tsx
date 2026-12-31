@@ -2547,10 +2547,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requestAccountPicker = React.useCallback((chipKey: string) => {
         setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey });
     }, []);
+    const useExactModelProbeBindings = cloudSelected || selectedMachine?.isShared === true;
     const {
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
         connectedServicesBindingsPayload,
+        nativeCatalogConnectedServices,
         hasExplicitBindings,
         authoredConnectedServices,
         connectedServicesModelProbeCacheIdentity,
@@ -2573,6 +2575,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         rowConnectedAccounts: crewLeadSetup && 'connectedAccounts' in crewLeadSetup ? crewLeadSetup.connectedAccounts : undefined,
         teamCredentialResourcesCurrent: teamCredentialCatalog.current,
         emitWhenAllNative: poolChoiceMayApply || undefined,
+        useExactModelProbeBindings,
         agentTarget: canonicalAgentTarget,
         routeSources: newSessionRouteSources,
         modelSelection: selectedTeamCredentialModel ? { ...selectedTeamCredentialModel, source: 'team_resource' } : modelSelection?.ref ?? null,
@@ -2742,7 +2745,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         && !modelSelectionForAuthoring && !resumeSessionId.trim() && !selectedProfileId;
 
     const {
-        connectedAccountSelected,
         preflightModels,
         preflightModelsTargetKey,
         preflightSessionModes,
@@ -2771,7 +2773,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         capabilityServerId,
         cwd: agentCatalogPath,
         includeConfiguredDefaultModel,
-        connectedServicesBindingsPayload,
+        connectedServicesBindingsPayload: useExactModelProbeBindings ? connectedServicesBindingsPayload : nativeCatalogConnectedServices,
         connectedServicesModelProbeCacheIdentity,
         selectedTeamCredentialModel,
         machineProbesEnabled: modelPickerDemanded,
@@ -2784,6 +2786,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : null,
     });
 
+    // A native inventory read cannot reconcile settings for a different launch credential.
+    const connectedAccountSelected = Object.values(connectedServicesBindingsPayload?.bindingsByServiceId ?? {})
+        .some(binding => binding.source === 'connected');
+    const browseConnectedServices = useExactModelProbeBindings
+        ? connectedServicesForProviderProjection ?? modelCatalogConnectedServices
+        : nativeCatalogConnectedServices ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const providerModelProjection = useProviderModelProjection({
         mode: 'picker',
         enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,
@@ -2794,7 +2802,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         agentTargetKey: selectedBackendTargetKey,
         // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
         ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const }
-            : { connectedServices: connectedServicesForProviderProjection ?? modelCatalogConnectedServices, includeSavedConnections: true as const }),
+            : { connectedServices: browseConnectedServices, includeSavedConnections: true as const }),
         favoriteSelections: favoriteSelectionRefs,
         favoriteConnectedAccountModels: connectedFavoriteModels,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
@@ -3180,7 +3188,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             agentTargetKey: selectedBackendTargetKey,
             declarationContext: teamCredentialCatalog.declarationContext,
             purpose: !hostCatalog && readsAccountModelCatalog ? 'preference' : undefined,
-            connectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
+            connectedServices: readsAccountModelCatalog ? undefined : browseConnectedServices,
             includeProviderConnectedAccounts: !readsAccountModelCatalog,
             sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
             nativeModels: hostCatalog?.nativeModels ?? modelOptions,
@@ -3201,7 +3209,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
+    }, [browseConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.shownData, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
@@ -4062,7 +4070,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedNativeSourceLabel: connectedServicesNativeSourceLabel,
         includeSelectedConfiguredDefaultModel: includeConfiguredDefaultModel,
         teamModels,
-        selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
+        selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : browseConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
         selectedModelDiscovery,
     });
@@ -6499,7 +6507,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setModelSelection: setDraftModelSelection,
             modelSourceBrowse: providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId,
                 ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const } : {}) } : undefined,
-            modelCatalogConnectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
+            modelCatalogConnectedServices: readsAccountModelCatalog ? undefined : browseConnectedServices,
             modelAccountCatalog: readsAccountModelCatalog,
             selectedProviderModelGroups: shownSelectedRouteProviderSources,
             teamCredentialResources: teamCredentialCatalog.resources,

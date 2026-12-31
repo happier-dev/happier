@@ -41,6 +41,7 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
     /** The Home of the Machine that reported the error: its recovery opens the connection on that Machine. */
     serverId?: string | null;
     retry?: () => void | Promise<void>;
+    retryCatalog?: () => void | Promise<void>;
     loadModel?: () => void | Promise<void>;
     reviewAndRestart?: () => void | Promise<void>;
     reviewConnection?: () => void | Promise<void>;
@@ -63,6 +64,7 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
         configureSecret: props.configureSecret !== undefined,
         enableOnMachine: props.enableOnMachine !== undefined,
     });
+    const actionTitleKey = props.retryCatalog ? 'settingsProviders.errors.actions.retry' : actionPresentation?.titleKey;
     const iconName = presentation.severity === 'danger'
         ? 'warning-circle'
         : presentation.severity === 'warning'
@@ -78,6 +80,10 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
         recoveryInFlightRef.current = true;
         setRecoveryPending(true);
         try {
+            if (props.retryCatalog) {
+                await props.retryCatalog();
+                return;
+            }
             await dispatchProviderRecoveryAction({
                 error: typedError.data,
                 machine: readMachineAdministrationTargetRouteParams({ machineId: typedError.data.machineId,
@@ -122,9 +128,9 @@ export const ProviderErrorItems = React.memo(function ProviderErrorItems(props: 
             presentation.context.failureCause?.httpStatus == null ? null : `HTTP ${presentation.context.failureCause.httpStatus}`,
         ].filter(Boolean).join(' · ') || null}
         accessibilitySemantics="status"
-        action={actionPresentation && typedError.success ? {
+        action={actionTitleKey && typedError.success ? {
             testID: `provider-error-action:${code}`,
-            label: t(actionPresentation.titleKey),
+            label: t(actionTitleKey),
             busy: recoveryPending,
             disabled: recoveryPending,
             onPress: runRecovery,

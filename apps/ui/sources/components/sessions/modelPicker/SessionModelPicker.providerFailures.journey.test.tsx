@@ -322,17 +322,19 @@ describe('a source whose list answers slowly', () => {
         } finally { held.resolve(); }
     });
 
-    it('keeps its rows while a chosen account is asked again, and beside the reason when that read then fails', async () => {
+    it.each(['provider_endpoint_unreachable', 'provider_endpoint_unauthorized'] as const)(
+        'keeps the rows beside %s and lets the person retry', async code => {
         const quickAnswered = createDeferred<void>();
         const held = createDeferred<void>();
-        const failed = { refreshFailures: [{ error: createProviderErrorV1('provider_endpoint_unreachable', { connectedAccountTarget: slow.target }) }] };
+        const failed = { refreshFailures: [{ error: createProviderErrorV1(code, { connectedAccountTarget: slow.target }) }] };
+        const staleSlow = { ...slow.group, rows: slow.group.rows.map(row => ({ ...row, catalog: { ...row.catalog, stale: true } })) };
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
-            if (reads().length === 1) return answer([quick.group, slow.group]);
+            if (reads().length === 1 || reads().length === 4) return answer([quick.group, slow.group]);
             await request.notifyContinuation({ ...createProviderModelProjectionFixture({ agentTargetKey, groups: [] }), pendingAccountSources: [quick.target, slow.target] });
             await request.notifyContinuation(createProviderModelProjectionFixture({ agentTargetKey, groups: [quick.group] }));
             quickAnswered.resolve();
             await held.promise;
-            return answer([quick.group], failed);
+            return answer(code === 'provider_endpoint_unauthorized' ? [quick.group, staleSlow] : [quick.group], failed);
         });
         try {
             const screen = await renderScreen(<Picker />);
@@ -344,7 +346,7 @@ describe('a source whose list answers slowly', () => {
             // Its models are on screen, so nothing about it is still to come.
             expect(screen.findByTestId(pendingLine)).toBeNull();
             held.resolve();
-            const failure = 'provider-error:provider_endpoint_unreachable';
+            const failure = 'provider-error:' + code;
             await waitForHomeGovernance(() => expect(screen.findByTestId(failure)).not.toBeNull());
             expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
             await screen.update(<Picker open={false} />);
@@ -352,6 +354,12 @@ describe('a source whose list answers slowly', () => {
             await waitForHomeGovernance(() => expect(reads()).toHaveLength(3));
             expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
             expect(screen.findByTestId(failure)).not.toBeNull();
+            await screen.pressByTestIdAsync('provider-error-action:' + code);
+            await waitForHomeGovernance(() => {
+                expect(reads()).toHaveLength(4);
+                expect(screen.findByTestId(failure)).toBeNull();
+                expect(drawn(screen)).toEqual([native, quick.option, slow.option]);
+            });
         } finally { held.resolve(); }
     });
 

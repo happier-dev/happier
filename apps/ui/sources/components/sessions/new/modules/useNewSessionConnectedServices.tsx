@@ -92,6 +92,7 @@ export type NewSessionConnectedServicesResult = Readonly<{
     recoverRetiredSelection?: (serviceId: string, binding: ConnectedServicesServiceBinding) => boolean,
   ) => boolean;
   connectedServicesBindingsPayload: ConnectedServiceBindingsV2 | null;
+  nativeCatalogConnectedServices: ConnectedServiceBindingsV2 | null;
   hasExplicitBindings: boolean;
   authoredConnectedServices: ConnectedServiceBindingsV2 | null;
   connectedServicesModelProbeCacheIdentity: string | null;
@@ -186,6 +187,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
    * collapsing it to omission would silently restore inheritance.
    */
   emitWhenAllNative?: boolean;
+  useExactModelProbeBindings?: boolean;
   teamCredentialResources?: readonly TeamCredentialResourceCatalogEntryV1[];
   teamCredentialDisplayNames?: Readonly<Record<string, string | null>>;
   teamCredentialResourceStatusByKey?: TeamCredentialResourceStatusByKey;
@@ -251,14 +253,18 @@ export function useNewSessionConnectedServices(params: Readonly<{
     params.teamCredentialResourceStatusByKey, params.providerProjection, params.sourceMachineId,
     params.providerSources, supportedConnectedServiceIds]);
   const previewsSetup = params.setupConnectedAccounts !== undefined || params.rowConnectedAccounts !== undefined;
+  const hasExplicitNativeBindings = hasExplicitBindings && (
+    !Object.keys(explicitBindings ?? {}).length
+    || supportedConnectedServiceIds.some(serviceId => Object.hasOwn(explicitBindings ?? {}, serviceId))
+  );
   const inheritsPurposeDefaults = React.useMemo(() => {
     if (previewsSetup) return supportedConnectedServiceIds.length > 0;
-    if (hasExplicitBindings) return false;
+    if (hasExplicitNativeBindings) return false;
     const suppressed = new Set((selectedProviderRoute?.ready ? selectedProviderRoute.suppressedConnectedServiceIds : [])
       .map(resolveQualifiedConnectedAccountServiceKey));
     return supportedConnectedServiceIds.some(serviceId => !suppressed.has(serviceId));
-  }, [hasExplicitBindings, previewsSetup, selectedProviderRoute, supportedConnectedServiceIds]);
-  const purposeCatalog = useConnectedAccountCatalog('purposes', inheritsPurposeDefaults ? purposeScope : null,
+  }, [hasExplicitNativeBindings, previewsSetup, selectedProviderRoute, supportedConnectedServiceIds]);
+  const purposeCatalog = useConnectedAccountCatalog('purposes', !previewsSetup && hasExplicitNativeBindings ? null : purposeScope,
     { enabled: inheritsPurposeDefaults });
   const connectedAccountDefaultsStatus: NewSessionConnectedServicesResult['connectedAccountDefaultsStatus'] = !inheritsPurposeDefaults
     ? 'ready'
@@ -324,7 +330,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
   };
 
   const bindingsPreview = React.useMemo(() => {
-    if ((!previewsSetup && explicitBindings && !params.managedSessionDefaults) || !defaultAuthAgentId || !defaultAuthConsumer
+    if ((!previewsSetup && hasExplicitNativeBindings && !params.managedSessionDefaults) || !defaultAuthAgentId || !defaultAuthConsumer
       || (!previewsSetup && !purposeCatalog.value && !params.managedSessionDefaults)) return null;
 
     return resolveAgentConnectedServicesDefaultBindings({
@@ -344,6 +350,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
     defaultAuthAgentId,
     defaultAuthConsumer,
     explicitBindings,
+    hasExplicitNativeBindings,
     params.managedSessionDefaults,
     params.nativeAgentTargetKey,
     params.agentTarget,
@@ -353,7 +360,11 @@ export function useNewSessionConnectedServices(params: Readonly<{
     previewsSetup,
     purposeCatalog.value,
   ]);
-  const connectedServicesBindingsByServiceId = bindingsPreview?.bindingsByServiceId ?? explicitBindings ?? NO_BINDINGS_BY_SERVICE_ID;
+  const connectedServicesBindingsByServiceId = React.useMemo(() => {
+    if (!bindingsPreview) return explicitBindings ?? NO_BINDINGS_BY_SERVICE_ID;
+    return previewsSetup || params.managedSessionDefaults ? bindingsPreview.bindingsByServiceId
+      : { ...bindingsPreview.bindingsByServiceId, ...explicitBindings };
+  }, [bindingsPreview, explicitBindings, params.managedSessionDefaults, previewsSetup]);
   const activeServiceIds = React.useMemo(() => bindingsPreview?.activeServiceIds
     ? supportedConnectedServiceIds.filter(service => bindingsPreview.activeServiceIds?.has(service))
     : supportedConnectedServiceIds, [bindingsPreview?.activeServiceIds, supportedConnectedServiceIds]);
@@ -412,12 +423,26 @@ export function useNewSessionConnectedServices(params: Readonly<{
     setupRefusal,
   ]);
 
+  const nativeCatalogConnectedServices = React.useMemo(() => {
+    if (!connectedServicesBindingsPayload) return null;
+    const bindingsByServiceId = Object.fromEntries(activeServiceIds.flatMap(serviceId => {
+      const binding = connectedServicesBindingsPayload.bindingsByServiceId[serviceId];
+      return binding ? [[serviceId, binding] as const] : [];
+    }));
+    if (Object.keys(bindingsByServiceId).length === Object.keys(connectedServicesBindingsPayload.bindingsByServiceId).length) {
+      return connectedServicesBindingsPayload;
+    }
+    return Object.keys(bindingsByServiceId).length ? { v: 2 as const, bindingsByServiceId } : null;
+  }, [activeServiceIds, connectedServicesBindingsPayload]);
+
+  // A launch binding for a Provider model cannot change the Agent's native probe.
+  const modelProbeBindings = params.useExactModelProbeBindings ? connectedServicesBindingsPayload : nativeCatalogConnectedServices;
   const connectedServicesModelProbeCacheIdentity = React.useMemo(() => {
-    if (!connectedServicesBindingsPayload || !accountProfile) return null;
+    if (!modelProbeBindings || !accountProfile) return null;
     const accountsV4 = accountProfile.connectedAccountsV4 ?? [];
     const groupsV4 = accountProfile.connectedAccountGroupsV4 ?? [];
     const legacyRevisions = accountProfile.connectedServiceCredentialRevisionsV1 ?? [];
-    return JSON.stringify(Object.entries(connectedServicesBindingsPayload.bindingsByServiceId)
+    return JSON.stringify(Object.entries(modelProbeBindings.bindingsByServiceId)
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([serviceId, binding]) => {
         if (binding.source === 'team_resource') {
@@ -468,7 +493,7 @@ export function useNewSessionConnectedServices(params: Readonly<{
           group?.activeTeamCredentialMemberKey ?? null,
         ];
       }));
-  }, [accountProfile, connectedServicesBindingsPayload]);
+  }, [accountProfile, modelProbeBindings]);
 
   const setBindingForService = React.useCallback(async (serviceId: string, binding: ConnectedServicesServiceBinding) => {
     if (onSelectSetupAccount) {
@@ -619,8 +644,8 @@ export function useNewSessionConnectedServices(params: Readonly<{
   // The model picker reads with these accounts too, so "Runs through" names the same sources.
   const routeSources = React.useMemo(() => params.routeSources?.pickerRead ? {
     ...params.routeSources,
-    pickerRead: { ...params.routeSources.pickerRead, connectedServices: connectedServicesBindingsPayload ?? NO_CONNECTED_SERVICES },
-  } : params.routeSources, [connectedServicesBindingsPayload, params.routeSources]);
+    pickerRead: { ...params.routeSources.pickerRead, connectedServices: modelProbeBindings ?? NO_CONNECTED_SERVICES },
+  } : params.routeSources, [modelProbeBindings, params.routeSources]);
   const connectedServicesAuthPopoverContent = React.useCallback(({ maxHeight }: AgentInputContentPopoverRenderArgs) => (
     <NewSessionConnectedServicesSelectionContent
       inventoryInput={connectedServiceOptionsInput ?? undefined}
@@ -802,6 +827,6 @@ export function useNewSessionConnectedServices(params: Readonly<{
     accountProfile.connectedAccountsV4.find(account => sameQualifiedConnectedAccountRef(account.ref, ref))?.providerIdentity,
   [accountProfile.connectedAccountsV4]);
 
-  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
+  return { routePresentation, nativeSourceLabel, requesterSignInPurposes, readProviderIdentity, connectedAccountDefaultsStatus, connectedAccountDefaultsBlockLine, requireConnectedAccountDefaultsReady, presentConnectedAccountPoolFailure, connectedServicesBindingsPayload, nativeCatalogConnectedServices, hasExplicitBindings, authoredConnectedServices, connectedServicesModelProbeCacheIdentity, connectedServicesAuthChip,
     selectedCredentialMachineAgent, sessionCredential, connectedServicesRecoveryAction };
 }

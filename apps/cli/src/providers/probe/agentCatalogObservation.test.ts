@@ -681,6 +681,18 @@ describe('Agent Provider catalog observation', () => {
     expect(result.models).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'static-only' })]));
   });
 
+  it('reports the HTTP refusal beside a previously observed catalog', async () => {
+    let status = 200;
+    const h = harness(async () => response(status, ['curated']));
+    h.refreshAfterAuthFailure.mockResolvedValue({ status: 'current_unchanged' });
+    await h.observation.observe(input());
+    status = 401;
+    await expect(h.observation.observe({ ...input(), trigger: 'picker_open' })).resolves.toMatchObject({
+      source: 'dynamic', stale: true, models: [{ id: 'curated' }],
+      refreshFailure: { code: 'provider_endpoint_unauthorized', failureCause: { httpStatus: 401 } },
+    });
+  });
+
   it('partitions retained observations by non-secret account identity', async () => {
     let status = 200;
     const h = harness(async () => response(status, ['curated']));

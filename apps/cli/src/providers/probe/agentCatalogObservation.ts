@@ -1,3 +1,4 @@
+import { providerErrorFromRpcFailure, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { NativeCatalogTarget } from './nativeCatalogCredential';
 import type { ContributedProviderCatalogParserBinding } from './catalog';
 import { applyProviderCatalogRefreshV1 } from '@happier-dev/protocol/providers/catalog/merge';
@@ -44,6 +45,7 @@ export type AgentProviderCatalogObservationResult = Readonly<{
   observedAt?: number;
   staleAt?: number;
   refreshError?: boolean;
+  refreshFailure?: ProviderErrorV1;
 }>;
 
 export type AgentProviderCatalogObservationInput = Readonly<{
@@ -101,7 +103,7 @@ type AgentCatalogScheduledResult =
   | Readonly<{
       status: 'error';
       completedKey: string;
-      error?: Readonly<{ retryAfterMs?: number }>;
+      error?: Readonly<{ retryAfterMs?: number; failure: ProviderErrorV1 }>;
     }>;
 
 /** Connected Account qualification reads the single declared inference catalog. */
@@ -116,11 +118,12 @@ function staticResult(catalog: SingleProbeCatalog): AgentProviderCatalogObservat
   return projectAgentCatalogObservationSnapshot(catalog);
 }
 
-function schedulerError(error: unknown): Readonly<{ retryAfterMs?: number }> | undefined {
-  if (!(error instanceof ProviderProbeClientError) || error.retryAfterMs === undefined) {
-    return undefined;
-  }
-  return Object.freeze({ retryAfterMs: error.retryAfterMs });
+function schedulerError(error: unknown) {
+  return Object.freeze({
+    failure: providerErrorFromRpcFailure(error),
+    ...(error instanceof ProviderProbeClientError && error.retryAfterMs !== undefined
+      ? { retryAfterMs: error.retryAfterMs } : {}),
+  });
 }
 
 export function createAgentProviderCatalogObservationService(dependencies: Readonly<{
@@ -346,11 +349,11 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
               } catch (error) {
                 if (error instanceof ProviderProbeCancelledError) throw error;
                 if (!(error instanceof ProviderProbeClientError) || error.httpStatus !== 401) {
-                  const errorDetails = schedulerError(error);
+                  const probeFailure = schedulerError(error);
                   return {
                     status: 'error',
                     completedKey: identityFor(sharedBearer.credentialContext),
-                    ...(errorDetails ? { error: errorDetails } : {}),
+                    error: probeFailure,
                   };
                 }
                 assertSharedWorkCurrent();
@@ -371,11 +374,11 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
                 });
                 assertSharedWorkCurrent();
                 if (recovery.status !== 'current_changed' && recovery.status !== 'stale_context') {
-                  const errorDetails = schedulerError(error);
+                  const probeFailure = schedulerError(error);
                   return {
                     status: 'error',
                     completedKey: identityFor(sharedBearer.credentialContext),
-                    ...(errorDetails ? { error: errorDetails } : {}),
+                    error: probeFailure,
                   };
                 }
                 sharedBearer = await runtimeDependencies.requestAuth.lookupRequestAuth({
@@ -392,11 +395,11 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
                   };
                 } catch (retryError) {
                   if (retryError instanceof ProviderProbeCancelledError) throw retryError;
-                  const errorDetails = schedulerError(retryError);
+                  const probeFailure = schedulerError(retryError);
                   return {
                     status: 'error',
                     completedKey: identityFor(sharedBearer.credentialContext),
-                    ...(errorDetails ? { error: errorDetails } : {}),
+                    error: probeFailure,
                   };
                 }
               }
@@ -421,7 +424,9 @@ export function createAgentProviderCatalogObservationService(dependencies: Reado
         assertCurrent();
         remember(effectiveIdentity, transition);
         assertCurrent();
-        return projectAgentCatalogObservationSnapshot(catalog, transition, scheduled.status !== 'success');
+        const projected = projectAgentCatalogObservationSnapshot(catalog, transition, scheduled.status !== 'success');
+        const refreshFailure = scheduled.status === 'error' ? scheduled.error?.failure : undefined;
+        return refreshFailure ? { ...projected, refreshFailure } : projected;
       } catch (error) {
         if (error instanceof ProviderProbeCancelledError) throw error;
         assertCurrent();

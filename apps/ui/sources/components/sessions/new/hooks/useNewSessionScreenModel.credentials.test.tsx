@@ -1399,6 +1399,15 @@ describe('New Session selected credential launch gate', () => {
         const launches: unknown[] = [];
         let nativeStatus = scenario.native;
         const accountRead = createDeferred<void>();
+        const otherAccountModel = { ...accountModel, modelId: 'claude-from-second-account' };
+        const otherAccountTarget = { ...accountBinding.target, account: { ...accountBinding.target.account, accountId: 'vercel-first' } };
+        const otherAccountGroup = createProviderModelProjectionGroupFixture({
+            ...accountProjection.groups[0]!, connectionId: 'connected-source:vercel-first',
+            connectionName: 'Personal', connectedAccountTarget: otherAccountTarget,
+            rows: [{ ...accountProjection.groups[0]!.rows[0]!, ref: otherAccountModel,
+                descriptor: { id: otherAccountModel.modelId, name: 'Claude from personal account' },
+                gatewaySlots: [{ ...accountBinding, target: otherAccountTarget }] }],
+        });
         rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: Record<string, unknown> }) => {
             if (method.includes('contributionRegistryProjection.describe')) return { protocolVersion: 1, projection };
             if (picksGatewayPool && method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE) {
@@ -1427,7 +1436,9 @@ describe('New Session selected credential launch gate', () => {
                 if (scenario.selected === 'account-provider-picked') {
                     const connectedServices = payload?.connectedServices as { bindingsByServiceId: Record<string, unknown> } | undefined;
                     if (connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']) await accountRead.promise;
-                    return payload?.includeSavedConnections === true ? { ...accountProjection, combinedProjection: {
+                    const groups = connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']
+                        ? accountProjection.groups : [...accountProjection.groups, otherAccountGroup];
+                    return payload?.includeSavedConnections === true ? { ...accountProjection, groups, combinedProjection: {
                         savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' },
                     } } : accountProjection;
                 }
@@ -1439,6 +1450,16 @@ describe('New Session selected credential launch gate', () => {
                 }
                 if (scenario.selected === 'account-provider' && payload?.connectedServices) return accountProjection;
                 return providerProjection;
+            }
+            if (scenario.selected === 'account-provider-picked' && method === 'capabilities.invoke' && payload?.method === 'probeModels') {
+                const params = payload.params as { connectedServices?: { bindingsByServiceId: Record<string, unknown> } } | undefined;
+                if (params?.connectedServices?.bindingsByServiceId['happier.machine.vercel/vercel-account']) {
+                    return { ok: false, error: { code: 'agent_inventory_probe_failed', message: 'Unexpected Provider credential' } };
+                }
+                return { ok: true, result: {
+                    source: 'dynamic', availableModels: [{ id: 'claude-native-fixture', name: 'Claude native model' }],
+                    supportsFreeform: false, runtimeDescriptorV1Accepted: true,
+                } };
             }
             if (method === 'capabilities.detect') return { protocolVersion: 1, results: {
                 'cli.claude': { ok: true, checkedAt: Date.now(), data: nativeFacts(nativeStatus) },
@@ -1710,6 +1731,9 @@ describe('New Session selected credential launch gate', () => {
                     }));
                     return;
                 }
+                const otherModel = otherAccountModel.modelId;
+                const visibleModel = (id: string) => screen.findAll(node => typeof node.props.testID === 'string'
+                    && node.props.testID.startsWith('model-picker-overlay-option:') && node.props.testID.includes(id))[0];
                 // The account's own list has not answered: the row, the model's name and the account's name stay.
                 const chosen = async () => {
                     expect(screen.findByTestId(row)).toBeTruthy();
@@ -1722,6 +1746,26 @@ describe('New Session selected credential launch gate', () => {
                 await act(async () => { accountRead.resolve(); });
                 await flushHookEffects();
                 await chosen();
+                const setVisible = (open: boolean) => act(async () => { current.onAgentPickerVisibilityChange?.(open); });
+                await setVisible(false);
+                await setVisible(true);
+                await vi.waitFor(() => {
+                    expect(visibleModel(otherModel), screen.getTextContent()).toBeTruthy();
+                    expect(visibleModel('claude-native-fixture'), screen.getTextContent()).toBeTruthy();
+                    expect(screen.findByTestId(row)).toBeTruthy();
+                });
+                const automatic = sessionModelSelectionKey({ agentTargetKey, providerConnectionId: null, modelId: 'default' });
+                await screen.pressByTestIdAsync(await vi.waitFor(() => {
+                    const defaultRow = screen.findByTestId('model-picker-overlay-option:' + automatic);
+                    expect(defaultRow, screen.getTextContent()).toBeTruthy();
+                    return defaultRow!.props.testID;
+                }));
+                await vi.waitFor(() => {
+                    expect(current.modelPickerPresentation?.selected).not.toEqual(accountModel);
+                    expect(visibleModel('claude-native-fixture')).toBeTruthy();
+                    expect(visibleModel(otherModel)).toBeTruthy();
+                    expect(screen.findByTestId(row)).toBeTruthy();
+                });
             } finally { accountRead.resolve(); await screen.unmount(); }
             return;
         }

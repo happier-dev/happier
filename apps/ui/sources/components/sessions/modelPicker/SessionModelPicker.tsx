@@ -1382,16 +1382,18 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // is a fact about where models come from, so it never pushes the search and the cards down.
     // Sources failing the same way with the same source-independent recovery (retry) read as one line naming
     // them all; a recovery that opens one source keeps that source's own line.
-    const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
+    const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[]; retainedCatalog: boolean }[] = [];
     for (const failure of discoveryFailures) {
         const target = failure.error.connectedAccountTarget;
         const subject = target ? connectedAccountSlotTitle?.({ target }) : failureSubject(failure.connectionId);
-        const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
+        const retainedCatalog = !!target && failure.error.action === 'replace_secret' && props.providerGroups.some(group =>
+            sameStrictJsonValue(group.connectedAccountTarget, target) && group.rows.some(row => row.catalog.stale));
+        const sharedRecovery = retainedCatalog || failure.error.action === 'retry' || failure.error.action === 'restart_probe';
         const sourceKey = target ? connectedAccountModelTargetKey(target) : failure.connectionId ?? '';
         const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${sourceKey}:${failure.error.code}`;
         const line = sourceFailureLines.find((candidate) => candidate.key === key);
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
-        else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });
+        else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [], retainedCatalog });
     }
     // An account still being read stands with the other source facts, until its models or its reason do.
     const pendingSourceTitles = props.scope ? [] : [...new Set((props.pendingAccountSources ?? [])
@@ -1428,6 +1430,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
                             serverId={props.sourceBrowse?.serverId}
                             subject={line.subjects.length > 0 ? line.subjects.join(', ') : null}
                             retry={projectionLineRetry}
+                            retryCatalog={line.retainedCatalog ? projectionLineRetry : undefined}
                         />
                     ))}
                 </View>

@@ -15,6 +15,7 @@ import type { ProviderContributionRegistryView } from '@/providers/registry';
 import type { ResolveContributedProviderCatalogParsers } from '@/providers/probe/runtimeServices';
 import type { CatalogObservationSource } from './connectedAccountCatalog';
 import type { ProviderSourceModelCatalog } from './sourceCatalog';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ManagedProviderSourceModelCatalog } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 
 export type ObserveConnectedAccountModels = (input: Readonly<{
@@ -122,12 +123,13 @@ export function createConnectedAccountModelObserver(input: Readonly<{
 export function projectConnectedAccountObservation(
   observation: AgentProviderCatalogObservationResult | null,
   includeNativeCandidates = false,
-): Readonly<{ rows: readonly Pick<ProviderSourceModelCatalog['rows'][number], 'descriptor' | 'catalog'>[]; candidate: boolean }> | null {
+): Readonly<{ rows: readonly Pick<ProviderSourceModelCatalog['rows'][number], 'descriptor' | 'catalog'>[]; candidate: boolean; refreshFailure?: ProviderErrorV1 }> | null {
   if (!observation || (observation.source === 'static' && !includeNativeCandidates)) return null;
   const { stale, observedAt, staleAt } = observation;
   const catalog = { stale, ...(observedAt === undefined ? {} : { observedAt }),
     ...(staleAt === undefined ? {} : { staleAt }) };
-  return { rows: observation.models.map(descriptor => ({ descriptor, catalog })), candidate: observation.source === 'static' };
+  return { rows: observation.models.map(descriptor => ({ descriptor, catalog })), candidate: observation.source === 'static',
+    ...(observation.refreshFailure ? { refreshFailure: observation.refreshFailure } : {}) };
 }
 
 export type ManagedConnectedAccountCatalogObservation = Readonly<{

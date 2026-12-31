@@ -363,11 +363,11 @@ async function openPoolHost(homeDir: string, alternateModel = false, promoteBefo
     } };
 }
 
-it('offers the enabled pool members’ models once under the saved pool', async () => {
+it('offers an independent account and the enabled members’ models under the chosen pool', async () => {
   await withConfiguredDaemonTestHome({ prefix: 'pool-picker-' }, async ({ homeDir }) => {
     const { pool, owner, fixture, close } = await openPoolHost(homeDir, true, false, false, undefined, false, true);
     try {
-      pool.turnOff('third');
+      pool.removeMember('third');
       const discovery = createRuntimeProviderModelManagementServices({
         machineId: fixture.machineId, acquireRuntimeLease: async () => fixture.lease, featureGate: { isEnabled: () => true },
         getAccountSettingsSnapshot: () => fixture.snapshot,
@@ -385,9 +385,14 @@ it('offers the enabled pool members’ models once under the saved pool', async 
       });
       const result = await discovery.projectModels({
         machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
-        connectedServices: { v: 2, bindingsByServiceId: {} },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected', selection: 'group', groupId: 'source-pool' },
+        } },
       });
       if (result.status !== 'success') throw new Error(JSON.stringify(result));
+      const account = result.groups.find(group => group.connectedAccountTarget?.kind === 'account'
+        && group.connectedAccountTarget.account.accountId === 'third');
+      expect(account?.rows.map(row => row.descriptor.id)).toEqual(['both', 'third']);
       const target = { kind: 'group', service, groupId: 'source-pool' };
       const group = result.groups.find(group => group.connectedAccountTarget?.kind === 'group');
       expect(group?.connectedAccountTarget).toEqual(target);

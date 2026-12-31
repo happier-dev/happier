@@ -1,4 +1,5 @@
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { SessionModelSourceBrowseHandoffContext } from '@/components/sessions/modelPicker/SessionModelSourceBrowseHandoff';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { randomUUID } from '@/platform/randomUUID';
@@ -467,6 +468,7 @@ function SessionConnectedServicesSwitchSelection({
     labelsByKey: Readonly<Record<string, string>>;
     guestRouting?: readonly SwitchRouting[];
 }>) {
+    const browse = React.useContext(SessionModelSourceBrowseHandoffContext)?.browse;
     const request = { actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, field: SWITCH_OPTIONS_FIELD };
     const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool && !guestRouting, machineId, sessionId, serverId });
     const pinned = usePinnedSessionAuthOptions(pinnedPool?.lifetime, machineId, sessionId);
@@ -532,7 +534,17 @@ function SessionConnectedServicesSwitchSelection({
                 : { disabled: true, subtitle: t('common.unavailable') }}
             setBindingForService={(serviceId, binding) => {
                 const routing = findSwitchRouting(options, serviceId, binding);
-                if (routing) applyRouting(serviceId, binding, routing);
+                if (!routing) return;
+                const nativeAgentTargetKey = props.nativeAgentTargetKey ?? props.routeSources?.agentTargetKey;
+                if (props.appliedRoute?.kind === 'provider' && binding.source === 'connected'
+                    && binding.selection === 'profile' && nativeAgentTargetKey && browse) {
+                    const label = profileOptionsByServiceId[serviceId]?.find(profile => profile.profileId === binding.profileId)?.label;
+                    browse(nativeAgentTargetKey, {
+                        connectionId: null, label: label ?? labelsByKey[serviceId] ?? t('connectedServices.authModal.nativeAuthTitle'),
+                    }, () => applyRouting(serviceId, binding, routing));
+                    return;
+                }
+                applyRouting(serviceId, binding, routing);
             }}
         />
     );

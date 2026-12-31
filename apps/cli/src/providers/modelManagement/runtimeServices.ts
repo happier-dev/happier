@@ -899,11 +899,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 const now = Date.now();
                 for (const provider of registry.providersByContributionKey.values()) {
                   for (const declaration of readPersonalProviderConnectedAccountDeclarations(provider)) {
-                    if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
-                      || !provider.definition.endpointTemplates.some(endpoint =>
+                    if (!provider.definition.endpointTemplates.some(endpoint =>
                         declaration.endpointTemplateIds?.includes(endpoint.id) && adapter.support.acceptsProtocols.includes(endpoint.protocol))) continue;
                     const serviceKey = buildQualifiedPluginContributionKey(declaration.service);
-                    if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
+                    if (!allowPartial && (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)
+                      || sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose))) continue;
                     serviceEntries ??= connectedAccountProjectionFamily.project({ generation: 0, registry: lease.registry.contributes }).entriesById;
                     const service = readLeasedConnectedAccountService(lease, declaration.service, serviceEntries);
                     if (service?.availability !== 'available') continue;
@@ -925,21 +925,25 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                       profilesByService.set(serviceKey, inventory);
                     }
                     const sessionPurpose = { consumer: provider.identity, purpose: declaration.purpose };
+                    const selected = sources.find(source => source.provider === provider
+                      && source.sessionPurpose?.purpose === declaration.purpose);
                     const addDiscovery = (kind: Source['target']['kind'], discovery: Promise<Source[]>) => {
-                      discoveries.push(discovery);
+                      const additional = selected ? discovery.then(rows => rows.filter(source =>
+                        !sameStrictJsonValue(source.target, selected.target))) : discovery;
+                      discoveries.push(additional);
                       if (observeSources) {
                         const key = `${serviceKey}:${kind}`;
                         const sameSourceKind = discoveriesByService.get(key) ?? [];
-                        sameSourceKind.push(discovery);
+                        sameSourceKind.push(additional);
                         discoveriesByService.set(key, sameSourceKind);
                       }
                     };
                     if (inventory) addDiscovery('account', inventory.then(rows => {
                       const profiles = rows.filter(profile =>
                         !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
-                      return profiles.length === 1
-                        ? [{ provider, sessionPurpose, target: { kind: 'account', account: profiles[0]!.ref } }]
-                        : [];
+                      if (!allowPartial && profiles.length !== 1) return [];
+                      return profiles.map(profile => ({ provider, sessionPurpose,
+                        target: { kind: 'account', account: profile.ref } }));
                     }));
                     if (pools) addDiscovery('group', pools.then(targets =>
                       targets.map(target => ({ provider, sessionPurpose, target }))));
@@ -980,7 +984,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               : undefined;
             const projection = await projectConnectedAccountCatalog({
               request: { ...sourceRequest, application: brokerApplication, connectedAccountTarget: source.target,
-                ...(source.favoriteModelKeys ? { currentSelection: undefined } : {}) }, registry,
+                ...(allowPartial || source.favoriteModelKeys ? { currentSelection: undefined } : {}) }, registry,
               agentPurpose: source.agentPurpose, provider: source.provider,
               sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
               ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
@@ -1005,6 +1009,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           const collectSources = (settled: readonly Awaited<ReturnType<typeof settleSource>>[]) => {
             const groups: Awaited<ReturnType<typeof projectConnectedAccountCatalog>>['groups'] = [];
             const refreshFailures: DaemonProviderModelProjectionRefreshFailureV1[] = [];
+            const retainedFailures: DaemonProviderModelProjectionRefreshFailureV1[] = [];
             let firstFailure: Extract<DaemonProviderModelProjectionResponseV1, { status: 'error' }> | undefined;
             for (const { source: { favoriteModelKeys, target }, result } of settled) {
               if (favoriteModelKeys) {
@@ -1024,6 +1029,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               const projection = result.status === 'fulfilled' ? result.value.projection : undefined;
               if (result.status === 'fulfilled' && result.value.current) {
                 groups.push(...result.value.projection.groups);
+                const refreshFailure = result.value.projection.refreshFailure;
+                if (refreshFailure) retainedFailures.push({
+                  error: { ...refreshFailure, connectedAccountTarget: target },
+                });
                 continue;
               }
               const error = result.status === 'rejected' ? modelProjectionFailure(result.reason)
@@ -1040,7 +1049,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             // Native and Provider views can describe the same source. Only lists from other sources survive.
             const healthyGroups = refreshFailures.length ? groups.filter(group => !refreshFailures.some(failure =>
               sameStrictJsonValue(failure.error.connectedAccountTarget, group.connectedAccountTarget))) : groups;
-            return { groups: healthyGroups, refreshFailures, firstFailure };
+            return { groups: healthyGroups, refreshFailures: [...refreshFailures, ...retainedFailures], firstFailure };
           };
           const pending = new Map<Source, ReturnType<typeof settleSource>>();
           const unanswered = new Set<Source['target']>();
@@ -1151,6 +1160,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         return DaemonProviderModelProjectionResponseV1Schema.parse({
           status: 'success', agentTargetKey: request.agentTargetKey,
           groups: managedSourceProjection.status === 'success' ? managedSourceProjection.groups : [],
+          ...(managedSourceProjection.status === 'success' && managedSourceProjection.refreshFailures?.length
+            ? { refreshFailures: managedSourceProjection.refreshFailures } : {}),
           combinedProjection: {
             savedConnections: { status: 'success', groupCount: 0, ...savedCatalogReceipt },
             managedSources,
