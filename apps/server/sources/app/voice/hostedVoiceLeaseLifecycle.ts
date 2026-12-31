@@ -75,17 +75,22 @@ export async function readClaimedHostedVoiceLeaseIds(tx: Tx, accountId: string, 
 }
 
 /**
- * How a running call ends when the Home ends it: now, with the reported seconds and those since
- * that report. A bridge that missed its next report is silent, and silent time is never charged.
+ * Ends a call at Home using its last attestation. Receipt time governs reachability, and the
+ * bridge's billable deadline governs how far Home can extend a recent attestation.
  */
 export function endRunningHostedVoiceLease(
     lease: Readonly<{ claimedAt: Date; lastHeartbeatAt: Date | null; expiresAt: Date;
-        attestedDurationSeconds: number; reservedSeconds: number }>,
+        attestedDurationSeconds: number; reservedSeconds: number; providerUsage: unknown }>,
     now: Date,
 ): Readonly<{ endedAt: Date; attestedDurationSeconds: number }> {
     const lastContactMs = (lease.lastHeartbeatAt ?? lease.claimedAt).getTime();
     const endedAtMs = Math.min(now.getTime(), lease.expiresAt.getTime(), lastContactMs + voiceHeartbeatGraceMs);
-    const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs ? Math.max(0, Math.floor((endedAtMs - lastContactMs) / 1_000)) : 0;
+    const report = lease.providerUsage;
+    const billableThroughMs = report && typeof report === "object" && "billableThroughMs" in report
+        && typeof report.billableThroughMs === "number" ? report.billableThroughMs : endedAtMs;
+    const unreportedSeconds = now.getTime() - lastContactMs <= voiceHeartbeatIntervalMs
+        ? Math.max(0, Math.floor((Math.min(endedAtMs, billableThroughMs) - lastContactMs) / 1_000))
+        : 0;
     return {
         endedAt: new Date(endedAtMs),
         attestedDurationSeconds: Math.min(lease.reservedSeconds, lease.attestedDurationSeconds + unreportedSeconds),

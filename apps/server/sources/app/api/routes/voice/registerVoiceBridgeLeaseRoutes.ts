@@ -77,6 +77,7 @@ export function registerVoiceBridgeLeaseRoutes(
             // The observed expiry also makes a concurrent unclaimed release win if it writes first.
             // The previous socket id fences late reports and simultaneous reconnects.
             const claimedAt = lease.claimedAt ?? now;
+            const accumulatedUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
             const claim = await tx.voiceSessionLease.updateMany({
                 where: {
                     ...available, expiresAt: lease.expiresAt,
@@ -85,11 +86,12 @@ export function registerVoiceBridgeLeaseRoutes(
                 data: {
                     providerConversationId: sessionId, claimedAt,
                     attestedDurationSeconds, endedAt: null, lastHeartbeatAt: now,
+                    // The claim starts a new socket, with its own billable time.
+                    ...(lease.providerUsage === null ? {} : { providerUsage: accumulatedUsage }),
                 },
             });
             if (claim.count === 0) return conflict;
             wakeHostedVoiceConversationAfterCommit(tx, [lease]);
-            const accumulatedUsage = mergeHostedVoiceProviderUsage(lease.providerUsage);
             const providerUsage = lease.claimedAt === null
                 ? { ...accumulatedUsage, modelRequestCount: 0 }
                 : accumulatedUsage;
@@ -106,20 +108,26 @@ export function registerVoiceBridgeLeaseRoutes(
 
     app.post(`${path}/heartbeat`, {
         onRequest: authorize,
-        schema: { params, body: z.object(reportedUsage), response },
+        schema: { params, body: z.object({ ...reportedUsage, billableForMs: z.optional(duration) }), response },
     }, async (request, reply) => {
         const { leaseId } = request.params;
-        const { sessionId, durationSeconds, providerUsage } = request.body;
+        const { sessionId, durationSeconds, billableForMs, providerUsage } = request.body;
         const found = await inHostedVoiceLeaseWrite(leaseId, "heartbeat", async (tx, lease) => {
             const now = new Date();
             const lastContact = lease.lastHeartbeatAt ?? lease.claimedAt;
             if (!matchesSocket(lease, sessionId) || lease.endedAt || lease.expiresAt <= now
                 || !lastContact || lastContact <= hostedVoiceHeartbeatCutoff(now)) return false;
-            if (durationSeconds > lease.reservedSeconds) return true;
+            // Keep receipt and billing cutoff paired with the newer attestation.
+            if (durationSeconds < (lease.attestedDurationSeconds ?? 0) || durationSeconds > lease.reservedSeconds) return true;
             await tx.voiceSessionLease.updateMany({
                 where: admitted(leaseId, sessionId),
-                data: { attestedDurationSeconds: Math.max(lease.attestedDurationSeconds ?? 0, durationSeconds),
-                    lastHeartbeatAt: now, providerUsage: mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage) },
+                data: { attestedDurationSeconds: durationSeconds,
+                    lastHeartbeatAt: now,
+                    providerUsage: {
+                        ...mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage),
+                        ...(billableForMs === undefined ? {} : { billableThroughMs: now.getTime() + billableForMs }),
+                    },
+                },
             });
             return true;
         });
@@ -144,7 +152,7 @@ export function registerVoiceBridgeLeaseRoutes(
                 // The Home ended this call first, from the last report. Its seconds stand; what it used since then is still a cost.
                 if (providerUsage) {
                     const merged = mergeHostedVoiceProviderUsage(lease.providerUsage, providerUsage);
-                    if (isDeepStrictEqual(lease.providerUsage, merged)) return true;
+                    if (lease.providerUsage !== null && isDeepStrictEqual(mergeHostedVoiceProviderUsage(lease.providerUsage), merged)) return true;
                     const data = { providerUsage: merged };
                     await tx.voiceSessionLease.updateMany({ where: { ...forProvider(leaseId), providerConversationId: sessionId }, data });
                     const settled = await tx.voiceConversation.findFirst({ where: { leaseId, providerConversationId: sessionId },

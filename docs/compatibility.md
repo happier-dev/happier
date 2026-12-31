@@ -1848,8 +1848,12 @@ settled duration.
 The existing authenticated release endpoint can also expire a reservation
 before the bridge claims it. The bridge checks Home at claim, so even a
 previously issued token cannot open a released lease. Its owner can mint a
-replacement immediately. A release only settles claimed usage when Home has
-the bridge's terminal report.
+replacement immediately. A release for a specific claimed lease waits for the bridge's terminal report.
+Move here can settle a running lease from its latest report. Matching Home and
+bridge builds carry the time the last report leaves billable. Home stores the
+resulting billing deadline with the current socket's lease report and measures
+bridge reachability from heartbeat receipt. Heartbeats
+from older bridges omit the deadline and use the earlier receipt-time estimate.
 
 Bridge usage reports may carry optional `interruptedInputTokens` and
 `interruptedOutputTokens` alongside provider-reported counters. They represent

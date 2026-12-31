@@ -25,7 +25,7 @@ export type VoiceLeaseCallbacks = {
     { ok: true; reservedSeconds: number; attestedDurationSeconds?: number; providerUsage?: VoiceProviderUsage; supportsImageInput?: true } |
     { ok: false; reason: 'not_found' | 'already_claimed' }
   >;
-  heartbeatLease: (usage: LeaseUsage) => Promise<void | 'not_found'>;
+  heartbeatLease: (usage: LeaseUsage & { billableForMs: number }) => Promise<void | 'not_found'>;
   closeLease: (attestation: VoiceSessionAttestation) => Promise<void>;
 };
 
@@ -160,7 +160,9 @@ export function createVoiceRealtimeBridge(options: Omit<Providers, 'tts'> & Voic
         socket.ping();
         if (heartbeat) return;
         const durationSeconds = Math.min(claim.reservedSeconds, alreadyAttested + Math.floor((countedUntil(sentAt) - startedAtMs) / 1000));
-        heartbeat = options.heartbeatLease({ ...lease, durationSeconds, providerUsage: { ...providerUsage } }).then(result => {
+        heartbeat = options.heartbeatLease({
+          ...lease, durationSeconds, billableForMs: Math.max(0, countedUntil(deadline) - sentAt), providerUsage: { ...providerUsage },
+        }).then(result => {
           if (finished) return;
           if (result === 'not_found') stop('voice_lease_expired', sentAt, 4001);
           else {
