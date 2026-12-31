@@ -2968,19 +2968,17 @@ left in the old Account mode.
 Approved amendment `PLAINTEXT-ACCOUNTS-2026-07-30.7` adds one request-size-bounded
 `sessions: assert_empty | migrate` directive to the existing Account transition.
 Each migration item covers exactly one active or archived layout-1 Session and
-carries `sessionId`, expected layout `1`, exact metadata and Agent-state versions,
-the exact expected owner envelope, and the exact target owner envelope. The 0.3
-development display extension also accepts optional target `ownerDisplay`, sealed
-under the target Account mode from the already-open full owner document. It uses
-the same owner-display semantic projector and needs no Session key or invented
-shared document. The existing canonical request/signature includes this leaf.
-The server
-uses Account-first lock order and the existing Session tuple CAS/projector, changes
-only the owner envelope and its display leaf plus canonical versions/cursors,
-completes every Session
-rewrite before the final Account mutation, and rolls the whole transition back on
-conflict. It does not re-encrypt Session transcripts or change Session mode, keys,
-sharing, lifecycle, or archive state.
+carries `sessionId`, expected layout `1`, the exact source and target owner
+envelopes, and the source owner display envelope when the inventory exposes it.
+The App seals the optional target `ownerDisplay` from the already-open full owner
+document using the owner-display projector and target Account mode. The canonical
+request binds both display leaves. The Home uses Account-first lock order and
+keeps the exact stored owner metadata and display projection in the rewrite
+condition. It rewrites the owner leaves, publishes the Session change and rolls
+back the Account switch on conflict. Metadata and Agent-state versions can
+advance while the inventory is open. Both the switch and its replay preserve
+shared Session writes and pending questions when the owner leaves still match.
+Session mode, keys, sharing, lifecycle and archive state stay intact.
 
 That same update preserves validated current shared display bytes and outer
 linkage, replacing the owner leaf or removing it when no producer was supplied.

@@ -175,9 +175,8 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 accountId: "account-1",
                 id: "active-session",
                 metadataLayoutVersion: 1,
-                metadataVersion: 4,
                 ownerMetadata: JSON.stringify(encryptedSource),
-                agentStateVersion: 7,
+                displayProjectionV1: undefined,
             }),
             data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
@@ -188,9 +187,8 @@ describe("migrateSessionAccountEncryptionInTx", () => {
                 accountId: "account-1",
                 id: "archived-session",
                 metadataLayoutVersion: 1,
-                metadataVersion: 5,
                 ownerMetadata: JSON.stringify(encryptedSource),
-                agentStateVersion: 8,
+                displayProjectionV1: undefined,
             }),
             data: expect.objectContaining({
                 ownerMetadata: JSON.stringify(plainTarget),
@@ -245,7 +243,7 @@ describe("migrateSessionAccountEncryptionInTx", () => {
         for (const items of [
             [],
             [baseItem, baseItem],
-            [{ ...baseItem, expectedMetadataVersion: 3 }],
+            [{ ...baseItem, expectedOwnerMetadata: { ...encryptedSource, c: encryptedSource.c.replace("WVR7", "XVR7") } }],
             [{
                 ...baseItem,
                 ownerMetadata: {

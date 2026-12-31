@@ -755,8 +755,14 @@ async function buildSessionDirective(params: Readonly<{
             return { status: ownerRead.kind === 'unavailable' && ownerRead.reason === 'invalid_ciphertext'
                 ? 'unavailable' : 'settled', ownerRead };
         });
+        const currentDisplay = row.encryptionMode ? validateSessionDisplayProjectionV1({
+            projection: row.displayProjectionV1, sessionMode: row.encryptionMode,
+            metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
+        }) : null;
+        const expectedOwnerDisplay = currentDisplay?.ok ? currentDisplay.projection.owner : undefined;
         const witness = {
             sessionId: row.id,
+            ...(expectedOwnerDisplay !== undefined ? { expectedOwnerDisplay } : {}),
             expectedMetadataLayoutVersion: row.metadataLayoutVersion,
             expectedMetadataVersion: row.metadataVersion,
             expectedAgentStateVersion: row.agentStateVersion,
@@ -836,10 +842,6 @@ async function buildSessionDirective(params: Readonly<{
         }
         // The full owner document is already open under the captured Account identity.
         // Only outer/shared admission is needed: the Session DEK is unrelated to this leaf.
-        const currentDisplay = row.encryptionMode ? validateSessionDisplayProjectionV1({
-            projection: row.displayProjectionV1, sessionMode: row.encryptionMode,
-            metadataVersion: row.metadataVersion, metadataLayoutVersion: row.metadataLayoutVersion,
-        }) : null;
         const ownerDisplay = currentDisplay?.ok ? sealSessionOwnerDisplayEnvelopeV1({
             accountMode: params.toMode, display: projectSessionOwnerDisplayV1(ownerMetadataForConversion),
             material: targetMaterial, writePolicy: params.targetWritePolicy, randomBytes: getRandomBytes,

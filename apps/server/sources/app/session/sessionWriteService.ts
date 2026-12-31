@@ -351,11 +351,21 @@ function classifySessionAccountEncryptionMigrationInventory(
         if (
             !item
             || item.expectedMetadataLayoutVersion !== row.metadataLayoutVersion
-            || item.expectedMetadataVersion !== row.metadataVersion
-            || item.expectedAgentStateVersion !== row.agentStateVersion
             || !isDeepStrictEqual(ownerMetadata, params.envelopeSide === 'source' ? item.expectedOwnerMetadata : item.ownerMetadata)
         ) {
             return { status: "migration_incomplete" };
+        }
+        if (params.envelopeSide === "source" || retain) {
+            // An opaque retained tuple keeps the source Account's view on replay.
+            const sourceMode = params.envelopeSide === "source" ? params.mode
+                : params.mode === "plain" ? "e2ee" : "plain";
+            const sourceDisplay = projectSessionDisplayForRecipient({
+                session: row,
+                recipient: { type: 'owner', accountId: row.accountId, accountMode: sourceMode },
+            });
+            if (!isDeepStrictEqual(sourceDisplay?.owner, item.expectedOwnerDisplay)) {
+                return { status: "migration_incomplete" };
+            }
         }
         if (retain) retainedSessionIds.add(row.id);
     }
@@ -450,12 +460,8 @@ export async function migrateSessionAccountEncryptionInTx(
                 id: item.sessionId,
                 metadataLayoutVersion:
                     SESSION_METADATA_LAYOUT_VERSION_V1,
-                metadataVersion:
-                    item.expectedMetadataVersion,
                 ownerMetadata: row.ownerMetadata,
                 displayProjectionV1: row.displayProjectionV1,
-                agentStateVersion:
-                    item.expectedAgentStateVersion,
             },
             data: {
                 ownerMetadata: nextOwnerMetadata,

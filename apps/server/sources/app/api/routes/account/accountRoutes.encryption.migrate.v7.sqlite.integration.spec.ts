@@ -87,6 +87,10 @@ import { prepareArtifactBlobWrite, completeArtifactBlobCandidateCustodyInTx, ope
 import { stageArtifactBlobAccountEncryptionConversion } from '@/app/artifacts/artifactEncryptionConversionBlobService';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
+import { registerSessionPatchRoute } from '@/app/api/routes/session/registerSessionPatchRoute';
+import { prepareSessionMetadataTuplePatchV1, type SessionMetadataOwnerTupleMutationSnapshotV1 } from '@happier-dev/cli-common/sessionMetadata';
+import { AgentStateSchema, listPendingRequests, type AgentState } from '@happier-dev/session-core';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { registerSessionReadBatchRoute } from '@/app/api/routes/session/registerSessionReadBatchRoute';
 import { registerAccountEncryptionMigrateRoutes } from "./registerAccountEncryptionMigrateRoutes";
 import { buildSessionFollowRulePhysicalKeyV1, SessionFollowRuleDefinitionV1Schema, SessionFollowRuleStoredRowV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
@@ -3784,9 +3788,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
         });
         const fixture = await createE2eeSessionInventoryFixture();
         const [readable, step] = fixture.sessions;
+        const stepDisplay = sealSessionOwnerDisplayEnvelopeV1({
+            accountMode: 'e2ee', display: { v: 1, name: 'Workflow step' },
+            material: SESSION_OWNER_MATERIAL, randomBytes: tweetnacl.randomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        });
+        if (!stepDisplay.ok) throw new Error(stepDisplay.reason);
         const storedStep = await db.session.update({
             where: { id: step!.id },
-            data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run' },
+            data: { encryptionMode: 'e2ee', originKind: 'run_step', originRunId: 'legacy-hosted-run',
+                displayProjectionV1: JSON.stringify({ v: 1, metadataLayoutVersion: 1,
+                    sourceMetadataVersion: step!.metadataVersion, shared: { t: 'encrypted', c: 'shared-display' },
+                    owner: stepDisplay.envelope }) },
         });
         const stepKeyEnvelope = sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
@@ -3814,9 +3827,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
             });
             const wrongOwner = await migrate(retain(readableItem!), retain(stepItem!));
             expect(wrongOwner.statusCode, wrongOwner.body).toBe(400);
-            const first = await migrate(readableItem!, retain(stepItem!));
+            const retainedStep = { ...retain(stepItem!), expectedOwnerDisplay: stepDisplay.envelope };
+            const first = await migrate(readableItem!, retainedStep);
             expect(first.statusCode, first.body).toBe(200);
-            const replay = await migrate(readableItem!, retain(stepItem!));
+            const replay = await migrate(readableItem!, retainedStep);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(first.json());
             const inventory = await app.inject({
@@ -4311,7 +4325,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
     it.each([
         "owner",
         "shared_editor",
-    ] as const)("serializes a concurrent %s writer and rejects the stale migration inventory without overwriting the writer", async (
+    ] as const)("serializes the Account switch after a concurrent %s writer", async (
         writerMode,
     ) => {
         harness.resetEnv({
@@ -4344,6 +4358,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 },
             });
         }
+        const before = await readSessionMigrationState(fixture.account.id);
         const writerAcquired = deferred();
         const releaseWriter = deferred();
         const writerTargetOwner =
@@ -4426,26 +4441,24 @@ describe("account encryption migration .7 SQLite matrix", () => {
             expect(migrationSettled).toBe(false);
             releaseWriter.resolve();
             await writer;
-            const afterWriter =
-                await readSessionMigrationState(
-                    fixture.account.id,
-                );
-
             const response = await migration;
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({
-                error: "invalid-params",
-                reason: "migration_inventory_changed",
+            const afterSwitch = await readSessionMigrationState(fixture.account.id);
+            if (writerMode === "owner") {
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+                expect(afterSwitch.account.encryptionMode).toBe("e2ee");
+            } else {
+                expect(response.statusCode, response.body).toBe(200);
+                expect(afterSwitch.account.encryptionMode).toBe("plain");
+            }
+            const targetOwner = encodeSessionOwnerMetadataEnvelopeV1(fixture.targetOwnerMetadata);
+            const archived = before.sessions.find(session => session.id !== active.id)!;
+            expect(afterSwitch.sessions.find(session => session.id === archived.id)).toEqual({
+                ...archived,
+                ownerMetadata: writerMode === "owner" ? archived.ownerMetadata : targetOwner,
             });
-            await expect(
-                readSessionMigrationState(fixture.account.id),
-            ).resolves.toEqual(afterWriter);
-            expect(afterWriter.account.encryptionMode).toBe("e2ee");
-            expect(
-                afterWriter.sessions.find(
-                    (session) => session.id === active.id,
-                ),
-            ).toMatchObject({
+            expect(afterSwitch.sessions.find(session => session.id === active.id)).toMatchObject({
+                agentStateVersion: active.agentStateVersion + (writerMode === "owner" ? 1 : 0),
                 metadata:
                     writerMode === "owner"
                         ? "owner-writer-shared"
@@ -4456,7 +4469,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         ? encodeSessionOwnerMetadataEnvelopeV1(
                             writerTargetOwner,
                         )
-                        : active.ownerMetadata,
+                        : targetOwner,
                 agentState:
                     writerMode === "owner"
                         ? "owner-writer-agent"
@@ -4468,6 +4481,95 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await app.close();
         }
     }, 30_000);
+
+    it("carries a question published during an Account switch and stores its answer after reopening", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        const fixture = await createE2eeSessionInventoryFixture();
+        const active = fixture.sessions.find(session => session.tag === "active-layout-1")!;
+        const { encryptSessionPayload, decryptSessionPayload } = await vi.importActual<{
+            encryptSessionPayload(params: { ctx: { encryptionKey: Uint8Array; encryptionVariant: 'dataKey' }; payload: unknown }): string;
+            decryptSessionPayload(params: { ctx: { encryptionKey: Uint8Array; encryptionVariant: 'dataKey' }; ciphertextBase64: string }): unknown;
+        }>('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+        const ctx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+        const empty: AgentState = { requests: {} };
+        const question = { kind: "user_action" as const, tool: "AskUserQuestion", turnId: "turn-1", createdAt: 100,
+            arguments: { questions: [{ question: "Which layout?", options: [{ label: "Compact" }, { label: "Wide" }] }] } };
+        const asked: AgentState = { requests: { question } };
+        const app = createTestApp();
+        registerSessionListingRoutes(app);
+        registerSessionPatchRoute(app);
+        const headers = { "x-test-user-id": fixture.account.id, ...currentCompatibilityHeaders() };
+        const sessionUrl = `/v2/sessions/${active.id}`;
+        const switchMode = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload: fixture.request });
+        const writeAgentState = async (current: SessionMetadataOwnerTupleMutationSnapshotV1<unknown, AgentState>,
+            update: (state: AgentState | null) => AgentState) => {
+            const patch = await prepareSessionMetadataTuplePatchV1({
+                current, mutation: { kind: "agentState", update },
+                crypto: { encryptPayload: async payload => encryptSessionPayload({ ctx, payload }),
+                    encodeOwnerMetadata: () => { throw new Error("Agent-state writes keep the exact owner envelope"); } },
+            });
+            if (patch?.mode !== "owner") throw new Error("Expected an Agent-state write");
+            const response = await app.inject({ method: "PATCH", url: sessionUrl, headers, payload: patch });
+            expect(response.statusCode, response.body).toBe(200);
+        };
+        const readSession = async () => {
+            const response = await app.inject({ method: "GET", url: sessionUrl, headers });
+            expect(response.statusCode, response.body).toBe(200);
+            return V2SessionByIdResponseSchema.parse(response.json()).session;
+        };
+        const openAgentState = (ciphertextBase64: string | null | undefined) => {
+            if (!ciphertextBase64) throw new Error("Expected retained Agent-state ciphertext");
+            return AgentStateSchema.parse(decryptSessionPayload({ ctx, ciphertextBase64 }));
+        };
+        try {
+            // The migration request has already captured its inventory.
+            await writeAgentState({ mode: "owner", metadataLayoutVersion: 1, metadataVersion: active.metadataVersion,
+                agentStateVersion: active.agentStateVersion, sharedMetadataCiphertext: active.metadata,
+                ownerMetadataEnvelope: fixture.sourceOwnerMetadata, agentStateCiphertext: active.agentState,
+                value: { metadata: { v: 1 }, sharedMetadata: { v: 1 }, ownerMetadata: null, agentState: empty },
+            }, () => asked);
+            const pending = await readSession();
+            expect(pending).toMatchObject({ metadataVersion: active.metadataVersion + 1, agentStateVersion: active.agentStateVersion + 1,
+                metadata: active.metadata, ownerMetadata: fixture.sourceOwnerMetadata });
+
+            const switched = await switchMode();
+            expect(switched.statusCode, switched.body).toBe(200);
+            const reopened = await readSession();
+            expect(reopened).toMatchObject({ metadata: pending.metadata, metadataVersion: pending.metadataVersion,
+                agentState: pending.agentState, agentStateVersion: pending.agentStateVersion, ownerMetadata: fixture.targetOwnerMetadata });
+            const { agentState: agentStateCiphertext, agentStateVersion } = reopened;
+            if (agentStateVersion === undefined || !agentStateCiphertext) throw new Error("Expected an owner Session snapshot");
+            const agentState = openAgentState(agentStateCiphertext);
+            const pendingChoices = listPendingRequests({ sessionId: active.id, active: true, agentState,
+                actionConfirmations: null, presentationCompletedRequests: null, projected: null }, []);
+            expect(pendingChoices).toMatchObject([{ id: "question", ...question }]);
+            const answers = { "Which layout?": "Wide" };
+            await writeAgentState({ mode: "owner", metadataLayoutVersion: 1, metadataVersion: reopened.metadataVersion,
+                agentStateVersion, sharedMetadataCiphertext: reopened.metadata,
+                ownerMetadataEnvelope: fixture.targetOwnerMetadata, agentStateCiphertext,
+                value: { metadata: { v: 1 }, sharedMetadata: { v: 1 }, ownerMetadata: null, agentState },
+            }, state => {
+                const current = state?.requests?.question;
+                if (!current) throw new Error("Expected the reopened question to be pending");
+                return { ...state, requests: {}, completedRequests: { question: {
+                    ...current, completedAt: 200, status: "approved", answers,
+                } } };
+            });
+            const answered = await readSession();
+            expect(openAgentState(answered.agentState)).toMatchObject({ requests: {}, completedRequests: {
+                question: { ...question, status: "approved", answers },
+            } });
+            const beforeReplay = await readSessionMigrationState(fixture.account.id);
+            expect(beforeReplay.account.seq).toBeGreaterThan(switched.json().accountVersion);
+            const replay = await switchMode();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual({ ...switched.json(), accountVersion: beforeReplay.account.seq });
+            expect(await readSessionMigrationState(fixture.account.id)).toEqual(beforeReplay);
+            expect(await readSession()).toEqual(answered);
+        } finally { await app.close(); }
+    });
 
     it.each(['owner display', 'added Session', 'removed Session'] as const)("rejects an inventory taken before a %s change", async (drift) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -4523,28 +4625,6 @@ describe("account encryption migration .7 SQLite matrix", () => {
     });
 
     it.each([
-        {
-            name: "stale metadata version",
-            mutate: (
-                fixture: Awaited<
-                    ReturnType<typeof createE2eeSessionInventoryFixture>
-                >,
-            ) => {
-                fixture.request.sessions.items[0]!
-                    .expectedMetadataVersion += 1;
-            },
-        },
-        {
-            name: "stale agent-state version",
-            mutate: (
-                fixture: Awaited<
-                    ReturnType<typeof createE2eeSessionInventoryFixture>
-                >,
-            ) => {
-                fixture.request.sessions.items[0]!
-                    .expectedAgentStateVersion += 1;
-            },
-        },
         {
             name: "stale source owner bytes",
             mutate: (

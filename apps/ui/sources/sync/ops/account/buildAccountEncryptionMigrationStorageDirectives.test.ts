@@ -508,7 +508,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         } satisfies Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0];
         const result = await buildAccountEncryptionMigrationStorageDirectives(input);
         if (result.sessions.action !== 'migrate') throw new Error('Expected Session transition');
+        expect(result.sessions.items[0]).toHaveProperty('expectedOwnerDisplay', owner.envelope);
         expect(result.sessions.items[0]).toHaveProperty('ownerDisplay');
+        expect(result.sessions.items[1]).not.toHaveProperty('expectedOwnerDisplay');
+        expect(result.sessions.items[2]).not.toHaveProperty('expectedOwnerDisplay');
         expect(openSessionOwnerDisplayEnvelopeV1({ accountMode: toMode,
             envelope: result.sessions.items[0]!.ownerDisplay, material })).toEqual({ ok: true, display: semantic.owner });
         expect(result.sessions.items[1]).not.toHaveProperty('ownerDisplay');

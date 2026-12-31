@@ -5404,8 +5404,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             expectedMetadataVersion: 4, expectedAgentStateVersion: 7, expectedOwnerMetadata: sourceEnvelope,
             ownerMetadata: targetEnvelope });
         const sessions = { action: 'migrate' as const, items: [
-            { ...migrationItem(session.id), ownerDisplay: targetOwnerDisplay.envelope },
-            migrationItem(omittedProducer.id),
+            { ...migrationItem(session.id), expectedOwnerDisplay: ownerDisplay.envelope, ownerDisplay: targetOwnerDisplay.envelope },
+            { ...migrationItem(omittedProducer.id), expectedOwnerDisplay: ownerDisplay.envelope },
             { ...migrationItem(unavailableShared.id), ownerDisplay: targetOwnerDisplay.envelope },
         ] };
         await db.sessionGrant.create({
@@ -5435,7 +5435,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             })) });
             expect(malformed.statusCode, malformed.body).toBe(400);
             const stale = await migrate({ ...sessions, items: sessions.items.map(item => ({
-                ...item, expectedMetadataVersion: 99,
+                ...item, expectedOwnerDisplay: undefined,
             })) });
             expect(stale.statusCode, stale.body).toBe(400);
             expect(stale.json()).toMatchObject({ error: 'invalid-params', reason: 'migration_inventory_changed' });
