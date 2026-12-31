@@ -114,13 +114,15 @@ function readWorkflowRunDefinitionChoicesV1(input: Readonly<{
       if (row.success) saved.set(artifactId, row.data.definition);
     } catch { /* The receiving materializer reports an unreadable definition. */ }
   }
+  const parsed = WorkflowRunSourceV1Schema.safeParse(input.request.source);
+  const source = parsed.data && readWorkflowRunMaterializationSourceV1(parsed.data);
+  const frozen = source?.kind === 'inline' ? source.frozenChildren : undefined;
   const read = (ref: string) => {
+    if (frozen !== undefined) return frozen[ref];
     const address = parseWorkflowDefinitionRefV1(ref);
     return address?.kind === 'artifact' ? saved.get(address.artifactId)
       : address?.kind === 'builtin' ? resolveBuiltinWorkflowDefinitionV1(address.id)?.definition : undefined;
   };
-  const parsed = WorkflowRunSourceV1Schema.safeParse(input.request.source);
-  const source = parsed.data && readWorkflowRunMaterializationSourceV1(parsed.data);
   if (source && readWorkflowFullReplayRequestV1(source)) return undefined;
   const root = source?.kind === 'saved' ? saved.get(source.definitionId)
     : source?.kind === 'catalog' ? read(source.workflow)

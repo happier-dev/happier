@@ -10,7 +10,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
-import { OnlyYou } from '@/components/workflows/repeat/RepeatResultView';
+import { OnlyYou } from '@/components/workflows/repeat/OnlyYou';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatMoment } from '@/utils/datetime/formatMoment';

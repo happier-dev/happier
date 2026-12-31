@@ -2724,13 +2724,20 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       let materialization = await materializationPromise;
       const readArtifactDefinition = materialization.effects.readWorkflowDefinition;
       const resolveSessionTarget = materialization.effects.resolveSessionTarget;
-      const readChild = (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) =>
-        resolveWorkflowDefinitionRefV1(formatWorkflowDefinitionRefV1(ref), {
+      const inlineChildren = inputSource.kind === 'inline' ? inputSource.frozenChildren : undefined;
+      const readChild = async (ref: Parameters<NonNullable<typeof readArtifactDefinition>>[0]) => {
+        const key = formatWorkflowDefinitionRefV1(ref);
+        if (inlineChildren !== undefined) {
+          if (!Object.hasOwn(inlineChildren, key)) return null;
+          return { definition: inlineChildren[key]!, sourceKey: key, savedBy: null };
+        }
+        return resolveWorkflowDefinitionRefV1(key, {
           readRepository,
           readPluginWorkflows: deps.readPluginWorkflows,
           readArtifact: async (artifactId) => await readArtifactDefinition?.({ kind: 'artifact', artifactId }) ?? null,
           ...(args.context.signal ? { signal: args.context.signal } : {}),
         });
+      };
       const childDefinitions = requestSelection?.kind === 'changed_files' ? new Map<string, ReturnType<typeof readChild>>() : undefined;
       const readMaterializedChild = childDefinitions ? (ref: Parameters<typeof readChild>[0]) => {
         const key = formatWorkflowDefinitionRefV1(ref);

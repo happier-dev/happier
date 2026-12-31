@@ -11,7 +11,7 @@ import { WorkflowDefinitionUpdateRequestV1Schema, WorkflowRepositoryDefinitionUp
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
 import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '../../artifacts/artifactKindV1.js';
-import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
 import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } from '../../workflows/workflowLocatorRepairV1.js';
 import { storeWorkflowStepResult } from '../../workflows/workflowResultFieldsV1.js';
 import { readIndexedBundledDeclarationManifest } from '../../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
@@ -21,6 +21,8 @@ import { readWorkflowRunSignInNeedsV1 } from '../../workflows/workflowRunLaunchP
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1, readRequesterWorkflowRoleSelectionV1 } from '../../prompts/roles/requesterRolesV1.js';
 import { roleInstructionsFromTextV1 } from '../../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
+import { formatInlineReferenceTokenV1 } from '../../runtime/input/inlineReferenceTokenV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
 import { sealAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.js';
 import { deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -53,7 +55,6 @@ import {
 import { bindManagedRunStartV1 } from '../../machines/managed/agentStartV1.js';
 import { prepareWorkflowRunStartV1, resolveWorkflowRunTestSelectionV1 } from '../../workflows/workflowStartPreparationV1.js';
 import { preparePrivateWorkflowRunStartV1 } from '../../workflows/workflowPrivateReuseV1.js';
-import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../../runtime/input/mentionRefV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../../discussions/idsV1.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '../notificationConfigurationActionIds.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
@@ -81,6 +82,7 @@ import { morningDigest } from '../../workflows/builtins/morningDigest.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
 import { ApiTokenGrantV1Schema } from '../../auth/apiTokenGrantSchemaV1.js';
 import { getActionSpec } from '../actionSpecs.js';
+import { BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID } from '../../account/notifications/notifyMeV1.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actionCatalog.js';
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import { resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
@@ -1460,7 +1462,7 @@ it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its o
     .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
 });
 
-it('starts a new private period from a completed Discussion Run', async () => {
+it.each(['replace editions', 'keep reader', 'live files', 'outward handler', 'omit file reads', 'keep file reader'] as const)('prepares private Team Run reuse with a called Workflow: %s', async mode => {
   const notice = {
     kind: 'action' as const, id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
     input: {
@@ -1469,6 +1471,14 @@ it('starts a new private period from a completed Discussion Run', async () => {
       open: { kind: 'literal' as const, value: { kind: 'session', sessionId: 'original-session' } },
     },
   };
+  const path = 'reports/current.csv';
+  const file = { kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, path), label: 'Current export' };
+  const token = formatInlineReferenceTokenV1(file);
+  const document = { text: token, references: [{ ...file, token }] };
+  const liveSteps = mode === 'live files' ? [
+    { kind: 'step' as const, id: 'read-live-file', document },
+    { kind: 'wait' as const, id: 'review-live-file', document },
+  ] : [];
   const publish = {
     kind: 'action' as const, id: 'publish-to-club', name: 'Post the report to the club', actionId: DISCUSSION_CREATE_ACTION_ID_V1,
     input: {
@@ -1476,18 +1486,59 @@ it('starts a new private period from a completed Discussion Run', async () => {
       firstMessage: { kind: 'literal' as const, value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
     },
   };
+  const childRef = '0dd83290-97d7-460c-a0a2-50221c416500';
+  const grandchildRef = '7c203d57-d23d-4c8f-a565-590c9c390d89';
+  const grandchildPublish = { ...publish, id: 'publish-from-finalizer',
+    ...(mode === 'outward handler' ? { onFailure: { then: 'continue' as const, steps: [{ ...publish, id: 'publish-failure' }] } } : {}),
+  };
+  const grandchild = { ...definition,
+    defaults: { ...definition.defaults, allowedTools: [DISCUSSION_CREATE_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1] },
+    alwaysAtEnd: [grandchildPublish],
+  };
+  const nestedCall = { kind: 'workflow' as const, id: 'summarize', workflowRef: grandchildRef, input: {} };
+  const effectsRef = '6dcba694-983f-49e3-84ac-2adc9d19a704';
+  const effectsCall = { kind: 'workflow' as const, id: 'publish-only-call', name: 'Publish the report', workflowRef: effectsRef, input: {} };
+  const closedPublish = { ...publish, id: 'publish-only' };
+  const omitFileReads = mode === 'omit file reads' || mode === 'keep file reader';
+  const keepReader = mode === 'keep reader' || mode === 'keep file reader';
+  const childRead = {
+    kind: 'action' as const, id: 'read-child-export', name: 'Read the child export', actionId: ARTIFACT_GET_ACTION_ID_V1,
+    input: {
+      artifactId: { kind: 'literal' as const, value: 'child-export' },
+      revision: { kind: 'literal' as const, value: { headerVersion: 4, bodyVersion: 2 } },
+    },
+  };
+  const publishChild = { ...definition, blocks: [{ kind: 'group' as const, id: 'deliver',
+    body: [closedPublish, ...(omitFileReads ? [childRead] : [])] }] };
+  const effectsResult = { kind: 'result' as const, producer: { blockId: effectsCall.id, scope: { kind: 'current' as const } }, path: [] };
+  const reader = { kind: 'step' as const, id: 'read-published-result', document: { text: 'Read the previous result.' }, input: [effectsResult] };
+  const childDefinition = { ...definition, blocks: [...definition.blocks, nestedCall, publish, effectsCall,
+    ...(keepReader ? [reader] : []), ...liveSteps], finalOutput: effectsResult };
   const sharedDefinition = {
     ...definition,
-    inputs: [{ name: 'fileEdition', valueType: 'json' as const, required: true }],
+    inputs: [
+      { name: 'fileEdition', valueType: 'json' as const, required: true },
+      { name: 'nestedEdition', valueType: 'json' as const, required: true },
+      { name: 'fileProject', valueType: 'json' as const, required: true },
+    ],
     blocks: [...definition.blocks, {
+      kind: 'workflow' as const, id: 'billing', workflowRef: childRef, input: {},
+    }, {
       kind: 'action' as const, id: 'read-kept-file', name: 'Read the billing export', actionId: ARTIFACT_GET_ACTION_ID_V1,
       input: {
         artifactId: { kind: 'literal' as const, value: 'kept-billing-export' },
         revision: { kind: 'input' as const, name: 'fileEdition' },
+        projectSourceId: { kind: 'input' as const, name: 'fileProject' },
+      },
+    }, {
+      kind: 'action' as const, id: 'read-nested-file', actionId: ARTIFACT_GET_ACTION_ID_V1,
+      input: {
+        artifactId: { kind: 'input' as const, name: 'nestedEdition', path: ['artifactId'] },
+        revision: { kind: 'input' as const, name: 'nestedEdition', path: ['revision'] },
       },
     }],
     alwaysAtEnd: [notice],
-    onRunFailure: [{ kind: 'group' as const, id: 'cleanup', body: [{ ...definition.blocks[0]!, id: 'clean' }, publish] }],
+    onRunFailure: [{ kind: 'group' as const, id: 'cleanup', body: [{ ...definition.blocks[0]!, id: 'clean' }] }],
   };
   const priorRunId = runId;
   const nextRunId = 'ec0ba551-6680-4bdb-b7ec-ecaddca15bec';
@@ -1495,6 +1546,7 @@ it('starts a new private period from a completed Discussion Run', async () => {
   const admitted: Array<Readonly<Record<string, unknown>>> = [];
   let previous: ReturnType<typeof runSnapshot> | undefined;
   let next: ReturnType<typeof runSnapshot> | undefined;
+  let savedChildrenChanged = false;
   const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
     if (operation.operation === 'get') {
       const stored = operation.runId === priorRunId ? previous : next;
@@ -1507,7 +1559,11 @@ it('starts a new private period from a completed Discussion Run', async () => {
     const stored = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope),
       run: { ...runSnapshot().run, id: String(operation.runId) },
       keyCensus: { ...runSnapshot().keyCensus, runId: String(operation.runId) } };
-    if (operation.runId === priorRunId) previous = { ...stored, run: { ...stored.run, state: 'succeeded' } };
+    if (operation.runId === priorRunId) previous = {
+      ...stored,
+      run: { ...stored.run, state: 'succeeded', sourceArtifactId: 'def-1', visibleTeamId: 'team-a' },
+      keyCensus: { ...stored.keyCensus, visibleTeamId: 'team-a' },
+    };
     else next = stored;
     return { kind: 'created', run: stored.run };
   } }),
@@ -1515,6 +1571,12 @@ it('starts a new private period from a completed Discussion Run', async () => {
       ...projectTarget, checkoutRootPath: projectTarget.directory,
     } } }),
     resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async ref => {
+        if (savedChildrenChanged || ref.kind !== 'artifact') return null;
+        if (ref.artifactId === childRef) return { definition: childDefinition, sourceKey: childRef };
+        if (ref.artifactId === grandchildRef) return { definition: grandchild, sourceKey: grandchildRef };
+        return ref.artifactId === effectsRef ? { definition: publishChild, sourceKey: effectsRef } : null;
+      },
       readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
     } }),
     resolveDiscussionOrigin: async () => ({ discussion, messageId: 'question', throughSeq: 7 }),
@@ -1522,34 +1584,105 @@ it('starts a new private period from a completed Discussion Run', async () => {
   const context = (directory: string) => ({ surface: 'ui' as const, serverId: 'home', authority: 'present_user' as const,
     callerPermissionMode: 'default' as const,
     externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a', project: { machineId: 'machine-a', directory } } });
+  const previousNested = { artifactId: 'scheduled-export', revision: { headerVersion: 1, bodyVersion: 3 } };
+  const previousInputs = { fileEdition: { headerVersion: 2, bodyVersion: 4 }, nestedEdition: previousNested, fileProject: 'original-project' };
   await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({
-    runId: priorRunId, source: { kind: 'inline', definition: sharedDefinition }, inputs: { fileEdition: { bodyVersion: 4 } },
+    runId: priorRunId, source: { kind: 'inline', definition: sharedDefinition, sourceArtifactId: 'def-1', visibleTeamId: 'team-a' },
+    inputs: previousInputs,
     origin: { kind: 'discussion', discussion, addressingMessageId: 'question' }, onComplete: { kind: 'originating_discussion' },
   }), context: context('/original') });
   const { acceptedContext, authoredDefinition } = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
     actionId: 'workflow.run.get', input: { runId: priorRunId }, context: context('/original'),
   }));
   if (!acceptedContext) throw new Error('expected_accepted_context');
-  const fileLabel = 'billing/november.csv';
-  const fileToken = '@' + fileLabel;
-  const fileStep = {
-    ...authoredDefinition.blocks[0]!, kind: 'step' as const,
-    document: { text: fileToken, references: [{
-      kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
-    }], attachments: [] },
-  };
-  const fileDefinition = WorkflowDefinitionV1Schema.parse({ ...authoredDefinition, blocks: [fileStep] });
-  expect(preparePrivateWorkflowRunStartV1({ definition: fileDefinition, acceptedContext })).toMatchObject({
-    kind: 'unavailable', reason: 'file_edition_unavailable', blockId: fileStep.id, name: fileLabel,
-  });
+  expect(admitted[0]).toMatchObject({ sourceArtifactId: 'def-1', visibleTeamId: 'team-a' });
+  expect(acceptedContext.frozenChildren[childRef]?.blocks.map(block => block.id))
+    .toEqual([...definition.blocks.map(block => block.id), nestedCall.id, publish.id, effectsCall.id,
+      ...(keepReader ? [reader.id] : []), ...liveSteps.map(block => block.id)]);
+  expect(acceptedContext.frozenChildren[effectsRef]?.blocks).toMatchObject([{ id: 'deliver',
+    body: [{ id: closedPublish.id }, ...(omitFileReads ? [{ id: childRead.id }] : [])] }]);
+  expect(acceptedContext.frozenChildren[grandchildRef]?.alwaysAtEnd?.map(block => block.id))
+    .toEqual([grandchildPublish.id]);
+  savedChildrenChanged = true;
 
   const review = preparePrivateWorkflowRunStartV1({ definition: authoredDefinition, acceptedContext });
+  if (mode === 'keep reader') {
+    expect(review).toMatchObject({ kind: 'unavailable', reason: 'invalid_definition', blockId: reader.id });
+    expect(admitted).toHaveLength(1);
+    return;
+  }
   expect(review).toMatchObject({ kind: 'ready' });
   if (review.kind !== 'ready') throw new Error('expected_private_review');
-  expect(review.omittedBlockIds).toEqual(['publish-to-club']);
-  expect(review).toHaveProperty('omittedBlocks', [{ blockId: 'publish-to-club', name: 'Post the report to the club' }]);
-  const prepared = review.prepared;
-  expect(prepared.inputs).toEqual({ fileEdition: { bodyVersion: 4 } });
+  expect(review.omittedBlocks).toEqual(expect.arrayContaining(
+    [publish, grandchildPublish, closedPublish, ...(omitFileReads ? [] : [effectsCall])]
+      .map(block => ({ blockId: block.id, name: block.name })),
+  ));
+  const confirmed = {
+    'read-kept-file': { artifactId: 'verified-billing-export', revision: { headerVersion: 3, bodyVersion: 5 } },
+    'read-nested-file': { artifactId: 'user-selected-export', revision: { headerVersion: 7, bodyVersion: 6 } },
+  };
+  const preparation = { definition: authoredDefinition, acceptedContext };
+  if (mode === 'replace editions') {
+    for (const [sourceKey, blockId] of [['unknown-source', 'read-kept-file'], ['$root', 'unknown-block']] as const) {
+      expect.soft(preparePrivateWorkflowRunStartV1({ ...preparation,
+        artifactReplacements: { [sourceKey]: { [blockId]: confirmed['read-kept-file'] } },
+      })).toMatchObject({ kind: 'unavailable', reason: 'file_edition_unavailable', sourceKey, blockId });
+    }
+  }
+  if (omitFileReads) {
+    expect(review.acceptedFileEditions).toContainEqual({
+      sourceKey: effectsRef, blockId: childRead.id, name: childRead.name,
+      request: { artifactId: childRead.input.artifactId.value, revision: childRead.input.revision.value },
+    });
+    expect(preparePrivateWorkflowRunStartV1({ ...preparation, artifactReplacements: { '$root': { [childRead.id]: null } } }))
+      .toEqual({ kind: 'unavailable', reason: 'file_edition_unavailable', sourceKey: '$root', blockId: childRead.id });
+  }
+  let repeat = review;
+  if (omitFileReads) {
+    const confirmedReview = preparePrivateWorkflowRunStartV1({ ...preparation, artifactReplacements: {
+      '$root': { 'read-kept-file': null, 'read-nested-file': confirmed['read-nested-file'] },
+      [effectsRef]: { [childRead.id]: null },
+    } });
+    if (mode === 'keep file reader') {
+      expect(confirmedReview).toMatchObject({ kind: 'unavailable', reason: 'invalid_definition', blockId: reader.id });
+      expect(admitted).toHaveLength(1);
+      return;
+    }
+    expect(confirmedReview).toMatchObject({ kind: 'ready' });
+    if (confirmedReview.kind !== 'ready') throw new Error('expected_omitting_private_review');
+    expect(confirmedReview.omittedBlocks).toEqual(expect.arrayContaining([
+      { blockId: 'read-kept-file', name: 'Read the billing export' },
+      { blockId: childRead.id, name: childRead.name },
+      { blockId: effectsCall.id, name: effectsCall.name },
+    ]));
+    expect(confirmedReview.acceptedFileEditions).toEqual([
+      { sourceKey: '$root', blockId: 'read-nested-file', name: 'user-selected-export', request: confirmed['read-nested-file'] },
+    ]);
+    repeat = confirmedReview;
+  } else if (mode === 'replace editions' || mode === 'live files') {
+    const confirmedReview = preparePrivateWorkflowRunStartV1(mode === 'replace editions'
+      ? { ...preparation, artifactReplacements: { '$root': confirmed } }
+      : { ...preparation, inputs: { fileEdition: { headerVersion: 8, bodyVersion: 9 }, fileProject: 'other-project' } });
+    if (confirmedReview.kind !== 'ready') throw new Error('expected_confirmed_private_review');
+    repeat = confirmedReview;
+  }
+  if (mode === 'replace editions') {
+    expect(repeat.acceptedFileEditions).toEqual([
+      { sourceKey: '$root', blockId: 'read-kept-file', name: 'Read the billing export', request: confirmed['read-kept-file'] },
+      { sourceKey: '$root', blockId: 'read-nested-file', name: 'user-selected-export', request: confirmed['read-nested-file'] },
+    ]);
+  }
+  if (!omitFileReads) {
+    expect(review.acceptedFileEditions).toMatchObject([
+      { sourceKey: '$root', blockId: 'read-kept-file',
+        request: { artifactId: 'kept-billing-export', revision: previousInputs.fileEdition, projectSourceId: previousInputs.fileProject } },
+      { sourceKey: '$root', blockId: 'read-nested-file', request: previousNested },
+    ]);
+  }
+  expect(review.liveFiles).toEqual(liveSteps.map(block => ({ blockId: block.id, name: file.label, path })));
+  const { prepared } = repeat;
+  expect(prepared.inputs).toEqual(mode === 'live files'
+    ? { ...previousInputs, fileEdition: { headerVersion: 8, bodyVersion: 9 }, fileProject: 'other-project' } : previousInputs);
   const request = WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId,
     source: prepared.source, inputs: prepared.inputs, origin: prepared.origin });
   await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
@@ -1563,13 +1696,27 @@ it('starts a new private period from a completed Discussion Run', async () => {
   expect(opened).not.toHaveProperty('content.resultDelivery');
   expect(opened).toHaveProperty('content.authoredDefinition.alwaysAtEnd.0', {
     kind: 'action', id: 'personal-notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID,
-    input: { message: { kind: 'literal', value: 'Finished' } },
+    input: { message: { kind: 'literal', value: 'Finished' },
+      channels: { kind: 'literal', value: [BUILT_IN_INBOX_NOTIFICATION_CHANNEL_ID] } },
   });
-  expect(opened).not.toHaveProperty('content.authoredDefinition.onRunFailure.0.body.1');
+  expect(opened).toMatchObject({ content: { frozenChildren: {
+    [childRef]: { blocks: [...definition.blocks, nestedCall, ...liveSteps] },
+    [grandchildRef]: { blocks: definition.blocks, defaults: { allowedTools: [ARTIFACT_GET_ACTION_ID_V1] } },
+  } } });
+  expect(opened).not.toHaveProperty(['content', 'frozenChildren', grandchildRef, 'alwaysAtEnd', '0']);
+  expect(opened).not.toHaveProperty(['content', 'frozenChildren', childRef, 'finalOutput']);
+  expect(opened).not.toHaveProperty(['content', 'frozenChildren', effectsRef]);
+  expect(opened).not.toHaveProperty('content.visibleTeamId');
+  expect(admitted[1]).toHaveProperty('sourceArtifactId', null);
   expect(opened).toHaveProperty('content.workspaceTarget.project.directory', '/december');
-  expect(opened).toMatchObject({ content: { materializedLeaves: expect.arrayContaining([expect.objectContaining({
-    blockId: 'read-kept-file', actionInput: { artifactId: 'kept-billing-export', revision: { bodyVersion: 4 } },
-  })]) } });
+  expect(opened).toMatchObject({ content: { materializedLeaves: expect.arrayContaining(
+    repeat.acceptedFileEditions.map(({ blockId, request: actionInput }) => expect.objectContaining({ blockId, actionInput })),
+  ) } });
+  if (omitFileReads && opened.kind === 'available') {
+    const admittedBlocks = opened.content.materializedLeaves.map(leaf => leaf.blockId);
+    expect(admittedBlocks).not.toContain('read-kept-file');
+    expect(admittedBlocks).not.toContain(childRead.id);
+  }
   await expect(owner.execute({ actionId: 'workflow.run.start', input: request, context: context('/december') }))
     .resolves.toMatchObject({ admission: 'existing', run: { id: nextRunId } });
   expect(admitted).toHaveLength(2);
@@ -3259,7 +3406,8 @@ definition:
     const direct = { kind: 'repo', workflow };
     const nested = { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'workflow', id: 'child', workflowRef: workflow, input: {} }] } };
 
-    async function start(yaml: string, consent: 'trusted' | 'review_required' | 'changed_since_approved', requester: 'guest' | 'account-1', source: object) {
+    async function start(yaml: string, consent: 'trusted' | 'review_required' | 'changed_since_approved', requester: 'guest' | 'account-1',
+      source: object | ((fixture: WorkflowDefinitionV1) => object)) {
       const parsed = await parseWorkflowDocumentYamlIngressV1(yaml);
       if (!parsed.ok) throw new Error(JSON.stringify(parsed));
       let admitted: ReturnType<typeof runSnapshot> | undefined;
@@ -3291,7 +3439,8 @@ definition:
         actionRequestAttributionV1: { requestRef: 'turn', requester: { serverId: 'home', accountId: requester },
           persona: { serverId: 'home', sessionId: 'shared' }, origin: null },
         externalActionTarget: { kind: 'machine', machineId: 'machine-a', project } };
-      const input = WorkflowRunStartRequestV1Schema.parse({ runId, source });
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId,
+        source: typeof source === 'function' ? source(parsed.document.definition) : source });
       const outcome = await owner.execute({ actionId: 'workflow.run.start', input, context })
         .then(() => 'started', (error: unknown) => readActionErrorCodeV1(error));
       const accepted = admitted ? WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context })) : null;
@@ -3305,6 +3454,11 @@ definition:
       // Ordinary files, and the owner's own turn, still get the usual file review.
       expect(await start(plain, 'review_required', 'guest', source)).toMatchObject({ outcome: 'approval_required' });
       expect(await start(secret, 'review_required', 'account-1', source)).toMatchObject({ outcome: 'approval_required' });
+    });
+
+    it('starts with a called Workflow supplied by the caller', async () => {
+      const supplied = (child: WorkflowDefinitionV1) => ({ ...nested, frozenChildren: { [workflow]: child } });
+      expect(await start(plain, 'trusted', 'guest', supplied)).toMatchObject({ outcome: 'started' });
     });
 
     it.each([['the file', direct], ['an inline Workflow that points to it', nested]])('starts %s for another person once the owner approved it, with what the file chose', async (_name, source) => {

@@ -8,7 +8,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { PageRowDensityProvider } from '@/components/ui/lists/useResolvedItemDensity';
 import { Text } from '@/components/ui/text/Text';
-import { OnlyYou } from '@/components/workflows/repeat/RepeatResultView';
+import { OnlyYou } from '@/components/workflows/repeat/OnlyYou';
 import { BesideSelect, ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';

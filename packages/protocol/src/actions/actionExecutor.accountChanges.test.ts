@@ -84,6 +84,7 @@ describe('Actions that change what belongs to the executing Account', () => {
   const presetSecretReferences = { KEY: 'happier:shared-secret:v1:secret' };
   const plainWorkflow = { version: 1, defaults: { permissionMode: 'read-only' }, blocks: [{ kind: 'step', id: 'one', document: { text: 'initialTriggers and secretReferenceOverlay' } }] };
   const secretWorkflow = { version: 1, blocks: [{ kind: 'loop', id: 'loop', blocks: [{ kind: 'step', id: 'one', execution: { secretReferenceOverlay: overlay } }] }] };
+  const letsPeopleIn = { version: 1, blocks: [{ kind: 'step', id: 'one', execution: { initialAccess: grants } }] };
   /** Steps that would hand one of the Account's Saved Secrets to an address or command of the author's choice. */
   const step = (input: object) => ({ version: 1, blocks: [{ kind: 'if', id: 'if', then: [{ kind: 'action', id: 'send', actionId: 'happier.machine.services/actions/http/request', input }] }] });
   const secretSteps = [
@@ -100,8 +101,10 @@ describe('Actions that change what belongs to the executing Account', () => {
   const surface = (owner: object) => ({ serverId: 'home', accountId: 'owner', owner });
   /** Each Action with inputs that change something of the Account, then ordinary inputs a guest may still send. */
   const byInput: readonly (readonly [ActionId, readonly object[], readonly object[]])[] = [
-    ['workflow.run.start', [secretWorkflow, ...secretSteps].map(definition => ({ source: { kind: 'inline', definition } })),
-      [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
+    ['workflow.run.start', [...[secretWorkflow, ...secretSteps].map(definition => ({ source: { kind: 'inline', definition } })),
+      // A called Workflow handed along counts like the steps themselves, also when no step names it.
+      ...[secretWorkflow, ...secretSteps, letsPeopleIn].map(child => ({ source: { kind: 'inline', definition: plainWorkflow, frozenChildren: { 'builtin:child': child } } }))],
+      [{ source: { kind: 'inline', definition: plainWorkflow, frozenChildren: { 'builtin:child': plainWorkflow } } }, { source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
     ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay },
       { directory: { kind: 'managed' }, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } }],
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],

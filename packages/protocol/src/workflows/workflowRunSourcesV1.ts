@@ -58,7 +58,7 @@ export async function readWorkflowRunSavedSourcesV1(
   };
   const materializationSource = readWorkflowRunMaterializationSourceV1(source);
   if (materializationSource.kind === 'saved') pending.push(materializationSource.definitionId);
-  if (materializationSource.kind === 'inline') {
+  if (materializationSource.kind === 'inline' && materializationSource.frozenChildren === undefined) {
     // The materializer says what is wrong with a Workflow that doesn't parse.
     const definition = WorkflowDefinitionV1Schema.safeParse(materializationSource.definition);
     if (definition.success) pending.push(...readSavedWorkflowChildIds(definition.data));

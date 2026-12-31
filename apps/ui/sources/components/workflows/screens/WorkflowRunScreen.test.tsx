@@ -99,6 +99,9 @@ import { readWorkflowDefinitionDraftSeed, storeWorkflowDefinitionDraftSeed } fro
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { readNewSessionAutomationHandoffSeed, storeNewSessionAutomationHandoffSeed } from '@/sync/domains/workflows/newSessionAutomationHandoffSeed';
 import { readTriggerWorkflowSeed, storeTriggerWorkflowSeed } from '../triggers/triggerWorkflowSeed';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
+import { describePeriod } from '../run/WorkflowMonthField';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixtures/workflowPublicationApprovalFixture';
 import { createExperimentRoute } from '@/components/experiments/experimentRoute';
@@ -118,6 +121,7 @@ import { WorkflowInvocationDetail } from '../run/WorkflowInvocationDetail';
 import { WorkflowReviewCard } from '../run/WorkflowReviewCard';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowRunPeekDetailsView } from '@/components/sessions/work/WorkflowRunPeekDetailsView';
 import { useSessionWorkOpeners } from '@/components/sessions/work/useSessionWorkOpeners';
@@ -445,6 +449,22 @@ async function openEditorAfterRouteHydration(screen: Awaited<ReturnType<typeof r
         <RouteHydrationBoundary />
     </React.Suspense></AppPaneProvider></React.StrictMode>);
     await act(async () => { hydrated = true; hydration.resolve(); });
+}
+
+/** A Home that keeps the newest edition of each of the person's files; every earlier one was cleaned up. */
+function serveNewestEditions(files: readonly (readonly [id: string, title: string, bodyVersion: number])[]): void {
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
+    workflowArtifacts = artifacts;
+    for (const [id, title, bodyVersion] of files) artifacts.replaceStoredRow({ id, ownerAccountId: 'account-a', access: 'owner',
+        encryptionMode: 'plain', headerVersion: 1, bodyVersion, seq: 1, createdAt: 1, updatedAt: 1, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ kind: 'markdown', title }), body: encodePlainArtifactStoredContent({ body: title }) });
+    scheduledRepository = async url => {
+        const edition = /^\/v1\/artifacts\/([^/]+)\/revisions\/(\d+)$/.exec(url.pathname);
+        if (!edition) return null;
+        const row = artifacts.read(edition[1]!);
+        return row?.bodyVersion === Number(edition[2]) ? Response.json({ bodyVersion: row.bodyVersion, body: row.body, createdAt: 1_000, sizeBytes: 10 })
+            : Response.json({ error: 'Artifact not found' }, { status: 404 });
+    };
 }
 
 async function reviewRunAgain(screen: Awaited<ReturnType<typeof renderScreen>>) {
@@ -5045,9 +5065,9 @@ describe('WorkflowRunScreen', () => {
     });
 
     it.each([
-        { destination: 'original-chat', shared: false },
-        { destination: 'another-chat', shared: true },
-    ])('Run again treats an accepted destination of $destination as shared=$shared', async ({ destination, shared }) => {
+        { destination: 'original-chat' },
+        { destination: 'another-chat' },
+    ])('Run again reviews a Run that worked in $destination before it repeats it', async ({ destination }) => {
         const originSessionId = 'original-chat';
         const origin = { kind: 'direct' as const, originSessionId };
         const definition = createWorkflowDefinitionFixture({
@@ -5065,7 +5085,8 @@ describe('WorkflowRunScreen', () => {
         const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot });
         await screen.pressByTestIdAsync('workflow-run-run-again');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')).not.toBeNull());
-        expect(screen.findByTestId('workflow-run-reuse-private') !== null).toBe(shared);
+        expect(screen.findByTestId('workflow-run-reuse-private')).not.toBeNull();
+        expect(screen.findByTestId('workflow-run-reuse-again')).not.toBeNull();
         expect(runStartCalls()).toHaveLength(0);
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
@@ -5210,22 +5231,22 @@ describe('WorkflowRunScreen', () => {
         });
     });
 
-    it('names shared repeat effects when a missing file prevents a private start', async () => {
-        const fileLabel = 'billing/november.csv';
-        const fileToken = '@' + fileLabel;
+    it.each<Readonly<{ cause: string; why: string; reader: Pick<Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'step' }>, 'document' | 'input'> }>>([
+        { cause: 'a missing file', why: 'repeatResult.reuse.fileGone', reader: { document: { text: '@november.csv', attachments: [], references: [{
+            kind: MENTION_KIND_V1.artifact, ref: buildMentionRefForKindV1(MENTION_KIND_V1.artifact, 'november'), token: '@november.csv' }] } } },
+        { cause: 'a step that reads the left-out one', why: 'repeatResult.reuse.stepNeedsLeftOut', reader: { document: { text: 'Read the answer' },
+            input: [{ kind: 'result', producer: { blockId: 'publish', scope: { kind: 'current' } }, path: [] }] } },
+    ])('names shared repeat effects when $cause prevents a private start', async ({ why, reader }) => {
         const effect = 'Post the report to the club';
         const definition = createWorkflowDefinitionFixture({
             inputs: [{ name: 'brief', valueType: 'string', required: true }],
             blocks: [
-                { kind: 'step', id: 'read-file', input: [], result: { kind: 'text' },
-                    document: { text: fileToken, references: [{
-                        kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, fileLabel), token: fileToken,
-                    }], attachments: [] } },
                 { kind: 'action', id: 'publish', name: effect, actionId: DISCUSSION_CREATE_ACTION_ID_V1,
                     input: {
                         title: { kind: 'literal', value: 'Shared report' },
                         firstMessage: { kind: 'literal', value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
                     } },
+                { kind: 'step', id: 'read-file', input: [], result: { kind: 'text' }, ...reader },
             ],
         });
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
@@ -5235,7 +5256,7 @@ describe('WorkflowRunScreen', () => {
         await screen.pressByTestIdAsync('workflow-run-run-again');
         await screen.pressByTestIdAsync('workflow-run-reuse-private');
         expect(screen.findByTestId('workflow-run-reuse-unavailable')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('repeatResult.reuse.fileGone');
+        expect(screen.getTextContent()).toContain(why);
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
         await screen.pressByTestIdAsync('workflow-run-reuse-repeat');
         const exactReview = screen.findByTestId('workflow-run-reuse-again');
@@ -5250,6 +5271,7 @@ describe('WorkflowRunScreen', () => {
 
     it('makes a private new Run from a Team Run with an editable file edition and retries the same reviewed request', async () => {
         restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+        serveNewestEditions([['monthly-report', 'Monthly report', 5]]);
         startResponse.mockRejectedValueOnce(new Error('Start response lost'));
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded',
             ownerAccountId: 'account-a', visibleTeamId: 'team-qa', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
@@ -5294,10 +5316,17 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
         expect(runStartCalls()).toHaveLength(0);
 
+        // One place says which edition starts: the files here, the inputs of a repeat with other inputs.
+        const newest = 'workflow-run-reuse-gone:["monthly-report",4]:newest';
+        await vi.waitFor(() => expect(screen.findByTestId(newest), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).toBeNull();
+        await screen.pressByTestIdAsync('workflow-run-reuse-changed');
+        expect(screen.findByTestId('workflow-run-reuse-files')).toBeNull();
         await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
         expect(screen.findByTestId('workflow-run-inputs-fileEdition')?.props.value).toBe('{"bodyVersion":4}');
-        act(() => screen.changeTextByTestId('workflow-run-inputs-fileEdition', '{"bodyVersion":5}'));
         await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
+        await screen.pressByTestIdAsync(newest);
         await vi.waitFor(() => expect(screen.findByTestId('workflow-start-where-chip')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-start-where-chip');
         await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
@@ -5307,11 +5336,14 @@ describe('WorkflowRunScreen', () => {
         await screen.pressByTestIdAsync('workflow-start-where-chip-folder');
         await act(async () => { reportPopoverContentLayout(screen, { width: 520, height: 320 }); });
         await act(async () => { screen.findByType(PathSelectionList).props.onCommit('/Users/me/private'); });
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action'));
         const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
-        expect(request.inputs).toEqual({ fileEdition: { bodyVersion: 5 } });
         expect(request.source).toMatchObject({ kind: 'inline', definition: { inputs: definition.inputs } });
+        if (request.source.kind !== 'inline') throw new Error('Expected its own definition');
+        expect(request.source.definition.blocks).toContainEqual(expect.objectContaining({ id: 'read-report', input: {
+            artifactId: { kind: 'literal', value: 'monthly-report' }, revision: { kind: 'literal', value: { headerVersion: 1, bodyVersion: 5 } } } }));
         expect(request.source).not.toHaveProperty('replay');
         expect(request.source).not.toHaveProperty('sourceArtifactId');
         expect(request.source).not.toHaveProperty('visibleTeamId');
@@ -5331,6 +5363,88 @@ describe('WorkflowRunScreen', () => {
         expect(runStartCalls()[1]?.[2]).toEqual(runStartCalls()[0]?.[2]);
     });
 
+    it('runs a person\'s own Run for a new period: its month and file then and now, and another file where the old one is gone', async () => {
+        restoreRunPopoverGlobals = withPopoverWebGlobals({ frameScheduler: globalThis.requestAnimationFrame });
+        serveNewestEditions([['ads-january', 'ads-january.csv', 6], ['ads-now', 'ads-now.csv', 2]]);
+        const then = { startDate: '2025-01-01', endDate: '2025-01-31' };
+        const now = requireDefined(previousCalendarMonth(Date.now(), 'UTC'), 'Expected the month before this one');
+        const definition = {
+            ...DEFINITION,
+            inputs: [
+                { name: 'period', valueType: 'json' as const, required: true, defaultFrom: { kind: 'previous_calendar_month' as const, timeZone: 'UTC' } },
+                { name: 'file', valueType: 'string' as const, required: true },
+                { name: 'edition', valueType: 'json' as const, required: true },
+            ],
+            blocks: [...DEFINITION.blocks, { kind: 'step' as const, id: 'read-orders', document: { text: '@shop/orders.csv', attachments: [], references: [{
+                kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'shop/orders.csv'), token: '@shop/orders.csv' }] } },
+            { kind: 'action' as const, id: 'read-ads', name: 'Read the ads file', actionId: ARTIFACT_GET_ACTION_ID_V1,
+                input: { artifactId: { kind: 'input' as const, name: 'file' }, revision: { kind: 'input' as const, name: 'edition' } } },
+            { kind: 'step' as const, id: 'compare', name: 'Compare the costs', document: { text: 'Compare them' },
+                input: [{ kind: 'result' as const, producer: { blockId: 'read-ads', scope: { kind: 'current' as const } }, path: [] }] }],
+        };
+        const admitted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: createWorkflowDefinitionFixture(definition),
+            admission: { kind: 'user' },
+            ingressContext: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            effects: {
+                resolveTargetAvailability: async () => true,
+                readActionContract: async actionId => freezeWorkflowActionContractV1(
+                    actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+            },
+            context: { ...ACCEPTED_CONTEXT, inputs: { period: then, file: 'ads-january', edition: { bodyVersion: 4 } },
+                authorization: { principal: { kind: 'host' } } },
+        });
+        if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+        const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' } });
+        const screen = await renderRunScreen({ run, acceptedSnapshot: admitted.snapshot, renderOptions: { createNodeMock: () => ({
+            getBoundingClientRect: () => ({ left: 600, top: 100, width: 160, height: 40 }),
+            addEventListener: () => {}, removeEventListener: () => {}, querySelector: () => null, offsetTop: 0, offsetHeight: 40, scrollTop: 0, scrollLeft: 0, scrollBy: () => {}, scrollTo: () => {},
+            measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40),
+        }) } });
+        const gone = 'workflow-run-reuse-gone:["ads-january",4]';
+        const words = (testID: string) => {
+            const part = screen.findByTestId(testID);
+            return part ? screen.getTextContent(part) : '';
+        };
+        await screen.pressByTestIdAsync('workflow-run-run-again');
+        await vi.waitFor(() => expect(words('workflow-run-reuse-inputs')).toContain(describePeriod(then)));
+        expect(words('workflow-run-reuse-inputs')).toContain('repeatResult.reuse.sameAsThen');
+        expect(words('workflow-run-reuse-only-you')).toContain('repeatResult.reuse.youOnly');
+        await vi.waitFor(() => expect(words('workflow-run-reuse-files')).toContain('repeatResult.reuse.goneFromThen'));
+        // An exact repeat only takes the file from then.
+        expect(screen.findByTestId(`${gone}:other`)).toBeNull();
+        expect(words('workflow-run-inputs-reason-text')).toContain('repeatResult.reuse.exactNeedsFile');
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+
+        await screen.pressByTestIdAsync('workflow-run-reuse-private');
+        expect(words('workflow-run-reuse-inputs')).toContain(describePeriod(now));
+        expect(words('workflow-run-reuse-inputs')).toContain('repeatResult.reuse.then');
+        expect(words('workflow-run-reuse-live')).toContain('shop/orders.csv');
+        expect(words('workflow-run-reuse-live')).toContain('repeatResult.reuse.readFromChosen');
+        await vi.waitFor(() => expect(screen.findByTestId(`${gone}:newest`), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        // A step that stays reads the file, so going on without it is refused and another choice stays open.
+        await screen.pressByTestIdAsync(`${gone}:without`);
+        expect(words('workflow-run-reuse-needs-file')).toContain('repeatResult.reuse.stepNeedsFile');
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync(`${gone}:other`);
+        await vi.waitFor(() => expect(screen.findByTestId('choose-file:ads-now'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('choose-file.open')?.props.disabled).toBe(true);
+        await screen.pressByTestIdAsync('choose-file:ads-now');
+        await screen.pressByTestIdAsync('choose-file.open');
+        await vi.waitFor(() => expect(words('workflow-run-reuse-files')).toContain('ads-now.csv'));
+        expect(screen.findByTestId('workflow-run-reuse-needs-file')).toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(runStartCalls()).toHaveLength(1));
+        const request = WorkflowRunStartRequestV1Schema.parse(runStartCalls()[0]?.[1]);
+        expect(request.inputs).toMatchObject({ period: now });
+        if (request.source.kind !== 'inline') throw new Error('Expected its own definition');
+        expect(request.source.definition.blocks).toContainEqual(expect.objectContaining({ id: 'read-ads', input: {
+            artifactId: { kind: 'literal', value: 'ads-now' }, revision: { kind: 'literal', value: { headerVersion: 1, bodyVersion: 2 } } } }));
+        expect(request.source).not.toHaveProperty('replay');
+    });
+
     it('reviews an unresolved Run again as the request it re-sends, read-only, across leaving and returning to the Run', async () => {
         startResponse.mockRejectedValue(new Error('Start response lost'));
         const briefed = { ...DEFINITION, inputs: [{ name: 'brief', valueType: 'string' as const, required: true }] };
@@ -5345,6 +5459,7 @@ describe('WorkflowRunScreen', () => {
         const screen = await renderRunScreen({ run: runA, definition: briefed, acceptedContext });
         detailActions.getRun.mockImplementation(readRun);
         await screen.pressByTestIdAsync('workflow-run-run-again');
+        await screen.pressByTestIdAsync('workflow-run-reuse-changed');
         act(() => screen.changeTextByTestId('new-session-composer-input', 'Reviewed brief'));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.retry.action'));
@@ -5361,7 +5476,7 @@ describe('WorkflowRunScreen', () => {
         detailActions.getRun.mockImplementation(readRun);
         await other.pressByTestIdAsync('workflow-run-run-again');
         expect(other.findByTestId('new-session-composer-input')?.props.value).toBe('Accepted brief');
-        expect(other.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('workflows.start.start');
+        expect(other.findByTestId('workflow-run-inputs-run')?.props.accessibilityLabel).toBe('repeatResult.reuse.repeatIt');
         await other.unmount();
         routeState.runId = runA.id;
         const returned = await renderRunScreen({ run: runA, definition: briefed, acceptedContext });

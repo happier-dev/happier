@@ -1,13 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import type { WorkflowProjectTargetV1, WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
 import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -22,6 +21,7 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
+import { OnlyYou } from './OnlyYou';
 import { RepeatDeck, type RepeatResultCard } from './RepeatDeck';
 import { RepeatResultOptions, type RepeatResultFact } from './RepeatResultOptions';
 import { describeDays, describeRepeatEdition, readRepeatWord } from './repeatDates';
@@ -211,15 +211,6 @@ function WhenItCanStart({ cloud, machineName, machineWaits, phone }: RepeatResul
     </View>;
 }
 
-/** Nobody else gets what these windows make: it stands beside their answer. */
-export function OnlyYou() {
-    const { theme } = useUnistyles();
-    return <View style={styles.only}>
-        <Icon name="lock" size={15} color={theme.colors.text.secondary} />
-        <Text variant="body" style={styles.quiet}>{t('repeatResult.onlyYou')}</Text>
-    </View>;
-}
-
 /** What the card in question is, and the one thing to do about it. */
 function DeckLine(props: RepeatResultViewProps & Readonly<{ edition: ReturnType<typeof describeRepeatEdition> | undefined }>) {
     const { trial, edition } = props;
@@ -248,7 +239,6 @@ const styles = StyleSheet.create((theme) => ({
     switchBeside: { marginLeft: 'auto' },
     // Under the words, not under their mark.
     switchBelow: { alignSelf: 'flex-start', marginLeft: 22, marginTop: theme.space.s8 },
-    only: { flexDirection: 'row', alignItems: 'center', gap: 7 },
     line: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s12, minHeight: 28, marginTop: theme.space.s16 },
     lineAction: { marginTop: -7, marginRight: -theme.space.s12 },
     lineActionText: { color: theme.colors.text.primary },

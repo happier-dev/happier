@@ -21,7 +21,7 @@ import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { REPEAT_SHEET_WIDTH, type RepeatResultCard } from './RepeatDeck';
 import { RepeatResultOptions, useRepeatResultFacts, type RepeatResultFact } from './RepeatResultOptions';
 import { useRepeatChatProject, useRepeatSessionReader } from './RepeatResultSheet';
-import { OnlyYou } from './RepeatResultView';
+import { OnlyYou } from './OnlyYou';
 import { SourceMarks } from './SourceMarks';
 import type { RepeatResultSource } from './repeatResultSources';
 import { useRepeatMadeMonths, useRepeatResultOrigin } from './useRepeatResultOrigin';

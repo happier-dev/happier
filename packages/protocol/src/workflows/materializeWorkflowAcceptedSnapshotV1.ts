@@ -831,7 +831,7 @@ export async function readArmedWorkflowCopyV1(input: Readonly<{
 
 async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, readChild, includeRootLeaf }: WorkflowDefinitionForestInput):
   Promise<Readonly<{ ok: true; definitions: ReadonlyMap<string, WorkflowDefinitionV1>;
-    /** Who saved each child that anyone with write access can change, null when unknown. Builtin and plugin children have none. */
+    /** Whose authority a child carries. Authored inline children and unknown authors are null. */
     childSavedBy: ReadonlyMap<string, WorkflowDefinitionSavedByV1 | null> }> | WorkflowMaterializationFailure> {
   const definitions = new Map<string, WorkflowDefinitionV1>([['$root', root]]);
   const childSavedBy = new Map<string, WorkflowDefinitionSavedByV1 | null>();
@@ -855,7 +855,7 @@ async function readWorkflowDefinitionForest({ root, sourceRef, ingressContext, r
     const child = validateWorkflowDefinition(source.definition, { context: ingressContext });
     if (!child.valid || !child.normalizedDefinition) return invalidDefinition(child.issues, task.leaf.id);
     definitions.set(key, child.normalizedDefinition);
-    if (ref.kind === 'artifact' || ref.kind === 'repo') childSavedBy.set(key, source.savedBy ?? null);
+    if (source.savedBy !== undefined || ref.kind === 'artifact' || ref.kind === 'repo') childSavedBy.set(key, source.savedBy ?? null);
     visiting.add(key);
     pending.push({ kind: 'exit', ref: key });
     pending.push(...leavesOf(child.normalizedDefinition).filter((leaf) => leaf.kind === 'workflow')

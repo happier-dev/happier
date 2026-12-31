@@ -12,7 +12,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { FieldCardRowsContext, ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
-import { OnlyYou } from '@/components/workflows/repeat/RepeatResultView';
+import { OnlyYou } from '@/components/workflows/repeat/OnlyYou';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readDeviceTimeZone, readScheduleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';

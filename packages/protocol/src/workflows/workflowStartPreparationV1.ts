@@ -446,6 +446,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
   definition: WorkflowDefinitionV1;
   acceptedContext?: WorkflowRunAcceptedContextV1 | WorkflowAcceptedSnapshotV1;
   inputs?: Readonly<Record<string, JsonValue>>;
+  frozenChildren?: Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>['frozenChildren'];
   replay?: NonNullable<Extract<WorkflowRunStartRequestV1['source'], { kind: 'inline' }>['replay']>;
 }>): WorkflowRunStartPreparationV1 {
   const accepted = params.acceptedContext;
@@ -479,6 +480,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
         ...(onRunFailure === undefined ? {} : { onRunFailure: [...onRunFailure] }),
         ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd: [...alwaysAtEnd] }),
       },
+      ...(params.frozenChildren === undefined ? {} : { frozenChildren: params.frozenChildren }),
       ...(params.replay === undefined ? {} : { replay: params.replay }),
     },
     ...(reviewReviewers === undefined ? {} : { reviewReviewers }),

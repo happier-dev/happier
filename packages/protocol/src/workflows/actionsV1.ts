@@ -217,6 +217,8 @@ const WorkflowRunTestStepCutV1Schema = lazyZodSchema(() => z.strictObject({
 export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   (<T extends zMini.ZodMiniObject>(schema: T) => zMini.core.clone(schema, { ...schema._zod.def, catchall: zMini.never() }) as zMini.ZodMiniObject<T['shape'], zMini.core.$strict>)(zMini.extend(WorkflowAcceptedInlineSourceV1Schema, { definition: WorkflowIngressCarrierV1Schema,
     visibleTeamId: zMini.optional(preservedBoundedNfcString(191, 'Team ids')),
+    /** Reviewed inline children are authored for this new start and carry no saved-source authority. */
+    frozenChildren: zMini.optional(WorkflowFrozenChildrenV1Schema),
     /** Replay reopens this Run at the owner; the reviewed carrier cannot replace its frozen graph. */
     replay: z.optional(z.strictObject({ runId: WorkflowRunIdV1Schema,
       /** Explicit new-run continuation; the owner reads prior outcomes into the declared previousRoundContext input. */
@@ -240,6 +242,10 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
   })).check(zMini.superRefine((source, context) => {
     if (source.visibleTeamId !== undefined && source.sourceArtifactId === undefined) {
       context.addIssue({ code: 'custom', path: ['visibleTeamId'], message: 'Team visibility requires an Artifact source binding' });
+    }
+    if (source.frozenChildren !== undefined && (source.sourceArtifactId !== undefined || source.sourceSavedBy !== undefined
+      || source.replay !== undefined || source.testStep !== undefined)) {
+      context.addIssue({ code: 'custom', path: ['frozenChildren'], message: 'Inline children require a new unbound draft' });
     }
     const replay = source.replay;
     if (replay?.intent === 'from_occurrence') {

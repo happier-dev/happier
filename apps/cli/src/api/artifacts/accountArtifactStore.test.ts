@@ -1,3 +1,9 @@
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ARTIFACT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { materializeWorkflowAcceptedSnapshotV1, preparePrivateWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { CREW_UPDATE_ACTION_ID_V1, CREW_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
@@ -3837,23 +3843,32 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: mode === 'plain' ? null
       : { type: 'dataKey', publicKey, machineKey: secret } }, getAccountEncryptionMode: async () => mode });
     const blobId = '11111111-1111-4111-8111-111111111111';
-    const bytes = Uint8Array.of(81, 200, 3);
+    const bytes = new TextEncoder().encode('month,total\nNovember,81\n');
     const reference = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length,
       sha256: createHash('sha256').update(bytes).digest('hex') };
     const content = await sealResourceBinaryContent({ mode, dataKey: mode === 'plain' ? null : dataKey }, bytes);
     const stored = { id: 'shared', ownerAccountId: 'publisher', access: 'view', encryptionMode: mode,
-      header: encode({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Private Design' }), body: encode({ body: 'head' }),
+      header: encode({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'billing/november.csv' }),
+      body: encode({ body: 'month,total\nNovember,999\n' }),
       headerVersion: 3, bodyVersion: 4, dataEncryptionKey, seq: 4, createdAt: 1, updatedAt: 2 };
+    const chosen = { artifactId: 'december', revision: { headerVersion: 7, bodyVersion: 5 } };
+    const chosenBody = 'month,total\nDecember,101\n';
+    const chosenArtifact = { ...stored, id: chosen.artifactId, ...chosen.revision,
+      header: encode({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'billing/december.csv' }),
+      body: encode({ body: chosenBody }) };
     const revisions = { revisions: [{ bodyVersion: 3, body: encode({ body: 'intervening' }), createdAt: 2, sizeBytes: 27 },
       { bodyVersion: 2, body: encode({ body: reference }), createdAt: 1, sizeBytes: 45 }], retentionCount: 2 };
     const requests: string[] = [];
     let readable = true;
+    let retained = true;
     mockGet.mockImplementation(async (url: string, config: { headers: Record<string, string> }) => {
       const path = new URL(url).pathname;
       requests.push(path);
       expect(config.headers.Authorization).toBe('Bearer token');
+      if (path === '/v1/artifacts/december') return { status: 200, data: chosenArtifact };
       if (path === '/v1/artifacts/shared') return readable ? { status: 200, data: stored } : { status: 404 };
-      if (path === '/v1/artifacts/shared/revisions/1') return { status: 404 };
+      if (path === '/v1/artifacts/shared/revisions/1' || (!retained && path === '/v1/artifacts/shared/revisions/2'))
+        return { status: 404 };
       if (path === `/v1/artifacts/shared/blobs/${blobId}`) return { status: 200, data: { blobId, content } };
       if (path === '/v1/artifacts/shared/revisions' || path === '/v1/artifacts/shared/revisions/2')
         return { status: 200, data: artifactRevisionHttpData(path, revisions) };
@@ -3873,12 +3888,50 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(requests.splice(0)).toEqual(exactReads);
     opened.mockClear();
     const context = { surface: 'cli' as const, artifactBinaryTransfer: { opened } };
-    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
-      revision: { headerVersion: 2, bodyVersion: 2 } }, context })).resolves.toMatchObject({
+    const childRef = 'dc78746b-ccb2-483f-aa53-777f40f7a16b';
+    const original: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0] = {
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'workflow', id: 'report', workflowRef: childRef, input: {} },
+      ] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: 'machine-a',
+        executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/billing', checkoutRootPath: '/billing' } } },
+      admission: { kind: 'user' },
+      effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childRef ? {
+          sourceKey: childRef,
+          definition: { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'action', id: 'read-november', name: 'billing/november.csv', actionId: ARTIFACT_GET_ACTION_ID_V1,
+              input: { artifactId: { kind: 'literal', value: 'shared' },
+                revision: { kind: 'literal', value: { headerVersion: 2, bodyVersion: 2 } } } },
+            { kind: 'action', id: 'check', actionId: 'workflow.starters.list', input: {} },
+            { kind: 'action', id: 'publish', actionId: DISCUSSION_CREATE_ACTION_ID_V1, input: {
+              title: { kind: 'literal', value: 'Billing' },
+              firstMessage: { kind: 'literal', value: { content: { v: 1, parts: [{ t: 'text', text: 'Finished' }] } } },
+            } },
+          ] },
+        } : null,
+      },
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1(original);
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const review = preparePrivateWorkflowRunStartV1({ definition: accepted.snapshot.authoredDefinition, acceptedContext: accepted.snapshot });
+    expect(review).toMatchObject({ kind: 'ready', omittedBlockIds: ['publish'],
+      prepared: { source: { frozenChildren: { [childRef]: { blocks: [{ id: 'read-november' }, { id: 'check' }] } } } } });
+    if (review.kind !== 'ready' || !review.acceptedFileEditions[0]) throw new Error('expected retained edition review');
+    const { sourceKey, blockId, request } = review.acceptedFileEditions[0];
+    expect(review.acceptedFileEditions[0]).toMatchObject({ sourceKey: childRef, blockId: 'read-november', name: 'billing/november.csv' });
+    await expect(execute({ actionId: ARTIFACT_GET_ACTION_ID_V1, input: request, context })).resolves.toMatchObject({
       artifact: { revision: { headerVersion: 3, bodyVersion: 2 }, body: reference },
     });
     expect(opened.mock.calls).toEqual([['shared', bytes]]);
     expect(requests.splice(0)).toEqual(exactReads);
+    retained = false;
+    await expect(execute({ actionId: ARTIFACT_GET_ACTION_ID_V1, input: request, context }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(requests.splice(0)).toEqual(exactReads.slice(0, 2));
     await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
       revision: { headerVersion: 4, bodyVersion: 2 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
     expect(requests.splice(0)).toEqual(['/v1/artifacts/shared']);
@@ -3887,6 +3940,28 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       ok: false, errorCode: 'artifact_revision_unavailable', error: 'Version 1 is no longer kept.',
     });
     expect(requests.splice(0)).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/1']);
+    const replacement = preparePrivateWorkflowRunStartV1({
+      definition: accepted.snapshot.authoredDefinition, acceptedContext: accepted.snapshot,
+      artifactReplacements: { [sourceKey]: { [blockId]: chosen } },
+    });
+    if (replacement.kind !== 'ready') throw new Error('expected replaced edition review');
+    expect(replacement.acceptedFileEditions).toEqual([{ sourceKey, blockId, name: 'billing/november.csv', request: chosen }]);
+    const frozenChild = replacement.prepared.source.frozenChildren?.[childRef];
+    if (!frozenChild) throw new Error('expected frozen child workflow');
+    const restarted = await materializeWorkflowAcceptedSnapshotV1({
+      ...original,
+      definition: replacement.prepared.definition,
+      effects: { ...original.effects,
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childRef
+          ? { definition: frozenChild, sourceKey: childRef } : null },
+    });
+    if (!restarted.ok) throw new Error(JSON.stringify(restarted.error));
+    const read = restarted.snapshot.materializedLeaves.find(leaf => leaf.sourceKey === sourceKey && leaf.blockId === blockId);
+    if (read?.kind !== 'action') throw new Error('expected admitted Artifact read');
+    expect(read.actionInput).toEqual(chosen);
+    await expect(execute({ actionId: ARTIFACT_GET_ACTION_ID_V1, input: read.actionInput, context }))
+      .resolves.toMatchObject({ artifact: { revision: chosen.revision, body: chosenBody } });
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/december']);
     readable = false;
     opened.mockClear();
     await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',

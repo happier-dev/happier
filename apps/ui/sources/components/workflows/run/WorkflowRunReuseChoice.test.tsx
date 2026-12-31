@@ -4,17 +4,18 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { t } from '@/text';
-import type { WorkflowRunRepeatAudience, WorkflowRunReuseReview } from './WorkflowRunComposer';
+import type { WorkflowRunRepeatAudience, WorkflowRunReuseFile, WorkflowRunReuseReview } from './WorkflowRunComposer';
 import { WorkflowRunReuseChoiceView } from './WorkflowRunReuseChoice';
 
 afterEach(standardCleanup);
 
-const leavesOut: WorkflowRunReuseReview['privateStart'] = { kind: 'ready', omittedBlockIds: ['post'], omittedBlocks: [{ blockId: 'post', name: 'Post the report' }] };
+const leavesOut: WorkflowRunReuseReview['privateStart'] = { kind: 'ready', omittedBlockIds: ['post'], omittedBlocks: [{ blockId: 'post', name: 'Post the report' }], acceptedFileEditions: [], liveFiles: [] };
 
 const audience = { visibleTeamId: 'team', teamLabel: 'Shop team', discussion: undefined, sessionIds: [] };
-const render = (review: Partial<WorkflowRunReuseReview>, reached: WorkflowRunRepeatAudience | null = audience, canChangeInputs = false) => renderScreen(<WorkflowRunReuseChoiceView disabled={false}
+const render = (review: Partial<WorkflowRunReuseReview>, reached: WorkflowRunRepeatAudience | null = audience, canChangeInputs = false, files: Partial<React.ComponentProps<typeof WorkflowRunReuseChoiceView>> = {}) => renderScreen(<WorkflowRunReuseChoiceView disabled={false} onlyYou={review.choice === undefined || review.choice === 'private'} inputs={[]} files={[]} onFileRead={() => {}} onReplaceFiles={() => {}} onLeave={() => {}} {...files}
     audience={reached} canChangeInputs={canChangeInputs} review={{ choice: 'private', onChangeChoice: () => {}, repeatAvailable: true,
         acceptedInputs: {}, acceptedAudience: audience, changedSessionIds: () => [],
+        runId: 'run-1', ranAt: Date.UTC(2026, 2, 5), artifactReplacements: {}, onReplaceArtifacts: () => {}, replacementsRefusal: null, omittedBlocks: review.privateStart ? [] : [{ blockId: 'post', name: 'Post the report' }], fileInputNames: () => [],
         effects: [{ sourceKey: '$root', blockId: 'post', name: 'Post the report' }], privateStart: leavesOut, ...review }} />);
 
 it('says who an exact repeat goes to and which steps happen a second time', async () => {
@@ -26,7 +27,7 @@ it('says who an exact repeat goes to and which steps happen a second time', asyn
 it('offers the same steps with other inputs, and says how to see where that goes before one is changed', async () => {
     const onChangeChoice = vi.fn();
     const offered = await render({ onChangeChoice }, null, true);
-    for (const part of [t('repeatResult.reuse.changed'), t('repeatResult.reuse.changedBody')]) expect(offered.getTextContent()).toContain(part);
+    expect(offered.getTextContent()).toContain(t('repeatResult.reuse.changed'));
     await offered.pressByTestIdAsync('workflow-run-reuse-changed');
     expect(onChangeChoice).toHaveBeenCalledWith('changed');
     const unchanged = (await render({ choice: 'changed' }, null, true)).getTextContent();
@@ -48,18 +49,48 @@ it('names what a private start leaves out, with the reason, and offers the exact
 });
 
 it.each([
-    ['file_edition_unavailable', () => t('repeatResult.reuse.fileGone', { name: 'ads-november.csv' }), () => t('repeatResult.reuse.startWithFile')],
-    ['unavailable_reference', () => t('repeatResult.reuse.belongsToFirst', { name: 'ads-november.csv' }), () => t('repeatResult.reuse.startItself')],
-    ['child_workflow', () => t('repeatResult.reuse.startsAnother', { name: 'ads-november.csv' }), () => t('repeatResult.reuse.startItself')],
-    ['invalid_definition', () => t('repeatResult.reuse.cannotStart'), () => t('repeatResult.reuse.startItself')],
-] as const)('says why a private start is not possible (%s) and what to do', async (reason, why, next) => {
+    ['file_edition_unavailable', () => t('repeatResult.reuse.fileGone', { name: 'ads-november.csv' })],
+    ['unavailable_reference', () => t('repeatResult.reuse.belongsToFirst', { name: 'ads-november.csv' })],
+    ['child_workflow', () => t('repeatResult.reuse.startsAnother', { name: 'ads-november.csv' })],
+    ['invalid_definition', () => t('repeatResult.reuse.stepNeedsLeftOut', { name: 'ads-november.csv' })],
+] as const)('says what a private start is missing (%s)', async (reason, why) => {
     const text = (await render({ privateStart: { kind: 'unavailable', reason, name: 'ads-november.csv' } })).getTextContent();
     expect(text).toContain(why());
-    expect(text).toContain(next());
+    expect(text).toContain(t('repeatResult.reuse.cannotStart'));
+});
+
+it('names once a file several steps read again from the chosen folder', async () => {
+    const orders = { name: 'orders.csv', path: 'shop/orders.csv' };
+    const text = (await render({ privateStart: { ...leavesOut, liveFiles: [{ blockId: 'read', ...orders }, { blockId: 'check', ...orders }] } })).getTextContent();
+    expect(text.split(t('repeatResult.reuse.readFromChosen', { path: orders.path }))).toHaveLength(2);
 });
 
 it('offers no exact repeat where the Run cannot be repeated', async () => {
     const screen = await render({ repeatAvailable: false });
     expect(screen.findByTestId('workflow-run-reuse-repeat')).toBeNull();
     expect(screen.getTextContent()).toContain('Post the report');
+});
+
+it('goes on without a file that is gone, and names the step that still needs it', async () => {
+    const onReplaceFiles = vi.fn();
+    const file: WorkflowRunReuseFile = { key: 'ads', name: 'ads-november.csv', accepted: { artifactId: 'ads', bodyVersion: 4 }, reads: [{ sourceKey: '$root', blockId: 'read' }],
+        read: { state: 'gone', retry: () => {} }, takes: { state: 'gone', retry: () => {} }, replaceable: true, replacement: undefined };
+    const screen = await render({}, audience, false, { files: [file], onReplaceFiles });
+    await screen.pressByTestIdAsync('workflow-run-reuse-gone:ads:without');
+    expect(onReplaceFiles).toHaveBeenCalledWith([{ file, by: 'without' }]);
+    const refused = await render({ replacementsRefusal: { kind: 'unavailable', reason: 'invalid_definition', blockId: 'compare', name: 'Compare the costs' } },
+        audience, false, { files: [{ ...file, replacement: null }], onReplaceFiles });
+    expect(refused.getTextContent()).toContain(t('repeatResult.reuse.stepNeedsFile', { name: 'Compare the costs' }));
+    // The choice stays, so another file can still be taken.
+    expect(refused.findByTestId('workflow-run-reuse-gone:ads:other')).not.toBeNull();
+});
+
+it('lets a file that could not be opened be read again', async () => {
+    const retry = vi.fn();
+    const failed = { state: 'failed' as const, retry };
+    const screen = await render({}, audience, false, { files: [{ key: 'ads', name: 'ads-november.csv', accepted: { artifactId: 'ads', bodyVersion: 4 },
+        reads: [{ sourceKey: '$root', blockId: 'read' }], read: failed, takes: failed, replaceable: true, replacement: undefined }] });
+    expect(screen.findByTestId('workflow-run-reuse-gone')).toBeNull();
+    await screen.pressByTestIdAsync('workflow-run-reuse-file-retry');
+    expect(retry).toHaveBeenCalledOnce();
 });
