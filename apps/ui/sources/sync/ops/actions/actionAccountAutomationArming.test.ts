@@ -525,6 +525,21 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
                 timezone: null, scheduleExpr: null } }),
             withdrawalPublicKey: (await enrolledBinding('withdraw', new Uint8Array(32).fill(55))).binding.mlDsa65Pk,
         };
+        const signIn = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'workflow-sign-in' };
+        const credential = await prepareInstalledBrokerEntry({ homeId, accountId, credentials, isCurrent: () => true }, {
+            brokerId, wrappingKey,
+            entry: { entryId: 'fb446c98-5aeb-4bc4-a351-16293cffc8dc', entryVersion: 1, ref: signIn,
+                authenticationModeId: 'native-import', destination: null, settings: {} },
+            secret: { credentialValues: { accessToken: 'approved-access-token', refreshToken: 'private-refresh-token' }, configurationValues: {} },
+        });
+        if (!credential) throw new Error('Expected the App to sign the renewable account entry');
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        const content = await bound.persistence.content.seal('credential', undefined,
+            { v: 1, entryDigest: credential.entryDigest, signedEntry: credential.signedEntry });
+        harness.answer(account.serverId, '/v4/connect/qualified/credential', { body: {
+            ref: signIn, authenticationModeId: 'native-import', revisionSemantics: 'revisioned', credentialRevision,
+            configurationRevision: null, content, metadata: { kind: 'oauth', scopes: [], secretLocation: 'broker' },
+        } });
         const enrollments: ReturnType<typeof BrokerPermissionEnrollmentV1Schema.parse>[] = [];
         harness.answer(account.serverId, `POST ${HOME_BROKER_PERMISSIONS_PATH_V1}`, { select: (input) => {
             const enrollment = BrokerPermissionEnrollmentV1Schema.parse(input);
@@ -534,6 +549,7 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
         } });
         const prepared = await account.prepareAutomationArmingGrant({ ...authoring, kind: 'hosted-workflow',
             material: { ...authoring.material, scopedPreset: preset },
+            resources: [{ kind: 'connectedService', ownerAccountId: accountId, ref: signIn }],
             brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed,
                 [{ providerId: 'boat', sizes: ['small'], entryDigest: entry.entryDigest, signedTerms: entry.signedEntry }]) });
         expect(prepared).toMatchObject({ kind: 'hosted-workflow', grant: { issuerMode: 'private_provision_broker',
@@ -563,7 +579,11 @@ it('saves an installed App schedule with the renter’s scoped Workflow delegate
         try {
             const opened = BrokerRentalScheduledOperandV1Schema.parse(JSON.parse(new TextDecoder().decode(plaintext)));
             expect(opened.material).toMatchObject({ scope, scopedPreset: preset });
-            expect(opened.armingDelegation).toMatchObject({ ...scope, delegate: { kind: 'home', keyId: scope.armingGrantId } });
+            const expectedResource = { kind: 'connectedService', ownerAccountId: accountId, ref: signIn,
+                brokerPin: { entryDigest: credential.entryDigest, credentialRevision } };
+            expect(grant.resources).toEqual([expectedResource]);
+            expect(opened.armingDelegation).toMatchObject({ ...scope, resources: [expectedResource],
+                delegate: { kind: 'home', keyId: scope.armingGrantId } });
             await expect(verifyRestrictedArmingDelegationV1({ delegation: opened.armingDelegation,
                 accountMlDsa65Pk: requesterBinding.binding.mlDsa65Pk })).resolves.toBe(true);
         } finally { plaintext.fill(0); }

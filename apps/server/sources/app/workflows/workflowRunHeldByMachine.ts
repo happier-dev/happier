@@ -12,14 +12,18 @@ export type VerifiedWorkflowStepRun = Readonly<{
     runId: string; accountId: string; custodianAccountId: string; machineId: string;
 }>;
 
+const workflowRunWithoutStopRequest = {
+    workflowInvocations: { none: { parentRecordId: null, memberOrdinal: 0n,
+        lifecycle: { in: ['cancel_requested', 'cancelled'] } } },
+} satisfies Prisma.AutomationRunWhereInput;
+
 export async function hasCurrentWorkflowStepRunInTx(reader: Pick<Tx, 'automationRun' | 'accountSignIn'>,
     { runId, accountId, custodianAccountId, machineId }: VerifiedWorkflowStepRun, excludeStopping = false): Promise<boolean> {
     const run = await reader.automationRun.findFirst({ where: { id: runId, accountId,
         claimedByMachineId: machineId, workflowCustodyState: 'pending',
         state: { in: [...activeWorkflowRunStates] },
         // Stop records intent on the root invocation while the Run still holds cleanup custody.
-        ...(excludeStopping ? { workflowInvocations: { none: { parentRecordId: null, memberOrdinal: 0n,
-            lifecycle: { in: ['cancel_requested', 'cancelled'] } } } } : {}),
+        ...(excludeStopping ? workflowRunWithoutStopRequest : {}),
     }, select: { createdAt: true } });
     // On another person's computer, the sign-in that admitted the Run still has to stand.
     return run !== null && (accountId === custodianAccountId
@@ -36,6 +40,14 @@ export async function isWorkflowRunHeldByMachine(params: Readonly<{ accountId: s
     client: Pick<Tx, 'automationRun'> = db): Promise<boolean> {
     return await client.automationRun.findFirst({ select: { id: true },
         where: { ...workflowRunIdentityWhere(params), ...workflowRunHeldByMachineWhere(params.machineId) } }) !== null;
+}
+
+/** The enrolled executor can ask for its continued native sign-in only while the begun Run is active. */
+export async function isWorkflowRunHeldForNativeRefresh(params: Readonly<{ accountId: string; runId: string; machineId: string }>): Promise<boolean> {
+    return await db.automationRun.findFirst({ select: { id: true }, where: {
+        ...workflowRunIdentityWhere(params), ...workflowRunHeldByMachineWhere(params.machineId),
+        workflowCustodyState: 'pending', workflowCheckpointEnvelope: { not: null }, ...workflowRunWithoutStopRequest,
+    } }) !== null;
 }
 
 /**

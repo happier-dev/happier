@@ -4,19 +4,27 @@ import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/action
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveKeptWorkflowObservationKeyV1, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import {
-    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, computeBrokerSealedSecretDigestV1,
-    createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, type BrokerEntryHeaderV1,
+    BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, HOME_BROKER_JOBS_PATH_V1, BrokerEntrySuccessV1Schema, computeBrokerSealedSecretDigestV1,
+    createBrokerEntrySealContextV1, createBrokerEntrySigningInputV1, verifyBrokerOwnerSignatureV1, type BrokerEntryHeaderV1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
-    BROKER_PERMISSIONS_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
-    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, type BrokerPermissionV1,
+    BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, computeBrokerPermissionDelegateDigestV1, computeBrokerPermissionDigestV1,
+    createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1, createBrokerPermissionWithdrawalSigningInputV1, type BrokerPermissionV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_RENTAL_SCHEDULED_COMPLETE_PATH_V1, BrokerRentalScheduledDeliveryV1Schema } from '@happier-dev/protocol/broker/brokerRentalScheduledDeliveryV1';
+import {
+    BrokerMachineCredentialSuccessV1Schema, createBrokerMachineCredentialAnswerSigningInputV1, createBrokerMachineCredentialSealContextV1,
+} from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
 import { deriveHomeBrokerRentalManagedIdV1, sealBrokerRentalOperandV1 } from '@happier-dev/protocol/broker/brokerRentalStartV1';
 import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import type { AutomationArmingResourceV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { createPluginInstallationManifestPublisherSigningInputV1 } from '@happier-dev/protocol/plugins/installations/manifests';
+import { createPublisherBodyHash } from '@/app/plugins/installations/publisherProofSignature';
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { openXWingBoxV1WithPortableKem } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openMachineSecretGrantBoxV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -46,9 +54,10 @@ async function createRentalFixture() {
     const receiptSeed = randomBytes(32);
     const guestSeed = randomBytes(32);
     const guestKeys = await createXWingDraft11Recipient(guestSeed);
-    const guestFacts = createHostedPlainGuest(homeId).facts;
+    const guestSigner = deriveEd25519KeyPair(randomBytes(32));
+    const guestFacts = createHostedPlainGuest(homeId, guestSigner).facts;
     for (const [name, value] of Object.entries(homeGuestCliEnv())) vi.stubEnv(name, value);
-    const provider = createBoatWeb(homeId, Date.now, () => createHostedPlainGuest(homeId, undefined, {
+    const provider = createBoatWeb(homeId, Date.now, () => createHostedPlainGuest(homeId, guestSigner, {
         ...guestFacts, installationXWingPk: encodeBase64(guestKeys.publicKey, 'base64url'),
     }));
     let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
@@ -56,7 +65,7 @@ async function createRentalFixture() {
         await broker?.close();
         await storage.close();
         vi.unstubAllEnvs();
-        for (const seed of [key.privateKey, recoverySecret, accountSeed, operatorSeed, receiptSeed, guestSeed, guestKeys.secretKey]) seed.fill(0);
+        for (const seed of [key.privateKey, recoverySecret, accountSeed, operatorSeed, receiptSeed, guestSeed, guestKeys.secretKey, guestSigner.secretKey]) seed.fill(0);
     };
     try {
         const publicKeyOf = async (seed: Uint8Array) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url');
@@ -101,11 +110,43 @@ async function createRentalFixture() {
                 stranger.fill(0);
             }
         };
-        const prepare = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string, wrongSigner = false, checkFirst = false) => {
+        const signInRef = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'workflow-sign-in' };
+        async function enrollWorkflowSignIn(replaces?: string, accessToken = 'signed-access-token') {
+            const header = {
+                ...scope, accountId, entryId: randomUUID(), entryVersion: replaces ? 2 : 1,
+                ownerSigningPublicKey: await publicKeyOf(accountSeed), ref: signInRef,
+                authenticationModeId: 'native-import', destination: null, settings: {},
+                ...(replaces ? { replaces } : {}),
+            } satisfies BrokerEntryHeaderV1;
+            const secret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId), {
+                credentialValues: { accessToken, refreshToken: 'never-forward-refresh-token',
+                    expiresAtMs: String(Date.now() + 300_000) }, configurationValues: {},
+            });
+            const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(secret) };
+            const response = await post(BROKER_ENTRIES_PATH_V1, { entry, sealedSecret: secret,
+                signature: await sign(createBrokerEntrySigningInputV1(entry), accountSeed) });
+            expect(response.statusCode).toBe(201);
+            return BrokerEntrySuccessV1Schema.parse(response.json()).entryDigest;
+        }
+        // Use the persisted output of the Broker's same-identity OAuth activation. This imported sign-in has no callback.
+        const activateSameProviderAccount = (original: string, successor: string | null) => storage.database.query(
+            `UPDATE broker_credential_binding SET replaced_by_digest = $2, envelope = NULL,
+                target = '{"kind":"entry","oauth":"replaced"}'::jsonb WHERE entry_digest = $1`,
+            [original, successor],
+        );
+        const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+        function signInResource(entryDigest?: string): Extract<AutomationArmingResourceV1, { kind: 'connectedService' }> {
+            return { kind: 'connectedService', ownerAccountId: accountId, ref: signInRef,
+                ...(entryDigest ? { brokerPin: { entryDigest, credentialRevision } } : {}) };
+        }
+        const prepare = async (wrongVersion: boolean, selectedDigest = entryDigest, otherRenterEncryptionKey?: string,
+            wrongSigner = false, checkFirst = false, armingResources: AutomationArmingResourceV1[] = []) => {
             const otherRecoverySecret = wrongSigner ? randomBytes(32) : null;
             const { arm, runId } = await createSignedArm({ ...key, brokerId, homeId, accountId,
                 recoverySecret: otherRecoverySecret ?? recoverySecret, scheduledAt: scheduledFor,
-                funding: { kind: 'home', size: 'small' } }).finally(() => otherRecoverySecret?.fill(0));
+                funding: { kind: 'home', size: 'small' },
+                armingResources,
+            }).finally(() => otherRecoverySecret?.fill(0));
             const renterSigningPublicKey = await publicKeyOf(accountSeed);
             const opened = await openPrivateProvisionBrokerArmV1(key, arm);
             if (!opened) throw new Error('Expected the test arm to contain its Workflow');
@@ -152,10 +193,16 @@ async function createRentalFixture() {
                 occurrence: { ...scope, kind: 'schedule', ownerAccountId: accountId, permission: ref, actionId, scheduledFor }, input,
                 rentalRouting: { entryDigest: selectedDigest, managedId, holdId: randomUUID(), lease: { id: randomUUID(), endsAt: scheduledFor + 120_000 } },
             };
-            return { job, managedId, runId, arm, runKeySeed: material.runKeySeed, runScope: material.scope };
+            return { job, managedId, runId, arm, runKeySeed: material.runKeySeed, runScope: material.scope,
+                async withdraw() {
+                    const request = { ...scope, ...ref, ownerAccountId: accountId, issuedAt: Date.now() };
+                    return post(BROKER_WITHDRAW_PERMISSION_PATH_V1, { request,
+                        signature: await sign(createBrokerPermissionWithdrawalSigningInputV1(request), accountSeed) });
+                },
+            };
         };
 
-        return { post, scope, scheduledFor, durationMs, prepare, enrollThirdParty, provider, guestSeed, cleanup };
+        return { post, scope, scheduledFor, durationMs, prepare, enrollThirdParty, enrollWorkflowSignIn, activateSameProviderAccount, signInResource, credentialRevision, provider, guestSeed, guestKeys, guestSigner, receiptPublicKey: await publicKeyOf(receiptSeed), cleanup };
     } catch (error) {
         await cleanup();
         throw error;
@@ -198,6 +245,163 @@ it('refuses a signed schedule with a Workflow delegation signed by another Accou
     expect(result.statusCode, result.body).toBe(403);
     expect(result.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
     expect(provider.state.created).toBe(before);
+});
+
+it('refuses a scheduled Workflow whose rotated sign-in lacks standing permission', async () => {
+    const { enrollWorkflowSignIn, prepare, post, provider, signInResource } = fixture;
+    const original = await enrollWorkflowSignIn();
+    const { job } = await prepare(false, undefined, undefined, false, false, [signInResource()]);
+    const replacement = await enrollWorkflowSignIn(original);
+    expect(replacement === original).toBe(false);
+
+    const before = provider.state.created;
+    const result = await post(BROKER_JOBS_PATH_V1, job);
+    expect(result.statusCode).toBe(403);
+    expect(result.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+    expect(provider.state.created).toBe(before);
+});
+
+it('seals the approved access-only sign-in and Run key to the same rental, then replays the settled delivery', async () => {
+    const { enrollWorkflowSignIn, prepare, post, provider, guestSeed, signInResource, credentialRevision } = fixture;
+    const original = await enrollWorkflowSignIn();
+    const { job, runId } = await prepare(false, undefined, undefined, false, false, [signInResource(original)]);
+    const before = provider.state.created;
+    const first = await post(BROKER_JOBS_PATH_V1, job);
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.body).not.toContain('signed-access-token');
+    expect(first.body).not.toContain('never-forward-refresh-token');
+    const { hostedRunDelivery } = BrokerRentalScheduledDeliveryV1Schema.parse(first.json().result);
+    const { sealedContent, ...runScope } = hostedRunDelivery;
+    const plaintext = await openMachineSecretGrantBoxV1({
+        sealedContent, recipientXWingSeed: guestSeed, context: automationRunGrantXWingContextV1(runScope),
+    });
+    if (!plaintext) throw new Error('The confirmed guest must be able to open its Run');
+    try {
+        const approved = signInResource().ref;
+        const legacyContent = { kind: 'connectedService' as const, authenticationModeId: 'native-import', credentialRevision,
+            payload: { v: 1 as const, values: { accessToken: 'unapproved-token' } } };
+        const claim = readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope, {
+            accounts: [{ account: approved, content: legacyContent },
+                { account: { ...approved, accountId: 'not-in-the-permission' }, content: legacyContent }],
+            providerKeys: [{ ref: 'saved-key', content: { value: 'legacy-provider-key' } }] });
+        expect(claim?.runId).toBe(runId);
+        expect(claim?.runDataKey).toHaveLength(32);
+        expect(claim?.brokerRefresh).toMatchObject({
+            brokerId: fixture.scope.brokerId, managedId: hostedRunDelivery.managedId, permission: job.occurrence.permission,
+            entries: [{ account: approved, entryDigest: original }],
+        });
+        expect(claim?.signIns?.accounts).toEqual([{ account: signInResource().ref, content: {
+            kind: 'connectedService', authenticationModeId: 'native-import', credentialRevision,
+            payload: { v: 1, values: { accessToken: 'signed-access-token', expiresAtMs: expect.any(String) } },
+        } }]);
+        expect(claim?.signIns?.providerKeys).toEqual([{ ref: 'saved-key', content: { value: 'legacy-provider-key' } }]);
+    } finally { plaintext.fill(0); }
+    await enrollWorkflowSignIn(original);
+    const replay = await post(BROKER_JOBS_PATH_V1, job);
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json()).toEqual(first.json());
+    expect(provider.state.created).toBe(before + 1);
+});
+
+it('delivers the exact held Run’s pinned sign-in again to its confirmed rental', async () => {
+    const { enrollWorkflowSignIn, prepare, post, guestSigner, guestKeys, receiptPublicKey, signInResource } = fixture;
+    const initialAccessToken = 'signed-access-token';
+    const entryDigest = await enrollWorkflowSignIn(undefined, initialAccessToken);
+    const { job, managedId, runId, withdraw } = await prepare(false, undefined, undefined, false, false, [signInResource(entryDigest)]);
+    const started = await post(BROKER_JOBS_PATH_V1, job);
+    expect(started.statusCode, started.body).toBe(200);
+    const { installationBinding } = BrokerRentalScheduledDeliveryV1Schema.parse(started.json().result);
+    const { machineId, installationId } = installationBinding;
+    const deliver = (changes: Partial<typeof original> = {}) => {
+        const delivery = { ...original, ...changes, operationId: randomUUID() };
+        const proof = {
+            v: 1 as const, alg: 'ed25519-machine-installation-v1' as const, machineId, installationId,
+            issuedAt: Date.now(), nonce: randomUUID(), method: 'POST' as const, path: HOME_BROKER_JOBS_PATH_V1,
+            bodySha256Base64Url: createPublisherBodyHash(delivery),
+        };
+        const signature = signEd25519Message(createPluginInstallationManifestPublisherSigningInputV1({ proof }), guestSigner.secretKey);
+        const publisher = Buffer.from(JSON.stringify({ proof: { ...proof, signatureBase64Url: encodeBase64(signature, 'base64url') } })).toString('base64url');
+        return { delivery, response: post(BROKER_JOBS_PATH_V1, { delivery, publisher }) };
+    };
+    const original = {
+        ...fixture.scope, accountId: job.occurrence.ownerAccountId, entryDigest,
+        permission: job.occurrence.permission, run: { managedId, runId },
+    };
+    const { delivery, response } = deliver();
+    const delivered = await response;
+    expect(delivered.statusCode, delivered.body).toBe(200);
+    const { sealedCredential, deliverySignature } = BrokerMachineCredentialSuccessV1Schema.parse(delivered.json()).result;
+    const context = createBrokerMachineCredentialSealContextV1(delivery, installationId);
+    expect(await verifyBrokerOwnerSignatureV1(receiptPublicKey, deliverySignature,
+        createBrokerMachineCredentialAnswerSigningInputV1(context, sealedCredential))).toBe(true);
+    const clear = await openXWingBoxV1WithPortableKem({
+        recipient: guestKeys, envelope: decodeBase64(sealedCredential, 'base64url'), purpose: 'team-credential', context,
+    });
+    if (!clear) throw new Error('The confirmed Run cannot open its credential');
+    try {
+        expect(JSON.parse(new TextDecoder().decode(clear))).toMatchObject({ values: { accessToken: initialAccessToken } });
+        expect(JSON.parse(new TextDecoder().decode(clear)).values).not.toHaveProperty('refreshToken');
+    } finally { clear.fill(0); }
+    expect((await deliver({ accountId: randomUUID() }).response).statusCode).toBe(403);
+    expect((await deliver({ run: { managedId, runId: randomUUID() } }).response).statusCode).toBe(403);
+    const withdrawn = await withdraw();
+    expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+    const denied = await deliver().response;
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect(denied.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+});
+
+it('refuses a sign-in resource that names another Account before renting a computer', async () => {
+    const { enrollWorkflowSignIn, prepare, post, provider, signInResource } = fixture;
+    const original = await enrollWorkflowSignIn();
+    const { job } = await prepare(false, undefined, undefined, false, false, [
+        { ...signInResource(original), ownerAccountId: randomUUID() },
+    ]);
+    const before = provider.state.created;
+    const response = await post(BROKER_JOBS_PATH_V1, job);
+    expect(response.statusCode).toBe(403);
+    expect(response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+    expect(provider.state.created).toBe(before);
+});
+
+it.each(['broker_credential_withdrawn', 'broker_credential_replaced'] as const)(
+    'reports a retired schedule pin as %s before renting', async errorCode => {
+    const { enrollWorkflowSignIn, activateSameProviderAccount, prepare, post, provider, signInResource } = fixture;
+    const original = await enrollWorkflowSignIn();
+    const { job } = await prepare(false, undefined, undefined, false, false, [signInResource(original)]);
+    if (errorCode === 'broker_credential_withdrawn') {
+        await enrollWorkflowSignIn(original);
+    } else {
+        await activateSameProviderAccount(original, null);
+    }
+    const before = provider.state.created;
+    const response = await post(BROKER_JOBS_PATH_V1, job);
+    expect(response.statusCode, response.body).toBe(403);
+    expect(response.json()).toMatchObject({ ok: false, errorCode });
+    expect(provider.state.created).toBe(before);
+});
+
+it('follows the Broker-verified same-provider successor of the signed schedule pin', async () => {
+    const { enrollWorkflowSignIn, activateSameProviderAccount, prepare, post, guestSeed, signInResource } = fixture;
+    const original = await enrollWorkflowSignIn();
+    const { job } = await prepare(false, undefined, undefined, false, false, [signInResource(original)]);
+    const successor = await enrollWorkflowSignIn(undefined, 'reconnected-access-token');
+    await activateSameProviderAccount(original, successor);
+
+    const response = await post(BROKER_JOBS_PATH_V1, job);
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.body).not.toContain('reconnected-access-token');
+    const { hostedRunDelivery } = BrokerRentalScheduledDeliveryV1Schema.parse(response.json().result);
+    const { sealedContent, ...runScope } = hostedRunDelivery;
+    const plaintext = await openMachineSecretGrantBoxV1({
+        sealedContent, recipientXWingSeed: guestSeed, context: automationRunGrantXWingContextV1(runScope),
+    });
+    if (!plaintext) throw new Error('The confirmed guest must be able to open its Run');
+    try {
+        expect(readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope)?.signIns?.accounts).toMatchObject([
+            { account: signInResource().ref, content: { payload: { values: { accessToken: 'reconnected-access-token' } } } },
+        ]);
+    } finally { plaintext.fill(0); }
 });
 
 it('refuses another scheduled occurrence before provisioning a computer', async () => {
@@ -248,10 +452,16 @@ it.each([true, false])('delivers a saved schedule without another Save (Check Fi
     expect(plaintext).not.toBeNull();
     if (!plaintext) throw new Error('The confirmed guest must be able to open the sealed Run');
     try {
-        const claim = readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope);
+        const { signInResource, credentialRevision } = fixture;
+        const claim = readRestrictedWorkflowRunClaimPlaintext(plaintext, runScope, { accounts: [{
+            account: signInResource().ref,
+            content: { kind: 'connectedService', authenticationModeId: 'native-import', credentialRevision,
+                payload: { v: 1, values: { accessToken: 'unapproved-token' } } },
+        }] });
         expect(claim).toMatchObject({
             accountId: valid.arm.accountId, runId: valid.runId, templateVersion: valid.arm.templateVersion,
         });
+        expect(claim?.signIns?.accounts ?? []).toEqual([]);
         if (checkFirst) {
             const { triggerId } = valid.arm;
             const observationKey = deriveKeptWorkflowObservationKeyV1(valid.runKeySeed, { ...valid.runScope, triggerId });

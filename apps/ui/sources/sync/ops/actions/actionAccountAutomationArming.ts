@@ -804,12 +804,15 @@ export async function prepareScopedAutomationArmingGrant(
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
     if (!material.success || material.data.scope.homeId !== admitted.homeId
         || material.data.scope.accountId !== admitted.accountId) return null;
-    const resources: RestrictedArmingDelegationScopeV1['resources'] = [];
+    const inputResources: RestrictedArmingDelegationScopeV1['resources'] = [];
     for (const resource of input.resources) {
         const parsed = AutomationArmingResourceV1Schema.safeParse(resource);
         if (!parsed.success) return null;
-        resources.push(parsed.data);
+        if (parsed.data.kind === 'connectedService' && parsed.data.brokerPin) return null;
+        inputResources.push(parsed.data);
     }
+    const resources = input.kind === 'hosted-workflow' && input.brokerRental
+        ? await input.brokerRental.pinResources(inputResources) : inputResources;
     const own = await readOwnRecipient();
     if (!own || !authority.isCurrent()) return null;
 

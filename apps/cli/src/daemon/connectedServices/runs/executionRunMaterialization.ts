@@ -1,3 +1,6 @@
+import { BrokerConnectedAccountCredentialDeliveryError } from '@happier-dev/cli-common/connectedAccounts';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { refreshHeldRunBrokerCredential } from '../brokerMachineCredential';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
@@ -1525,6 +1528,32 @@ export function createExecutionRunConnectedServicesBridge(
             && retainedCleanupByRunKey.get(request.runId) === entry
             && entry.activationId === request.activationId && entry.runnerPid === request.runnerPid
             && runner?.identity === entry.runnerIdentity && runner.isCurrent() && entry.isCurrent());
+        // A held rental's sign-in can refresh here, but does not become a local Account registry target.
+        if (entry?.lent) {
+            if (!runner || !hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+            const requester = entry.requester;
+            const grant = requester?.credentials.heldWorkflowRun?.birth.brokerRefresh;
+            const selected = entry.selections?.get(request.serviceId);
+            if (!requester || !grant || selected?.kind !== 'profile' || request.selection.kind !== 'profile'
+                || selected.profileId !== request.selection.profileId || request.serviceId !== request.selection.serviceId
+                || selected.credentialRevision !== request.expectedCredentialRevision) return refused;
+            const account = grant.entries.find(pin => pin.account.accountId === selected.profileId
+                && buildQualifiedPluginContributionKey(pin.account.service) === request.serviceId)?.account;
+            if (!account) return refused;
+            try {
+                const credential = await refreshHeldRunBrokerCredential({ requester, account, attemptId: request.refreshAttemptId,
+                    refusedAccessTokenFingerprint: request.failingAccessTokenFingerprint, isCurrent: hasCurrentAuthority });
+                if (!hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+                const { accessToken, providerAccountId } = credential.values;
+                if (!accessToken) return { status: 'unavailable', reason: 'connected_account_credential_secret_unavailable' };
+                return { status: 'refreshed', result: { accessToken, providerAccountId: providerAccountId ?? null,
+                    credentialRevision: request.expectedCredentialRevision } };
+            } catch (error) {
+                if (!hasCurrentAuthority()) return { status: 'unavailable', reason: 'run_not_found' };
+                return { status: 'failed', reason: error instanceof BrokerConnectedAccountCredentialDeliveryError
+                    ? error.code : 'runtime_auth_refresh_failed' };
+            }
+        }
         const isCurrent = () => Boolean(entry && hasCurrentAuthority() && target
             && target.pid === request.runnerPid && target.agentId === entry.agentId && target.materializationKey === request.runId
             && deps.getRunRuntimeTarget?.(request.runId) === target);

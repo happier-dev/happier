@@ -52,6 +52,7 @@ import type { SessionInputMachineTargetV1 } from "@happier-dev/protocol/sessions
 import { SessionWorkDepthV1Schema } from "@happier-dev/protocol/sessions/creation/sessionCreateOriginV1";
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HTTP_PATH_TEMPLATE_V1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readMachineIdsMadeForOneRunInTx } from "@/app/machines/machineAccess";
+import { HOME_BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { isWorkflowRunHeldByMachine, workflowRunHeldByMachineWhere } from "@/app/workflows/workflowRunHeldByMachine";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
 import { SessionMessageReplyProgressV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageReplyV1";
@@ -1042,6 +1043,11 @@ export function isRestrictedAuthTokenDeniedForRoute(
             const scope = request.authRestrictedMachine;
             if (!scope) return true;
             if (runRoute) return request.restrictedMachineRunAdmission?.route !== runRoute;
+            if (request.method === "POST" && request.routeOptions?.url === HOME_BROKER_JOBS_PATH_V1
+                && readRecord(readRecord(request.body)?.delivery)?.run !== undefined) {
+                // The jobs route checks the held Run and the Broker verifies the exact signed delivery.
+                return !resolveEnrolledRestrictedMachineScope(scope, request.authMachineId)?.managedEnrollment;
+            }
             if (request.method === "GET") {
                 const path = request.routeOptions?.url;
                 // Before registration, the signed scope is present but its sign-in has no Machine binding.

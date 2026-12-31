@@ -1,3 +1,4 @@
+import { BrokerRunCredentialRefreshV1Schema } from '../../broker/brokerMachineCredentialV1.js';
 import { ReviewDocumentEditionV1Schema } from '../../reviews/reviewKindsV1.js';
 import { resolveWorkspaceWritesV1 } from '../../prompts/roles/roleWorkspaceWritesV1.js';
 import { requiresWorkflowRunBirthV1 } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -577,6 +578,7 @@ export const WorkflowRunBirthV1Schema = lazyZodSchema(() => z.strictObject({
   originSelection: z.optional(WorkflowRunOriginSelectionV1Schema),
   /** The guest's start limits, read on their own device; the other computer can't open their Settings. */
   launchFacts: WorkflowMaterializationLaunchFactsSchema,
+  brokerRefresh: z.optional(BrokerRunCredentialRefreshV1Schema),
   signIns: z.optional(WorkflowRunSignInsV1Schema.check(z.refine(signIns =>
     signIns.teamConnectedAccount === undefined
     && (signIns.startEnvironments === undefined || typeof signIns.startEnvironments === 'string')))),

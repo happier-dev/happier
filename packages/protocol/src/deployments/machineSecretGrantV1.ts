@@ -17,6 +17,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { ED25519_SECRET_KEY_BYTES, ED25519_PUBLIC_KEY_BYTES, ED25519_SIGNATURE_BYTES,
     signEd25519Message, verifyEd25519Signature } from '../crypto/ed25519.js';
 import { deriveKey } from '../crypto/keyDerivation.js';
+import { brokerDigestSchemaV1 } from '../broker/brokerEntryV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SERVER_IDENTITY_ID_PATTERN } from '../features/payload/capabilities/serverIdentityCapabilities.js';
 import { MachineInstallationBindingPayloadV1Schema, MachineInstallationBindingV1Schema } from '../machines/identity/installationKeySchemas.js';
@@ -260,10 +261,15 @@ export const AutomationArmingResourceV1Schema = lazyZodSchema(() => z.discrimina
         ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
         /** Absent for an account a step signs in with: it is read as it is when the Run is due, so a renewed sign-in needs no new save. */
         credentialRevision: z.optional(ConnectedServiceCredentialRevisionV1Schema),
+        /** The broker-owned sign-in approved for a scheduled rental, independent of the Account's later selection. */
+        brokerPin: z.optional(z.strictObject({
+            entryDigest: brokerDigestSchemaV1,
+            credentialRevision: ConnectedServiceCredentialRevisionV1Schema,
+        })),
         teamCredentialResource: z.optional(z.extend(TeamCredentialResourceRefV1Schema, {
             resourceRevision: z.number().check(z.int(), z.nonnegative()),
         })),
-    }),
+    }).check(z.refine(resource => !resource.brokerPin || (!resource.teamCredentialResource && resource.credentialRevision === undefined))),
 ]));
 export type AutomationArmingResourceV1 = z.infer<typeof AutomationArmingResourceV1Schema>;
 

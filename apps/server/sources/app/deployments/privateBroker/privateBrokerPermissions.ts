@@ -44,6 +44,7 @@ import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import { BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, BrokerTeamComputePermissionRequestV1Schema } from './privateBrokerTeamStartPermissionWire';
 import type { BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable } from './runPrivateBrokerOperation';
+import { readScheduledRentalCredentialBinding } from './privateBrokerScheduledRental';
 
 type ScheduleOccurrenceIdentity = Readonly<{ permissionId: string; triggerRevision: number }>;
 
@@ -163,18 +164,26 @@ export async function admitPrivateBrokerMachinePermission(
         || proof.bodySha256Base64Url !== createPublisherBodyHash(delivery)) return null;
 
     const row = await readPermission(store, delivery.permission.permissionId);
-    if (!matchesPermission(row, delivery.permission, { ...delivery, ownerAccountId: delivery.accountId }) || row.withdrawn) return null;
+    if (!matchesPermission(row, delivery.permission, { ...delivery, ownerAccountId: delivery.accountId })) return null;
     const { permission } = row.target;
     const { subject } = permission;
-    if (subject.kind !== 'machine' || permission.entries[0]?.entryDigest !== delivery.entryDigest
-        || permission.startsAt > now || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)) return null;
-
-    const { binding } = subject;
-    if (proof.machineId !== binding.machineId || proof.installationId !== binding.installationId
+    if (permission.startsAt > now || !isAfterBrokerRestore(permission.issuedAt, settings.restoredAt)) return null;
+    const forRun = 'run' in delivery;
+    const schedule = 'computer' in permission && permission.computer ? permission : null;
+    const rental = forRun && schedule
+        ? await readScheduledRentalCredentialBinding(store, delivery, now) : null;
+    const binding = forRun ? rental?.binding
+        : subject.kind === 'machine' && permission.entries[0]?.entryDigest === delivery.entryDigest ? subject.binding : null;
+    if (!binding || proof.machineId !== binding.machineId || proof.installationId !== binding.installationId
         || !verifyPluginInstallationPublisherSignature(proof, Buffer.from(binding.installationEd25519Pk, 'base64url'))) return null;
+    if (rental) {
+        if (!rental.active || (schedule && now >= schedule.endsAt)) return brokerFailure('run_not_found');
+        if (row.withdrawn) return withdrawn();
+    } else if (row.withdrawn) return null;
     return {
-        binding,
+        ok: true as const, binding, placement: rental ? 'rented' as const : 'own' as const,
         permissionResourceId: permissionResourceId(delivery.permission.permissionId),
+        requester: subject.kind === 'schedule' ? subject.requester : { accountId: delivery.accountId, sessionId: null },
         openDeliverySigningSeed: () => openReceiptSeed(permission, row.envelope, settings),
     };
 }
@@ -911,7 +920,7 @@ export async function admitPrivateBrokerScheduledJob(
         ok: true as const, operationId, digest, entries, digests,
         subject, requester: subject.requester, permissionResourceId: permissionResourceId(permission.permissionId),
         issuedAt, operandId: permission.permissionId, permissionRevision: row.revision,
-        manualOperationIds, privateAnalytics: permission.privateAnalytics,
+        manualOperationIds, privateAnalytics: permission.privateAnalytics, receiptPublicKey: permission.receiptPublicKey,
         // A replacement may reuse an occurrence receipt. Its reading belongs to the grant that holds the key.
         readGrantOperationId: () => origin === undefined ? operationId : scheduledOperationId(permission, scheduledFor, actionId),
     };

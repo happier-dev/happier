@@ -230,7 +230,10 @@ async function runInstalledManagedFirstStart(input: PrivateFirstStartTransport &
     seed.fill(0);
   }
   if (!plaintext) return unavailable;
-  const parsed = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, grant, signIns);
+  const parsed = signIns && readRestrictedWorkflowRunClaimPlaintext(plaintext, {
+    ...grant,
+    originProof: hostedDelegation ? hostedGrant?.originProof : undefined,
+  }, signIns);
   plaintext.fill(0);
   // Only the person's own arm brings a setup, and only the Preset it names.
   if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;

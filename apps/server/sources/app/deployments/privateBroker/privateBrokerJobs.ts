@@ -507,14 +507,15 @@ export function registerPrivateBrokerJobRoutes(
             reply.header('Cache-Control', 'no-store');
             const authority = await admitPrivateBrokerMachinePermission(store, job, settings);
             if (!authority) return reply.code(403).send(brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED));
-            const { binding, permissionResourceId } = authority;
-            const { accountId, entryDigest, operationId, refusedAccessTokenFingerprint } = delivery;
+            if (!authority.ok) return reply.code(403).send(authority);
+            const { binding, placement, permissionResourceId, requester: { accountId, sessionId } } = authority;
+            const { entryDigest, operationId, refusedAccessTokenFingerprint } = delivery;
             const context = createBrokerMachineCredentialSealContextV1(delivery, binding.installationId);
             const digest = computeCanonicalDomainSeparatedDigest('happier:broker:machine-credential-operation:v1', [context]);
             const signal = closing.signal;
             return shareConsumed(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({
                 store, operationId, digest, signal, success: BrokerMachineCredentialSuccessV1Schema,
-                consume: () => store.consumeJobEntries([entryDigest], operationId, digest, { permissionResourceId, exactEntry: true }),
+                consume: () => store.consumeJobEntries([entryDigest], operationId, digest, { permissionResourceId, exactEntry: placement === 'own' }),
                 readOutcome: () => store.readOutcome(operationId), preInvocationFailure: brokerUnavailable,
                 async run([row]) {
                     if (!row) return brokerUnavailable();
@@ -522,7 +523,7 @@ export function registerPrivateBrokerJobRoutes(
                     if (!signingSeed) return brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED);
                     try {
                         const grant = await readCredential({
-                            row, placement: 'own', requester: { accountId, requestId: operationId, authority: 'account_automation' },
+                            row, placement, requester: { accountId, requestId: operationId, authority: 'account_automation', ...(sessionId ? { sessionId } : {}) },
                             ...(refusedAccessTokenFingerprint ? { refusedAccessTokenFingerprint } : {}),
                         }, signal);
                         if (!grant.ok) return grant;

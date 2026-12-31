@@ -5,7 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountConfigurationRevisionV4Schema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
 import { computeAccountPqBindingDigestV1 } from '../auth/accountRecoveryRotation.js';
@@ -15,6 +15,7 @@ import type { ActionId } from '../actions/actionIds.js';
 import type { SessionApprovalProfilePolicyV1 } from '../actions/approvalProfileActionRowV1.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
+import { BrokerRunCredentialGrantV1Schema, type BrokerRunCredentialGrantV1, type BrokerRunCredentialRefreshV1 } from '../broker/brokerMachineCredentialV1.js';
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1, deriveKey } from '../crypto/keyDerivation.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -45,7 +46,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
 import { ArmedWorkflowCopyV1Schema, listWorkflowActionIdsV1, type ArmedWorkflowVersionsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { RequesterRolesV1Schema, type RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
-import type { HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
+import { listArmedRunSignInAccountsV1, type HandedOverRunSignInsV1 } from './automationRunSignInsV1.js';
 import type { RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readSessionProjectFilesCopySourceOperandV1,
   type SessionProjectFilesCopySourceOperandV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
@@ -596,6 +597,7 @@ export type PrepareAutomationArmingGrantV1Input =
       & { broker: PrivateProvisionBrokerPublicKeyV1 }>;
     brokerRental?: Readonly<{
       wrappingKey: Parameters<typeof sealBrokerRentalOperandV1>[0]['wrappingKey'];
+      pinResources: (resources: TeamControllerArmingScopeV1['resources']) => Promise<TeamControllerArmingScopeV1['resources']>;
       enroll: (input: Readonly<{ scope: ArmedWorkflowRunMaterialV1['scope']; funding: BrokerRentalStartV1['funding'];
         renterSigningPublicKey: string; renterEncryptionPublicKey: string; sealedOperand: BrokerRentalStartV1['sealedOperand'] }>) => Promise<AutomationScheduledBrokerRentalArmV1 | null>;
     }>;
@@ -921,6 +923,7 @@ type ScopedClaimPlaintextV1 = {
   workflowCopy?: z.infer<typeof ArmedWorkflowCopyV1Schema> | undefined;
   roles?: z.infer<typeof RequesterRolesV1Schema> | undefined;
   signIns?: WorkflowRunSignInsV1 | undefined;
+  brokerRefresh?: BrokerRunCredentialGrantV1 | undefined;
   triggerEvidence: z.infer<typeof StrictJsonValueSchema> | null;
   triggerDefinition: z.infer<typeof StrictJsonValueSchema> | null;
   resources: z.infer<typeof selectedResourceSchema>[];
@@ -947,6 +950,7 @@ const scopedClaimPlaintextSchema: z.ZodMiniType<ScopedClaimPlaintextV1> = lazyZo
   roles: z.optional(RequesterRolesV1Schema),
   /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */
   signIns: z.optional(WorkflowRunSignInsV1Schema),
+  brokerRefresh: z.optional(BrokerRunCredentialGrantV1Schema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),
@@ -960,27 +964,50 @@ const scopedClaimPlaintextSchema: z.ZodMiniType<ScopedClaimPlaintextV1> = lazyZo
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
-  Omit<ScopedClaimPlaintextV1, 'runDataKey'> & { runDataKey: Uint8Array; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
+  Omit<ScopedClaimPlaintextV1, 'runDataKey' | 'brokerRefresh'> & { runDataKey: Uint8Array; brokerRefresh?: BrokerRunCredentialRefreshV1; launchProfiles?: RestrictedStartLaunchProfileV1[]; approvalProfiles?: SessionApprovalProfilePolicyV1[] }
 >;
 
 /** Called only after the installed registration's origin and X-Wing box have verified. */
 export function readRestrictedWorkflowRunClaimPlaintext(
   plaintext: Uint8Array,
-  scope: Omit<MachineAutomationRunSecretGrantV1, 'sealedContent' | 'v'>,
-  /** The accounts and Provider keys the Home gave this computer for the Run, as they are now. The saved start itself holds none. */
+  scope: Omit<MachineAutomationRunSecretGrantV1, 'sealedContent' | 'v'>
+    & Partial<Pick<HostedRestrictedRunDeliveryV2, 'originProof'>>,
+  /** Legacy material sent beside the sealed start for resources the Broker did not deliver. */
   handedOver: HandedOverRunSignInsV1 = { accounts: [] },
 ): RestrictedWorkflowFirstStart | null {
   const parsed = scopedClaimPlaintextSchema.safeParse(readJsonPlaintext(plaintext));
   if (!parsed.success) return null;
-  const { runDataKey, ...claim } = parsed.data;
+  const { runDataKey, brokerRefresh: grant, ...claim } = parsed.data;
   if (claim.accountId !== scope.accountId || claim.automationId !== scope.automationId
     || claim.templateVersion !== scope.templateVersion || claim.armingGrantId !== scope.armingGrantId
     || claim.runId !== scope.runId || claim.automationRunId !== scope.automationRunId || claim.runId !== claim.automationRunId
     || claim.accountCurrentness.mode !== 'e2ee' || claim.recipientKeyEnvelopes.length !== 1
     || claim.recipientKeyEnvelopes[0]?.recipientAccountId !== scope.accountId) return null;
-  return { ...claim, runDataKey: decodeBase64(runDataKey),
-    ...(handedOver.accounts.length > 0 || handedOver.providerKeys?.length
-      ? { signIns: { defaultsByAgentTargetKey: {}, ...claim.signIns, ...handedOver } } : {}) };
+  const { delegation } = scope.originProof ?? {};
+  let brokerRefresh: BrokerRunCredentialRefreshV1 | undefined;
+  if (grant) {
+    if (!delegation || !scope.managedId || grant.permission.permissionId !== scope.armingGrantId) return null;
+    const entries = delegation.resources.flatMap(resource =>
+      resource.kind === 'connectedService' && resource.brokerPin
+        ? [{ account: resource.ref, entryDigest: resource.brokerPin.entryDigest }] : []);
+    if (!entries.length) return null;
+    brokerRefresh = { ...grant, managedId: scope.managedId, entries };
+  }
+  const opened = { ...claim, runDataKey: decodeBase64(runDataKey), ...(brokerRefresh ? { brokerRefresh } : {}) };
+  const legacyAccounts = delegation && handedOver.accounts.length
+    ? listArmedRunSignInAccountsV1(delegation)
+    : undefined;
+  const accounts = claim.signIns?.accounts.length ? claim.signIns.accounts
+    : legacyAccounts ? handedOver.accounts.filter(({ account }) => legacyAccounts.some(ref => sameQualifiedConnectedAccountRef(ref, account)))
+    : handedOver.accounts;
+  if (accounts.length === 0 && !handedOver.providerKeys?.length) {
+    return opened;
+  }
+  return { ...opened, signIns: {
+    defaultsByAgentTargetKey: {}, ...claim.signIns,
+    ...(handedOver.providerKeys?.length ? { providerKeys: handedOver.providerKeys } : {}),
+    accounts,
+  } };
 }
 
 type ArmedRunTrigger = Awaited<ReturnType<typeof openAutomationRunTriggerEvidenceForInstallationV1>>;
@@ -1051,11 +1078,11 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
 
 /** Seals a start to the one computer it is for and signs it with the arm's delegate. */
 export async function sealRestrictedWorkflowRunDeliveryV1(input: Omit<Parameters<typeof signHostedRestrictedRunGrantOriginV2>[0],
-  'sealedContent'> & Readonly<{ claim: RestrictedWorkflowFirstStart }>): Promise<HostedRestrictedRunDeliveryV2 | null> {
-  const { claim, ...signer } = input;
+  'sealedContent'> & Readonly<{ claim: Omit<RestrictedWorkflowFirstStart, 'brokerRefresh'>; brokerRefresh?: BrokerRunCredentialGrantV1 }>): Promise<HostedRestrictedRunDeliveryV2 | null> {
+  const { claim, brokerRefresh, ...signer } = input;
   const { installationEd25519Pk: _ed25519, installationXWingPk, ...scope } = signer.scope;
   const plaintext = new TextEncoder().encode(JSON.stringify(scopedClaimPlaintextSchema.parse({
-    ...claim, runDataKey: encodeBase64(claim.runDataKey),
+    ...claim, brokerRefresh, runDataKey: encodeBase64(claim.runDataKey),
   })));
   let sealedContent: string;
   try {

@@ -1,17 +1,37 @@
+import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { encodeBase64 } from '../crypto/base64.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { brokerBase64UrlSchemaV1, brokerCanonicalBytesV1, brokerDigestSchemaV1, brokerIdentifierSchemaV1, brokerScopeFieldsV1 } from './brokerEntryV1.js';
 import { BrokerPermissionRefV1Schema } from './brokerPermissionReferenceV1.js';
 
-const BrokerMachineCredentialDeliveryV1Schema = lazyZodSchema(() => z.strictObject({
+export const BrokerRunCredentialGrantV1Schema = lazyZodSchema(() => z.strictObject({
+    brokerId: brokerIdentifierSchemaV1,
+    permission: BrokerPermissionRefV1Schema,
+    receiptPublicKey: z.string().check(brokerBase64UrlSchemaV1),
+}));
+export type BrokerRunCredentialGrantV1 = z.output<typeof BrokerRunCredentialGrantV1Schema>;
+
+export const BrokerRunCredentialRefreshV1Schema = lazyZodSchema(() => z.strictObject({
+    ...BrokerRunCredentialGrantV1Schema.shape,
+    managedId: z.uuid(),
+    entries: z.array(z.strictObject({ account: asProtocolZod(QualifiedConnectedAccountRefSchema), entryDigest: brokerDigestSchemaV1 })),
+}));
+export type BrokerRunCredentialRefreshV1 = z.output<typeof BrokerRunCredentialRefreshV1Schema>;
+
+const deliveryFields = () => ({
     ...brokerScopeFieldsV1(),
     accountId: brokerIdentifierSchemaV1,
     entryDigest: brokerDigestSchemaV1,
     permission: BrokerPermissionRefV1Schema,
     operationId: z.uuid(),
     refusedAccessTokenFingerprint: z.optional(z.string().check(z.minLength(1))),
-}));
+});
+const BrokerMachineCredentialDeliveryV1Schema = lazyZodSchema(() => z.union([
+    z.strictObject(deliveryFields()),
+    z.strictObject({ ...deliveryFields(), run: z.strictObject({ managedId: z.uuid(), runId: z.uuid() }) }),
+]));
 type BrokerMachineCredentialDeliveryV1 = z.output<typeof BrokerMachineCredentialDeliveryV1Schema>;
 
 export const BrokerMachineCredentialJobV1Schema = lazyZodSchema(() => z.strictObject({

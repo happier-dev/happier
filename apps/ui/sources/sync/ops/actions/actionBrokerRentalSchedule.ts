@@ -47,6 +47,20 @@ export function prepareBrokerRentalSchedule(
 ): NonNullable<HostedArm['brokerRental']> {
     return {
         wrappingKey: bound.pin.wrappingKey,
+        async pinResources(resources) {
+            return await Promise.all(resources.map(async resource => {
+                if (resource.kind !== 'connectedService' || resource.teamCredentialResource
+                    || resource.credentialRevision !== undefined) return resource;
+                if (resource.ownerAccountId !== bound.account.accountId) return connectedAccountBrokerFailure('broker_scope_mismatch');
+                const row = await bound.persistence.readBrokerCredentialSnapshot(resource.ref);
+                if (row?.revisionSemantics !== 'revisioned') return connectedAccountBrokerFailure('connected_service_credential_reconnect_required');
+                const { entryDigest, signedEntry: { entry } } = await bound.persistence.openBrokerCredential(row);
+                if (entry.homeId !== bound.pin.homeId || entry.brokerId !== bound.pin.brokerId) {
+                    return connectedAccountBrokerFailure('broker_scope_mismatch');
+                }
+                return { ...resource, brokerPin: { entryDigest, credentialRevision: row.credentialRevision } };
+            }));
+        },
         async enroll({ scope, funding, renterSigningPublicKey, renterEncryptionPublicKey, sealedOperand }) {
             const { brokerId } = bound.pin;
             const { triggerId, trigger, withdrawalPublicKey, triggerRevision } = reviewed;

@@ -382,8 +382,9 @@ On a self-hosted Home, choose a preset that the Home manages to run the Workflow
 your computers are offline. The material is protected by TLS in transit. The Home can
 read it to run the Workflow and encrypts the stored copy with its server keyring, so
 the person who runs the Home can read it too. The rest of this part is about such a
-Home. Happier Cloud holds no readable copy and hands no AI account or Provider key to
-the computer: a step that needs one ends the Run, and the Run says so.
+Home. Happier Cloud holds no readable copy. The AI accounts of a scheduled cloud
+computer come from the [private Broker](#schedule-on-a-cloud-computer-your-home-provides)
+instead, and a step that needs one of your Provider keys ends the Run, which says so.
 
 An AI account that a step uses, chosen or your default, has to be allowed once
 too. The trigger names the account and offers **Allow**. Your Home can then read
@@ -467,6 +468,12 @@ once for all your Workflows. Without it, saving is refused and nothing is sent.
 Under **Runs on**, choose a preset for a computer your Home provides and set a
 schedule. Then set **Use a cloud computer from the Home** to **Yes** in the
 installed app. A repeating schedule gets a new computer each time.
+
+The schedule remembers the exact AI accounts its steps use, chosen or your default.
+Each one has to be connected through the private Broker. When a Run is due, the Broker
+seals their sign-ins to that Run's computer and renews them there while the Run works.
+Happier Cloud can't read them. An account that may only be used on your own computers
+can't go along. If you disconnect an account, the next Run that needs it stops.
 
 If you choose **Copy once** for a folder on one of your other computers, keep that
 computer on when the schedule is due. Each Run copies the current folder. If the

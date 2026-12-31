@@ -9,6 +9,8 @@ import {
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import type { BrokerRunCredentialGrantV1 } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { RestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -97,6 +99,8 @@ export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     runId: string;
     managedId: string;
     scheduled?: boolean;
+    signIns?: WorkflowRunSignInsV1['accounts'];
+    brokerRefresh?: BrokerRunCredentialGrantV1;
 }>) {
     const { material, armingDelegation, delegateSigningSeed, accountSigningPublicKey, installation, runId, managedId } = input;
     const { homeId, accountId, automationId, templateVersion, armingGrantId } = armingDelegation;
@@ -120,8 +124,9 @@ export async function sealPrivateProvisionWorkflowDelivery(input: Readonly<{
     const hostedRunDelivery = await useArmedWorkflowRunClaimV1({
         material, runId, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness, randomBytes: random,
         ...(input.scheduled ? { hostedScheduledReceiverMachineId: machineId } : {}),
-        use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: {
+        use: claim => sealRestrictedWorkflowRunDeliveryV1({ ...signer, brokerRefresh: input.brokerRefresh, claim: {
             ...claim, stepApprovalAccountMlDsa65Pk: accountSigningPublicKey,
+            ...(input.signIns?.length ? { signIns: { defaultsByAgentTargetKey: {}, ...claim.signIns, accounts: input.signIns } } : {}),
             ...(observationReservation ? { observationReservation } : {}),
         } }),
     });

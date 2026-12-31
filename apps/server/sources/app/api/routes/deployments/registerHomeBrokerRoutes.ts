@@ -10,7 +10,7 @@ import { projectPersonalBrokerRepairRestart, readPersonalBrokerRepairEnrolmentIn
 import { Readable } from 'node:stream';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { BrokerMachineCredentialJobV1Schema, BrokerMachineCredentialSuccessV1Schema } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
+import { BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED, BrokerMachineCredentialJobV1Schema, BrokerMachineCredentialSuccessV1Schema } from '@happier-dev/protocol/broker/brokerMachineCredentialV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     BROKER_ENTRIES_PATH_V1,
@@ -57,6 +57,8 @@ import { isHostedDeploymentOwner } from '@/app/deployments/deploymentAdmission';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { admitTeamCredentialPrivateBrokerPress } from '@/app/teams/credentials/privateBrokerPermissionAdmission';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
+import { isWorkflowRunHeldForNativeRefresh } from '@/app/workflows/workflowRunHeldByMachine';
+import { resolveEnrolledRestrictedMachineScope } from '@/app/api/utils/apiTokenRouteAdmission';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { isDurableBrokerDeploymentAction } from '@/app/deployments/hostedDeploymentOperationContract';
 import { admitHomeBrokerRental, projectHomeBrokerRentalControl } from '@/app/deployments/privateBroker/admitHomeBrokerRental';
@@ -236,7 +238,21 @@ export function registerHomeBrokerRoutes(app: Fastify): void {
         accountId: body => 'delivery' in body ? body.delivery.accountId
             : 'press' in body ? body.press.request.requester.accountId : body.occurrence.ownerAccountId,
         admit: async (body, request) => {
-            if ('delivery' in body) return;
+            if ('delivery' in body) {
+                if (!('run' in body.delivery)) return;
+                const { delivery } = body;
+                const scope = request.authTokenKind === 'restricted_machine'
+                    ? resolveEnrolledRestrictedMachineScope(request.authRestrictedMachine, request.authMachineId) : undefined;
+                const enrollment = scope?.managedEnrollment;
+                if (!scope || scope.homeId !== delivery.homeId || !enrollment || enrollment.pressedWorkflow || enrollment.managedId !== delivery.run.managedId
+                    || enrollment.requestId !== delivery.run.runId) {
+                    return { status: 403, body: brokerFailure(BROKER_MACHINE_CREDENTIAL_PERMISSION_DENIED) };
+                }
+                if (!await isWorkflowRunHeldForNativeRefresh({ accountId: request.userId, runId: enrollment.requestId, machineId: scope.machineId })) {
+                    return { status: 403, body: brokerFailure('run_not_found') };
+                }
+                return;
+            }
             const refused = { status: 403 as const, body: brokerUnavailable() };
             const { actionId } = 'press' in body ? body.press.request : body.occurrence;
             if (actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || actionId === DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1) return refused;
