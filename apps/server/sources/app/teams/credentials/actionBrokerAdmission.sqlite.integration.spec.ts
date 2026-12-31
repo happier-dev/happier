@@ -217,7 +217,8 @@ describe('finite Team Action single-use Home admission', () => {
         const verify = (authorization: Awaited<ReturnType<typeof mint>>, request: {
             method: 'GET' | 'POST'; path: string; body?: unknown;
         }) => {
-            const proof = { authorizationToken: authorization.token, effectActionId: actionId, ...request };
+            const proof = { authorizationToken: authorization.token, effectActionId: actionId, method: request.method,
+                path: request.path, body: request.body };
             return verifyExternalActionDomainExecutionRequest({ ...proof,
                 encodedTarget: encodeExternalActionResolvedTargetV1(target),
                 machineSignature: signExternalActionMachineRequestV1({
