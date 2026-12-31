@@ -35,7 +35,7 @@ export type WaitingReview = Readonly<{
     key: string;
     icon: ReturnedReviewReference['icon'];
     title: string;
-    /** What it asks first: a phone cuts the line's end. The mark shows the kind, `label` says it. */
+    /** What it asks. The mark shows the kind, `label` says it; its round is on its page. */
     facts: readonly string[];
     label: string;
     at: number;
@@ -100,13 +100,13 @@ export function readFinishedRounds(row: OpenedReviewListRow, serverId: string): 
 
 function readWaitingReview(row: OpenedReviewListRow, serverId: string): WaitingReview {
     const kind = readKind();
-    const facts = [reviewRowFact(row)?.label, readRoundWord(row, row.currentRoundOrdinal)].filter(fact => fact != null);
+    const asks = reviewRowFact(row)?.label;
     return {
         key: `review:${row.reviewId}`,
         icon: reviewSubjectIcon(row),
         title: row.openedTitle || kind,
-        facts,
-        label: joinHappierFacts(row.openedTitle, kind, ...facts),
+        facts: asks ? [asks] : [],
+        label: joinHappierFacts(row.openedTitle, kind, asks),
         at: row.updatedAt,
         route: reviewViewRoute(row.reviewId, { serverId }),
     };
