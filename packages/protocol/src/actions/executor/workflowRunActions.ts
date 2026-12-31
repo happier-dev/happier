@@ -166,7 +166,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1,
   WorkflowOperationErrorCodeV1Schema, type WorkflowOperationErrorCodeV1,
   projectWorkflowFinalResultProducerV1, readWorkflowTestOutcomeV1, readWorkflowTestSettlementV1 } from '../../workflows/workflowProgressV1.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
+import { createWorkflowEnclosingSuiteTestLocatorV1, createWorkflowSuiteTestLocatorV1, prepareWorkflowRunStartV1, resolveWorkflowContextInputsV1, WorkflowInputErrorV1, resolveWorkflowRunStartInputsV1 as resolveInputs, resolveWorkflowRunTestSelectionV1,
   supportsWorkflowAnotherRoundV1, WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '../../workflows/workflowStartPreparationV1.js';
 import { readOtherPersonRecordRefusal, resolveActionCurrentSessionScopeFailure } from './sessionListAccess.js';
 import { readActionCallerLedSubtreeSessionIds } from './sessionLedSubtree.js';
@@ -5748,15 +5748,11 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : { kind: 'saved', definitionId: root, revision: rootRevision };
       let testSelection = accepted.testSelection?.request;
       if (accepted.definition.purpose === 'suite') {
-        const locateTest = createWorkflowSuiteTestLocatorV1(accepted.definition);
+        const locateTest = createWorkflowEnclosingSuiteTestLocatorV1(accepted.definition);
         const tests = new Map<string, WorkflowInvocationPathV1>();
         for (const { row } of targets) {
-          const { scope } = row.progress.invocationPath;
-          // The first call from the suite encloses the repair, including calls inside the test.
-          const callIndex = scope.findIndex(marker => marker.kind === 'workflow');
-          const call = scope[callIndex];
-          const test = call && { blockId: call.blockId, scope: scope.slice(0, callIndex) };
-          if (!test || !locateTest(test)) {
+          const test = locateTest(row.progress.invocationPath);
+          if (!test) {
             tests.clear();
             break;
           }

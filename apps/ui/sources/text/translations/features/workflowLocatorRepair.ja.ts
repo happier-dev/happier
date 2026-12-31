@@ -47,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: '修復できるのは、この実行を始めた人だけです。',
     offline: ({ machine }) => `${machine} はオフラインです。修復に必要です。`,
     action: {
-        find: '修復を探す', again: 'もう一度探す', accept: '承認して再実行', saveRest: '残りを保存',
+        find: '修復を探す', again: 'もう一度探す', accept: '承認して再実行',
+        acceptTests: ({ count }) => count === 1 ? '承認してテストを再実行' : `承認して ${count} 件のテストを再実行`,
+        saveRest: '残りを保存',
         start: '新しい実行を開始', openRun: '新しい実行を開く', openSearch: '検索を開く',
     },
     details: { title: 'テストの探し方', before: '保存されたロケーター', now: '新しいロケーター' },

@@ -17,7 +17,7 @@ import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -38,13 +38,15 @@ import { refreshWorkflowRunsByIds } from '@/sync/engine/workflows/refreshWorkflo
 import { recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
-import { readWorkflowMissingControl } from '../run/workflowLocatorRepair';
+import { readWorkflowLocatorRepairScope, readWorkflowMissingControl } from '../run/workflowLocatorRepair';
 import { WorkflowRunScreen } from './WorkflowRunScreen';
 import { workflowLocatorRepair as english } from '@/text/translations/features/workflowLocatorRepair.en';
 import { workflowLocatorRepair as polish } from '@/text/translations/features/workflowLocatorRepair.pl';
 import { workflowLocatorRepair as russian } from '@/text/translations/features/workflowLocatorRepair.ru';
 
 const routerSpy = vi.hoisted(() => ({ push: vi.fn(), back: vi.fn() }));
+/** A phone opens a step as its own page, by its address. */
+const address = vi.hoisted((): { invocationId?: string } => ({}));
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
 const RED = '11111111-1111-4111-8111-111111111111';
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ Dimensions: { get: () => viewport } }));
@@ -53,7 +55,7 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
     translate: (key, params) => params && Object.keys(params).length > 0 ? `${key} ${Object.values(params).join(' ')}` : key }));
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    router: routerSpy, pathname: () => '/', params: () => ({ runId: RED }) }).module);
+    router: routerSpy, pathname: () => '/', params: () => ({ runId: RED, ...address }) }).module);
 vi.mock('expo-crypto', async () => ({ randomUUID: (await import('node:crypto')).randomUUID }));
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -102,6 +104,48 @@ it('names the test of each loaded stop with the same missing control', () => {
     const control = readWorkflowMissingControl({ ...input, invocations, read: 'all' })!;
     expect(control).toMatchObject({ occurrences: [...STOPS], read: 'all' });
     expect([...control.tests].map(([occurrence, test]) => [occurrence, test.name])).toEqual(STOPS.map((stop, index) => [stop, NAMES[index]]));
+});
+
+describe('the tests a new Run runs again', () => {
+    const SHARED = '3ea4ae13-d39e-4d38-a295-9e35408883c9';
+    const call = (id: string, workflowRef: string) => ({ kind: 'workflow', id, name: id, workflowRef, input: {} });
+    const into = (blockId: string) => ({ kind: 'workflow', blockId });
+    /** Every scope is one stop at the same control; `accepted` are the ones a repair was found for. */
+    const scopeOf = (blocks: readonly unknown[], stops: readonly (readonly object[])[], accepted: readonly number[], purpose: 'suite' | 'test' = 'suite') => {
+        const id = (index: number) => `44444444-4444-4444-8444-44444444445${index}`;
+        const invocations = stops.map((_, index) => createWorkflowInvocationIndexFixture({ id: id(index), runId: RED, lifecycle: 'failed', sequence: String(index + 1) }));
+        const nests = WorkflowDefinitionV1Schema.parse({ version: 1, purpose: 'test', blocks: [call('first', SHARED), call('second', SHARED)] });
+        const control = readWorkflowMissingControl({
+            definition: WorkflowDefinitionV1Schema.parse({ version: 1, purpose, blocks }), children: { [TESTS[0]]: clickTest(OLD), [TESTS[1]]: nests, [SHARED]: clickTest(OLD) },
+            invocations, read: 'all', selectedInvocationId: id(0), names: { run: 'Ledger',
+                nodesById: new Map(['plain', 'nested', 'other', 'prepare'].map((label) => [label, { label }])) },
+            progressById: new Map(stops.map((scope, index) => [id(index), WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                logicalInvocationRecordId: id(index), blockKind: 'action', attempt: '0', invocationPath: { blockId: 'save-filter', scope }, reason: { code: 'selector_not_found' } })])) })!;
+        const scope = readWorkflowLocatorRepairScope(control, { proposals: [], accepted: accepted.map(id), unresolved: [] });
+        return { stopped: control.testCount, changed: scope.changed.map((test) => test.name), leftOut: scope.leftOut.flatMap((group) => group.tests.map((test) => test.name)), runsAgain: scope.runsAgain };
+    };
+
+    it('counts and names the suite’s own test, however often it calls the workflow that stopped', () => {
+        expect(scopeOf([call('nested', TESTS[1]), call('other', TESTS[1]), call('plain', TESTS[0])],
+            [[into('nested'), into('first')], [into('nested'), into('second')], [into('other'), into('first')], [into('plain')]], [0, 1, 2]))
+            .toEqual({ stopped: 3, changed: ['nested', 'other'], leftOut: ['plain'], runsAgain: 2 });
+    });
+
+    it('counts each data row of a repeated test and says which row it is', () => {
+        const repeat = { kind: 'loop', id: 'repeat', repetition: { kind: 'items', items: { kind: 'literal', value: ['a', 'b', 'c'] }, execution: 'sequential', failurePolicy: 'collect_outcomes' },
+            body: [call('plain', TESTS[0])] };
+        const row = (index: number) => [{ kind: 'iteration', blockId: 'repeat', index }, into('plain')];
+        const { changed, ...rest } = scopeOf([repeat], [row(0), row(2)], [0, 1]);
+        expect(rest).toEqual({ stopped: 2, leftOut: [], runsAgain: 2 });
+        expect(changed).toEqual(['plain · workflowSuites.row 1', 'plain · workflowSuites.row 3']);
+    });
+
+    it('promises no number once a repair is in the shared setup, or the Run is one test of its own', () => {
+        const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [call('prepare', TESTS[0])] };
+        expect(scopeOf([setup, call('plain', TESTS[0])], [[into('prepare')], [into('plain')]], [0, 1]))
+            .toMatchObject({ changed: ['prepare', 'plain'], runsAgain: null });
+        expect(scopeOf([call('nested', SHARED)], [[into('nested')]], [0], 'test')).toMatchObject({ changed: ['nested'], runsAgain: null });
+    });
 });
 
 function storedRow(runId: string, owner: string, id: string, lifecycle: 'failed' | 'completed', sequence: number, progress: Record<string, unknown>) {
@@ -303,6 +347,7 @@ const searchId = workflowLocatorRepairSearchRunIdV1(RED);
 
 beforeEach(() => {
     Object.assign(viewport, { width: 1440, height: 900 });
+    delete address.invocationId;
     routerSpy.push.mockClear();
 });
 afterEach(async () => {
@@ -422,9 +467,11 @@ it('names the two tests a repair changes, and the third with the reason it stays
     expect(NAMES.map((name) => leftOut!.includes(name))).toEqual([false, false, true]);
     expect(leftOut).toContain('nothing.changedMeanwhile');
     expect(said(screen, 'why')).toContain('found.checksStay 2');
+    expect(said(screen, 'accept')).toContain('action.acceptTests 2');
     await screen.pressByTestIdAsync(`${CARD}-accept`);
     await says(screen, 'running.title');
     expect(home.starts[1]!.runId).toBe(workflowLocatorRepairAcceptedRunIdV1(searchId, STOPS));
+    expect(home.starts[1]!.testSelection.tests).toHaveLength(2);
     expect([...home.writes].sort()).toEqual([...TESTS]);
     expect(home.readDefinition(THIRD.test)).toEqual(clickTest(OLD));
 });
@@ -468,6 +515,9 @@ it('says in the right plural form for how many tests the checks stay as they are
         'What the 5 tests check doesn’t change.', 'To, co sprawdzają 2 testy, się nie zmienia.', 'To, co sprawdza 5 testów, się nie zmienia.',
         'То, что проверяют 2 теста, не меняется.', 'То, что проверяют 5 тестов, не меняется.', 'То, что проверяет 21 тест, не меняется.']);
     expect(say(english, null)).toBe(say(english, 1));
+    const accept = (copy: typeof english, count: number) => copy.workflowLocatorRepair.action.acceptTests({ count });
+    expect([accept(english, 1), accept(english, 5), accept(polish, 2), accept(polish, 5), accept(russian, 21)]).toEqual(['Accept and run the test again',
+        'Accept and run 5 tests again', 'Zaakceptuj i uruchom ponownie 2 testy', 'Zaakceptuj i uruchom ponownie 5 testów', 'Принять и запустить снова 21 тест']);
 });
 
 it('shows the automatic search linked to a suite started inline from its saved definition', async () => {
@@ -624,6 +674,17 @@ it('says which part is saved and why the other test was not, when somebody chang
     expect(screen.findByTestId(`${CARD}-accept`)).toBeNull();
     expect(home.readDefinition(TESTS[1])).toEqual(clickTest('role=button[name="Keep"]'));
     expect(home.starts).toHaveLength(1);
+});
+
+it('keeps the short button on a phone', async () => {
+    Object.assign(viewport, { width: 390, height: 844 });
+    address.invocationId = STOPS[0];
+    await connect(createHome());
+    await home.storeAutomaticSearch(STOPS);
+    home.answerSearch(searchId, ['verified']);
+    const screen = await openStep();
+    await says(screen, 'found.title Save view');
+    expect(said(screen, 'accept')).toMatch(/action\.accept\s*$/);
 });
 
 it('says that somebody changed the step instead of overwriting it', async () => {

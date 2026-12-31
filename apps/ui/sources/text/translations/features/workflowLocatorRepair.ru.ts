@@ -49,7 +49,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Исправить может только тот, кто начал этот запуск.',
     offline: ({ machine }) => `${machine} не в сети. Он нужен для исправления.`,
     action: {
-        find: 'Найти исправление', again: 'Искать ещё раз', accept: 'Принять и запустить снова', saveRest: 'Сохранить остальное',
+        find: 'Найти исправление', again: 'Искать ещё раз', accept: 'Принять и запустить снова',
+        acceptTests: ({ count }) => count === 1 ? 'Принять и запустить тест снова' : `Принять и запустить снова ${count} ${pluralRu(count, 'тест', 'теста', 'тестов')}`,
+        saveRest: 'Сохранить остальное',
         start: 'Начать новый запуск', openRun: 'Открыть новый запуск', openSearch: 'Открыть поиск',
     },
     details: { title: 'Как тест его находит', before: 'Сохранённый локатор', now: 'Новый локатор' },

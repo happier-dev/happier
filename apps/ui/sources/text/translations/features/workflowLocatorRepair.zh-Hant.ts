@@ -47,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: '只有啟動這次執行的人才能修復。',
     offline: ({ machine }) => `${machine} 已離線，修復需要它。`,
     action: {
-        find: '尋找修復方法', again: '再找一次', accept: '接受並重新執行', saveRest: '儲存其餘部分',
+        find: '尋找修復方法', again: '再找一次', accept: '接受並重新執行',
+        acceptTests: ({ count }) => count === 1 ? '接受並重新執行該測試' : `接受並重新執行 ${count} 個測試`,
+        saveRest: '儲存其餘部分',
         start: '啟動新的執行', openRun: '開啟新的執行', openSearch: '開啟這次尋找',
     },
     details: { title: '測試如何找到它', before: '已儲存的定位器', now: '新的定位器' },

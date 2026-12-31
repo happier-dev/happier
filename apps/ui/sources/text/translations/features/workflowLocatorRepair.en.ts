@@ -47,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Only the person who started this Run can repair it.',
     offline: ({ machine }) => `${machine} is offline. The repair needs it.`,
     action: {
-        find: 'Find a repair', again: 'Look again', accept: 'Accept and run again', saveRest: 'Save the rest',
+        find: 'Find a repair', again: 'Look again', accept: 'Accept and run again',
+        acceptTests: ({ count }) => count === 1 ? 'Accept and run the test again' : `Accept and run ${count} tests again`,
+        saveRest: 'Save the rest',
         start: 'Start the new Run', openRun: 'Open the new Run', openSearch: 'Open the search',
     },
     details: { title: 'How the test finds it', before: 'Saved locator', now: 'New locator' },

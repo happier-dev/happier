@@ -19,6 +19,7 @@ import { createWorkflowAuthoredOccurrenceLocatorV1 } from './workflowInvocationS
 import { parseWorkflowDefinitionRefV1, type WorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import type { WorkflowAcceptedTestSelectionV1, WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from './workflowTestSelectionV1.js';
 import type { WorkflowIngressContextV1 } from './workflowV1.js';
+import type { WorkflowInvocationPathV1 } from './workflowInvocationPathV1.js';
 import { findWorkflowStepRefusingSessionV1, isWorkflowSessionListInputV1, readWorkflowInputSessionListV1 } from './workflowInputSessionV1.js';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '../discussions/executableParticipants.js';
 import { readReviewEngineOptionsV1, ReviewStartInputSchema, reviewReviewerIdForSelectionV1, reviewStepsForStartV1, type ReviewReviewerSelectionV1 } from '../reviews/reviewStart.js';
@@ -64,6 +65,18 @@ export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV
     const member = members.get(blockId);
     return member && (scope === undefined || sameStrictJsonValue(locate({ blockId, scope })?.block, member))
       ? member : undefined;
+  };
+}
+
+/** The suite's own test that holds an invocation, however deep inside it that is. Shared setup and cleanup are in none. */
+export function createWorkflowEnclosingSuiteTestLocatorV1(definition: WorkflowDefinitionV1) {
+  const locate = createWorkflowSuiteTestLocatorV1(definition);
+  return ({ scope }: WorkflowInvocationPathV1): WorkflowInvocationPathV1 | undefined => {
+    // The first call from the suite encloses every call made inside the test.
+    const callIndex = scope.findIndex(marker => marker.kind === 'workflow');
+    const call = scope[callIndex];
+    const test = call && { blockId: call.blockId, scope: scope.slice(0, callIndex) };
+    return test && locate(test) ? test : undefined;
   };
 }
 

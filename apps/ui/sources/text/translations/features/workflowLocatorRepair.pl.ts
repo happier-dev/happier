@@ -49,7 +49,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Naprawić może tylko osoba, która to uruchomiła.',
     offline: ({ machine }) => `${machine} jest offline. Naprawa go potrzebuje.`,
     action: {
-        find: 'Znajdź poprawkę', again: 'Szukaj ponownie', accept: 'Zaakceptuj i uruchom ponownie', saveRest: 'Zapisz resztę',
+        find: 'Znajdź poprawkę', again: 'Szukaj ponownie', accept: 'Zaakceptuj i uruchom ponownie',
+        acceptTests: ({ count }) => count === 1 ? 'Zaakceptuj i uruchom test ponownie' : `Zaakceptuj i uruchom ponownie ${count} ${pluralPl(count, 'test', 'testy', 'testów')}`,
+        saveRest: 'Zapisz resztę',
         start: 'Rozpocznij nowe uruchomienie', openRun: 'Otwórz nowe uruchomienie', openSearch: 'Otwórz szukanie',
     },
     details: { title: 'Jak test to znajduje', before: 'Zapisany lokalizator', now: 'Nowy lokalizator' },

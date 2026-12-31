@@ -2637,8 +2637,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
         repairableDefinition === null || selectedInvocationId === null || held === null ? null : readWorkflowMissingControl({
             definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {}, invocations: resolveVisibleWorkflowInvocations(held),
             progressById: new Map(Object.entries(held.factsById).flatMap(([id, fact]) => fact.opened ? [[id, fact.opened.progress] as const] : [])),
-            selectedInvocationId, read, names: { run: runTitle.title, nodesById: announcementProjection?.nodesById } }),
-    [announcementProjection, repairableDefinition, runTitle.title, selectedInvocationId, visibleAcceptedContext?.frozenChildren]);
+            selectedInvocationId, read, names: { run: runTitle.title, nodesById: announcementProjection?.nodesById, structure: invocationStructure } }),
+    [announcementProjection, invocationStructure, repairableDefinition, runTitle.title, selectedInvocationId, visibleAcceptedContext?.frozenChildren]);
     const failedStepsRead: WorkflowFailedStepsRead = invocationWindow?.loaded === true && invocationWindow.nextCursor === null ? 'all'
         : loadingMoreInvocations ? 'loading' : visiblePagingFailure === 'history' ? 'unreadable' : 'more';
     const missingControl = React.useMemo(() => readMissingControl(visibleInvocations, failedStepsRead),

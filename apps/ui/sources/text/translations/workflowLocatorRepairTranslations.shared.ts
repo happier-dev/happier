@@ -56,7 +56,9 @@ export type WorkflowLocatorRepairCopy = Readonly<{
     open: string;
     notYours: string;
     offline: (params: Readonly<{ machine: string }>) => string;
-    action: Readonly<{ find: string; again: string; accept: string; saveRest: string; start: string; openRun: string; openSearch: string }>;
+    action: Readonly<{ find: string; again: string; accept: string;
+        /** Where there is room to say how many: exactly the tests the new Run runs. */
+        acceptTests: (params: Readonly<{ count: number }>) => string; saveRest: string; start: string; openRun: string; openSearch: string }>;
     details: Readonly<{ title: string; before: string; now: string }>;
 }>;
 

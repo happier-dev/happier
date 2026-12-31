@@ -5,17 +5,25 @@ import {
     type WorkflowLocatorRepairResultV1,
 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowEnclosingSuiteTestLocatorV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { resolveWorkflowFlowScopedNodeId } from '@happier-dev/protocol/workflows/workMapProjectionV1';
 
 import { t } from '@/text';
 
+import { formatWorkflowOccurrenceLabel, type WorkflowInvocationStructureEntry } from './workflowInvocationStructure';
+
 export type WorkflowLocator = NonNullable<ReturnType<typeof readWorkflowLocatorRepairTargetV1>>['locator'];
 type Repair = WorkflowLocatorRepairResultV1['repairs'][number];
 type VerifiedRepair = Extract<Repair, { kind: 'verified' }>;
 
-/** The test a stop is in, as the Run's own list calls it: the saved test a repair of that stop writes. */
-export type WorkflowStoppedTest = Readonly<{ key: string; definitionRef: string | null; leafId: string; name: string }>;
+/**
+ * The test a stop is in, as the Run's own list calls it. In a suite that is the suite's test, also when the step is in
+ * something that test calls; each data row is its own. `definitionRef` and `leafId`: the saved step a repair writes.
+ */
+export type WorkflowStoppedTest = Readonly<{ key: string; definitionRef: string | null; leafId: string; name: string;
+    /** False outside a suite and in its shared setup: accepting then runs more again than this test. */
+    runsAlone: boolean }>;
 /** How much of the Run's failed steps this page holds. `unreadable`: a page of them was asked for and didn't come. */
 export type WorkflowFailedStepsRead = 'all' | 'more' | 'loading' | 'unreadable';
 
@@ -44,7 +52,9 @@ export function readWorkflowMissingControl(input: Readonly<{
     selectedInvocationId: string;
     read: WorkflowFailedStepsRead;
     /** The names on this Run's page: its own, and the ones its map gives the tests it calls. */
-    names: Readonly<{ run: string; nodesById?: ReadonlyMap<string, Readonly<{ label: string }>> }>;
+    names: Readonly<{ run: string; nodesById?: ReadonlyMap<string, Readonly<{ label: string }>>;
+        /** What the list calls each data row, by the invocation in it. */
+        structure?: ReadonlyMap<string, Pick<WorkflowInvocationStructureEntry, 'occurrence'>> }>;
 }>): WorkflowMissingControl | null {
     const read = (row: WorkflowRunInvocationIndexV1) => {
         const progress = input.progressById.get(row.id);
@@ -52,16 +62,27 @@ export function readWorkflowMissingControl(input: Readonly<{
         const target = readWorkflowLocatorRepairTargetV1(input.definition, input.children, progress.invocationPath, progress.reason?.code);
         return target === null ? null : { row, progress, target, locator: target.locator };
     };
-    const testOf = ({ progress, target }: NonNullable<ReturnType<typeof read>>): WorkflowStoppedTest => {
+    const selectedRow = input.invocations.find((row) => row.id === input.selectedInvocationId);
+    const selected = selectedRow === undefined ? null : read(selectedRow);
+    if (selected === null) return null;
+    const locateSuiteTest = input.definition.purpose === 'suite' ? createWorkflowEnclosingSuiteTestLocatorV1(input.definition) : null;
+    const testOf = ({ row, progress, target }: NonNullable<ReturnType<typeof read>>): WorkflowStoppedTest => {
+        const step = { definitionRef: target.definitionRef, leafId: target.leafId };
+        const test = locateSuiteTest?.(progress.invocationPath);
+        if (test !== undefined) {
+            const label = input.names.nodesById?.get(test.blockId)?.label ?? t('workflows.page.blocks.menuRun');
+            const dataRow = test.scope.findLast((marker) => marker.kind === 'iteration');
+            const rowName = dataRow === undefined ? null
+                : formatWorkflowOccurrenceLabel(input.names.structure?.get(row.id)?.occurrence.slice(0, test.scope.length) ?? [], null, 'repetition')
+                    ?? t('workflowSuites.row', { number: dataRow.index + 1 });
+            return { ...step, key: JSON.stringify(test), name: rowName === null ? label : `${label} · ${rowName}`, runsAlone: true };
+        }
         const calls = progress.invocationPath.scope.flatMap((marker) => marker.kind === 'workflow' ? [marker.blockId] : []);
         const call = calls.pop();
         const name = call === undefined ? input.names.run
             : input.names.nodesById?.get(resolveWorkflowFlowScopedNodeId(call, calls))?.label ?? t('workflows.page.blocks.menuRun');
-        return { key: JSON.stringify([target.definitionRef, name]), definitionRef: target.definitionRef, leafId: target.leafId, name };
+        return { ...step, key: JSON.stringify([target.definitionRef, name]), name, runsAlone: false };
     };
-    const selectedRow = input.invocations.find((row) => row.id === input.selectedInvocationId);
-    const selected = selectedRow === undefined ? null : read(selectedRow);
-    if (selected === null) return null;
     // A retried step leaves one failed row per attempt; the last one is where the test stopped.
     const byPlace = new Map([[JSON.stringify(selected.progress.invocationPath), selected]]);
     const testsByStop = new Map([[selected.row.id, testOf(selected)]]);
@@ -74,12 +95,8 @@ export function readWorkflowMissingControl(input: Readonly<{
         if (known === undefined || (known !== selected && BigInt(known.row.attempt) < BigInt(row.attempt))) byPlace.set(place, stop);
     }
     const stops = [...byPlace.values()];
-    const tests = new Set(stops.map(({ progress }) => {
-        const scope = progress.invocationPath.scope;
-        return JSON.stringify(scope.slice(0, scope.map((marker) => marker.kind).lastIndexOf('workflow') + 1));
-    }));
     return { locator: selected.locator, ambiguous: selected.progress.reason?.code === 'selector_ambiguous',
-        occurrences: stops.map((stop) => stop.row.id), testCount: tests.size,
+        occurrences: stops.map((stop) => stop.row.id), testCount: new Set(stops.map((stop) => testsByStop.get(stop.row.id)!.key)).size,
         tests: testsByStop, read: input.read };
 }
 
@@ -116,6 +133,8 @@ export function readWorkflowLocatorFindings(input: Readonly<{
 /** What accepting does, by test: which ones it changes, and which stay out and why. */
 export type WorkflowLocatorRepairScope = Readonly<{
     changed: readonly WorkflowStoppedTest[];
+    /** How many tests the new Run runs: the changed ones, or null when it runs all the first one did. */
+    runsAgain: number | null;
     /** Accepted stops whose test this page can't name (yet). Nobody is asked for a yes to those. */
     unnamed: boolean;
     /** `answer` is null for a stop the search never looked at. */
@@ -129,21 +148,22 @@ export function readWorkflowLocatorRepairScope(control: WorkflowMissingControl, 
     const named = accepted.filter((test): test is WorkflowStoppedTest => test !== undefined);
     // A repair writes the step once, for every place the test ran it.
     const written = new Set(named.map((test) => JSON.stringify([test.definitionRef, test.leafId])));
-    const changedRefs = new Set(named.map((test) => test.definitionRef));
+    const changed = new Map(named.map((test) => [test.key, test]));
     const groups = new Map<string, { tests: Map<string, WorkflowStoppedTest>; answer: WorkflowLocatorRepairScope['leftOut'][number]['answer'] }>();
     let alsoStopsElsewhere = false;
     const answers = new Map(findings.unresolved.map((answer) => [answer.occurrence, answer]));
     for (const occurrence of new Set([...control.occurrences, ...answers.keys()])) {
         const test = control.tests.get(occurrence);
         if (test === undefined || findings.accepted.includes(occurrence) || written.has(JSON.stringify([test.definitionRef, test.leafId]))) continue;
-        if (changedRefs.has(test.definitionRef)) { alsoStopsElsewhere = true; continue; }
+        if (changed.has(test.key)) { alsoStopsElsewhere = true; continue; }
         const answer = answers.get(occurrence) ?? null;
         const reason = JSON.stringify(answer && { ...answer, occurrence: null, oldLocator: null });
         const group = groups.get(reason) ?? { tests: new Map(), answer };
         group.tests.set(test.key, test);
         groups.set(reason, group);
     }
-    return { changed: [...new Map(named.map((test) => [test.key, test])).values()], unnamed: named.length < accepted.length, alsoStopsElsewhere,
+    const unnamed = named.length < accepted.length;
+    return { changed: [...changed.values()], runsAgain: !unnamed && named.every((test) => test.runsAlone) ? changed.size : null, unnamed, alsoStopsElsewhere,
         leftOut: [...groups.values()].map(({ tests, answer }) => ({ tests: [...tests.values()], answer })) };
 }
 

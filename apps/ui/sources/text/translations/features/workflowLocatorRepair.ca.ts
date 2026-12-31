@@ -47,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Només qui ha iniciat aquesta execució la pot reparar.',
     offline: ({ machine }) => `${machine} està fora de línia. La reparació el necessita.`,
     action: {
-        find: 'Busca una reparació', again: 'Torna a buscar', accept: 'Accepta i torna a executar', saveRest: 'Desa la resta',
+        find: 'Busca una reparació', again: 'Torna a buscar', accept: 'Accepta i torna a executar',
+        acceptTests: ({ count }) => count === 1 ? 'Accepta i torna a executar la prova' : `Accepta i torna a executar ${count} proves`,
+        saveRest: 'Desa la resta',
         start: 'Inicia la nova execució', openRun: 'Obre la nova execució', openSearch: 'Obre la cerca',
     },
     details: { title: 'Com ho troba la prova', before: 'Localitzador desat', now: 'Localitzador nou' },

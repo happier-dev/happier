@@ -58,6 +58,7 @@ const SCENES = {
     stopped: { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'agent_signed_out', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: () => {} } },
     'stopped-other': { state: { kind: 'search_stopped', searchRunId: 'run-search', errorCode: 'step_timeout', agentTarget: null, machineId: null }, searchAgent: { name: 'Codex', onSignIn: null } },
     found: { state: FOUND },
+    one: { state: { kind: 'found', searchRunId: 'run-search', findings: { ...verified, accepted: STOPS.slice(0, 1) } }, tests: MANY.slice(0, 1) },
     partly: { state: { kind: 'found', searchRunId: 'run-search', findings: partly }, tests: MANY.slice(0, 3) },
     many: { state: { kind: 'found', searchRunId: 'run-search', findings: many }, tests: MANY },
     reading: { state: FOUND, read: 'loading' },

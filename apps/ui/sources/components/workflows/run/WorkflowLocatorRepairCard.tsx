@@ -24,6 +24,7 @@ import { Typography } from '@/constants/Typography';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
@@ -111,7 +112,8 @@ export function WorkflowLocatorRepairView(props: WorkflowLocatorRepairCardProps 
     const after = React.useMemo(() => findings?.proposals.map((proposal) => describeWorkflowLocator(proposal.locator)) ?? [], [findings]);
     const nothing = repair?.state.kind === 'nothing';
     const nothingFits = repair?.state.kind === 'nothing' && searchRuledOut(repair.state.findings);
-    const say = presentAnswer(repair, after, subject, props.searchAgent);
+    const phone = useDeviceType() === 'phone';
+    const say = presentAnswer(repair, after, subject, props.searchAgent, phone);
     const count = control.testCount > 1 ? t('workflowLocatorRepair.stoppedTests', { count: control.testCount })
         : control.occurrences.length > 1 ? t('workflowLocatorRepair.stoppedPlaces', { count: control.occurrences.length }) : null;
     const headline = before.name === null
@@ -250,7 +252,7 @@ function ControlTile(props: Readonly<{ caption: string; words: WorkflowControlWo
 }
 
 function presentAnswer(repair: WorkflowLocatorRepairController | null, after: readonly WorkflowControlWords[],
-    subject: WorkflowLocatorRepairSubject, searchAgent: WorkflowLocatorRepairSearchAgent | null): Say {
+    subject: WorkflowLocatorRepairSubject, searchAgent: WorkflowLocatorRepairSearchAgent | null, phone: boolean): Say {
     if (repair === null) return { mark: 'working', title: t('common.loading'), body: null };
     const { state, problem, pending } = repair;
     const search = (title: string, leads: boolean) => ({ id: 'search', title, leads, onPress: repair.search, needsMachine: true, loading: pending === 'search' });
@@ -281,7 +283,7 @@ function presentAnswer(repair: WorkflowLocatorRepairController | null, after: re
         case 'nothing': return { mark: 'magnifying-glass', body: explainNothing(state.findings, subject.offlineMachine),
             title: t(searchRuledOut(state.findings) ? 'workflowLocatorRepair.nothing.title' : 'workflowLocatorRepair.nothing.undecided'),
             action: search(t('workflowLocatorRepair.action.again'), false) };
-        case 'found': return { mark: 'magnifying-glass', ...presentFound(repair, state.findings, after, subject) };
+        case 'found': return { mark: 'magnifying-glass', ...presentFound(repair, state.findings, after, subject, phone) };
         case 'accepted': {
             const run = describeWorkflowRunState(state.run);
             const passed = state.run.state === 'succeeded' && run.variant !== 'danger';
@@ -306,11 +308,12 @@ function nameTests(tests: readonly WorkflowStoppedTest[]): string {
 
 /** The proposal, the tests a yes changes by name, and the ones it leaves out. It asks only once it can name them all. */
 function presentFound(repair: WorkflowLocatorRepairController, findings: WorkflowLocatorFindings, after: readonly WorkflowControlWords[],
-    subject: WorkflowLocatorRepairSubject): Pick<Say, 'title' | 'body' | 'action' | 'tests'> {
+    subject: WorkflowLocatorRepairSubject, phone: boolean): Pick<Say, 'title' | 'body' | 'action' | 'tests'> {
     const { control } = subject;
     const name = after.length === 1 ? after[0]!.name : null;
     const reading = control.read === 'more' || control.read === 'loading';
     const scope = readWorkflowLocatorRepairScope(control, findings);
+    const count = reading ? null : scope.runsAgain;
     const leftOut = scope.leftOut.flatMap((group) => group.tests);
     const long = (id: string, title: string, tests: readonly WorkflowStoppedTest[]) =>
         tests.length > NAMED_TESTS ? [{ id, title, names: tests.map((test) => test.name) }] : [];
@@ -324,13 +327,13 @@ function presentFound(repair: WorkflowLocatorRepairController, findings: Workflo
     return {
         title: name === null ? t('workflowLocatorRepair.found.titleUnnamed') : t('workflowLocatorRepair.found.title', { name }),
         body: [...findings.proposals.map((proposal) => proposal.reason), ...covers,
-            t('workflowLocatorRepair.found.checksStay', { count: reading || scope.unnamed ? null : scope.changed.length })].join('\n'),
+            t('workflowLocatorRepair.found.checksStay', { count })].join('\n'),
         ...(reading || scope.unnamed ? {} : { tests: [...long('changes', t('workflowLocatorRepair.found.changesTitle'), scope.changed),
             ...long('left-out', t('workflowLocatorRepair.found.leftOutTitle'), leftOut)] }),
         // With every page here nothing is left to load: a step whose record can't be opened stays unnamed, and unasked.
         action: !reading && scope.unnamed ? control.read === 'all' ? undefined
             : { id: 'read-tests', title: t('common.retry'), leads: true, onPress: () => { void subject.onReadFailedSteps(); }, needsMachine: false }
-            : { id: 'accept', title: t('workflowLocatorRepair.action.accept'), leads: true, onPress: repair.accept, needsMachine: true,
+            : { id: 'accept', title: count === null || phone ? t('workflowLocatorRepair.action.accept') : t('workflowLocatorRepair.action.acceptTests', { count }), leads: true, onPress: repair.accept, needsMachine: true,
                 loading: reading || repair.pending === 'accept' },
     };
 }

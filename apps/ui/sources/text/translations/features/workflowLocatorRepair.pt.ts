@@ -47,7 +47,9 @@ export const workflowLocatorRepair = createWorkflowLocatorRepairTranslations({
     notYours: 'Só quem iniciou esta execução pode repará-la.',
     offline: ({ machine }) => `${machine} está offline. O reparo precisa dele.`,
     action: {
-        find: 'Procurar um reparo', again: 'Procurar de novo', accept: 'Aceitar e executar de novo', saveRest: 'Salvar o resto',
+        find: 'Procurar um reparo', again: 'Procurar de novo', accept: 'Aceitar e executar de novo',
+        acceptTests: ({ count }) => count === 1 ? 'Aceitar e executar o teste de novo' : `Aceitar e executar ${count} testes de novo`,
+        saveRest: 'Salvar o resto',
         start: 'Iniciar a nova execução', openRun: 'Abrir a nova execução', openSearch: 'Abrir a busca',
     },
     details: { title: 'Como o teste encontra', before: 'Localizador salvo', now: 'Novo localizador' },
