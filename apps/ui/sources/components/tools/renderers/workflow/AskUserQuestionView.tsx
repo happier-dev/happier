@@ -1532,7 +1532,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                         moveOn: () => moveOnFromTranscriptAnswers(source) }} /> : null}
                 <QuestionFields
                     leftToYou={presentedQuestion?.leftToYou}
-                    questions={questions}
+                    // Somebody who may not answer still reads the choices, but gets no field to write in.
+                    questions={canApprovePermissions ? questions : questions.map(q => q.options?.length ? { ...q, freeform: undefined } : q)}
                     form={form}
                     canInteract={canInteract}
                     listed={presentation === 'set'}
