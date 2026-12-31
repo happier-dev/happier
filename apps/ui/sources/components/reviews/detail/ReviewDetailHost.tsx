@@ -1520,7 +1520,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A reviewer that waits for the person leads to its Run, where they answer; Stop then waits under "…".
   const openWaitingRun = waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
     waitingReviewer.runId ? null : runningWorkflowRunId) : null;
-  const answerAction = openWaitingRun ? { title: t(waitingReviewer?.waitsFor === 'user_action' ? 'reviewFindings.actions.answerQuestion' : 'inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
+  const answerAction = openWaitingRun ? { title: t(waitingReviewer?.waitsFor === 'user_action' ? 'session.reviewFindings.actions.answerQuestion' : 'inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
     onPress: openWaitingRun } : null;
   const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: openSubmit }
     : answerAction ? answerAction

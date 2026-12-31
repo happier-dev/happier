@@ -294,7 +294,7 @@ it('says a reviewer waits for approval and leads to the Workflow run that asks',
 });
 
 it.each([
-  ['asks a question', false, 'sessionAgentActivity.attention.userAction', 'reviewFindings.actions.answerQuestion'],
+  ['asks a question', false, 'sessionAgentActivity.attention.userAction', 'session.reviewFindings.actions.answerQuestion'],
   ['asks for a permission', true, 'sessionAgentActivity.attention.permission', 'inbox.work.detail.openApproval'],
 ] as const)('says what a reviewer whose own Session %s waits for', async (_what, permission, label, action) => {
   const waiting = { lifecycle: 'waiting_for_approval', session: { permission } } as const satisfies ReviewerStep;
@@ -303,6 +303,8 @@ it.each([
     await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(t(label)));
     const { ReviewDetailView } = await import('./ReviewDetailView');
     expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run', title: t(action) });
+    // A key without a text shows itself.
+    expect(t(action)).not.toBe(action);
     await openRuns();
     expect(rowText(1)).toContain(t(label));
   } finally { await screen.unmount(); }
