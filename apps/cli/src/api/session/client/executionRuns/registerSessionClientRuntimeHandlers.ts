@@ -1076,6 +1076,7 @@ export function registerSessionClientRuntimeHandlers(
             ? { resolveServerFeaturesSnapshot: params.getServerFeaturesSnapshot }
             : {}),
         sessionId: params.sessionId,
+        runtimeActionMachineId: params.localMachineId?.trim() || undefined,
         getCurrentSessionMetadata: params.getSessionMetadata,
         getCurrentSessionProjectKey: () => parentSessionForTools?.getProjectKey(),
         readCurrentSessionManagedDefaults: async () => await parentSessionForTools?.readCurrentManagedDefaults?.(),

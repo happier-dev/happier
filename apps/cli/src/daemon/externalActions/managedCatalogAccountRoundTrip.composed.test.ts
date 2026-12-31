@@ -4009,7 +4009,7 @@ describe('managed catalog original Account transport', () => {
     const makeExecutor = (actor: StoredCredentials) => createCliActionExecutorFromCredentials({
       credentials: actor, readCredentials: async () => actor, serverId, serverApiUrl: serverUrl, serverIdentityId: homeId, machineId,
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installationId,
-      admitHostedArtifactLocalRead: filesystem.admitRequesterCheckout,
+      admitRequesterArtifactCheckout: filesystem.admitRequesterCheckout,
       actionsSettingsProvider: { getActionsSettings: () => guestPolicy,
         getAccountSettings: () => AccountSettingsSchema.parse({ actionsSettingsV1: guestPolicy }) },
     });

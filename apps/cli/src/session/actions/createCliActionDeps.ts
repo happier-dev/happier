@@ -1,7 +1,10 @@
 import { readSessionAnswerConsentSentenceV1 } from '@happier-dev/protocol/sessions/context/sessionInstructionsV1';
+import { requesterCheckoutUnavailable } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
+import { carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId, withoutSessionOwnerReceipt } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { realpath } from 'node:fs/promises';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { readHostedArtifactPublicationSessionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isAbsolute, relative, sep } from 'node:path';
+import { resolveConfinedArtifactRunDirectory, type ArtifactWorkspaceCaller, type ResolveWorkspacePublishCaller } from './publishArtifactFromWorkspaceFile';
 import { readAcceptedSealedReviewWorkflow } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { readHostReviewedChildRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -975,43 +978,94 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveServerRequestHeaders, resolveTransportForSession,
   });
 
-  const resolveWorkspacePublishCaller = async (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string,
-    hostedPublication = false): Promise<import('./publishArtifactFromWorkspaceFile').ArtifactWorkspaceCaller | null> => {
+  const resolveWorkspacePublishCaller: ResolveWorkspacePublishCaller = async (context, options = {}) => {
     const binding = context.externalActionExecutionAuthorization?.binding;
     const forbidden = () => createActionExecuteFailureError(executionRunActionFailure('artifact_source_forbidden'));
-    if (hostedPublication) {
+    if (options.hostedPreparation) {
       const sessionId = binding && readHostedArtifactPublicationSessionV1(binding);
       if (!binding || !sessionId || context.actionCaller?.kind !== 'session' || context.actionCaller.sessionId !== sessionId
         || (context.defaultSessionId && context.defaultSessionId !== sessionId)) throw forbidden();
       const { readRequesterSessionPlacement } = await import('@/daemon/sessionRegistry');
-      const placement = await readRequesterSessionPlacement(sessionId, binding.accountId, {
-        serverId: binding.serverIdentityId, accountId: binding.accountId, machineId: binding.machineId, installationId: binding.installationId,
-      });
+      const placement = await readRequesterSessionPlacement(sessionId, binding.accountId);
       if (!placement?.directory) throw forbidden();
       return { sessionId, machineId: binding.machineId, directory: placement.directory,
-        requiresManagedTarget: placement.requiresManagedTarget, ownSessionRunsAsMember: placement.ownSessionRunsAsMember };
+        requiresManagedTarget: placement.requiresManagedTarget };
     }
-    const caller = await resolveCliActionCallerSession({ ...callerSessionResolution(context), reviewedWorkspaceSessionId });
-    if (!caller?.machineId || !(await requireLocalPromptActionMachine(caller.machineId)).ok) return null;
+
+    const bindLocalRead = (
+      caller: ArtifactWorkspaceCaller, registeredOwner?: string, runRunsAsMember?: true,
+    ): ArtifactWorkspaceCaller => {
+      if (options.write) return caller;
+      const machineGrant = context.machineAdmission?.machineId === caller.machineId ? context.machineAdmission : undefined;
+      const hostedGrant = binding?.machineId === caller.machineId ? binding : undefined;
+      const credentialScope = params.credentials?.requesterSessionCredentialScope?.requesterSession;
+      const credentialGrant = credentialScope?.attribution.machineId === caller.machineId
+        ? credentialScope.machineAdmission : undefined;
+      const custodian = hostedGrant?.custodianAccountId ?? machineGrant?.custodianAccountId
+        ?? credentialGrant?.custodianAccountId ?? registeredOwner;
+      const requesterContext = withoutSessionOwnerReceipt(params.sessionId ?? null, context);
+      const principal = readAdmittedActionRequesterAccountId(requesterContext)
+        ?? (carriesNonLocalRequesterAuthority(requesterContext) ? undefined : credentialScope?.attribution.accountId ?? homeAccountId ?? undefined);
+      const unapproved = isUnapprovedWorkForAnotherPersonV1({ ...requesterContext, runtimeAccountId: principal });
+      const requester = unapproved ? context.actionRequestAttributionV1?.requester?.accountId : principal;
+      if (!unapproved && requester && requester === custodian) return caller;
+
+      return { ...caller, admitLocalRead: async () => {
+        context.signal?.throwIfAborted();
+        const admit = params.admitRequesterArtifactCheckout;
+        if (requester && admit) {
+          let runsAsMember = runRunsAsMember;
+          if (!runsAsMember && caller.sessionId) {
+            const { readSessionMemberPlacement } = await import('@/daemon/sessionRegistry');
+            if (await readSessionMemberPlacement(caller.sessionId)) runsAsMember = true;
+          }
+          const failure = await admit(context, runsAsMember);
+          if (!failure) return;
+          throw createActionExecuteFailureError({ ok: false, ...failure });
+        }
+        if (requester && custodian && !runRunsAsMember && caller.sessionId && caller.sessionId === params.sessionId) {
+          const { readCurrentRunnerGuestCheckoutPermission } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+          const allowed = await readCurrentRunnerGuestCheckoutPermission(caller.sessionId, context.signal)
+            .catch(() => { context.signal?.throwIfAborted(); return false; });
+          if (allowed) return;
+        }
+        throw createActionExecuteFailureError({ ok: false, ...requesterCheckoutUnavailable() });
+      } };
+    };
+
+    if (options.hostedEffect) {
+      if (!context.admittedArtifactWorkspace) throw forbidden();
+      return bindLocalRead(context.admittedArtifactWorkspace);
+    }
+    const selected = options.explicitWorkspace;
+    if (selected) {
+      const current = await readCurrentMachineControlIdentity();
+      return selected.machineId === current.machineId ? bindLocalRead(selected, current.custodianAccountId) : null;
+    }
+    const caller = await resolveCliActionCallerSession({ ...callerSessionResolution(context),
+      reviewedWorkspaceSessionId: options.reviewedWorkspaceSessionId });
+    if (!caller?.machineId) return null;
+    const current = await readCurrentMachineControlIdentity();
+    if (caller.machineId !== current.machineId
+      && (caller.sessionId !== params.sessionId || caller.machineId !== params.runtimeActionMachineId)) return null;
     const run = params.admittedRunWorkspace;
     const admittedRun = run?.runId === context.runtimeRunId && caller.sessionId === params.sessionId ? run : undefined;
     let directory = admittedRun?.directory ?? caller.directory;
     if (!directory) return null;
     const accountId = context.actionRequestAttributionV1?.requester?.accountId ?? homeAccountId;
     const custody = params.credentials?.requesterSessionCredentialScope?.requesterSession;
-    const custodian = custody?.machineAdmission?.custodianAccountId
-      ?? context.externalActionExecutionAuthorization?.binding.custodianAccountId;
+    const custodian = custody?.machineAdmission?.custodianAccountId ?? binding?.custodianAccountId;
+    let confineRunTo: string | undefined;
     if (admittedRun && (custodian ? custodian !== accountId : custody !== undefined)) {
-      const forbidden = () => createActionExecuteFailureError(executionRunActionFailure('artifact_source_forbidden'));
       if (!caller.directory) throw forbidden();
-      const resolved = await Promise.all([realpath(caller.directory), realpath(directory)]).catch(() => { throw forbidden(); });
-      const inside = relative(resolved[0], resolved[1]);
-      if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw forbidden();
-      directory = resolved[1];
+      confineRunTo = caller.directory;
+      if (options.write) directory = await resolveConfinedArtifactRunDirectory(caller.directory, directory, realpath);
     }
-    return { sessionId: caller.sessionId, machineId: caller.machineId, directory,
+    return bindLocalRead({ sessionId: caller.sessionId, machineId: caller.machineId, directory,
       requiresManagedTarget: requiresManagedSessionWorkspace(caller.metadata),
-      ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}) };
+      ...(confineRunTo && !options.write ? { confineRunTo } : {}),
+      ...(context.runtimeRunId ? { runId: context.runtimeRunId } : {}) },
+    caller.machineId === current.machineId ? current.custodianAccountId : undefined, admittedRun?.ownRunRunsAsMember);
   };
   const sessionContentCredentials = params.credentials ?? params.sessionContentCredentials;
   const connectedServiceAction = params.credentials ? createCliConnectedServiceAction({
@@ -1366,7 +1420,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       },
     }));
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody,
-    createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
+    createRoleSettingsCustody, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore,
     readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent(), projectHomeAdmission });
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
@@ -1536,7 +1590,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       registryActionExecute: request => { if (!actionDeps.registryActionExecute) throw new Error('registry_unavailable'); return actionDeps.registryActionExecute(request); },
     }));
 
-  const widgetDeps = createCliWidgetActionDeps(params, { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, requireLocalPromptActionMachine, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId },
+  const widgetDeps = createCliWidgetActionDeps(params, { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId },
     () => readEffectiveDeps?.() ?? actionDeps, () => actionDeps);
   const readHomeWidgets = widgetDeps.readHomeWidgets;
   type ReportDigestArtifactStore = NonNullable<typeof roleArtifactStore>;

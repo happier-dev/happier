@@ -157,6 +157,7 @@ describe('WorkerUpdateCard deliverable readers', () => {
                 }),
                 { kind: 'workspace_file', sessionId: 'worker', path: '../private.txt', notKept: { code: 'permission_denied' } },
                 { kind: 'workspace_file', sessionId: 'worker', path: 'film.mp4', notKept: { code: 'download_too_large' } },
+                { kind: 'workspace_file', sessionId: 'worker', path: 'report.md', notKept: { code: 'filesystem_identity_custody_unavailable' } },
             ],
         };
         const screen = await renderScreen(
@@ -167,10 +168,13 @@ describe('WorkerUpdateCard deliverable readers', () => {
                 </AppSessionTranscriptSourceProvider>
             </DestinationInstanceHost>,
         );
+        await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverables-all'));
         expect(screen.getTextContent()).toContain('Sale page');
         expect(screen.getTextContent()).toContain('prices.csv');
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.somebodyElse'));
         expect(screen.getTextContent()).toContain(t('sessionWork.cameBack.notKept.tooLarge'));
+        expect(screen.findHostByTestId('worker-deliverable:4:problem')?.props.children).toBe(t('sessionWork.cameBack.notKept.requesterCheckout'));
+        expect(screen.getTextContent()).toContain('Ready for review');
         expect(screen.findHostByTestId('worker-deliverable:1:problem')?.props.children).toBe(t('sessionWork.cameBack.notKept.notYours'));
 
         await pressTestInstanceAsync(screen.findHostByTestId('worker-deliverable:0'));

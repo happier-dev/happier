@@ -60,6 +60,8 @@ const notKept = {
   otherRequester: { one: 'Not kept. Somebody else asked for this.', several: 'Not kept. Somebody else asked for these' },
   otherComputer: { one: 'Not kept. It is still on the other computer.', several: 'Not kept. They are still on the other computer' },
   onComputer: { one: 'Not kept. It is still on that computer.', several: 'Not kept. They are still on that computer' },
+  separateUser: { one: 'Not kept. This computer could not read the file as the requester.',
+    several: 'Not kept. This computer could not read the files as the requester' },
   incomplete: { one: 'Not kept. The report wasn’t complete.', several: 'Not kept. The report wasn’t complete' },
 } as const;
 type NotKept = typeof notKept[keyof typeof notKept];
@@ -71,6 +73,7 @@ function notKeptReason(code?: string): NotKept {
     case 'artifact_source_forbidden': return notKept.outside;
     case requesterAccountMismatch: return notKept.otherRequester;
     case sourceOnAnotherComputer: return notKept.otherComputer;
+    case 'filesystem_identity_custody_unavailable': return notKept.separateUser;
     default: return notKept.onComputer;
   }
 }
@@ -252,7 +255,22 @@ export function createWorkflowStepReportSettlement(openPublication: OpenPublicat
   };
 }
 
-export function createWorkflowStepReportPublication(params: PublicationAccount & Readonly<{ machineId: string }>): OpenPublication {
+export async function admitWorkflowCheckoutForSession(
+  readIsolation: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext['read'],
+  context: ActionExecutorContext,
+  ownSessionRunsAsMember?: true,
+) {
+  context.signal?.throwIfAborted();
+  const { allowsGuestCheckoutOnDaemon } = await import('@/daemon/agentIsolation/agentIsolationLaunchPolicy');
+  if (!ownSessionRunsAsMember && context.defaultSessionId && allowsGuestCheckoutOnDaemon(readIsolation())) return null;
+  const { requesterCheckoutUnavailable } = await import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission');
+  return requesterCheckoutUnavailable();
+}
+
+export function createWorkflowStepReportPublication(params: PublicationAccount & Readonly<{
+  machineId: string;
+  admitRequesterArtifactCheckout?: import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout'];
+}>): OpenPublication {
   return async ({ origin, sessionId, runId, recordId, directory }, signal) => {
     const { credentials, accountId } = params;
     const attribution = readWorkflowOriginRequester(origin, sessionId);
@@ -270,7 +288,7 @@ export function createWorkflowStepReportPublication(params: PublicationAccount &
       ...(target.mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx: target.ctx }),
       serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: params.serverHttpBaseUrl,
       rawSession: target.rawSession, getCurrentSessionMetadata: () => session.metadata,
-      admittedRunWorkspace: { runId, directory },
+      admittedRunWorkspace: { runId, directory }, admitRequesterArtifactCheckout: params.admitRequesterArtifactCheckout,
     });
     const context = {
       surface: 'agent' as const, authority: 'account_automation' as const, runtimeAccountId: accountId, runtimeRunId: runId,

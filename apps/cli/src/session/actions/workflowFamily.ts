@@ -1111,6 +1111,7 @@ export function createCliWorkflowFamily(
                 accountId: census.ownerAccountId, credentials: reportCredentials, machineId,
                 serverId: params.serverId ?? projectHomeId, serverIdentityId: params.serverIdentityId,
                 serverHttpBaseUrl: workflowRunServerHttpBaseUrl,
+                admitRequesterArtifactCheckout: params.admitRequesterArtifactCheckout,
               })) } : {}),
               onReviewEntered: createWorkflowRunReviewEntryNotificationHandler({
                 operationContext: params.savedSecretOperationContext,

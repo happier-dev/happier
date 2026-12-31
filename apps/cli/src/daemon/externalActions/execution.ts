@@ -1409,7 +1409,7 @@ resolveServerFeaturesSnapshot?: () =>
         consumeConnectedServiceRecoveryCredit,
         readHostedSessionMetadata,
         ...(apiMachineForSessions ? {
-          admitHostedArtifactLocalRead: (context, ownSessionRunsAsMember) =>
+          admitRequesterArtifactCheckout: (context, ownSessionRunsAsMember) =>
             apiMachineForSessions.admitRequesterArtifactCheckout(context, ownSessionRunsAsMember),
         } : {}),
         ...(requesterRuntime?.resolveExactSessionEncryptionMaterial

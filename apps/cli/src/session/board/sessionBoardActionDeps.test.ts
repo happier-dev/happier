@@ -1072,13 +1072,13 @@ describe('CLI Board Action family', () => {
     { surface: 'agent', networkPolicy: 'allowed' }, { surface: 'session-agent', networkPolicy: 'allowed' },
     { surface: 'cli', networkPolicy: 'allowed' }, { surface: 'admitted-cli', networkPolicy: 'allowed' },
     { surface: 'agent', networkPolicy: 'off' },
-  ] as const)('publishes a confined workspace folder through the composed $surface Session Action with $networkPolicy network policy without creating an Artifact', async ({ surface, networkPolicy }) => {
+  ] as const)('checks checkout custody for a confined workspace folder through the composed $surface Session Action with $networkPolicy network policy', async ({ surface, networkPolicy }) => {
     accountSettingsBody = { ...allowedVisualPolicy, agentHtmlNetworkPolicy: networkPolicy };
     const directory = await mkdtemp(join(tmpdir(), 'happier-session-html-'));
     try {
       const sessionId = 'c111111111111111111111111';
       const metadata = createTestMetadata({ path: directory, machineId: 'machine-one' });
-      await updateMachineRegistration(() => ({ machineId: 'machine-one' }));
+      await updateMachineRegistration(() => ({ machineId: 'machine-one', accountId: 'account' }));
       const token = surface === 'session-agent' ? 'runner-session-token' : `fixture.${Buffer.from(JSON.stringify({ sub: 'account',
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null };
@@ -1133,6 +1133,13 @@ describe('CLI Board Action family', () => {
         try {
           await runtime.mcp.connect(hostTransport); await client.connect(agentTransport);
           const result = await client.callTool({ name: 'action_execute', arguments: { actionId: 'session.board.item.upsert', input } });
+          if (surface === 'session-agent') {
+            // This Session-only host has neither an Account identity nor an authenticated checkout answer from the daemon.
+            expect(result.isError).toBe(true);
+            expect(readToolResult(result)).toMatchObject({ errorCode: 'filesystem_identity_custody_unavailable' });
+            expect(writes).toEqual([]);
+            return;
+          }
           expect(result.isError, JSON.stringify(result)).not.toBe(true);
           expect(readToolResult(result)).toMatchObject({ itemDestination: 'transcript', result: { outcome: 'created' } });
           if (networkPolicy === 'off') expect(readToolResult(result)).toMatchObject({

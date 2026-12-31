@@ -16423,6 +16423,13 @@ export async function startDaemonSessionControlRuntime(
                     && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent() }) : null;
               return facts ? { ok: true as const, result: { kind: 'admitted_facts' as const, facts } } : unavailable;
             }
+            if (operation.kind === 'admitted_facts.read' && operation.demand.kind === 'guest_checkout') {
+              if (!trackedSession || request.context.executionRunSnapshotId || context.signal?.aborted) return unavailable;
+              const { allowsGuestCheckoutOnDaemon } = await import('../agentIsolation/agentIsolationLaunchPolicy');
+              const allowed = trackedSession.commandSecretCustody?.kind !== 'member'
+                && allowsGuestCheckoutOnDaemon(params.agentIsolation?.read());
+              return { ok: true, result: { kind: 'admitted_facts', facts: { kind: 'guest_checkout', allowed } } };
+            }
             if (operation.kind === 'admitted_facts.read' && operation.demand.kind === 'guest_session_follow_source') {
               if (!trackedSession || request.context.executionRunSnapshotId) return unavailable;
               const { readGuestSessionFollowSourceProjection } = await import('../agentRuntime/readGuestSessionFollowSourceProjection');

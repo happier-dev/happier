@@ -137,6 +137,21 @@ export async function readCurrentMachineSignInForRunner(
     ? response.result.facts.token : null;
 }
 
+/** Read the checkout policy from this runner's daemon for an already admitted guest read. */
+export async function readCurrentRunnerGuestCheckoutPermission(sessionId: string, signal?: AbortSignal): Promise<boolean> {
+  const path = sessionProcessEnvironment()[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return false;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    signal,
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'admitted_facts.read', demand: { kind: 'guest_checkout' } } }),
+  });
+  return response?.ok === true && response.result.kind === 'admitted_facts'
+    && response.result.facts.kind === 'guest_checkout' && response.result.facts.allowed;
+}
+
 /** Ask this runner's daemon for the first bounded projection and its prepared source key. */
 export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessionFollowSourceProjection = async ({
   destinationSessionId: sessionId, projection, signal,

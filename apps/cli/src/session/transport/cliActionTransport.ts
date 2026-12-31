@@ -1,4 +1,4 @@
-import { readActiveMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import { homedir } from 'node:os';
@@ -154,12 +154,8 @@ export function createCliSessionActionTransport(
 
   const readCurrentMachineControlIdentity = async (): Promise<CurrentMachineControlIdentity> => {
     currentMachineControlIdentityPromise ??= (async () => {
-      let machineId: string | null = null;
-      try {
-        machineId = await readActiveMachineId();
-      } catch {
-        machineId = null;
-      }
+      const registration = await readMachineRegistration().catch(() => null);
+      const machineId = registration ? resolveRegisteredMachineId(registration) : null;
 
       let host: string | null = null;
       try {
@@ -171,6 +167,7 @@ export function createCliSessionActionTransport(
 
       return {
         machineId,
+        custodianAccountId: registration?.accountId,
         host,
         homeDir: normalizeStringValue(homedir()),
       };

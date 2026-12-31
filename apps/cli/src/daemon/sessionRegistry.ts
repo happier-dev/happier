@@ -576,10 +576,14 @@ async function readLatestSessionMarker(sessionId: string): Promise<DaemonSession
 
 /** Read the Session's admitted native placement. A current runner supersedes an earlier stopped record. */
 export async function readOwnSessionMemberPlacement(sessionId: string, requester: RequesterWorkAttributionV1): Promise<boolean> {
+  return matchesSessionMemberPlacement(await readSessionMemberPlacement(sessionId), requester);
+}
+
+/** The native placement of the selected workspace, without changing its admitted requester. */
+export async function readSessionMemberPlacement(sessionId: string): Promise<RequesterWorkAttributionV1 | undefined> {
   const marker = await readLatestSessionMarker(sessionId);
-  const recorded = marker ? projectSessionMemberPlacement(marker)
+  return marker ? projectSessionMemberPlacement(marker)
     : (await readStoppedSessionRecordFile(stoppedSessionRecordPath(sessionId)))?.memberPlacement;
-  return matchesSessionMemberPlacement(recorded, requester);
 }
 
 function matchesSessionMemberPlacement(recorded: RequesterWorkAttributionV1 | undefined, requester: RequesterWorkAttributionV1): boolean {

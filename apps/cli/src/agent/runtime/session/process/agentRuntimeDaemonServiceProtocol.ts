@@ -254,6 +254,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
   /** The sign-in this computer has now; a guest's Session connects with the computer's. */
   z.strictObject({ kind: z.literal('machine_sign_in') }),
+  z.strictObject({ kind: z.literal('guest_checkout') }),
   z.strictObject({ kind: z.literal('guest_session_follow_source'), projection: SessionFollowSourceProjectionRequestV1Schema }),
   /** The key of an encrypted Discussion a guest's Session was invited to after it started. */
   z.strictObject({ kind: z.literal('guest_session_discussion_key'), discussionId: z.string().check(z.minLength(1)) }),
@@ -315,6 +316,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
   z.strictObject({ kind: z.literal('machine_sign_in'), token: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('guest_checkout'), allowed: z.boolean() }),
   z.strictObject({
     kind: z.literal('guest_session_follow_source'),
     projection: SessionFollowSourceProjectionResponseV1Schema,

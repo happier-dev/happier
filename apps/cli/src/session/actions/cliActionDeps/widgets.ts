@@ -37,7 +37,6 @@ import type { readActiveConnectedAccountCatalog } from '@/settings/connectedAcco
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission, CliAdmittedProjectRowsReader } from './projectAdmission';
 import { requiresManagedSessionWorkspace } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import type { ArtifactWorkspaceCaller } from '../publishArtifactFromWorkspaceFile';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
@@ -51,20 +50,13 @@ export type CliWidgetActionDeps = Pick<ActionExecutorDeps, 'widgetAccountScope' 
 }>;
 export function createCliWidgetActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'explicitMachineId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey' | 'isCredentialCurrent' | 'machineActionDirectTargetTransport' | 'resolveExactSessionEncryptionMaterial' | 'resolveServerFeaturesSnapshot' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId' | 'serverIdentityId' | 'token'>,
-  { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, requireLocalPromptActionMachine, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId }: Readonly<{
+  { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId }: Readonly<{
     callMachineAction: CliMachineActionCall;
     exactHome: CliActionExactHomeTarget;
     homeAccountId: string | null;
     isSameActionHomeId: (serverId: string) => boolean;
     normalizeStringValue: (value: unknown) => string | null;
     readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView> | null;
-    requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
-    ok: true;
-  }> | Readonly<{
-    ok: false;
-    errorCode: 'machine_not_found';
-    error: 'machine_not_found';
-  }>>;
     resolveCurrentSessionValue: (key: 'path' | 'host' | 'machineId', signal?: AbortSignal) => Promise<string | null>;
     resolveProjectHomeIdentity: CliProjectAdmission["resolveProjectHomeIdentity"];
     readAdmittedProjectRows: CliAdmittedProjectRowsReader;
@@ -74,7 +66,7 @@ export function createCliWidgetActionDeps(
     code: string;
     candidates?: string[];
   }>>;
-    resolveWorkspacePublishCaller: (context: ActionExecutorContext) => Promise<ArtifactWorkspaceCaller | null>;
+    resolveWorkspacePublishCaller: import("../publishArtifactFromWorkspaceFile").ResolveWorkspacePublishCaller;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     sessionContentCredentials: CliActionDepsParams["credentials"];
     todoHomeBaseUrl: string;
@@ -253,8 +245,10 @@ export function createCliWidgetActionDeps(
       const machineId = normalizeStringValue(transport.rawSession.machineId) ?? normalizeStringValue(metadata.machineId);
       const candidatePath = normalizeStringValue(metadata.path) ?? normalizeStringValue(transport.rawSession.path) ?? '';
       const directory = machineId ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath : null;
-      if (!machineId || !directory || !(await requireLocalPromptActionMachine(machineId)).ok) return null;
-      return { sessionId, machineId, directory, requiresManagedTarget: requiresManagedSessionWorkspace(metadata) };
+      if (!machineId || !directory) return null;
+      return await resolveWorkspacePublishCaller(context, {
+        explicitWorkspace: { sessionId, machineId, directory, requiresManagedTarget: requiresManagedSessionWorkspace(metadata) },
+      });
     },
     ...(params.resolveExactSessionEncryptionMaterial ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial } : {}),
     ...(params.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),

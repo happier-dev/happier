@@ -33,6 +33,14 @@ export type FilesystemEffectFailure = Readonly<{
   details: FilesystemEffectFailureDetailsV1;
 }>;
 
+export function requesterCheckoutUnavailable(): FilesystemEffectFailure {
+  return {
+    errorCode: 'filesystem_identity_custody_unavailable',
+    error: 'Requester-bound filesystem IO is unavailable on this Machine',
+    details: { reason: 'requester_identity_unavailable' },
+  };
+}
+
 export type FilesystemEffectRequester = Readonly<{
   identity: HostRequesterExecutionIdentity;
   /** Demand-only projection of the host's Workspace execution policy. */
@@ -146,10 +154,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
   restoreManagedWorkspaceTarget?: (workspace: NonNullable<WorkspaceSourcePlacement['workspace']>,
     context: FilesystemEffectSessionContext | undefined) => Promise<WorkspaceSource | null>;
 }> = {}): FilesystemEffectAdmission {
-  const unavailable = {
-    errorCode: 'filesystem_identity_custody_unavailable' as const,
-    error: 'Requester-bound filesystem IO is unavailable on this Machine',
-  };
+  const unavailable = requesterCheckoutUnavailable();
   const refuse = (
     reason: Exclude<FilesystemEffectFailureDetailsV1['reason'], 'upload_size_limit'>,
     branch?: Readonly<{ branch: 'context' | 'identity' | 'placement' | 'native'; [fact: string]: string | boolean }>,

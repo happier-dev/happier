@@ -732,7 +732,7 @@ export type RetainWorkflowBrowserRules = (
 
 export type ActionExecutorContext = Readonly<{
   /** Workspace prepared by the receiving daemon for this execution. */
-  admittedArtifactWorkspace?: Readonly<{ sessionId: string; machineId: string; directory: string; requiresManagedTarget: boolean; ownSessionRunsAsMember?: true }>;
+  admittedArtifactWorkspace?: Readonly<{ sessionId: string; machineId: string; directory: string; requiresManagedTarget: boolean }>;
   /** The executed preparation an approved Browser effect must still find alive. */
   preparedBrowserRules?: BrowserRequestRulesV1;
   /** The originating App card must deliver its marked question through the active Session. */

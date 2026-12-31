@@ -132,7 +132,8 @@ import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
-import { createWorkflowStepReportPublication } from './workflowStepReports';
+import { admitWorkflowCheckoutForSession, createWorkflowStepReportPublication } from './workflowStepReports';
+import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { bindKeptStartToCredentials, bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { retainWorkflowRequesterCredentials } from './requesterCustody';
@@ -508,6 +509,11 @@ async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>,
   return { run, messages, steps };
 }
 
+const admitWorkflowCheckoutWithIsolationOff: NonNullable<CliActionDepsParams['admitRequesterArtifactCheckout']> =
+  (context, runsAsMember) => admitWorkflowCheckoutForSession(() => ({
+    enabled: false, status: { kind: 'disabled' }, workspaceRoots: [],
+  }), context, runsAsMember);
+
 /** This computer's own coordinator for a Run with the guest's credentials, over the Home's Run storage. */
 async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixture>>, credentials: StoredCredentials,
   storage: ReturnType<typeof createWorkflowRunStorageTestkit>, onMessage: (sessionId: string, input: SessionPendingEnqueueByMachineRequestV1) => void | Promise<void>,
@@ -524,7 +530,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
   await (await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
     resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry() }) })).release();
   const coordinate = createProductionDaemonWorkflowRuntime({ credentials, accountId: 'bob',
-    serverId: configuration.activeServerId }).createCoordinatorForMachine({
+    serverId: configuration.activeServerId, admitWorkflowCheckout: admitWorkflowCheckoutWithIsolationOff }).createCoordinatorForMachine({
       machineId, serverIdentityId: homeId, installationIdentity: f.installation,
       requesterWorkAttributionV1: { serverId: homeId, accountId: 'bob', machineId, installationId: f.installation.installationId },
       // This computer can't read the guest's Settings, so their Run brings none.
@@ -1699,7 +1705,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
     { scenario: 'records the selected Agent’s native launch refusal', refused: true },
     { scenario: 'resumes a due schedule after admitting the first input', refused: false, restart: true },
     { scenario: 'keeps one encrypted guest file after the step Session finishes and the daemon restarts', refused: false, restart: true, report: true },
-    { scenario: 'reattaches a finished Session through the Run resume Action and keeps its report', refused: false, restart: true, report: true, reattach: true },
+    { scenario: 'reattaches a finished guest Session without a daemon checkout answer and keeps the text', refused: false, restart: true, report: true, reattach: true },
   ])('$scenario', async ({ refused, restart, report, reattach }) => {
     await withGuestRun('guest', async f => {
       const { installationId } = f.installation;
@@ -1820,7 +1826,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
             });
             const recover = () => runWithServerHttpBaseUrl('http://home.test', async () => {
               const recovery = createProductionDaemonWorkflowRuntime({ credentials, accountId: 'bob',
-                serverId: configuration.activeServerId }).createRecoveryForMachine({
+                serverId: configuration.activeServerId, admitWorkflowCheckout: admitWorkflowCheckoutWithIsolationOff }).createRecoveryForMachine({
                 machineId, serverIdentityId: homeId, installationIdentity: f.installation,
                 requesterWorkAttributionV1: { serverId: homeId, accountId: 'bob', machineId, installationId },
                 machineAdmissionTransport: async () => { throw new Error('Recovery cannot admit another input'); },
@@ -1849,6 +1855,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
               }));
               expect(result, JSON.stringify(result)).toMatchObject({ intent: 'recovery_required' });
               expect(storage.rowById(step.index.id)?.index.lifecycle).toBe('completed');
+              expect(artifacts.rows.size).toBe(0);
+              expect(readSteps()).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
+                result: `Guest work is ready\n${path}: Not kept. This computer could not read the file as the requester.`,
+              }) }));
+              return;
             } else {
               await recover();
             }
@@ -1875,7 +1886,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
             expect(opened && readArtifactReturnedV1(opened.artifact.header)).toMatchObject({ by: { kind: 'workflow_run', id: runId, sessionId } });
             expect(readSteps()).toContainEqual(expect.objectContaining({ kind: 'available', content: expect.objectContaining({
               execution: { kind: 'session', sessionId, localInputId: localId },
-              result: reattach ? `Guest work is ready\n${path}, version 1 (Artifact ${artifactId})` : expect.stringContaining(artifactId),
+              result: expect.stringContaining(artifactId),
             }) }));
             await expect(read('alice', ownerSecret)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
             await expect(read('bob', secrets.later)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });

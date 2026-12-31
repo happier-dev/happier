@@ -2694,6 +2694,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 }
 
 export type WorkflowProductionExecutionDeps = Readonly<{
+  admitWorkflowCheckout?: import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout'];
   credentials: StoredCredentials;
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   sessionStartup?: import('./sessionStepExecutor').WorkflowSessionStartup;
@@ -5260,7 +5261,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
     };
     const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
-      ...reportAccount, machineId: params.machineId,
+      ...reportAccount, machineId: params.machineId, admitRequesterArtifactCheckout: params.execution.admitWorkflowCheckout,
     }));
     const acceptedCause = automationOrigin?.cause;
     const chartSource = claim.sharedChartCheckArtifactId

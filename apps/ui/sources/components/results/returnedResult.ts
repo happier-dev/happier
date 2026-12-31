@@ -57,6 +57,7 @@ function describeNotKept(code: string): string {
         case 'artifact_source_transfer_failed': return t('sessionWork.cameBack.notKept.unreachable');
         case 'permission_denied':
         case 'requester_account_context_unavailable': return t('sessionWork.cameBack.notKept.somebodyElse');
+        case 'filesystem_identity_custody_unavailable': return t('sessionWork.cameBack.notKept.requesterCheckout');
         case 'artifact_encryption_material_unavailable':
         case 'account_encryption_mode_unavailable': return t('sessionWork.cameBack.notKept.locked');
         case 'download_too_large': return t('sessionWork.cameBack.notKept.tooLarge');

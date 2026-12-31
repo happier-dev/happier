@@ -40,22 +40,15 @@ type RoleSettingsCustody = Readonly<{
 
 export function createCliArtifactsActionDeps(
   params: Pick<CliActionDepsParams, 'machineActionDirectTargetTransport' | 'onPublicLinkIssued' | 'consumeArtifactSignedInLinkSecret' | 'onArtifactSignedInLinkOpened' | 'credentials' | 'happyHomeDir' | 'isCredentialCurrent' | 'savedSecretOperationContext' | 'serverHttpBaseUrl' | 'serverId'
-    | 'serverIdentityId' | 'admitHostedArtifactLocalRead'>,
-  { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent, projectHomeAdmission }: Readonly<{
+    | 'serverIdentityId'>,
+  { artifactCallerContext, callMachineAction, homeAccountId, roleSettingsCustody, createRoleSettingsCustody, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleArtifactStore, readWidgetTitles, widgetAccountScope, isWidgetScopeCurrent, projectHomeAdmission }: Readonly<{
     artifactCallerContext: (context: ActionExecutorContext) => ActionExecutorContext;
     callMachineAction: CliMachineActionCall;
     homeAccountId: string | null;
     roleSettingsCustody: RoleSettingsCustody;
     createRoleSettingsCustody: (operation: CliActionDepsParams['savedSecretOperationContext']) => RoleSettingsCustody;
-    requireLocalPromptActionMachine: (machineId: string) => Promise<Readonly<{
-    ok: true;
-  }> | Readonly<{
-    ok: false;
-    errorCode: 'machine_not_found';
-    error: 'machine_not_found';
-  }>>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
-    resolveWorkspacePublishCaller: (context: ActionExecutorContext, reviewedWorkspaceSessionId?: string, hostedPublication?: boolean) => Promise<import("../publishArtifactFromWorkspaceFile").ArtifactWorkspaceCaller | null>;
+    resolveWorkspacePublishCaller: import("../publishArtifactFromWorkspaceFile").ResolveWorkspacePublishCaller;
     roleArtifactStore: ReturnType<typeof createCredentialedAccountArtifactStore> | undefined;
     readWidgetTitles: CliWidgetActionDeps['readWidgetTitles'];
     widgetAccountScope: NonNullable<ActionExecutorDeps['widgetAccountScope']>;
@@ -118,10 +111,10 @@ export function createCliArtifactsActionDeps(
     const forbidden = () => createActionExecuteFailureError({
       ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden',
     });
-    const caller = await resolveWorkspacePublishCaller(context, undefined, true);
+    const caller = await resolveWorkspacePublishCaller(context, { hostedPreparation: true });
     if (!caller?.sessionId) throw forbidden();
     const placement = { sessionId: caller.sessionId, machineId: caller.machineId,
-      requiresManagedTarget: caller.requiresManagedTarget === true, ownSessionRunsAsMember: caller.ownSessionRunsAsMember };
+      requiresManagedTarget: caller.requiresManagedTarget === true };
     if (context.approvedActionReplay?.artifactId) {
       // The approval owner verifies the prepared folder. The registry now supplies only where to reach it.
       if (!input.workspace || input.workspace.machineId !== caller.machineId) throw forbidden();
@@ -285,20 +278,9 @@ export function createCliArtifactsActionDeps(
             } });
         }, resolvePublishCaller: async (context, workspace) => {
           if (foreignHost && args.actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 && !('returnPublication' in args && args.returnPublication)) {
-            const admitted = context.admittedArtifactWorkspace;
-            if (!admitted) throw createActionExecuteFailureError({
-              ok: false, errorCode: 'artifact_source_forbidden', error: 'artifact_source_forbidden',
-            });
-            return { ...admitted, admitLocalRead: async () => {
-              const admit = params.admitHostedArtifactLocalRead;
-              const failure = admit ? await admit(context, admitted.ownSessionRunsAsMember) : {
-                errorCode: 'filesystem_identity_custody_unavailable',
-                error: 'Requester-bound filesystem IO is unavailable on this Machine',
-                details: { reason: 'requester_identity_unavailable' },
-              };
-              if (failure) throw createActionExecuteFailureError({ ok: false, ...failure });
-            } };
+            return await resolveWorkspacePublishCaller(context, { hostedEffect: true });
           }
+          const write = args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1;
           if (!workspace) {
             // The person's own typed command may name one of their Sessions. It only says where: the request stays theirs.
             const localTerminal = !configuration.isDaemonProcess && isOriginalCliActionContext(context)
@@ -308,17 +290,18 @@ export function createCliArtifactsActionDeps(
               && (isTypedTerminalCommand(context, ARTIFACT_EXPORT_ACTION_ID_V1)
                 || isHomeAdmittedPresentUserHostInvocation(context, ARTIFACT_EXPORT_ACTION_ID_V1));
             if (!context.approvedActionReplay && (localTerminal || signedCliExport)) {
-              return await resolveWorkspacePublishCaller({ ...context, actionCaller: { kind: 'host' } }, context.defaultSessionId ?? undefined);
+              return await resolveWorkspacePublishCaller({ ...context, actionCaller: { kind: 'host' } }, { reviewedWorkspaceSessionId: context.defaultSessionId ?? undefined, write });
             }
             const origin = context.approvedActionReplay?.origin;
             const reviewedWorkspaceSessionId = (args.actionId === ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1
               || args.actionId === ARTIFACT_EXPORT_ACTION_ID_V1)
               && origin?.caller.kind === 'host' && origin.accountId === homeAccountId
               ? origin.sessionId : undefined;
-            return await resolveWorkspacePublishCaller(context, reviewedWorkspaceSessionId);
+            return await resolveWorkspacePublishCaller(context, { reviewedWorkspaceSessionId, write });
           }
-          if (!(await requireLocalPromptActionMachine(workspace.machineId)).ok) return null;
-          return { machineId: workspace.machineId, rootPath: workspace.rootPath, directory: workspace.rootPath };
+          return await resolveWorkspacePublishCaller(context, { write,
+            explicitWorkspace: { machineId: workspace.machineId, rootPath: workspace.rootPath, directory: workspace.rootPath },
+          });
         },
         forwardWorkspacePublication: async (input, context, signal) => {
           // The existing Machine Action owns acquisition and publication. Never

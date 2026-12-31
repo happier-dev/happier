@@ -398,6 +398,7 @@ export async function requestActionRun(
 
 /** Production composition; the Automation worker remains the claim owner. */
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
+  admitWorkflowCheckout?: import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout'];
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   admissionDrain?: DaemonAdmissionDrain;
   secretSources?: import('@/plugins/runtime/lifecycle/contributions/targetSecretSources').TargetSecretSourcesV1;
@@ -805,6 +806,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return snapshot.workspaceRefs;
         },
         execution: {
+          admitWorkflowCheckout: params.admitWorkflowCheckout,
           action: {
             executor: { requestApprovalForAdmittedInvocation: actionExecutor.requestApprovalForAdmittedInvocation,
               // Opening a Session starts an Agent, so a token's start is carried as for an Agent step. Code steps come here too.
@@ -1075,7 +1077,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         prepareStepReport: createWorkflowStepReportPreparation((publication, signal) =>
           createWorkflowStepReportPublication({
             accountId: params.accountId, credentials: params.credentials, machineId: input.machineId, serverId, serverIdentityId: input.serverIdentityId,
-            serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+            serverHttpBaseUrl: resolveServerHttpBaseUrl(), admitRequesterArtifactCheckout: params.admitWorkflowCheckout,
           })(publication, signal)),
         cleanupTerminalRun: async cleanup => await cleanupTerminalRunLocalServices({
           ...cleanup,

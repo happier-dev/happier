@@ -1051,12 +1051,17 @@ export async function startDaemon(
       const viewFacts = await browserTryItViewReader?.(view) ?? { actions: [], recordings: [] };
       return { ...viewFacts, ...(machineName ? { machineName } : {}) };
     };
+    const admitWorkflowCheckout: NonNullable<import('@/session/actions/cliActionDeps/types').CliActionDepsParams['admitRequesterArtifactCheckout']> =
+      async (context, ownSessionRunsAsMember) => {
+        const { admitWorkflowCheckoutForSession } = await import('./workflows/workflowStepReports');
+        return admitWorkflowCheckoutForSession(agentIsolation.read, context, ownSessionRunsAsMember);
+      };
     const getWorkflowRuntime = externalActionAccountId
       ? async (scope?: Readonly<{ credentials: StoredCredentials; accountId: string; serverId: string; machineOwnRuntime?: true }>) => {
           const { createProductionDaemonWorkflowRuntime } = await import('./workflows/daemonRuntime');
           if (scope) {
             return createProductionDaemonWorkflowRuntime({ ...scope, machineOwnerAccountId: externalActionAccountId,
-              secretSources: authoritativeSecretSources, admissionDrain, readTryItView });
+              secretSources: authoritativeSecretSources, admissionDrain, readTryItView, admitWorkflowCheckout });
           }
           return workflowRuntime ??= createProductionDaemonWorkflowRuntime({
             secretSources: authoritativeSecretSources,
@@ -1067,6 +1072,7 @@ export async function startDaemon(
             admissionDrain,
             machineOwnRuntime: true,
             readTryItView,
+            admitWorkflowCheckout,
           });
         }
       : null;

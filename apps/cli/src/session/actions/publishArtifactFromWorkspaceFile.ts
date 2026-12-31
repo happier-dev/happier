@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { assembleArtifactHtmlBundleV1, isArtifactHtmlBundleEntrypointV1, prepareArtifactWorkspaceFileV1 } from '@happier-dev/protocol/artifacts/artifactWorkspaceFileV1';
@@ -20,11 +21,30 @@ import { runWithWorkspaceSourceDemand, selectWorkspaceSource, type WorkspaceSour
 export type ArtifactSessionWorkspaceCaller = Readonly<{
   sessionId: string; machineId: string; directory: string; runId?: string; rootPath?: never;
   requiresManagedTarget?: boolean;
-  ownSessionRunsAsMember?: true;
+  confineRunTo?: string;
   admitLocalRead?: () => Promise<void>;
 }>;
 export type ArtifactWorkspaceCaller = ArtifactSessionWorkspaceCaller
-  | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never }>;
+  | Readonly<{ rootPath: string; machineId: string; directory: string; sessionId?: never; runId?: never; admitLocalRead?: () => Promise<void> }>;
+
+export type ResolveWorkspacePublishCaller = (
+  context: import('@happier-dev/protocol').ActionExecutorContext,
+  options?: Readonly<{
+    reviewedWorkspaceSessionId?: string;
+    hostedPreparation?: true;
+    hostedEffect?: true;
+    explicitWorkspace?: ArtifactWorkspaceCaller;
+    write?: boolean;
+  }>,
+) => Promise<ArtifactWorkspaceCaller | null>;
+
+export async function resolveConfinedArtifactRunDirectory(parent: string, directory: string, resolvePath: WorkspaceSource['realpath']) {
+  const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
+  const [parentPath, runPath] = await Promise.all([resolvePath(parent), resolvePath(directory)]).catch(() => { throw forbidden(); });
+  const inside = relative(parentPath, runPath);
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) throw forbidden();
+  return runPath;
+}
 
 type ArtifactWorkspaceDestination = Readonly<{
   caller: ArtifactSessionWorkspaceCaller;
@@ -133,15 +153,18 @@ export async function readArtifactWorkspaceFile(params: ReadArtifactWorkspaceFil
 async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, workspace: WorkspaceSource) {
   const forbidden = () => Object.assign(new Error('artifact_source_forbidden'), { code: 'artifact_source_forbidden' });
   if (params.path.split(/[\\/]/u).includes('..')) throw forbidden();
-  if (workspace.kind === 'local' && params.caller.sessionId) await params.caller.admitLocalRead?.();
-  const authorized = validatePath(params.path, params.caller.directory, [],
-    { kind: 'restrictedRoots', roots: [params.caller.directory] });
+  if (workspace.kind === 'local' || (params.caller.sessionId && params.caller.confineRunTo)) await params.caller.admitLocalRead?.();
+  const directory = params.caller.sessionId && params.caller.confineRunTo
+    ? await resolveConfinedArtifactRunDirectory(params.caller.confineRunTo, params.caller.directory, realpath)
+    : params.caller.directory;
+  const authorized = validatePath(params.path, directory, [],
+    { kind: 'restrictedRoots', roots: [directory] });
   if (!authorized.valid || !authorized.resolvedPath) throw forbidden();
   const sourcePath = authorized.resolvedPath;
-  const sourceRelativePath = relative(params.caller.directory, sourcePath);
+  const sourceRelativePath = relative(directory, sourcePath);
   // Realpath containment alone allows in-root symlinks. Publication refuses every link
   // component within the proven root rather than copying a link's mutable destination.
-  let componentPath = params.caller.directory;
+  let componentPath = directory;
   let sourceStats = await workspace.lstat(componentPath);
   if (sourceStats.isSymbolicLink()) throw forbidden();
   for (const component of sourceRelativePath.split(sep).filter(Boolean)) {
@@ -167,7 +190,7 @@ async function readArtifactFromSource(params: ReadArtifactWorkspaceFileInput, wo
   try {
     const readFile = async (path: string) => {
       params.signal?.throwIfAborted();
-      const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: params.caller.directory,
+      const resolved = await resolveWorkspaceFileDownloadSource({ workingDirectory: directory,
         path, asZip: false, confinedToWorkingDirectory: true });
       if (!resolved.success) {
         if (resolved.errorCode === 'not_found') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });

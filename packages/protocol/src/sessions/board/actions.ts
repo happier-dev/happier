@@ -1,3 +1,4 @@
+import { FilesystemEffectFailureDetailsV1Schema } from '../../machines/filesystemFailure.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z, type core } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -654,6 +655,12 @@ export const SessionBoardActionFailureV1Schema = lazyZodSchema(() => z.union([
   BoardFeatureFailureV1Schema,
   BoardUpdateRequiredFailureV1Schema,
   z.strictObject({
+    ok: z.literal(false),
+    errorCode: z.literal('filesystem_identity_custody_unavailable'),
+    error: z.literal('filesystem_identity_custody_unavailable'),
+    details: FilesystemEffectFailureDetailsV1Schema,
+  }),
+  z.strictObject({
     ok: z.literal(false), errorCode: z.literal('outcome_unknown'), error: z.literal('outcome_unknown'),
     details: SessionBoardOutcomeUnknownDetailsV1Schema,
   }),
@@ -967,6 +974,12 @@ function parseBoardFailure(
     return { success: false };
   }
   const errorCode = result.errorCode;
+  if (errorCode === 'filesystem_identity_custody_unavailable' && actionId === 'session.board.item.upsert') {
+    const details = readSchema(FilesystemEffectFailureDetailsV1Schema).safeParse(result.details);
+    return details.success
+      ? { success: true, kind: 'failure', data: { ok: false, errorCode, error: errorCode, details: details.data } }
+      : { success: false };
+  }
   const parsedSessionBoardErrorCode = SessionBoardErrorCodeSchema.safeParse(errorCode);
   if (parsedSessionBoardErrorCode.success) {
     const errorCode = parsedSessionBoardErrorCode.data;

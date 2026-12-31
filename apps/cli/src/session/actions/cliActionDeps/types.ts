@@ -214,6 +214,7 @@ export type MachineActionDirectTargetTransport = Readonly<{
 
 export type CurrentMachineControlIdentity = Readonly<{
   machineId: string | null;
+  custodianAccountId?: string;
   host: string | null;
   homeDir: string | null;
 }>;
@@ -242,7 +243,7 @@ export type CliActionDepsParams = Readonly<{
   /** The terminal's one-line Session list has no resume-status column. */
   includeSessionListResumeStatus?: boolean;
   /** Workspace fixed by the host at Run admission, never by the report. */
-  admittedRunWorkspace?: Readonly<{ runId: string; directory: string }>;
+  admittedRunWorkspace?: Readonly<{ runId: string; directory: string; ownRunRunsAsMember?: true }>;
   token: string;
   /** The installed sign-in behind a call that holds no keys. It seals a held Action for its person, and makes the
    * Session a proven limited API token may start. */
@@ -280,7 +281,7 @@ export type CliActionDepsParams = Readonly<{
   decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: ConnectedAccountAuthenticationActionPorts;
   readHostedSessionMetadata?: import('../resolveCliActionCallerSession').ReadHostedSessionMetadata;
-  admitHostedArtifactLocalRead?: import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission').FilesystemEffectAdmission['admitRequesterCheckout'];
+  admitRequesterArtifactCheckout?: import('@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission').FilesystemEffectAdmission['admitRequesterCheckout'];
   consumeConnectedServiceRecoveryCredit?: import('../connectedServiceActionDeps').ConsumeConnectedServiceActionRecoveryCredit;
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
