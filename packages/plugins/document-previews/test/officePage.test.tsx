@@ -1162,6 +1162,48 @@ it('says that the change is undone only once the restored letter is drawn, also 
     expect(page.view().typing!.get().drafts).toMatchObject([{ typed: 'Unsaved' }]);
 });
 
+it('says that the change is undone only once the restored letter is drawn when Undo was pressed before the changed one stood there', async () => {
+    const page = await setup('text');
+    page.options.file = { ...file, format: 'docx' };
+    page.action.mockResolvedValueOnce({ kind: 'no_review' });
+    await page.mount();
+    await settle(() => expect(page.view().viewer.status).toBe('ready'));
+    const changed = Promise.withResolvers<void>();
+    const restored = Promise.withResolvers<void>();
+    page.open.mockImplementationOnce(() => changed.promise).mockImplementationOnce(() => restored.promise);
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.changeFile();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockResolvedValueOnce({ kind: 'undone', change });
+    let undo!: Promise<void>;
+    act(() => { undo = page.view().undo(); });
+    await page.changeFile(undefined, 'rev3');
+    await act(async () => { changed.resolve(); });
+    await settle(() => expect(page.open).toHaveBeenCalledTimes(3));
+    expect(page.view().review).toMatchObject({ state: 'prepared', busy: 'undo' });
+    await act(async () => { restored.resolve(); await undo; });
+    expect(page.view().review).toBeNull();
+});
+
+it('offers Undo again by itself, without the old refusal, once the computer that refused it is back', async () => {
+    const page = await setup();
+    page.options.file = { ...file, format: 'docx' };
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.mount();
+    await settle(() => expect(page.view().review?.state).toBe('prepared'));
+    page.action.mockRejectedValueOnce(Object.assign(new Error('not ready'), { code: 'plugin_action_unavailable' }));
+    page.stat.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'machine_offline' });
+    await act(async () => { await page.view().undo(); });
+    expect(page.view()).toMatchObject({ computerAway: true, review: { state: 'prepared', code: 'plugin_action_unavailable' } });
+    page.action.mockResolvedValueOnce({ kind: 'review', state: 'prepared', change });
+    await page.notifyFile();
+    await settle(() => expect(page.view()).toMatchObject({ computerAway: false, review: { state: 'prepared', busy: null } }));
+    expect(page.view().review!.code).toBeUndefined();
+    page.action.mockResolvedValueOnce({ kind: 'undone', change }).mockResolvedValueOnce({ kind: 'no_review' });
+    await act(async () => { await page.view().undo(); });
+    await settle(() => expect(page.view().review).toBeNull());
+});
+
 it('keeps the ready Word viewer visible until the newer edition is drawn', async () => {
     const page = await setup();
     page.options.file = { ...file, source: { ...source, path: 'report.docx' }, format: 'docx' };

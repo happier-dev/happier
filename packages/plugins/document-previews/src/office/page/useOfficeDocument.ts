@@ -319,7 +319,6 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
                     const typedAt = typedWords?.revision === edition.revision ? typedWords.words.at(-1)?.place : undefined;
                     if (typedAt) void adapter.goTo(typedAt).catch(() => undefined);
                 }
-                undoing = null;
                 publish({ viewer: { status: 'ready' }, typing, find: adapter.find ?? null });
                 showReview(review);
             } catch (error) {

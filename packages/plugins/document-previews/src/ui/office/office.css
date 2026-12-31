@@ -117,7 +117,9 @@
 .office-change-rows s { color: var(--o-muted); text-decoration-thickness: 1.5px; }
 .office-change-rows b { font-weight: 600; }
 .office-card-before { flex: 1 0 100%; color: var(--o-quiet); }
-.office-card-problem { flex: 1 0 100%; color: var(--happier-plugin-color-danger); }
+/* Under the words and their answers, never wider than they are. */
+.office-card:has(> .office-card-problem) { flex-wrap: wrap; }
+.office-card-problem { order: 1; flex: 1 0 100%; contain: inline-size; color: var(--happier-plugin-color-danger); }
 .office-card-answers { flex: none; display: flex; gap: 8px; }
 
 /* Said by the page, over whatever stands at its foot. */
@@ -139,6 +141,7 @@
     .office-card .office-card-words { flex: 1 0 100%; box-sizing: border-box; margin: 0 0 4px; padding: 0 4px; }
     .office-card[data-many] .office-card-words { padding: 0; }
     .office-card[data-many] .office-card-place { min-width: 0; }
+    .office-card-problem { order: 0; box-sizing: border-box; padding: 0 4px; }
     .office-card-answers { flex: 1 0 100%; }
     .office-change-list { position: fixed; left: 8px; right: 8px; bottom: 8px; translate: none; width: auto; }
     .office-change-list h2 { display: block; }
