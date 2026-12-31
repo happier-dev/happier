@@ -129,6 +129,7 @@ async function seedEventHeavyTranscript(params: MemoryTestContext & Readonly<{
       content: {
         type: 'output',
         data: {
+          type: 'assistant',
           message: {
             role: 'assistant',
             content: [{ type: 'text', text: `Claude output semantic memory ${params.claudeOutputSentinel}.` }],
@@ -273,10 +274,10 @@ describe('core e2e: memory semantic backfill role-filtered roundtrip', () => {
     });
 
     const eventHeavy = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e', machineId: seeded.machineId }, secret),
     });
     const short = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e', machineId: seeded.machineId }, secret),
     });
     const eventHeavySentinel = randomMemorySentinel('SEMANTIC');
     const legacyNullRoleSentinel = randomMemorySentinel('LEGACY_NULL_ROLE');
@@ -307,6 +308,8 @@ describe('core e2e: memory semantic backfill role-filtered roundtrip', () => {
         indexMode: 'hints',
         backfillPolicy: 'all_history',
         hints: {
+          enabled: true,
+          summarizerRunner: { v: 1, backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, modelId: 'default' },
           updateMode: 'continuous',
           idleDelayMs: 0,
           windowSizeMessages: 16,
