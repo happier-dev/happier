@@ -21,11 +21,11 @@ const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
 afterEach(() => { language.value = 'en'; });
 
 function cron(scheduleExpr: string) {
-    return { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null } } as const;
+    return { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null, timezone: null } } as const;
 }
 
 function interval(everyMs: number) {
-    return { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs } } as const;
+    return { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs, timezone: null } } as const;
 }
 
 describe('formatTriggerSummary', () => {
