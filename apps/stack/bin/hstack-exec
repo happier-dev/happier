@@ -683,6 +683,12 @@ serve() { # checkout-id folder size places needs command...
           const file = process.argv[1] + "/" + name, sum = require("crypto").createHash("sha1").update(fs.readFileSync(file)).digest();
           fs.utimesSync(file, 11e8 + sum.readUInt32BE() % 5e8, 11e8 + sum.readUInt32BE() % 5e8);
         }' "$installed/files"
+      # Its large files that the newest installation has too are links to those: 17 of them held 11 GB on 31 December 2026
+      # where 3 would do. Runs get copies, or links to what they only read.
+      other=$(ls -t "$mirror"/installed-*.ok 2>/dev/null | head -n 1); other=${other%.ok}
+      (cd "$installed" && find . -type f -links 1 -size +200k | while IFS= read -r one; do
+        if cmp -s "$one" "$other/$one"; then ln -f "$other/$one" "$one"; fi
+      done)
       touch "$installed.ok"
     fi
   fi

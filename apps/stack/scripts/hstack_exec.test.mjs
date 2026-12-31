@@ -1417,6 +1417,22 @@ test('a place keeps what the installation made until a run changes it or another
   assert.deepEqual(probe().map(([name, text]) => [name, text]), [['other.js', 'six']]);
 });
 
+test('large files that two installations make alike take room once', { skip }, t => {
+  const { run, write, worker } = checkout(t);
+  write('.gitignore', 'node_modules\nmade/\n');
+  const installs = text => {
+    write('package.json', JSON.stringify({ name: 'root', private: true, scripts: {
+      postinstall: `mkdir -p made; head -c 300000 /dev/zero >made/same; (echo ${text}; cat made/same) >made/own` } }));
+    const result = run('--target=w', '--', 'head', '-n', '1', 'made/own');
+    assert.equal(result.stdout, `${text}\n`, result.stderr);
+  };
+  installs('one'); installs('two');
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  const files = readdirSync(mirrors, { recursive: true }).filter(one => /\/installed-[\d-]+\/files\/made\/\w+$/u.test(one));
+  const room = name => new Set(files.filter(one => one.endsWith(name)).map(one => statSync(join(mirrors, one)).ino)).size;
+  assert.deepEqual([files.length, room('/same'), room('/own')], [4, 1, 2]);
+});
+
 test('an installation that fails or is broken off leaves no folder on the worker', { skip }, t => {
   const { run, write, base, worker } = checkout(t);
   const show = () => run('--target=w', '--', 'cat', 'gone.txt');
