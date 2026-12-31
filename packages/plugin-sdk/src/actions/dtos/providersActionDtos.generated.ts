@@ -107,10 +107,10 @@ export type ProvidersActionInputById = {
         connectionId: string;
         action: 'update';
         deployment?: ActionDtoShape_8a38464082810d9b;
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         roleModels?: Record<string, string> | null | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
         machineId?: string | undefined;
     };
@@ -161,8 +161,8 @@ export type ProvidersActionInputById = {
         application?: ActionDtoShape_60aff03e69a6ecab;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         agentTargetKey: string;
-        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         nativeSource?: ActionDtoShape_1e52173b2f5af9e7;
+        connectedServices?: ActionDtoShape_545fef31e0a5b41d;
         includeDirectMaterialization?: true | undefined;
         includeTeamCredentialRequestPolicySupport?: true | undefined;
         providerConnection?: ActionDtoShape_fb2da1a22384e4c3;

@@ -234,7 +234,6 @@ export type SavedSecretSharingActionInputById = {
                         manualModelsByConnectionId: Record<string, ActionDtoShape_9e08ac7537e827c3[]>;
                         modelVisibilityByRef: Record<string, 'hidden'>;
                         experimentalBindingConfirmations: ActionDtoShape_8390df203952fbbb[];
-                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                         migration?: undefined | {
                             v: 1;
                             completedSources: ({
@@ -264,6 +263,7 @@ export type SavedSecretSharingActionInputById = {
                             }[];
                             migratedAt?: number | undefined;
                         };
+                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                     };
                 };
                 referencedSavedSecretIds: string[];
