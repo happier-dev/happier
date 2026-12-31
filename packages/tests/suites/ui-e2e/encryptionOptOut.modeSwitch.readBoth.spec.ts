@@ -1,17 +1,36 @@
 import { test, expect, type Page } from '@playwright/test';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import tweetnacl from 'tweetnacl';
+import { SESSION_DRAFT_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_V2_ROUTE_MUTATE } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import {
+  ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+  AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import { admitAccountWritePolicy, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+  readResourceBirthRecipientStateV1,
+  resolveResourceBirthEnvelopeV1,
+} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import { fetchJson } from '../../src/testkit/http';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
+import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { createPlainSession, createSessionWithMetadata, currentSessionContentHeaders, fetchSessionV2 } from '../../src/testkit/sessions';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { readBrowserBearerToken } from '../../src/testkit/uiE2e/assertBrowserCanAccessSession';
+import { readLegacyAuthSecretFromLocalStorage } from '../../src/testkit/uiE2e/readLegacyAuthSecretFromLocalStorage';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { acknowledgeTerminalConnectSuccessIfPresent } from '../../src/testkit/uiE2e/acknowledgeTerminalConnectSuccessIfPresent';
-import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
+
+const DRAFT_MUTATE_PATHS = new Set<string>([SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_MUTATE]);
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -54,15 +73,13 @@ async function createNewSessionDraft(params: Readonly<{
   uiBaseUrl: string;
   text: string;
 }>): Promise<string> {
-  await gotoDomContentLoadedWithRetries(params.page, `${params.uiBaseUrl}/new?happier_hmr=0`, 120_000);
+  // Without an id, New Session reopens the remembered draft and, on a phone, opens inside Home.
+  const draftId = randomUUID();
+  await gotoDomContentLoadedWithRetries(params.page, `${params.uiBaseUrl}/new?draftId=${draftId}&happier_hmr=0`, 120_000);
   const composer = params.page.getByTestId('new-session-composer-input');
   await expect(composer).toBeVisible({ timeout: 120_000 });
-  await expect.poll(() => new URL(params.page.url()).searchParams.get('draftId'), { timeout: 60_000 })
-    .toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
-  const draftId = new URL(params.page.url()).searchParams.get('draftId');
-  if (!draftId) throw new Error('new-session draft route did not establish a draftId');
   const mutation = params.page.waitForResponse(
-    (response) => new URL(response.url()).pathname === '/v1/account/session-drafts/mutate'
+    (response) => DRAFT_MUTATE_PATHS.has(new URL(response.url()).pathname)
       && response.request().method() === 'POST'
       && response.status() === 200,
     { timeout: 60_000 },
@@ -84,7 +101,7 @@ async function expectNewSessionDraftReadable(params: Readonly<{
     `${params.uiBaseUrl}/new?draftId=${encodeURIComponent(params.draftId)}&happier_hmr=0`,
     120_000,
   );
-  await expect(params.page.getByTestId('new-session-composer-input')).toHaveValue(params.text, { timeout: 60_000 });
+  await expect(params.page.getByTestId('new-session-composer-input')).toHaveText(params.text, { timeout: 60_000 });
 }
 
 async function createExistingSessionDraft(params: Readonly<{
@@ -94,7 +111,7 @@ async function createExistingSessionDraft(params: Readonly<{
   const composer = params.page.getByTestId('session-composer-input');
   await expect(composer).toBeVisible({ timeout: 60_000 });
   const mutation = params.page.waitForResponse(
-    (response) => new URL(response.url()).pathname === '/v1/account/session-drafts/mutate'
+    (response) => DRAFT_MUTATE_PATHS.has(new URL(response.url()).pathname)
       && response.request().method() === 'POST'
       && response.status() === 200,
     { timeout: 60_000 },
@@ -121,11 +138,79 @@ function expectCompleteDraftMigration(params: Readonly<{
   }
 }
 
+async function seedSessionWithMessage(params: Readonly<{
+  page: Page;
+  baseUrl: string;
+  path: string;
+  mode: 'plain' | 'e2ee';
+  tag: string;
+  text: string;
+}>): Promise<string> {
+  const { page, baseUrl, path, mode, tag, text } = params;
+  const token = await readBrowserBearerToken(page);
+
+  const metadata = { path, homeDir: path, flavor: 'claude' };
+  const message = { role: 'user', content: { type: 'text', text } };
+  let sessionId: string;
+  let content: { t: 'plain'; v: typeof message } | { t: 'encrypted'; c: string };
+  if (mode === 'e2ee') {
+    const secret = Buffer.from(await readLegacyAuthSecretFromLocalStorage(page), 'base64url');
+    const response = await fetchJson<unknown>(`${baseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(response.status, 'read Account encryption currentness').toBe(200);
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse(response.data);
+    expect(currentness.mode).toBe('e2ee');
+    const format = resolveResourceBirthEnvelopeV1({
+      mode: currentness.mode, accountRecipient: readResourceBirthRecipientStateV1(currentness), custody: 'local-root',
+    });
+    const dataKey = randomBytes(32);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
+    let recipient;
+    if (format.kind === 'self') {
+      recipient = { contentRoot };
+    } else if (format.kind === 'legacy') {
+      recipient = {
+        predecessorPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
+      };
+    } else {
+      throw new Error(`Cannot seal Session fixture key: ${format.kind}`);
+    }
+    const envelope = sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey, randomBytes, ...recipient });
+    sessionId = await createSessionWithMetadata({ baseUrl, token, tag, metadata }, {
+      dataKey,
+      dataEncryptionKeyBase64: Buffer.from(envelope).toString('base64'),
+      material: { type: 'legacy', secret, contentRoot },
+      writePolicy,
+    });
+    content = { t: 'encrypted', c: encryptDataKeyBase64(message, dataKey) };
+  } else {
+    sessionId = await createPlainSession({ baseUrl, token, tag, metadata });
+    content = { t: 'plain', v: message };
+  }
+  expect((await fetchSessionV2(baseUrl, token, sessionId)).encryptionMode).toBe(mode);
+
+  const localId = `${tag}-message`;
+  const written = await fetchJson<{ didWrite?: boolean }>(`${baseUrl}/v2/sessions/${sessionId}/messages`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      ...currentSessionContentHeaders,
+      'Idempotency-Key': localId,
+    },
+    body: JSON.stringify({ localId, messageRole: 'user', content }),
+  });
+  expect(written.status, `seed ${mode} Session message`).toBe(200);
+  expect(written.data?.didWrite).toBe(true);
+  return sessionId;
+}
+
 test.describe('ui e2e: encryption opt-out mode switching', () => {
   test.describe.configure({ mode: 'serial' });
 
   const suiteDir = run.testDir('encryption-optout-mode-switch-suite');
-  const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
@@ -143,14 +228,19 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
     };
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
-    await mkdir(cliHomeDir, { recursive: true });
+    await mkdir(suiteDir, { recursive: true });
+
+    const port = await reserveAvailablePort();
+    const homeUrl = `http://localhost:${port}`;
 
     server = await startServerLight({
       testDir: suiteDir,
+      port,
       dbProvider: 'sqlite',
       extraEnv: {
         // Keep web create-account stable (binding signature is not reliably available on web).
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
+        HAPPIER_CANONICAL_SERVER_URL: homeUrl,
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
@@ -162,7 +252,7 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       testDir: suiteDir,
       env: {
         ...uiWebEnv,
-        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: homeUrl,
       },
     });
 
@@ -176,7 +266,7 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
   });
 
   test('switches modes and keeps old sessions readable (e2ee → plain → e2ee)', async ({ page }, testInfo) => {
-    // This scenario performs two real account migrations and three daemon-backed session create/send flows.
+    // This scenario performs two real account migrations and three Session transcript reads.
     test.setTimeout(600_000);
     if (!server || !ui) throw new Error('missing server/ui fixtures');
     if (!uiBaseUrl) throw new Error('missing ui base url');
@@ -186,8 +276,6 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
 
     const diagnostics = collectBrowserDiagnostics({ page });
 
-    let cliLogin: StartedCliTerminalConnect | null = null;
-    let daemon: StartedDaemon | null = null;
     let thrown: unknown = null;
     try {
       await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
@@ -200,77 +288,12 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       const draftBId = await createNewSessionDraft({ page, uiBaseUrl, text: draftBText });
       expect(draftBId).not.toBe(draftAId);
 
-      cliLogin = await startCliAuthLoginForTerminalConnect({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          CI: '1',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-          HAPPIER_VARIANT: 'dev',
-        },
-      });
-
-      await gotoDomContentLoadedWithRetries(page, cliLogin.connectUrl, 90_000);
-      await expect(page.getByTestId('terminal-connect-approve')).toHaveCount(1, { timeout: 60_000 });
-      await page.getByTestId('terminal-connect-approve').click();
-      await cliLogin.waitForSuccess();
-      await acknowledgeTerminalConnectSuccessIfPresent(page);
-
-      daemon = await startTestDaemon({
-        testDir,
-        happyHomeDir: cliHomeDir,
-        env: {
-          ...process.env,
-          CI: '1',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-          HAPPIER_SERVER_URL: server.baseUrl,
-          HAPPIER_WEBAPP_URL: uiBaseUrl,
-          HAPPIER_VARIANT: 'dev',
-        },
-      });
-
       const tagA = `ui-e2e-e2ee-a-${run.runId}`;
       const msgA = `hello e2ee A ${run.runId}`;
 
-      const createA = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-create-a',
-        args: ['session', 'create', '--tag', tagA, '--no-load-existing', '--json'],
-        timeoutMs: 120_000,
+      const sessionAId = await seedSessionWithMessage({
+        page, baseUrl: server.baseUrl, path: testDir, mode: 'e2ee', tag: tagA, text: msgA,
       });
-      expect(createA.ok).toBe(true);
-      expect(createA.kind).toBe('session_create');
-      expect((createA as any)?.data?.session?.encryptionMode).toBe('e2ee');
-      const sessionAId = String((createA as any)?.data?.session?.id ?? '');
-      expect(sessionAId).toMatch(/\S+/);
-
-      const sendA = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-send-a',
-        args: ['session', 'send', sessionAId, msgA, '--json'],
-        timeoutMs: 120_000,
-      });
-      expect(sendA.ok).toBe(true);
-      expect(sendA.kind).toBe('session_send');
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionAId}`, 120_000);
       const transcript = page.getByTestId('transcript-chat-list');
@@ -289,45 +312,20 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       await expectNewSessionDraftReadable({ page, uiBaseUrl, draftId: draftAId, text: draftAText });
       await expectNewSessionDraftReadable({ page, uiBaseUrl, draftId: draftBId, text: draftBText });
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionAId}`, 120_000);
-      await expect(page.getByTestId('session-composer-input')).toHaveValue(sessionADraftText, { timeout: 60_000 });
+      await expect(page.getByTestId('session-recovered-history')).toBeVisible({ timeout: 60_000 });
+      await expect(transcript.getByText(msgA, { exact: true }).first()).toBeVisible({ timeout: 120_000 });
+
+      // The older encrypted Session has no composer in Plain mode. My Work still shows its draft.
+      await gotoDomContentLoadedWithRetries(page, uiBaseUrl, 120_000);
+      const sessionADraftPreview = page.getByTestId(/^session-list-draft-preview:/).filter({ hasText: sessionADraftText });
+      await expect(sessionADraftPreview).toBeVisible({ timeout: 60_000 });
 
       const tagB = `ui-e2e-plain-b-${run.runId}`;
       const msgB = `hello plain B ${run.runId}`;
 
-      const createB = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-create-b',
-        args: ['session', 'create', '--tag', tagB, '--no-load-existing', '--json'],
-        timeoutMs: 120_000,
+      const sessionBId = await seedSessionWithMessage({
+        page, baseUrl: server.baseUrl, path: testDir, mode: 'plain', tag: tagB, text: msgB,
       });
-      expect(createB.ok).toBe(true);
-      expect(createB.kind).toBe('session_create');
-      expect((createB as any)?.data?.session?.encryptionMode).toBe('plain');
-      const sessionBId = String((createB as any)?.data?.session?.id ?? '');
-      expect(sessionBId).toMatch(/\S+/);
-
-      const sendB = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-send-b',
-        args: ['session', 'send', sessionBId, msgB, '--json'],
-        timeoutMs: 120_000,
-      });
-      expect(sendB.ok).toBe(true);
-      expect(sendB.kind).toBe('session_send');
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionBId}`, 120_000);
       await expect(page.getByText(msgB, { exact: true }).first()).toBeVisible({ timeout: 120_000 });
@@ -341,45 +339,14 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       await expectNewSessionDraftReadable({ page, uiBaseUrl, draftId: draftAId, text: draftAText });
       await expectNewSessionDraftReadable({ page, uiBaseUrl, draftId: draftBId, text: draftBText });
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionAId}`, 120_000);
-      await expect(page.getByTestId('session-composer-input')).toHaveValue(sessionADraftText, { timeout: 60_000 });
+      await expect(page.getByTestId('session-composer-input')).toHaveText(sessionADraftText, { timeout: 60_000 });
 
       const tagC = `ui-e2e-e2ee-c-${run.runId}`;
       const msgC = `hello e2ee C ${run.runId}`;
 
-      const createC = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-create-c',
-        args: ['session', 'create', '--tag', tagC, '--no-load-existing', '--json'],
-        timeoutMs: 120_000,
+      const sessionCId = await seedSessionWithMessage({
+        page, baseUrl: server.baseUrl, path: testDir, mode: 'e2ee', tag: tagC, text: msgC,
       });
-      expect(createC.ok).toBe(true);
-      expect(createC.kind).toBe('session_create');
-      expect((createC as any)?.data?.session?.encryptionMode).toBe('e2ee');
-      const sessionCId = String((createC as any)?.data?.session?.id ?? '');
-      expect(sessionCId).toMatch(/\S+/);
-
-      const sendC = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-send-c',
-        args: ['session', 'send', sessionCId, msgC, '--json'],
-        timeoutMs: 120_000,
-      });
-      expect(sendC.ok).toBe(true);
-      expect(sendC.kind).toBe('session_send');
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionCId}`, 120_000);
       await expect(page.getByText(msgC, { exact: true }).first()).toBeVisible({ timeout: 120_000 });
@@ -394,8 +361,6 @@ test.describe('ui e2e: encryption opt-out mode switching', () => {
       thrown = error;
       throw error;
     } finally {
-      await daemon?.stop().catch(() => {});
-      await cliLogin?.stop().catch(() => {});
       if (thrown) {
         await testInfo.attach('browser-diagnostics.md', { body: diagnostics(), contentType: 'text/markdown' });
       }

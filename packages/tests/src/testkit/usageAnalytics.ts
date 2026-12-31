@@ -4,15 +4,11 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import {
   buildAccountStoredContentCompatibilityHttpHeadersV1,
-  createPlainSessionOwnerMetadataEnvelopeV1,
-  createSessionOwnerMetadataV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   encodePlainMachineStoredContent,
   FeaturesResponseSchema,
   formatRecoveryKey,
   MACHINE_PLAIN_DATA_KEY_MARKER,
-  projectSessionSharedMetadataV1,
-  sealSessionOwnerMetadataEnvelopeV1,
   SessionTurnMutationV1Schema,
   UsageEventIngestRequestSchema,
   type UsageEventIngestRequest,
@@ -32,7 +28,6 @@ import {
   ProjectAccountRowMutationRequestV1Schema,
   ProjectAccountRowMutationResponseV1Schema,
 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
-import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
   USAGE_NATIVE_EVENT_INGEST_BATCH_PATH,
   UsageAnalyticsQueryResponseSchema,
@@ -44,6 +39,7 @@ import type { TestAuth, TestSigningAuth } from './auth';
 import { fetchJson } from './http';
 import { createMachineInstallationIdentityFixture, registerMachineIdentity } from './machineIdentity';
 import { encryptDataKeyBase64 } from './rpcCrypto';
+import { buildSessionFixtureMetadata } from './sessions';
 import { runStressTaskCountWithConcurrencyLimit } from './stress/scenarios/runStressTasksWithConcurrencyLimit';
 import { seedUsageQaQuota } from './usageQa/seedUsageQaQuota';
 
@@ -126,28 +122,27 @@ export async function seedUsageQaAccount(input: Readonly<{
   }
   const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
   const recipientPublicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
-  function encryptedContent(value: unknown, purpose: 'machine' | 'session', publicKey: Uint8Array) {
+  function createEncryptedContentKey(purpose: 'machine' | 'session', publicKey: Uint8Array) {
     const key = randomBytes(32);
-    return {
-      key,
-      ciphertext: encryptDataKeyBase64(value, key),
-      envelope: Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey: key, randomBytes,
-        ...(terminal && material ? { contentRoot: material.contentRoot } : { predecessorPublicKey: publicKey }) })).toString('base64'),
-    };
+    const envelope = sealOwnResourceDataKeyEnvelopeV1({ purpose, dataKey: key, randomBytes,
+      ...(terminal && material ? { contentRoot: material.contentRoot } : { predecessorPublicKey: publicKey }) });
+    return { key, envelope: Buffer.from(envelope).toString('base64') };
   }
   const homeDir = '/home/qa';
   const machineMetadata = {
     host: 'usage-qa-studio', displayName: 'Usage QA Studio', platform: 'linux', homeDir,
     happyHomeDir: `${homeDir}/.happier`, happyCliVersion: '0.0.0-qa-bed-fixture',
   };
-  const encryptedMachine = recipientPublicKey && encryptedContent(machineMetadata, 'machine', recipientPublicKey);
+  const encryptedMachine = recipientPublicKey && createEncryptedContentKey('machine', recipientPublicKey);
   const enrollment = terminal && material ? AccountPqEnrollmentMutationResponseV1Schema.parse(
     await request('/v1/account/encryption', 'PATCH', { operation: 'prepare_pq_enrollment' })) : null;
   const accountKey = enrollment?.status === 'enrolled' ? Buffer.from(enrollment.enrollment.binding.xWingDraft11Pk, 'base64url') : null;
   const machine = await registerMachineIdentity({
     baseUrl, token: (terminal ?? auth).token, installation: createMachineInstallationIdentityFixture(),
     compatibilityHeaders: { ...headers, Authorization: `Bearer ${(terminal ?? auth).token}` },
-    metadata: encryptedMachine?.ciphertext ?? encodePlainMachineStoredContent(machineMetadata),
+    metadata: encryptedMachine
+      ? encryptDataKeyBase64(machineMetadata, encryptedMachine.key)
+      : encodePlainMachineStoredContent(machineMetadata),
     dataEncryptionKey: encryptedMachine?.envelope ?? MACHINE_PLAIN_DATA_KEY_MARKER,
     // An enrolled Account's Home admits a computer only under that Account's current key.
     ...(accountKey ? { contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKey) } : {}),
@@ -242,16 +237,14 @@ export async function seedUsageQaAccount(input: Readonly<{
         const task = TASKS[Math.floor(ordinal / AGENTS.length + ordinal) % TASKS.length];
         const name = `${task} · ${project} ${ordinal + 1}`;
         const metadata = { name, path, homeDir, machineId, host: machineMetadata.host, flavor: agent.id };
-        const encrypted = recipientPublicKey && encryptedContent(metadata, 'session', recipientPublicKey);
-        const owner = createSessionOwnerMetadataV1({ metadata });
-        if (!owner.ok) throw new Error('Usage QA Session metadata refused');
-        const shared = projectSessionSharedMetadataV1({ metadata, agentState: null });
+        const encrypted = material && recipientPublicKey
+          ? { ...createEncryptedContentKey('session', recipientPublicKey), material }
+          : null;
         const response = await request<{ session?: { id: string } }>('/v1/sessions', 'POST', {
-          tag: sessionKey, encryptionMode: account.mode, metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-          sharedMetadata: { ciphertext: encrypted ? encryptDataKeyBase64(shared, encrypted.key) : JSON.stringify(shared) },
-          ownerMetadata: material ? sealSessionOwnerMetadataEnvelopeV1({ material, writePolicy, randomBytes, ownerMetadata: owner.ownerMetadata })
-            : createPlainSessionOwnerMetadataEnvelopeV1(owner.ownerMetadata),
-          agentState: null, dataEncryptionKey: encrypted ? encrypted.envelope : null,
+          tag: sessionKey,
+          ...buildSessionFixtureMetadata(metadata, encrypted ? {
+            dataKey: encrypted.key, dataEncryptionKeyBase64: encrypted.envelope, material: encrypted.material, writePolicy,
+          } : undefined),
         });
         sessionId = response.session?.id;
         if (!sessionId) throw new Error('Usage QA Session creation did not return an ID');
