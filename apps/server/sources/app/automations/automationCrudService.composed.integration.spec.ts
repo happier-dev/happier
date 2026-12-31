@@ -35,7 +35,7 @@ import {
     WorkflowDefinitionV1Schema,
     WorkflowDefinitionCreateRequestV1Schema,
 } from "@happier-dev/protocol";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createAutomationsDomain } from "../../../../ui/sources/sync/store/domains/automations";
 import { createWorkflowRunsDomain } from "../../../../ui/sources/sync/store/domains/workflowRuns";
 import type { StoreGet, StoreSet } from "../../../../ui/sources/sync/store/domains/_shared";
@@ -226,6 +226,34 @@ describe("automationCrudService (integration)", () => {
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
         ]);
+    });
+
+    it("refuses to save a new one-time Workflow after its chosen time has passed", async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "plain",
+        } });
+        const machineId = await seedExecutionMachine(owner.id);
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const payload = {
+            automationId, name: "One-time Workflow", enabled: true,
+            assignments: [{ machineId }], executionRecipe: workflowRecipe(1, machineId),
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = (scheduledAt: number) => app.inject({
+                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": owner.id },
+                payload: { ...payload, triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                    schedule: { kind: "once", scheduledAt } } }] },
+            });
+            const refused = await save(Date.now() - 60_000);
+            expect.soft(refused.statusCode, refused.body).toBe(400);
+            expect.soft(refused.json()).toMatchObject({ error: "automation_once_time_in_past" });
+            expect.soft(await db.automation.count({ where: { id: automationId } })).toBe(0);
+            expect.soft(await db.automationRun.count({ where: { automationId } })).toBe(0);
+            if (refused.statusCode !== 400) return;
+            const future = await save(Date.now() + 60_000);
+            expect(future.statusCode, future.body).toBe(200);
+        });
     });
 
     it("refuses to arm hosted Learning before the Account can receive its result", async () => {
@@ -1625,6 +1653,41 @@ describe("automationCrudService (integration)", () => {
             expect(await db.automationTrigger.count({ where: { id: replacement } })).toBe(1);
             expect(await db.automationTrigger.findUnique({ where: { id: triggerId } }))
                 .toMatchObject({ automationId, enabled: false });
+        });
+    });
+
+    it("rejoins an identical one-time Workflow create after its chosen time passes", async () => {
+        const owner = await db.account.create({ data: {
+            ...createSignedAccountContentBinding(), encryptionMode: "plain",
+        } });
+        const machineId = await seedExecutionMachine(owner.id);
+        const automationId = randomUUID();
+        const triggerId = randomUUID();
+        const now = Date.now();
+        const payload = {
+            automationId, name: "One-time Workflow", enabled: true,
+            assignments: [{ machineId }], executionRecipe: workflowRecipe(1, machineId),
+            triggers: [{ triggerId, trigger: { kind: "schedule", enabled: true,
+                schedule: { kind: "once", scheduledAt: now + 60_000 } } }],
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const create = () => app.inject({ method: "POST", url: "/v3/automations",
+                headers: { "x-test-user-id": owner.id }, payload });
+            vi.useFakeTimers({ toFake: ["Date"] });
+            try {
+                vi.setSystemTime(now);
+                const created = await create();
+                expect(created.statusCode, created.body).toBe(200);
+
+                vi.setSystemTime(now + 61_000);
+                const replayed = await create();
+                expect(replayed.statusCode, replayed.body).toBe(200);
+                expect(replayed.json()).toEqual(created.json());
+                expect(await db.automationTrigger.count({ where: { automationId } })).toBe(1);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 

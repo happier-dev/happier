@@ -1489,6 +1489,7 @@ export function readWorkflowProjectFilesCopyProblemCopyV1(code: string | undefin
 
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
 export const AUTOMATION_ASSIGNMENT_REQUIRED = 'automation_assignment_required';
+export const AUTOMATION_ONCE_TIME_IN_PAST = 'automation_once_time_in_past';
 export const SESSION_TRIGGER_PROJECT_MISMATCH = 'session_trigger_project_mismatch';
 
 export const WORKFLOW_RESULT_RECIPIENT_ENCRYPTION_REQUIRED_V1 = 'recipient_session_not_encrypted' as const;
@@ -1581,6 +1582,10 @@ const workflowProblemCopy = {
   automationAssignmentRequired: {
     key: 'workflows.problem.automationAssignmentRequired',
     text: 'This schedule has no computer assigned, so choose a computer for the schedule before turning it on.',
+  },
+  automationOnceTimeInPast: {
+    key: 'sessionsList.reminders.futureTimeRequired',
+    text: 'Choose a time in the future.',
   },
   armRenewalRequired: { key: 'workflows.triggers.custody.refusals.rearmRequired', text: "This workflow’s unattended access is out of date. Save the trigger again to renew it." },
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
@@ -1737,6 +1742,10 @@ export function readWorkflowOperationProblemCopyV1(
     return workflowProblemCopy.automationAssignmentRequired;
   }
   if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
+    && details.code === AUTOMATION_ONCE_TIME_IN_PAST) {
+    return workflowProblemCopy.automationOnceTimeInPast;
+  }
+  if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
     && details.code === 'workflow_trigger_placement_mismatch') {
     return workflowProblemCopy.triggerPlacementMismatch;
   }
@@ -1767,7 +1776,7 @@ export const WorkflowHttpErrorDetailsV1Schema = lazyZodSchema(() => z.strictObje
   status: z.number().check(z.int(), z.minimum(100), z.maximum(599)),
   code: z.optional(z.union([WorkflowOperationErrorCodeV1Schema, WorkflowCheckNowRefusalCodeV1Schema, z.enum([
     'FST_ERR_VALIDATION', 'credential_scope_denied',
-    AUTOMATION_ASSIGNMENT_REQUIRED, SESSION_TRIGGER_PROJECT_MISMATCH, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
+    AUTOMATION_ASSIGNMENT_REQUIRED, AUTOMATION_ONCE_TIME_IN_PAST, SESSION_TRIGGER_PROJECT_MISMATCH, 'automation_create_conflict', 'automation_disabled', 'automation_not_found',
     'automation_stored_content_unavailable', 'automation_template_version_conflict',
     'automation_trigger_create_conflict', 'automation_trigger_revision_conflict', 'version_mismatch',
     'event_contribution_not_current',
@@ -1980,7 +1989,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
       code: z.optional(z.union([WorkflowDocumentParseFailureV1Schema.shape.code, z.enum(['invalid_input', 'invalid_trigger_target',
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', SESSION_TRIGGER_PROJECT_MISMATCH, 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
-        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', AUTOMATION_ASSIGNMENT_REQUIRED,
+        'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed', AUTOMATION_ASSIGNMENT_REQUIRED, AUTOMATION_ONCE_TIME_IN_PAST,
         WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1,
         'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required', 'trigger_stranger_choice_required',
         'conflicting_locator_proposals'])])), blockId: zMini.optional(WorkflowBlockIdSchema),

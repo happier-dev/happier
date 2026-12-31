@@ -69,7 +69,7 @@ import {
 import { AccountEncryptionMigrateAutomationsDirectiveSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTOMATION_TEMPLATE_ENCRYPTED_V1_KIND, normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { automationAssignmentsMatch, automationCreateHeaderMatches, AutomationCloudGscTargetSchema, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, type AutomationDefinitionReconcileRequest, type AutomationTriggerCreateRequest, type AutomationTriggerPatchRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { AUTOMATION_EVENT_WATCHER_NOT_OWNED, AUTOMATION_ONCE_TIME_IN_PAST, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { openWorkflowResultRecipientStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { isAccountScopedBlobCiphertextForKind } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema, validateAutomationEventFilterAgainstPayloadSchemaV1, validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@happier-dev/protocol/automations/event';
@@ -491,6 +491,12 @@ async function advanceAutomationTriggerSetRevisionTx(tx: Tx, automation: Automat
         data: { ...advanceAutomationDefinitionRevision(automation), ...(retainKept ? {} : { armedWorkflowGrant: prismaRuntime.DbNull }), updatedAt: now },
     });
     if (updated.count !== 1) throw new AutomationTemplateMutationConflictError();
+}
+
+function assertNewOnceScheduleIsFuture(schedule: AutomationScheduleFields, now: Date): void {
+    if (schedule.scheduleKind === "once" && schedule.scheduledAt && schedule.scheduledAt <= now) {
+        throw new AutomationValidationError(AUTOMATION_ONCE_TIME_IN_PAST);
+    }
 }
 
 function resolveScheduleDbFields(schedule: AutomationScheduleInput): AutomationScheduleFields {
@@ -4653,6 +4659,10 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     }
 
     if (params.input.kind === "schedule") {
+        const schedule = resolveTriggerDefinitionScheduleDbFields(params.input.schedule);
+        const sameSchedule = params.existing?.kind === "schedule"
+            && hasSameAutomationScheduleFields(params.existing, schedule);
+        if (!sameSchedule) assertNewOnceScheduleIsFuture(schedule, params.now);
         const previousChartRef = params.existing ? projectAutomationCheckChartRef(params.existing) : undefined;
         const requestedChartRef = params.input.chartRef;
         const chartRef = requestedChartRef ?? previousChartRef;
@@ -4666,14 +4676,12 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
                 throw new AutomationValidationError("Check chart is unavailable");
             }
         }
-        const schedule = resolveTriggerDefinitionScheduleDbFields(params.input.schedule);
         const policyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1({
             overlapPolicy: params.input.overlapPolicy,
         }, params.existing?.kind === "schedule" ? params.existing.schedulePolicyEnvelope ?? null : undefined);
         const pause = resolveScheduleTriggerPauseV1(decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope));
-        const unchangedSchedule = params.existing?.kind === "schedule"
-            && hasSameAutomationScheduleFields(params.existing, schedule)
-            && ((params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope || pause.pausedUntil !== undefined);
+        const unchangedSchedule = sameSchedule
+            && ((params.existing?.schedulePolicyEnvelope ?? null) === policyEnvelope || pause.pausedUntil !== undefined);
         return {
             isEvent: false,
             data: {
@@ -6416,6 +6424,7 @@ export async function updateAutomation(params: AutomationCrudPoolPreflight & {
             } else {
                 const fields = resolveScheduleDbFields(schedule);
                 scheduleChanged = !trigger || !hasSameAutomationScheduleFields(trigger, fields);
+                if (scheduleChanged) assertNewOnceScheduleIsFuture(fields, observationBoundaryNow);
                 if (!trigger) {
                     await tx.automationTrigger.create({
                         data: {

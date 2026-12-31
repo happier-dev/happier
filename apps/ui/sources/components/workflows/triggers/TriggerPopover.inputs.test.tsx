@@ -93,7 +93,10 @@ afterEach(async () => {
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ hasTranslation: key => key.startsWith('settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_') });
+    const { en: reminders } = await import('@/text/translations/sessionReminderTranslations.shared');
+    const text = createTextModuleMock({ hasTranslation: key => key.startsWith('settingsPlugins.eventAutomationComposer.sourceStatusCode.plugin_') });
+    return { ...text, t: (key: string, params?: Record<string, unknown>) => key === 'sessionsList.reminders.futureTimeRequired'
+        ? reminders.futureTimeRequired : text.t(key, params) };
 });
 // The portal is a platform boundary; keep the trigger form and its typed fields real.
 vi.mock('@/components/ui/popover', async (importOriginal) => {
@@ -1262,6 +1265,31 @@ describe('Run a workflow trigger inputs', () => {
                 new WorkflowActionError({ message: 'refused', rawCode: 'broker_operation_unavailable' }))} />);
         await screen.pressByTestIdAsync('refused-schedule-submit');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+    });
+
+    it('says to choose a future time when the Home refuses a saved Workflow trigger', async () => {
+        const { normalizeWorkflowActionThrownError } = await import('@happier-dev/protocol/actions/executor/workflowAccountActions');
+        const { AutomationApiError } = await import('@/sync/api/automations/automationApiError');
+        const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const onRequestClose = vi.fn();
+        const screen = await renderScreen(<TriggerPopover testID="saved-once" anchorRef={React.createRef()}
+            onRequestClose={onRequestClose} whenKinds={['schedule']} sessionId={null} showThen={false}
+            initial={{ when: readScheduleWhen({ kind: 'once', scheduledAt: Date.now() + 60_000 }), enabled: true,
+                then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+            workflowOptions={[]} onDelete={vi.fn(async () => {})} onSubmit={async () => {
+                // The selected time passes at the Home after the App sends Save.
+                const failure = normalizeWorkflowActionThrownError(new AutomationApiError({
+                    status: 400, code: 'automation_once_time_in_past',
+                }));
+                throw new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });
+            }} />);
+        await screen.pressByTestIdAsync('saved-once-submit');
+        await waitForHomeGovernance(() => {
+            expect(screen.getTextContent()).toContain('Choose a time in the future.');
+            expect(screen.getTextContent()).not.toContain('workflows.readState.storageBody');
+        });
+        expect(onRequestClose).not.toHaveBeenCalled();
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {

@@ -11,7 +11,7 @@ import { resolveWorkflowRunStartInputsV1, WorkflowInputErrorV1 } from '../../wor
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from './types.js';
 import type { WorkflowActionIdV1, WorkflowIngressContextV1 } from '../../workflows/index.js';
 import type { WorkflowTriggerActions } from './workflowTriggerActions.js';
-import { AUTOMATION_ASSIGNMENT_REQUIRED, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, isWorkflowCheckNowRefusalCodeV1, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
+import { AUTOMATION_ASSIGNMENT_REQUIRED, AUTOMATION_ONCE_TIME_IN_PAST, SESSION_TRIGGER_PROJECT_MISMATCH, WORKFLOW_HOME_DISABLED_DETAILS_V1, readWorkflowOperationProblemCopyV1, WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowHttpErrorDetailsV1Schema, isWorkflowCheckNowRefusalCodeV1, readActionStartTargetUnavailableDetailsV1, type WorkflowActionFailureV1 } from '../../workflows/workflowProgressV1.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { AutomationSessionLifecycleRegistrationErrorCodeSchema } from '../../automations/automationTriggerDefinition.js';
@@ -104,11 +104,12 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
   const runNowRefusal = phase === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID ? readActionFailureEnvelope(error) : null;
   const pluginPlacementUnavailable = rawCode === 'plugin_action_execution_placement_unavailable';
   const pluginArtifactUnavailable = rawCode === 'plugin_account_execution_artifact_unavailable';
+  const onceTimeInPast = rawCode === AUTOMATION_ONCE_TIME_IN_PAST;
   const scopedPlacementMismatch = rawCode === SESSION_TRIGGER_PROJECT_MISMATCH;
   const code = sourceTurnReason !== undefined ? 'ineligible_state'
     : rawCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' || pluginPlacementUnavailable ? 'target_unavailable'
     : rawCode === 'action_home_signed_out' ? 'not_authenticated'
-    : rawCode === 'invalid_parameters' || assignmentRequired || scopedPlacementMismatch ? 'invalid_input'
+    : rawCode === 'invalid_parameters' || assignmentRequired || onceTimeInPast || scopedPlacementMismatch ? 'invalid_input'
     : rawCode === 'automation_disabled' ? 'ineligible_state'
     : rawCode === 'automation_not_found' || rawCode === 'artifact_not_found' || rawCode === 'not_found'
       || rawCode === 'automation_stored_content_unavailable' ? 'content_unavailable'
@@ -128,6 +129,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
     : undefined;
   const details = rawCode === 'feature_disabled' ? WORKFLOW_HOME_DISABLED_DETAILS_V1
     : assignmentRequired ? { code: AUTOMATION_ASSIGNMENT_REQUIRED }
+    : onceTimeInPast ? { code: AUTOMATION_ONCE_TIME_IN_PAST }
     : scopedPlacementMismatch ? { code: SESSION_TRIGGER_PROJECT_MISMATCH }
     : rawCode === 'invalid_parameters'
     ? actionInputIssues?.success ? { issues: workflowInputIssues(actionInputIssues.data.issues) } : undefined
@@ -194,7 +196,8 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       : { ...result, error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.access_denied.text };
   }
   if (result.errorCode === 'github_webhook_home_unreachable' || result.error === result.errorCode || result.error === rawCode
-    || (result.errorCode === 'invalid_input' && result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED)) {
+    || (result.errorCode === 'invalid_input'
+      && (result.details?.code === AUTOMATION_ASSIGNMENT_REQUIRED || result.details?.code === AUTOMATION_ONCE_TIME_IN_PAST))) {
     result.error = result.errorCode === 'cancelled' ? 'The Workflow request was cancelled.'
       : readWorkflowOperationProblemCopyV1(result.errorCode, 'details' in result ? result.details : undefined).text;
   }
