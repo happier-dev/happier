@@ -1783,7 +1783,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     // The Run's steps get this computer's own admission for this Account, as long as the computer may work.
     await firstStart.mock.calls[0]![0].coordinate({ runId: 'run', accountCurrentness: { mode: 'e2ee' } } as never,
       { runDataKey: new Uint8Array(32), recipientKeyEnvelopes: [{ encryptedDataKey: 'key' }], ownerWriteRecipient: { publicKey: 'AA==' }, launchFacts: {} } as never);
-    const { enrolledRunAdmission, resolveActionRequesterContext } = createCoordinator.mock.calls[0]![0];
+    const { enrolledRunAdmission, resolveActionRequesterContext, machineActionDirectTargetTransport } = createCoordinator.mock.calls[0]![0];
+    expect(machineActionDirectTargetTransport.workflowRunId).toBe('run');
     expect(enrolledRunAdmission).toMatchObject({ machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
       machineId: 'machine_1', installationId, encryptionMode: 'e2ee' } });
     const requesterContext = await resolveActionRequesterContext?.();

@@ -927,6 +927,7 @@ export function createDaemonMachineBootstrapRuntime(
           machineAdmissionTransport: (request, requestOptions) => automationApiMachine.enqueueSessionPendingByMachine(request, requestOptions),
           machineActionDirectTargetTransport: {
             machineId: runtimeMachineId,
+            workflowRunId: claim.runId,
             machineSetupApply: async request => {
               const { createInstalledMachineSetupApply } = await import('@/machines/setup/machineSetupAction');
               return createInstalledMachineSetupApply({ apiMachine: automationApiMachine, machineId: runtimeMachineId,
