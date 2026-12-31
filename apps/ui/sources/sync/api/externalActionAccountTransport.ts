@@ -114,7 +114,7 @@ import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protoco
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { createExternalActionContinuationCipherV2, openExternalActionResponseV2, prepareRecipientSealedExternalActionTransportV2, projectExternalActionAccountMaterialV2, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, type ExternalActionEncryptionBindingV2,
     type ExternalActionEncryptionMaterialV2, type ExternalActionInvocationMaterialV2, type ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
-import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowRunStartSourceRunIdV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { projectWorkflowRequesterConfirmationInputV1, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, readWorkflowStartRunsV1, readWorkflowStartSourceRunIdV1, type WorkflowRunStartRequestV1, WorkflowDefinitionListRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowRunNamedSessionIdsV1, readWorkflowRunSavedSourcesV1 } from '@happier-dev/protocol/workflows/workflowRunSourcesV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { readHttpRequestHeaderRevisions, type RequestPluginDataExchange } from '@/sync/api/plugins/data/requestPluginData';
@@ -2508,8 +2508,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 : undefined;
         const runDiscussionId = restrictedWorkflowCandidate && foreignGuest && confirmedRun?.success
             ? confirmedRun.data.origin?.discussion.discussionId ?? restrictedReplay?.discussionId : undefined;
-        const sourceRunId = restrictedWorkflowCandidate && foreignGuest && custody?.accountMode === 'e2ee' && confirmedRun?.success
-            ? readWorkflowRunStartSourceRunIdV1(confirmedRun.data) : undefined;
+        const startRuns = restrictedWorkflowCandidate && foreignGuest && custody?.accountMode === 'e2ee' && confirmedRun?.success
+            ? readWorkflowStartRunsV1(confirmedRun.data) : undefined;
         const mintRequest = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
             machineId: receivingMachineId, envelope,
             ...(binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && reviewRun?.kind === 'new_round'
@@ -2519,7 +2519,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ...confirmedInput, requesterDisclosure,
                 ...(restrictedWorkflowStepActionIds ? { stepActionIds: [...restrictedWorkflowStepActionIds] } : {}),
                 ...(runDiscussionId !== undefined ? { discussionId: runDiscussionId } : {}),
-                ...(sourceRunId !== undefined ? { sourceRunId } : {}),
+                ...(startRuns?.sourceRunId !== undefined ? { sourceRunId: startRuns.sourceRunId } : {}),
+                ...(startRuns?.reviewId !== undefined ? { reviewId: startRuns.reviewId } : {}),
             } } : {}),
             ...(params.deploymentReview ? { deploymentReview: params.deploymentReview } : {}),
             ...(runTeamSelection ? { requesterRunTeamCredential: runTeamSelection } : {}),

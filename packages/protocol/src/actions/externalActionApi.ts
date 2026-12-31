@@ -2026,6 +2026,8 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
   discussionId: z.optional(DiscussionIdSchema),
   /** The earlier Run an encrypted start of that kind repeats. The Home reads a plain start itself. */
   sourceRunId: z.optional(WorkflowRunIdV1Schema),
+  /** The Review an encrypted start of that kind belongs to. */
+  reviewId: z.optional(z.string().check(z.minLength(1))),
   requesterDisclosure: z.strictObject({
     custodianAccountId: ExternalActionTargetIdV1Schema,
     effectiveAccessClass: MachineAccessClassV1Schema,
@@ -2035,6 +2037,8 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
 const WorkflowStartRunsV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   sourceRunId: z.optional(WorkflowRunIdV1Schema),
+  /** The Review this Run belongs to. Its record names the Run only after the start was accepted. */
+  reviewId: z.optional(z.string().check(z.minLength(1))),
 }));
 
 function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
@@ -2046,18 +2050,13 @@ function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
     && !binding.sessionActionOrigin && !binding.workflowActionOrigin && !binding.managedContinuation;
 }
 
-/** A Restricted Run on another person's computer reads the Discussion and the Runs its signed start names, and no other. */
-export function readsOnlyNamedContentV1(binding: Readonly<{
-  restrictedTarget?: true; accountId: string; custodianAccountId: string }>): boolean {
-  return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
-}
-
 /** A background Run, or a new round of its Review, that Home admitted for an encrypted Account on another person's computer. */
 export function startsEncryptedForeignRunV1(binding: Readonly<{ actionId: string; fullRequesterStart?: true; accountEncryptionMode?: 'plain' | 'e2ee' }>): boolean {
   return binding.fullRequesterStart === true && binding.accountEncryptionMode === 'e2ee' && isBackgroundRunRequestV1(binding.actionId);
 }
 
-export { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1 } from '../auth/restrictedMachineCredentialScope.js';
+export { isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, readsOnlyNamedContentV1 } from '../auth/restrictedMachineCredentialScope.js';
+import { readsOnlyNamedContentV1 } from '../auth/restrictedMachineCredentialScope.js';
 
 /** Home stamps `restrictedTarget` for Restricted access or a Restricted installation. */
 export function readAdmittedRequesterAccessClassV1(binding: Readonly<{ restrictedTarget?: true }>): 'full' | 'restricted' {
@@ -2188,6 +2187,8 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     workflowRequesterConfirmation: z.optional(WorkflowRequesterConfirmationV1Schema),
     /** Home names the Runs a Restricted start on another person's computer may use: its own, and the one it repeats to read. */
     workflowStartRuns: z.optional(WorkflowStartRunsV1Schema),
+    /** Home names the Project a Restricted Review on another person's computer belongs to; that computer can't list Projects. */
+    reviewProjectSourceId: z.optional(z.string().check(z.minLength(1))),
     pendingResetStartAdmission: z.optional(ExternalActionPendingResetStartAdmissionV1Schema),
     approvalDecisionAdmission: z.optional(ExternalActionApprovalDecisionAdmissionV1Schema),
     deploymentReadAdmission: z.optional(DeploymentReadAdmissionV1Schema),
@@ -2338,10 +2339,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation', 'brokerRental'],
       message: 'A rented installation accepts only its exact Restricted Workflow start' });
   }
-  const { discussionId, sourceRunId } = value.workflowRequesterConfirmation ?? {};
-  if ((discussionId !== undefined || sourceRunId !== undefined) && !readsOnlyNamedContentV1(value)) {
+  const { discussionId, sourceRunId, reviewId } = value.workflowRequesterConfirmation ?? {};
+  if ((discussionId !== undefined || sourceRunId !== undefined || reviewId !== undefined) && !readsOnlyNamedContentV1(value)) {
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'],
-      message: 'Only a Restricted Workflow start on another person\'s computer names the Discussion and the Run it reads' });
+      message: 'Only a Restricted Workflow start on another person\'s computer names the Discussion, the Run and the Review it reads' });
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value, value.workflowRequesterConfirmation.runId)
     || !('authentication' in value) || !value.restrictedWorkflowStart && value.authentication.kind !== 'account'

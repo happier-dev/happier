@@ -505,7 +505,8 @@ it.each([
   const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
   const targetMachine = { kind: 'machine', machineId: 'alice-machine' } as const;
   const input = { runId, ...(runDiscussion ? { origin: { kind: 'discussion', discussion: { serverId: homeIdentityId, discussionId },
-      addressingMessageId: 'question' }, testSelection: { kind: 'failed_in_run', runId: 'earlier-run' } } : {}),
+      addressingMessageId: 'question' }, testSelection: { kind: 'failed_in_run', runId: 'earlier-run' },
+      inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}),
     ...('namedSession' in row ? { inputs: { sessionId: 'named-guest-session' } } : {}),
     source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [{
     kind: 'step', id: 'check', document: { text: 'Read the project', references: [], attachments: [] },
@@ -559,6 +560,7 @@ it.each([
   if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.discussionId).toBe(runDiscussion ? discussionId : undefined);
   expect(executionAuthorization.binding.workflowRequesterConfirmation?.sourceRunId).toBe(runDiscussion ? 'earlier-run' : undefined);
+  expect(executionAuthorization.binding.workflowRequesterConfirmation?.reviewId).toBe(runDiscussion ? 'signed-review' : undefined);
   const opener = { authorization: executionAuthorization, includeInvocation: true, installationXWing: receiver.opener,
     machineId: 'alice-machine', installationId: 'alice-installation', serverIdentityId: homeIdentityId };
   const restricted = accessClass === 'restricted' ? await openManagedControllerActionCodecV1(opener) : undefined;
@@ -4770,6 +4772,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(restrictedReview.result).toMatchObject({ ok: false, effectAttempted: false,
       failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
     expect(restrictedReview.events).toEqual([]);
+    const restrictedRun = await dispatch('execution.run.start', { ...detachedRunInput, sessionId }, true, 'restricted');
+    expect(restrictedRun.result).toMatchObject({ ok: false, effectAttempted: false,
+      failureCause: { nativeErrorReason: SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } });
+    expect(restrictedRun.events).toEqual([]);
     // Work on the Machine itself, detached Review/Run starts, reading their own kept Runs, and the same Session Action on any other Machine, still go.
     expect((await dispatch('execution.run.list', { sessionId }, true)).events).toEqual(['home-authorized', 'dispatch']);
     expect((await dispatch('review.start', { ...reviewInput, target: { kind: 'detached' } }, true)).events).toEqual(['home-authorized', 'dispatch']);

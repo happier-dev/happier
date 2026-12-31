@@ -33,7 +33,7 @@ import { projectDeploymentNativeAdmissionV1,
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { projectPresentSessionSpawnFirstInputCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     isDeploymentBackupEvidenceActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
@@ -104,6 +104,7 @@ import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { readWorkflowStartRunsV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readReviewStartProjectSourceIdInTx } from '@/app/projects/reviewStartProjectSource';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, readsOnlyNamedContentV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, type ExternalActionHandoffWorkspaceTargetAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareSessionHandoffFiniteCarrier } from '@/app/machines/peer/mediation/prepareSessionHandoffFiniteCarrier';
 import { hasAdmittedExternalActionHandoffScope, projectExternalActionHandoffWorkspaceTargetAdmission, readAdmittedExternalActionHandoffMachineInTx, readAdmittedExternalActionHandoffPeerInTx } from './externalActionHandoffAdmission';
@@ -742,7 +743,9 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true; pressedWorkflowStep?: true;
+        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true;
+        /** What the start of this step's Run named. */
+        pressedWorkflowStep?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'workflowStartRuns'>;
         admittedSource?: AdmittedHttpSessionSource;
         restrictedSpawnPublisherSignInId?: string;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
@@ -1104,11 +1107,19 @@ class AuthModule {
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}),
             ...(selection?.restrictedWorkflowStart ? { restrictedWorkflowStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
+        const readsOnlyNamedContent = readsOnlyNamedContentV1({ ...bindingIdentity, accountId: input.accountId });
+        const plainInput = context.requestEnvelope?.v === 1 ? context.requestEnvelope.input : undefined;
+        const reviewProjectSourceId = input.actionId === REVIEW_START_ACTION_ID_V1 && readsOnlyNamedContent && plainInput !== undefined
+            ? await inReadSnapshot(tx => readReviewStartProjectSourceIdInTx(tx, { accountId: input.accountId,
+                serverIdentityId: input.serverIdentityId, machineId: input.machineId, target: input.target, reviewInput: plainInput })) : undefined;
         // The Home reads a plain start itself. An encrypted one is sealed to the computer, so there the person's client names its Runs.
-        const workflowStartRuns = input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-            && readsOnlyNamedContentV1({ ...bindingIdentity, accountId: input.accountId })
+        // A step keeps to what the start of its Run named.
+        const workflowStartRuns = readsOnlyNamedContent && input.enrolledWorkflowRunStep
+            ? selection?.pressedWorkflowStep?.workflowStartRuns ?? { runId: input.enrolledWorkflowRunStep.runId }
+            : input.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && readsOnlyNamedContent
             ? context.requestEnvelope?.v === 1 ? readWorkflowStartRunsV1(context.requestEnvelope.input)
-                : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId }
+                : workflowRequesterConfirmation && { runId: workflowRequesterConfirmation.runId, sourceRunId: workflowRequesterConfirmation.sourceRunId,
+                    reviewId: workflowRequesterConfirmation.reviewId }
             : undefined;
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
@@ -1477,6 +1488,7 @@ class AuthModule {
             ...(verifiedPresentSessionSpawnCreationTag ? { verifiedPresentSessionSpawnCreationTag } : {}),
             ...(workflowRequesterConfirmation ? { workflowRequesterConfirmation } : {}),
             ...(workflowStartRuns ? { workflowStartRuns } : {}),
+            ...(reviewProjectSourceId ? { reviewProjectSourceId } : {}),
             ...(contributedActionId ? { contributedActionId } : {}),
             ...(designBuildArtifactId === undefined ? {} : { designBuildArtifactId }),
             ...(reviewCommentPublicationSelection ? { reviewCommentPublicationSelection } : {}),

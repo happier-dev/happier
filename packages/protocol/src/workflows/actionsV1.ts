@@ -29,6 +29,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
+import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ReviewDocumentSubjectV1Schema } from '../reviews/reviewKindsV1.js';
 import { ArtifactHttpReadV1Schema } from '../artifacts/artifactAccessV1.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
@@ -320,12 +321,13 @@ export function readWorkflowRunStartSourceRunIdV1(request: Pick<WorkflowRunStart
     ?? (request.testSelection?.kind === 'failed_in_run' ? request.testSelection.runId : undefined);
 }
 
-/** The Runs a readable start names: its own, and the one it repeats. */
-export function readWorkflowStartRunsV1(input: unknown): Readonly<{ runId: string; sourceRunId?: string }> | undefined {
+/** What a readable start names: its own Run, the one it repeats and the Review it belongs to. */
+export function readWorkflowStartRunsV1(input: unknown): Readonly<{ runId: string; sourceRunId?: string; reviewId?: string }> | undefined {
   const start = WorkflowRunStartRequestV1Schema.safeParse(input);
   if (!start.success) return undefined;
   const sourceRunId = readWorkflowRunStartSourceRunIdV1(start.data);
-  return { runId: start.data.runId, ...(sourceRunId === undefined ? {} : { sourceRunId }) };
+  const review = ReviewRoundBindingV1Schema.safeParse(start.data.inputs?.reviewRound).data;
+  return { runId: start.data.runId, ...(sourceRunId === undefined ? {} : { sourceRunId }), ...(review ? { reviewId: review.reviewId } : {}) };
 }
 
 type WorkflowSourceIdentity = Readonly<{

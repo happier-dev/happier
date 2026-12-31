@@ -110,6 +110,29 @@ describe('createActionExecutor (review.start)', () => {
       : path === 'workflow' ? { ok: false, errorCode: 'content_unavailable' }
         : { ok: true, result: { results: [{ ok: false, errorCode: 'provider_auth_required' }] } });
   });
+  it.each(['named', 'unnamed', 'attached'] as const)('takes the Project of a guest’s Review on a Restricted computer from its signed start (%s)', async project => {
+    const records = createInMemoryReviewRecordPortV1();
+    const binding = { accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 7 }, restrictedTarget: true,
+      serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation', actionId: 'review.start', requestId: 'guest-review',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine-1' }, accountEncryptionMode: 'plain',
+      ...(project === 'named' ? { reviewProjectSourceId: 'guest-project' } : {}) } as const;
+    const projectWorkspaceRefs = vi.fn(async () => ({ ok: false as const, errorCode: 'project_account_access_denied', error: 'project_account_access_denied' }));
+    const executor = createActionExecutor({ reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(), projectWorkspaceRefs,
+      sessionStatusGet: async ({ sessionId }) => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryption: null, path: '/repo', machineId: 'machine-1' }, projectContextSource: { kind: 'unavailable' } }),
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+    } as ActionExecutorDeps);
+    const result = await executor.execute('review.start', { ...(project === 'attached' ? { sessionId: 's1' } : { target: { kind: 'detached' } }), cwd: '/repo',
+      scope: 'repository', instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }, { surface: 'ui', serverId: 'home',
+      executionRunTargetMachineId: 'machine-1', externalActionTarget: binding.target,
+      externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding }) });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    expect(records.readMetadata(deriveAdmittedDetachedReviewIdV1(binding))).toMatchObject({ projectSourceId: project === 'named' ? 'guest-project' : null });
+    expect(projectWorkspaceRefs).not.toHaveBeenCalled();
+  });
+
   it.each(['native', 'workflow'] as const)('retains the Project association read cause before %s Review admission', async mode => {
     const failureCause = { phase: 'session.project_context.read', errorClass: 'HttpStatusError',
       errorCode: 'storage_unavailable', httpStatus: 503 } as const;

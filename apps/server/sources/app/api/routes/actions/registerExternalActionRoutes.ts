@@ -1734,7 +1734,7 @@ export function registerExternalActionRoutes(
                             ? { restrictedSpawnPublisherSignInId: request.authSignInId } : {}),
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),
                         ...(restrictedWorkflowStart ? { restrictedWorkflowStart } : {}),
-                        ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: true } : {}),
+                        ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: pressedRun?.kind === 'pressed' ? pressedRun.binding : {} } : {}),
                         // Fresh work can get its own sign-in after the mint checks the verified starting sign-in.
                         ...(!recapRoot && freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
                             && !requesterOperationRead && !workflowAdmission && !admission.sessionPresetAcquisition

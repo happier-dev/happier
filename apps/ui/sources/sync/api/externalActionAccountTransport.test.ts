@@ -8509,7 +8509,8 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
 
     const result = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
         binding: root, authority: 'present_user', input: { runId, ...(answersDiscussion ? { origin: { kind: 'discussion',
-            discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' } } : {}), source: { kind: 'inline',
+            discussion: { serverId: homeId, discussionId }, addressingMessageId: 'question' },
+            inputs: { reviewRound: { reviewId: 'signed-review', roundOrdinal: 1 } } } : {}), source: { kind: 'inline',
             ...(replay ? { sourceArtifactId: '5b0c0f7e-8f43-4a53-9f5f-0b2a7a4b8c11', replay: {
                 runId: replay.runId, intent: 'from_occurrence', fromOccurrencePath: { scope: [], blockId: 'check' },
                 sourceAttemptId: 'check-attempt',
@@ -8526,6 +8527,7 @@ it.each(['custodian', 'unrelated Account', 'encrypted occurrence replay'] as con
     const { workflowRequesterConfirmation: named } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(homes.requestsFor(mintPath)[0]?.input);
     expect(named?.discussionId).toBe(answersDiscussion ? discussionId : undefined);
     expect(named?.sourceRunId).toBe(replay?.runId);
+    expect(named?.reviewId).toBe(answersDiscussion ? 'signed-review' : undefined);
     const delivered = homes.requestsFor(actionPath);
     if (signer === 'unrelated Account') {
         expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });

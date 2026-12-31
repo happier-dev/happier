@@ -18,6 +18,7 @@ import { ProjectSourcesReadOutputV1Schema } from '../../../projects/sources/proj
 import { SessionStatusResultSchema, type SessionStatusResult } from '../../../sessions/control/contract.js';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '../../../automations/automationStoredContentEnvelopeV1.js';
 import { utf8ByteLength } from '../../../bugs/reports/utf8.js';
+import { readsOnlyNamedContentV1 } from '../../../auth/restrictedMachineCredentialScope.js';
 import { RpcError } from '../../../rpc/errors.js';
 import { invokeHostReviewedChildV1 } from '../deploymentRoleChild.js';
 import type { HostReviewedParentV1 } from '../../approvedOperationV1.js';
@@ -55,7 +56,11 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
   sessionId: string | undefined, serverId: string | undefined, cwd: string | undefined,
   executeHostChild: RoundActionInvocation['executeHostChild'], sessionStatus?: SessionStatusResult): Promise<Pick<ReviewRoundStartV1, 'projectSourceId' | 'projectOwner'>> {
   // A scoped Review carries its own data key, not custody of the requester's Project rows.
-  if (ctx.externalActionExecutionAuthorization?.binding.restrictedReviewStartCodec) return {};
+  const binding = ctx.externalActionExecutionAuthorization?.binding;
+  if (binding?.restrictedReviewStartCodec) return {};
+  // Home named the Project of this folder with the start. Without one the Review goes on without a Project.
+  const readsOnlyNamed = binding !== undefined && readsOnlyNamedContentV1(binding);
+  if (readsOnlyNamed && !sessionId) return binding.reviewProjectSourceId ? { projectSourceId: binding.reviewProjectSourceId } : {};
   let source: ProjectContextSourceResolutionV1 | undefined;
   if (sessionId && deps.sessionStatusGet) {
     const status = sessionStatus ?? await readReviewSessionStatusV1(ctx, sessionId, executeHostChild, true);
@@ -73,7 +78,7 @@ export async function resolveReviewProjectSourceV1(deps: ActionExecutorDeps, ctx
         ...(project && 'workspaceRefId' in project ? { workspaceId: project.workspaceRefId } : {}) }, ctx.serverIdentityId ?? serverId ?? '', refs,
         normalizeServerId ? { normalizeServerId: id => normalizeServerId(id) ?? '' } : {}) });
   }
-  if (source?.kind === 'unavailable') throw createActionExecuteFailureError({ ok: false,
+  if (source?.kind === 'unavailable' && !readsOnlyNamed) throw createActionExecuteFailureError({ ok: false,
     errorCode: 'project_association_unavailable', error: 'project_association_unavailable',
     ...(source.failureCause ? { failureCause: source.failureCause } : {}) });
   if (source?.kind !== 'source') return {};

@@ -5909,6 +5909,7 @@ describe("external Action execution authorization", () => {
                 const runId = crypto.randomUUID();
                 const discussionId = crypto.randomUUID();
                 const sourceRunId = crypto.randomUUID();
+                const reviewId = crypto.randomUUID();
                 const inputs = {
                     [WORKFLOW_RUN_START_ACTION_ID_V1]: { runId, origin: { kind: 'discussion', discussion: { serverId: homeId, discussionId },
                         addressingMessageId: crypto.randomUUID() }, source: { kind: 'inline', definition: {
@@ -5929,7 +5930,7 @@ describe("external Action execution authorization", () => {
                 const envelope = sealExternalActionRequestV2({ writePolicy: 'invocation', binding, input, material, randomBytes,
                     projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
                 const workflowRequesterConfirmation = actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-                    ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [], discussionId, sourceRunId,
+                    ? { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input), stepActionIds: [], discussionId, sourceRunId, reviewId,
                         requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'restricted' } }
                     : undefined;
                 const bearer = await shared.signInFor(requester.accountId, 'app');
@@ -5951,7 +5952,8 @@ describe("external Action execution authorization", () => {
                 let restrictedWorkflowBirth: Parameters<typeof sealManagedControllerActionCodecV1>[0]['restrictedWorkflowBirth'];
                 const guestWorkKey = randomBytes(32);
                 if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
-                    expect(authorization.binding).toMatchObject({ restrictedWorkflowStart: true, workflowRequesterConfirmation: { discussionId } });
+                    expect(authorization.binding).toMatchObject({ restrictedWorkflowStart: true, workflowRequesterConfirmation: { discussionId },
+                        workflowStartRuns: { runId, sourceRunId, reviewId } });
                     // The Home can't read this start. The person's own client named the Discussion; that computer can't name another.
                     authorizationRequests.set(authorization.token, { target: authorization.binding.target,
                         requestId: authorization.binding.requestId, installationId });
@@ -8771,6 +8773,186 @@ describe("external Action execution authorization", () => {
                     expect(refused.json()).toMatchObject({ code: 'target_unavailable' });
                     expect(refused.json()).not.toHaveProperty('token');
                 }
+            } finally { await app.close(); }
+        });
+
+        it('keeps a guest’s start on a Restricted computer to its own Run, Review and Project', async () => {
+            const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+            const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+            const { REVIEW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/reviews/reviewArtifactV1');
+            const { app, ...shared } = await sharedFullMachine('plain');
+            try {
+                await shared.registerInstallationKey();
+                const guest = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: shared.fixture.account.id,
+                    machineId: shared.machineId, principal: { kind: 'account', accountId: guest.id }, level: 'view', accessClass: 'restricted' })))
+                    .toMatchObject({ kind: 'saved' });
+                const bearer = await auth.createToken(guest.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                const asGuest = (method: 'GET' | 'POST', url: string, payload?: object) => app.inject({ method, url,
+                    headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` }, ...(payload ? { payload } : {}) });
+                const session = await db.session.create({ data: { accountId: guest.id, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                    metadata: JSON.stringify({ path: '/private/elsewhere' }), active: true, lastActiveAt: new Date() } });
+                const homeId = await getOrCreateServerIdentityId();
+                const graph = { kind: 'relationship-graph' } as const;
+                const folders = [['app', '/work/app'], ['elsewhere', '/private/elsewhere']].map(([id, rootPath]) => {
+                    const key = { kind: 'workspace-ref', serverId: homeId, id };
+                    return { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: { id, serverId: homeId, machineId: shared.machineId,
+                        rootPath, projectKey: id, createdAtMs: 1, source: { sourceId: `source-${id}`, revision: 1 } } } } };
+                });
+                const seeded = await asGuest('POST', '/v1/account/project-rows/mutate', { topologyChange: true, expectedRefs: [], mutations: [...folders,
+                    { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } }] });
+                expect(seeded.json(), seeded.body).toMatchObject({ status: 'updated' });
+                const review = {
+                    kind: deriveArtifactStoredKindV1({ kind: REVIEW_ARTIFACT_KIND_V1 }),
+                    header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, title: 'Elsewhere' }), body: encodePlainArtifactStoredContent({ body: '{}' }),
+                    reviewMetadata: { projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                        state: 'running', currentRoundOrdinal: 1, startedAt: Date.now(), finishedAt: null },
+                };
+                const [runId, earlierRunId] = [crypto.randomUUID(), crypto.randomUUID()];
+                const saveReview = async (workflowRunId?: string) => {
+                    const id = crypto.randomUUID();
+                    const saved = await asGuest('POST', '/v1/artifacts', { ...review, id, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                        reviewMetadata: { ...review.reviewMetadata, ...(workflowRunId ? { workflowRunId } : {}) } });
+                    expect(saved.statusCode, saved.body).toBe(200);
+                    return id;
+                };
+                const [otherReviewId, earlierReviewId] = [await saveReview(crypto.randomUUID()), await saveReview(earlierRunId)];
+                // The person's App saves the Review first and writes its Run into it after the computer accepted the start.
+                const [startedReviewId, unlinkedReviewId] = [await saveReview(), await saveReview()];
+                // Somebody else's Review names the earlier Run too.
+                const stranger = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+                const foreignReviewId = await saveReview(earlierRunId);
+                await db.artifact.update({ where: { id: foreignReviewId }, data: { accountId: stranger.id } });
+
+                const runInput = { machineId: shared.machineId, intent: 'agent', instructions: 'Check the working tree',
+                    backendTarget: { kind: 'builtInAgent', agentId: 'codex' } };
+                const workflowInput = getActionSpec('workflow.run.start').inputSchema.parse({ runId,
+                    inputs: { reviewRound: { reviewId: startedReviewId, roundOrdinal: 1 } }, source: { kind: 'inline', replay: { runId: earlierRunId }, definition: {
+                    version: 1, defaults: {}, inputs: [], blocks: [{ kind: 'code', id: 'check', input: [], code: 'return 1;' }] } } });
+                const asStarted = (authorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>) => {
+                    expect(authorization.binding).toMatchObject({ accountId: guest.id, custodianAccountId: shared.fixture.account.id, restrictedTarget: true });
+                    authorizationRequests.set(authorization.token, { target: authorization.binding.target,
+                        requestId: authorization.binding.requestId, installationId: shared.installationId });
+                    return Object.assign(async (effectActionId: string, method: 'GET' | 'POST', path: string, body?: object) => {
+                        const answer = await app.inject({ method, url: path, ...(body ? { payload: body } : {}), headers: {
+                            ...currentAccountStoredContentCompatibilityHeaders, ...machineHeaders({
+                                authorizationToken: authorization.token, effectActionId, target: authorization.binding.target, method, path, body,
+                                privateKey: shared.fixture.keyPair.secretKey }) } });
+                        return { status: answer.statusCode, namesSession: answer.body.includes(session.id) };
+                    }, { authorization, binding: authorization.binding });
+                };
+                const start = async (actionId: string, input: unknown, options: object, sessionId?: string, project?: object) => {
+                    const target = sessionId ? { kind: 'session', sessionId } : { kind: 'machine', machineId: shared.machineId, ...(project ? { project } : {}) };
+                    const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                        headers: { authorization: `Bearer ${bearer}` }, payload: { v: 1, machineId: shared.machineId, ...options,
+                            envelope: { v: 1, requestId: crypto.randomUUID(), target, input } } });
+                    expect(minted.statusCode, minted.statusCode === 200 ? undefined : minted.body).toBe(200);
+                    return asStarted(ExternalActionExecutionAuthorizationV1Schema.parse(minted.json()));
+                };
+                const run = await start('execution.run.start', runInput, { startsWithoutSignIn: true });
+                const workflow = await start('workflow.run.start', workflowInput, { workflowRequesterConfirmation: { runId,
+                    inputDigest: computeActionInputApprovalDigestV1('workflow.run.start', workflowInput), stepActionIds: ['review.start', 'review.prepare_round'],
+                    requesterDisclosure: { custodianAccountId: shared.fixture.account.id, effectiveAccessClass: 'restricted' } } });
+                const sessions = { v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
+                    audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } };
+                const batch = { sessionIds: [session.id], includeSnapshot: true, includeTurns: false, includeMessages: false };
+                const projects = { kinds: ['workspace-ref', 'project-organization'] };
+                // The same reads with the guest's own sign-in answer, so a refusal below is the start's.
+                expect((await asGuest('POST', '/v2/sessions/query', sessions)).body).toContain(session.id);
+                expect((await asGuest('POST', '/v1/account/project-rows/list', projects)).body).toContain('/private/elsewhere');
+                const refused = { status: 401, namesSession: false };
+                expect({
+                    sessions: await run('execution.run.start', 'POST', '/v2/sessions/query', sessions),
+                    session: await run('execution.run.start', 'GET', `/v2/sessions/${session.id}`),
+                    batch: await run('execution.run.start', 'POST', '/v2/sessions/read-batch', batch),
+                    workflowSessions: await workflow('workflow.run.start', 'POST', '/v2/sessions/query', sessions),
+                    workflowProjects: await workflow('review.start', 'POST', '/v1/account/project-rows/list', projects),
+                }).toEqual({ sessions: refused, session: refused, batch: refused, workflowSessions: refused, workflowProjects: refused });
+
+                // A Run started in a Session reads exactly that Session.
+                const named = await db.session.create({ data: { accountId: guest.id, tag: crypto.randomUUID(), encryptionMode: 'plain',
+                    metadata: JSON.stringify({ path: '/work/app' }), active: true, lastActiveAt: new Date() } });
+                await db.session.update({ where: { id: named.id }, data: { runtimeMachineTarget: { homeId, accountId: guest.id,
+                    sessionId: named.id, machineId: shared.machineId, installationId: shared.installationId } } });
+                await db.accessKey.create({ data: { accountId: guest.id, machineId: shared.machineId, sessionId: named.id, data: 'session-source' } });
+                const attached = await start('execution.run.start', { ...runInput, sessionId: named.id }, {}, named.id);
+                const asks = (method: 'GET' | 'POST', url: string, body?: object) => attached('execution.run.start', method, url, body);
+                expect({
+                    named: (await asks('GET', `/v2/sessions/${named.id}`)).status,
+                    batch: (await asks('POST', '/v2/sessions/read-batch', { ...batch, sessionIds: [named.id] })).status,
+                    sessions: await asks('POST', '/v2/sessions/query', sessions), session: await asks('GET', `/v2/sessions/${session.id}`),
+                    both: await asks('POST', '/v2/sessions/read-batch', { ...batch, sessionIds: [named.id, session.id] }),
+                }).toEqual({ named: 200, batch: 200, sessions: refused, session: refused, both: refused });
+
+                // Reviews: its own Run reads and changes; the Run it repeats is read, and joined by a round of this Run.
+                const ownReviewId = crypto.randomUUID();
+                const linked = { ...review, reviewMetadata: { ...review.reviewMetadata, workflowRunId: runId } };
+                const read = async (id: string, by = workflow, actionId = 'review.start') => (await by(actionId, 'GET', `/v1/artifacts/${id}`)).status;
+                const create = async (record: object) => (await workflow('review.start', 'POST', '/v1/artifacts',
+                    { ...record, id: ownReviewId, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER })).status;
+                const change = async (id: string, record: object, version = 1, by = workflow, actionId = 'review.start') => (await by(actionId, 'POST', `/v1/artifacts/${id}`,
+                    { ...record, expectedHeaderVersion: version, expectedBodyVersion: version })).status;
+                expect({
+                    readsOther: await read(otherReviewId), changesOther: await change(otherReviewId, review), joinsOther: await change(otherReviewId, linked),
+                    // The signed start names the Runs. What a write says about them admits nothing.
+                    claimsOther: await change(otherReviewId, { ...review, reviewMetadata: { ...review.reviewMetadata, workflowRunId: earlierRunId } }),
+                    readsForeign: await read(foreignReviewId), joinsForeign: await change(foreignReviewId, linked),
+                    createsUnlinked: await create(review), creates: await create(linked), readsOwn: await read(ownReviewId), changesOwn: await change(ownReviewId, review),
+                    readsEarlier: await read(earlierReviewId), changesEarlier: await change(earlierReviewId, review), joinsEarlier: await change(earlierReviewId, linked),
+                }).toEqual({ readsOther: 401, changesOther: 401, joinsOther: 401, claimsOther: 401, readsForeign: 404, joinsForeign: 404, createsUnlinked: 401, creates: 200, readsOwn: 200, changesOwn: 200,
+                    readsEarlier: 200, changesEarlier: 401, joinsEarlier: 200 });
+                // Its own Review before anybody linked them, so a Run that fails at once still leaves its result.
+                expect({ reads: await read(startedReviewId), settles: await change(startedReviewId, review),
+                    readsUnlinked: await read(unlinkedReviewId), changesUnlinked: await change(unlinkedReviewId, review),
+                }).toEqual({ reads: 200, settles: 200, readsUnlinked: 401, changesUnlinked: 401 });
+
+                // A step has its own permission from Home and keeps to what the start of its Run named.
+                const { machineId, installationId } = shared;
+                const recordId = crypto.randomUUID();
+                await db.automationRun.create({ data: { id: runId, accountId: guest.id, originKind: 'direct', causeKind: null, workflowCustodyState: 'pending',
+                    workflowAcceptedSnapshotEnvelope: 'accepted', workflowCheckpointEnvelope: 'begun', state: 'running', claimedByMachineId: machineId,
+                    scheduledAt: new Date(), dueAt: new Date(), leaseExpiresAt: new Date(Date.now() + 60_000),
+                    assignments: { create: { machineId, admittedMachineInstallationId: installationId, restrictedRunGrant: JSON.parse(JSON.stringify(workflow.authorization)) } } } });
+                await db.workflowRunInvocation.create({ data: { id: recordId, runId, sequence: 1n, memberOrdinal: 0n, lifecycle: 'running', contentEnvelope: 'step' } });
+                const signIn = await db.accountSignIn.create({ data: { accountId: shared.fixture.account.id, kind: 'terminal' } });
+                await db.machine.update({ where: { id: machineId }, data: { signInId: signIn.id, accessClass: 'restricted' } });
+                const computerBearer = await auth.createToken(shared.fixture.account.id, { restrictedMachine: { v: 1, homeId, machineId, installationId } },
+                    { kind: 'restricted_machine', authority: 'account_automation', signIn: { existing: signIn.id } });
+                const creationKey = `workflow:${runId}:${recordId}`;
+                const stepPath = bindExternalActionExecutionAuthorizationHttpPathV1('review.prepare_round');
+                const stepBody = { v: 1, machineId, enrolledWorkflowRunStep: { runId, creationKey }, envelope: { v: 1, requestId: creationKey,
+                    target: { kind: 'machine', machineId }, input: {} } };
+                const stepMint = await app.inject({ method: 'POST', url: stepPath, payload: stepBody, headers: { authorization: `Bearer ${computerBearer}`,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                        keyPair: shared.fixture.keyPair, machineId, installationId, path: stepPath, body: stepBody, nonce: crypto.randomUUID() }) } });
+                expect(stepMint.statusCode, stepMint.statusCode === 200 ? undefined : stepMint.body).toBe(200);
+                const step = asStarted(ExternalActionExecutionAuthorizationV1Schema.parse(stepMint.json()));
+                expect({
+                    reads: await read(startedReviewId, step, 'review.prepare_round'), settles: await change(startedReviewId, review, 2, step, 'review.prepare_round'),
+                    readsOwn: await read(ownReviewId, step, 'review.prepare_round'), readsEarlier: await read(earlierReviewId, step, 'review.prepare_round'),
+                    readsOther: await read(otherReviewId, step, 'review.prepare_round'), changesOther: await change(otherReviewId, review, 1, step, 'review.prepare_round'),
+                }).toEqual({ reads: 200, settles: 200, readsOwn: 200, readsEarlier: 200, readsOther: 401, changesOther: 401 });
+
+                // A direct Review: Home names the Project of its folder, and its computer lists none.
+                const reviewInput = { target: { kind: 'detached' }, instructions: 'Review the repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+                const inProject = await start('review.start', { ...reviewInput, cwd: '/work/app' }, { startsWithoutSignIn: true });
+                const unnamed = await start('review.start', { ...reviewInput, cwd: '/work/unknown' }, { startsWithoutSignIn: true });
+                expect(inProject.binding).toHaveProperty('reviewProjectSourceId', 'source-app');
+                expect(unnamed.binding).not.toHaveProperty('reviewProjectSourceId');
+                // The Project the target names comes before the folder, and one without a folder is still found.
+                const inNamed = await start('review.start', { ...reviewInput, cwd: '/work/app' }, { startsWithoutSignIn: true }, undefined,
+                    { workspaceRefId: 'elsewhere', machineId, directory: '/private/elsewhere' });
+                expect(inNamed.binding).toHaveProperty('reviewProjectSourceId', 'source-elsewhere');
+                for (const direct of [inProject, unnamed]) for (const rows of [projects, { kinds: ['workspace-ref'], serverId: homeId }]) {
+                    expect(await direct('review.start', 'POST', '/v1/account/project-rows/list', rows)).toEqual(refused);
+                }
+                // A Review aimed at a Session, or a new round, names no Run, so such a start opens no Review here.
+                const aimed = await start('review.start', { sessionId: named.id, instructions: 'Review it', reviewers: [{ kind: 'engine', engineId: 'codex' }] },
+                    { startsWithoutSignIn: true }, named.id);
+                const round = await start('review.new_round', { reviewId: otherReviewId, expectedRoundOrdinal: 1 }, { startsWithoutSignIn: true });
+                expect([await read(otherReviewId, aimed), await change(otherReviewId, review, 1, aimed),
+                    await read(otherReviewId, round, 'review.new_round'), await change(otherReviewId, review, 1, round, 'review.new_round')])
+                    .toEqual([401, 401, 401, 401]);
             } finally { await app.close(); }
         });
 

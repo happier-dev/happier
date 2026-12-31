@@ -84,7 +84,7 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isScopedDetachedRunActionIdV1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1,
     REVIEW_TRY_IT_COMPARE_START_ACTION_ID_V1, isReviewTryItComparisonActionIdV1, isReviewTryItComparisonWorkflowEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { isAccountApiTokenApprovalProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAdmittedDetachedReviewIdV1, isSealedLimitedTokenReviewBindingV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -6095,24 +6095,63 @@ function isReviewSourceRowsHttpPurpose(proof: ExternalActionExecutionRequestProo
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data));
 }
 
-/** The stored record a path names is a Review. An update may change a kind, so the request's own kind doesn't decide. */
-async function isStoredReviewHttpPath(path: string): Promise<boolean> {
-    const record = await db.artifact.findUnique({ where: { id: decodeURIComponent(path.split('/')[3]!), deletedAt: null }, select: { kind: true } });
+/**
+ * The stored record a path names is a Review. An update may change a kind, so the request's own kind doesn't decide.
+ * With `named`, a start named that Review, or one of its rounds belongs to one of those Runs.
+ */
+async function isStoredReviewHttpPath(path: string, named?: Readonly<{ runIds: readonly string[]; reviewId?: string }>): Promise<boolean> {
+    const id = decodeURIComponent(path.split('/')[3]!);
+    const record = await db.artifact.findUnique({ where: { id, deletedAt: null,
+        ...(named && named.reviewId !== id ? { reviewMetadata: { workflowRuns: { some: { OR: [{ runId: { in: [...named.runIds] } }, { composedWorkflowRunId: { in: [...named.runIds] } }] } } } } : {}),
+    }, select: { kind: true } });
     return record !== null && decodeArtifactKindV1(record.kind).kindHint === REVIEW_ARTIFACT_KIND_V1;
 }
 
-/** One Review record write; the Artifact route retains requester access, mode and revision CAS. */
-async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequestProof, admittedReviewId?: string): Promise<boolean> {
+type NamedReviewRuns = Readonly<{ own: readonly string[]; readable: readonly string[]; reviewId?: string }>;
+
+/**
+ * What Restricted work on another person's computer keeps to: the Reviews of its own Run and the one its start named.
+ * Those of the Run it repeats it only reads. Without a Run it keeps to none. Other work isn't limited here.
+ */
+function readNamedReviewRuns(binding: ExternalActionExecutionAuthorizationBindingV1): NamedReviewRuns | undefined {
+    if (!readsOnlyNamedContentV1(binding)) return undefined;
+    const { runId, sourceRunId, reviewId } = binding.workflowStartRuns ?? {};
+    const own = runId === undefined ? [] : [runId];
+    return { own, readable: sourceRunId === undefined ? own : [...own, sourceRunId], reviewId };
+}
+
+/** The Review record of a Run: read, prepared for its readers and written. */
+async function isRunReviewRecordHttpPurpose(proof: ExternalActionExecutionRequestProof, runs?: NamedReviewRuns): Promise<boolean> {
+    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+    if (readArtifactGetHttpPurpose(proof) !== null) {
+        return await isStoredReviewHttpPath(proof.path, runs && { runIds: runs.readable, reviewId: runs.reviewId });
+    }
+    if (isArtifactRecipientKeyPreparationHttpPurpose(proof)) {
+        return await isStoredReviewHttpPath(proof.path, runs && { runIds: runs.own, reviewId: runs.reviewId });
+    }
+    return await isReviewRecordWriteHttpPurpose(proof, undefined, runs);
+}
+
+/**
+ * One Review record write; the Artifact route retains requester access, mode and revision CAS. With `runs`, only a Review
+ * of that Run or the one its start named; another round may join the Review of the Run it repeats when the same write links it to this one.
+ */
+async function isReviewRecordWriteHttpPurpose(proof: ExternalActionExecutionRequestProof, admittedReviewId?: string,
+    runs?: NamedReviewRuns): Promise<boolean> {
     const body = proof.body !== null && typeof proof.body === 'object' && !Array.isArray(proof.body)
         ? proof.body as Readonly<Record<string, unknown>> : null;
     if (body?.reviewMetadata === undefined || decodeArtifactKindV1(body.kind).kindHint !== REVIEW_ARTIFACT_KIND_V1) return false;
+    const linkedRunId = body.reviewMetadata !== null && typeof body.reviewMetadata === 'object'
+        ? Reflect.get(body.reviewMetadata, 'workflowRunId') : undefined;
+    const linksOwnRun = typeof linkedRunId === 'string' && runs?.own.includes(linkedRunId) === true;
     if (proof.method.toUpperCase() === 'POST' && proof.path === '/v1/artifacts') {
         const create = ArtifactJsonCreateHttpInputV1Schema.safeParse(proof.body);
-        return create.success && (admittedReviewId === undefined || create.data.id === admittedReviewId)
+        return create.success && (!runs || linksOwnRun) && (admittedReviewId === undefined || create.data.id === admittedReviewId)
             && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, create.data));
     }
     return (admittedReviewId === undefined || proof.path === `/v1/artifacts/${encodeURIComponent(admittedReviewId)}`)
-        && isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path);
+        && isArtifactJsonUpdateHttpPurpose(proof) && await isStoredReviewHttpPath(proof.path,
+            runs && { runIds: linksOwnRun ? runs.readable : runs.own, reviewId: runs.reviewId });
 }
 
 /**
@@ -6624,6 +6663,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             const initialSource = isReviewSourceRowsHttpPurpose(proof);
             if (includeAuthoringSession !== undefined || !attachedStatus && !initialSource) return false;
             if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+            // The start already names its Project.
+            if (readsOnlyNamedContentV1(verified.binding)) return false;
             return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
         }
         const scopedFirst = isScopedReviewStartTargetV1(verified.binding);
@@ -6688,6 +6729,8 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             }
             return false;
         }
+        const namedRuns = readNamedReviewRuns(verified.binding);
+        if (namedRuns) return await isRunReviewRecordHttpPurpose(proof, namedRuns);
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;
@@ -6854,6 +6897,14 @@ function isSessionTargetPreparationHttpPurpose(verified: VerifiedExternalActionE
     const root = SignedRootActionIdSchema.safeParse(verified.binding.actionId);
     if (!root.success || !isSessionTargetPreparationAction(root.data)
         || verified.effectActionId !== verified.binding.actionId) return false;
+    // A background Run on another person's Restricted computer prepares only the Session it was started in, if any.
+    if (isScopedDetachedRunActionIdV1(root.data) && readsOnlyNamedContentV1(verified.binding)) {
+        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        if (verified.target.kind !== 'session') return false;
+        const { sessionId } = verified.target;
+        return snapshotBatch ? snapshotBatch.underSessionId === undefined && snapshotBatch.sessionIds.length === 1 && snapshotBatch.sessionIds[0] === sessionId
+            : isExactSessionDetailHttpRead(proof, sessionId);
+    }
     // Exact selector operands retain the same per-Session captured grants as
     // individual detail reads; this does not authorize a collection census.
     if (snapshotBatch) return true;
@@ -7131,10 +7182,9 @@ async function isWorkflowReviewStepHttpPurpose(verified: VerifiedSignedChildRequ
         const admission = evaluateApiTokenGrantV1({ grant: verified.binding.grant, actionId: REVIEW_START_ACTION_ID_V1 });
         if (!admission.ok) return refuseScopedTokenGrant(proof, admission.reason);
     }
-    if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
-    if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return isReviewSourceRowsHttpPurpose(proof);
-    if (readArtifactGetHttpPurpose(proof) !== null || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return await isStoredReviewHttpPath(proof.path);
-    return await isReviewRecordWriteHttpPurpose(proof);
+    const runs = readNamedReviewRuns(verified.binding);
+    if (proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return !runs && isReviewSourceRowsHttpPurpose(proof);
+    return await isRunReviewRecordHttpPurpose(proof, runs);
 }
 
 /**

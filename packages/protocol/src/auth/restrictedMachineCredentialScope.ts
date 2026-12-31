@@ -116,6 +116,12 @@ export function isScopedReviewStartTargetV1(binding: Pick<ExternalActionExecutio
     && (binding.restrictedTarget === true || binding.restrictedReviewStartCodec === true);
 }
 
+/** Restricted work on another person's computer reads the Session, Discussion, Runs, Reviews and Project its signed start names, and no other. */
+export function readsOnlyNamedContentV1(binding: Readonly<{
+  restrictedTarget?: true; accountId: string; custodianAccountId: string }>): boolean {
+  return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
+}
+
 /** A direct Review start whose children inherit the requester's scoped admission. */
 export function isScopedReviewStartBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return isScopedReviewStartTargetV1(binding) && isDirectRunRequesterV1(binding)
