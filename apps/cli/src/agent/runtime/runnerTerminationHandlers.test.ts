@@ -16,7 +16,7 @@ vi.mock('@/ui/logger', () => ({
   logger: { fatal: fatalSpy, infoFile: infoFileSpy, flushSync: flushSyncSpy },
 }));
 
-import { runInHostedSessionScope } from './lifecycle/hostedSessionScope';
+import { runAddedHostedSession, runInHostedSessionScope } from './lifecycle/hostedSessionScope';
 import { registerRunnerTerminationHandlers } from './lifecycle/runnerTerminationHandlers';
 
 function createFakeProcess() {
@@ -52,6 +52,28 @@ describe('registerRunnerTerminationHandlers', () => {
     fatalSpy.mockClear();
     infoFileSpy.mockReset();
     flushSyncSpy.mockReset();
+  });
+
+  it.each([
+    { ending: 'ends within its grace when the process is told to end', bySignal: true },
+    { ending: 'reports no end before it closed when only this Session is stopped', bySignal: false },
+  ])('hosted Session whose cleanup never settles: $ending', async ({ bySignal }) => {
+    vi.useFakeTimers();
+    const process = createFakeProcess();
+    const exit = vi.fn();
+    const end = vi.fn();
+    const handlers = runAddedHostedSession({
+      environment: { HAPPIER_RUNNER_TERMINATION_TIMEOUT_MS: '250' }, workingDirectory: tmpdir(), end,
+    }, () => registerRunnerTerminationHandlers({ process, exit, onTerminate: async () => await new Promise<void>(() => {}) }));
+    try {
+      if (bySignal) process.emit('SIGTERM');
+      else handlers.requestTermination({ kind: 'signal', signal: 'SIGTERM' });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(end).toHaveBeenCalledTimes(bySignal ? 1 : 0);
+      expect(exit).toHaveBeenCalledTimes(bySignal ? 1 : 0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('forces process exit even if onTerminate hangs (bounded by env timeout)', async () => {
