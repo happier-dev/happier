@@ -2852,11 +2852,15 @@ jobs:
 
       - name: Install dependencies
         env:
-          HAPPIER_WORKSPACE_BUILD_MODE: source-dev
+          # Stack fixtures that need built packages prepare their own build inputs.
+          HAPPIER_INSTALL_SCOPE: cli,ui
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
         with:
           args: --frozen-lockfile
+
+      - name: Generate the embedded feature policies the source loader reads
+        run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
 
       - name: Record the installed dependency tree's admission
         # Stack commands use the dependency refresh owner. Publish the frozen

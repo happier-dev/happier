@@ -398,6 +398,12 @@ test('a failed workspace build still publishes source inputs for unit gates', (t
   assert.equal(fs.readFileSync(path.join(consumer, 'packages/iroh-native/native/iroh.node'), 'utf8'), 'native-output');
 });
 
+test('Stack installs CLI and UI tooling before its suites prepare their own build inputs', () => {
+  const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
+  const install = workflow.jobs.stack.steps.find((step) => step.uses === './.github/actions/install-pnpm-dependencies');
+  assert.equal(install?.env?.HAPPIER_INSTALL_SCOPE, 'cli,ui');
+});
+
 test('the Gate reuses package outputs only inside one build epoch and saves them on a branch key miss', (t) => {
   const { root, workspace, runnerTemp } = fixture(t);
   const workflow = yaml.load(fs.readFileSync(path.join(workflowsDir, 'tests.yml'), 'utf8'));
