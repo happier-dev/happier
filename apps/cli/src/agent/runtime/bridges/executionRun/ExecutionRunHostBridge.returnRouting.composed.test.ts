@@ -1,8 +1,15 @@
+import { readdir, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { configuration } from '@/configuration';
+import { resolveReleaseRingScopedBasename } from '@/cli/runtime/publicReleaseChannel';
 
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunStartedSession, retainExecutionRunState,
+  updateRetainedExecutionRunStartedSession } from '@/daemon/executionRunRegistry';
 
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -310,6 +317,70 @@ it('keeps the read-only limit of a token that goes on with a finished helper', a
       await bridge.waitForTerminal(producer.runId);
       await wokenWith(3, 'read-only');
       agent.complete(done);
+    },
+  });
+}, 60_000);
+
+it.each([
+  { startedFor: 'the same person', refused: false },
+  { startedFor: 'somebody else', refused: true },
+])('keeps a read-only Run below its Full access Session when a Session started for $startedFor returns', async ({ refused }) => {
+  const rejected: string[] = [];
+  let onClaim: (() => Promise<void>) | undefined;
+  await withAdmittedSessionRun({ directOwner: true, parentActive: true, resume: true,
+    parentMetadata: { permissionMode: 'yolo', permissionModeUpdatedAt: 1 }, onPendingRejected: code => rejected.push(code),
+    beforeRunPendingClaimAck: async () => await onClaim?.(),
+    run: async fixture => {
+      const agent = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(agent.open);
+      const { session } = fixture;
+      const { sessionId } = session;
+      const bridge = fixture.bridge!;
+      const starter = await fixture.start({ ...requesterFor(fixture), launchOrigin: { kind: 'session', sessionId },
+        permissionMode: 'read_only', retentionPolicy: 'resumable' });
+      await vi.waitFor(() => expect(agent.inputs).toHaveLength(1), { timeout: 10_000 });
+      agent.complete();
+      await bridge.waitForTerminal(starter.runId);
+      await agent.whenDisposed();
+      const childId = 'started-session';
+      const sourceTurn = { id: 'child-turn', status: 'completed' } as const;
+      const { actionRequestAttributionV1 } = requesterFor(fixture, refused ? 'somebody-else' : undefined);
+      await retainExecutionRunStartedSession(starter.runId, { sessionId: childId, actionRequestAttributionV1,
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } });
+      await updateRetainedExecutionRunStartedSession(starter.runId, childId, { sourceTurn });
+      const directory = join(configuration.happyHomeDir, 'tmp',
+        resolveReleaseRingScopedBasename('daemon-execution-runs', configuration.publicReleaseRing));
+      const kept = (await readdir(directory)).filter(name => name.startsWith('state-') && name.endsWith('.sealed'));
+      expect(kept).toHaveLength(1);
+      const record = join(directory, kept[0]!);
+      // The computer can't read its record right after Home hands over the result, but at the next try it can.
+      let reads = 0;
+      onClaim = async () => {
+        reads += 1;
+        if (reads === 1) {
+          await rename(record, `${record}.away`);
+          await writeFile(record, 'unreadable for a moment');
+        } else if (reads === 2) await rename(`${record}.away`, record);
+      };
+      const source = { sourceSessionId: childId, sourceTurn };
+      const localId = deriveStartedSessionTurnReturnLocalIdV1(source);
+      const admission = buildTrustedHostSessionInputAdmissionV1(null, actionRequestAttributionV1, 'yolo');
+      expect(await session.enqueueSessionUserMessageWithDisposition({
+        text: 'The Session is done', localId, recipient: { kind: 'execution_run', runId: starter.runId },
+        requestedAction: { v: 2, kind: 'recover_execution_run' },
+        inputAdmission: { ...admission, request: { ...admission.request, returnedAnswer: {
+          startedWork: { kind: 'session', sessionId, localId, ...source }, outcome: 'answer', delivery: 'wake' } } },
+      })).toMatchObject({ status: 'accepted' });
+      await vi.waitFor(async () => {
+        session['notifyExecutionRunPendingTarget'](starter.runId);
+        await bridge.reconcilePendingExecutionRunTarget(starter.runId);
+        expect([rejected, agent.inputs.length]).toEqual(refused ? [['session_input_permission_ceiling_rejected'], 1] : [[], 2]);
+      }, { timeout: 15_000 });
+      expect(reads).toBeGreaterThan(1);
+      if (!refused) {
+        expect(agent.inputs.at(-1)?.causalPermissionAuthority).toMatchObject({ admittedPermissionCeiling: 'read-only' });
+        agent.complete();
+      }
     },
   });
 }, 60_000);

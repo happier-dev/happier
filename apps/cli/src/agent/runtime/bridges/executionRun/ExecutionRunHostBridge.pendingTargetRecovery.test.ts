@@ -1034,7 +1034,7 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     { title: 'leaves a completed child return pending when the served Session key differs', outcome: 'key' },
     { title: 'settles an archived child after a successful read finds no Turns', outcome: 'archive' },
   ] as const)('$title', async ({ outcome }) => {
-    const substitutedKey = outcome === 'key';
+    let substitutedKey = outcome === 'key';
     const accountId = 'child-return-account';
     const machineKey = getRandomBytes(32);
     const contentRoot = getRandomBytes(32);
@@ -1102,7 +1102,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       const controller = new AbortController();
       try {
         const publish = vi.fn(async () => 'accepted' as const);
-        const setProgress = vi.fn(async (_runId: string, _sessionId: string, _progress: { delivered?: true }) => {});
+        const setProgress = vi.fn(async (_runId: string, _sessionId: string,
+          _progress: { sourceTurn?: { id: string; status: string }; delivered?: true }) => {});
         const observer = createStartedSessionReturnObserver({
           signal: controller.signal, readScope: async () => ({ accountId, credentials, serverBaseUrl: origin }),
           recoverReturns: () => {}, publish, setProgress,
@@ -1115,12 +1116,20 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         await observer.recover();
         expect(publish).not.toHaveBeenCalled();
         expect(setProgress).not.toHaveBeenCalled();
-        if (outcome === 'archive') {
+        if (outcome === 'key') {
+          substitutedKey = false;
+          await observer.recover();
+          expect(setProgress.mock.calls).toEqual([
+            ['run-1', childId, { sourceTurn: { id: 'child-turn', status: 'completed' } }],
+            ['run-1', childId, { delivered: true }],
+          ]);
+          expect(publish).toHaveBeenCalledOnce();
+        } else {
           turnsReadFails = false;
           await observer.recover();
           expect(setProgress).toHaveBeenCalledExactlyOnceWith('run-1', childId, { delivered: true });
+          expect(publish).not.toHaveBeenCalled();
         }
-        expect(publish).not.toHaveBeenCalled();
       } finally {
         controller.abort();
       }
@@ -1180,11 +1189,14 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
       try {
         const { sessionId } = session;
         const secondPerson = ending === 'faces a second person using its result ID';
-        const starter = runState({ sessionId, runClass: 'bounded', launch: { cwd: directory } });
-        const { runId } = starter;
+        
         const unretained = ending === 'finished with a report from an unretained Session';
         const unobserved = ending === 'finished with an unobserved terminal Turn from its child Session';
         const childSessionReport = ending === 'finished with a child Session report' || ending === 'stopped with a child Session report' || unretained || unobserved;
+        // A Session returns to the Run of the person it works for.
+        const starter = runState({ sessionId, runClass: 'bounded', launch: { cwd: directory },
+          ...(childSessionReport ? { admittedAccountId: session.accountId } : {}) });
+        const { runId } = starter;
         const terminalOccurrenceId = 'result-before-starter-finishes';
         const source = { sourceSessionId: 'started-by-the-run', sourceTurn: { id: 'committed-child-turn', status: 'completed' } } as const;
         const localId = childSessionReport ? deriveStartedSessionTurnReturnLocalIdV1(source)
@@ -1194,7 +1206,8 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
         const child = runState({ sessionId, runId: 'reporting-child', parentRunId: runId,
           status: 'succeeded', finishedAtMs: 2, terminalOccurrenceId, latestToolResult: 'Child answer' });
         await retainExecutionRunState(child);
-        const harness = createHarness(false, false, undefined, sessionId, session.client);
+        const harness = createHarness(false, false, undefined, sessionId, session.client, undefined, undefined, undefined, undefined,
+          childSessionReport ? session.accountId : undefined);
         disposeBridge = () => harness.manager.dispose();
         harness.runs.set(runId, starter);
         const startedWork = childSessionReport ? { kind: 'session', sessionId, ...source, localId } as const

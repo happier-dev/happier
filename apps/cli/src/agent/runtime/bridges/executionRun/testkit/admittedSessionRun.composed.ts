@@ -209,6 +209,8 @@ type AdmittedSessionRunOptions = Readonly<{
   parentAgentState?: import('@/api/types').AgentState;
   /** The Session's own permission mode, which its Runs never go beyond. */
   parentPermissionMode?: import('@/api/types').PermissionMode;
+  /** The Session host refused a waiting message when it settled its permission. */
+  onPendingRejected?(code: string): void;
   /** The Account's checkouts and their Projects, read from the Home on each request. */
   projectWorkspaces?: (binding: Readonly<{ serverId: string; machineId: string; directory: string }>) =>
     readonly import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceRefV1[];
@@ -282,8 +284,9 @@ export type AdmittedSessionRunFixture = Readonly<{
   activationDisposals: readonly string[];
   admittedRuntime: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>>;
   restartDaemon(): Promise<void>;
-  replaceSessionHost(): Promise<void>;
-  restartRunHost(): Promise<ExecutionRunHostBridge>;
+  /** `whileStopped` runs after the old host has gone and before the next one reads what it kept. */
+  replaceSessionHost(whileStopped?: () => Promise<void>): Promise<void>;
+  restartRunHost(whileStopped?: () => Promise<void>): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   submitLeadPrompt(text: string): Promise<void>;
   completeLeadTurn(): void;
@@ -497,6 +500,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const pendingAuthor = runPendingSender === 'shared editor' ? randomUUID() : accountId;
   // Home always answers a Run's queue; a finishing one-shot Run asks it for waiting messages.
   const pendingHome = createRetainedPendingHome({
+    onRejected: code => options?.onPendingRejected?.(code),
     sessionId: 'admitted-session', authorAccountId: pendingAuthor,
     inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
       v: 1, issuer: runPendingSender === 'plugin caller' ? 'authenticatedMachine'
@@ -1567,7 +1571,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
             sessionId: session.sessionId, runner, retainedAgent: binding, httpPort });
           tracked[0]!.agentRuntimeDaemonServiceCapabilityHash = replacement.capabilityDigest;
         },
-        async replaceSessionHost() {
+        async replaceSessionHost(whileStopped) {
           if (!stopParentRuntime) throw new Error('Missing fixture parent runtime');
           session.retireUndispatchedProviderInput();
           await session.disposeExecutionRuns('host_shutdown');
@@ -1575,13 +1579,15 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           stopParentRuntime = undefined;
           try { await stop(); }
           finally { await session.close(); }
+          await whileStopped?.();
           delete tracked[0]!.plannedRestartAdmission;
           session = createParentSessionClient();
           rpc = session.rpcHandlerManager;
           await startParentRuntime();
         },
-        async restartRunHost() {
+        async restartRunHost(whileStopped) {
           await bridge?.dispose();
+          await whileStopped?.();
           bridge = createDirectBridge();
           if (!bridge) throw new Error('Missing replacement Run host');
           return bridge;

@@ -11,6 +11,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { deriveSessionInputActionRequestAttributionV1, readAccountChangeRefusalV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { createNativeAgentSessionOperations, type NativeAgentNewTurnAdmissionWitness } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readPendingExecutionRunWorkerUpdates, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
@@ -178,7 +179,7 @@ const openSessionAgent = async ({ session, directory, credentials, agentIdentity
 /** Every Run's Agent does this with the tools it was given, then finishes. */
 const serveRunAgents = (
   fixture: Fixture,
-  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, turn: Readonly<{ wokenByHelper: boolean }>) => Promise<void>,
+  work: (tools: Client, opened: AgentSessionOpenRequest, context: AgentSessionRuntimeContext, turn: Readonly<{ wokenByHelper: boolean; workAuthority: AgentSessionSendRequest['causalPermissionAuthority'] }>) => Promise<void>,
   answer: object = { summary: 'Done.', deliverables: [] },
 ) => {
   const failures: unknown[] = [];
@@ -199,7 +200,12 @@ const serveRunAgents = (
           if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
           const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
             bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
-          try { await work(tools.client, opened, context, { wokenByHelper: request.input.text?.includes('<worker_update>') === true }); }
+          try {
+            await work(tools.client, opened, context, {
+              wokenByHelper: request.input.text?.includes('<worker_update>') === true,
+              workAuthority: request.causalPermissionAuthority,
+            });
+          }
           finally { await tools.close(); }
         })().catch(error => { failures.push(error); }).finally(() => {
           emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify(answer) });
@@ -584,10 +590,11 @@ it.each([
 
 /** The daemon's side of starting a Session: it asks the caller's own host over the private RPC. Only that socket and the launch are replaced. */
 const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][],
-  reply: SessionSpawnNewResultV1 = { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }):
+  result: SessionSpawnNewResultV1 | (() => SessionSpawnNewResultV1) = { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' }):
   NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> => ({ async executeAccountAction(operation) {
   const { credentials, rpc, session, agentIdentity } = readFixture();
   const { witness } = operation;
+  const reply = typeof result === 'function' ? result() : result;
   const agentsBackendsList: NonNullable<ActionExecutorDeps['agentsBackendsList']> = async () => ({ items: [{ enabled: true,
     targetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agentIdentity }), label: 'Agent' }] }) as never;
   const resolveAgentStartContext = createCliAgentStartContext({ token: credentials.token, credentials, sessionId: 'daemon',
@@ -1596,6 +1603,106 @@ it.each([
         }))).toEqual([{ sessionId: childId, requestLocalId: expect.any(String), initialInputLocalId: firstInput }]);
       } else {
         expect(retained).not.toHaveProperty('startedSessions');
+      }
+    },
+  });
+}, 120_000);
+
+it.each([
+  { sender: 'owner', asked: 'yolo', expected: 'yolo' },
+  // A token may only go on with a Run inside its own limits. Its turn starts the Sessions.
+  { sender: 'limited token', asked: 'default', expected: 'default' },
+  { sender: 'owner after lowering the Run', asked: 'yolo', expected: 'default' },
+] as const)('continues a Session starter across two returns for $sender', async ({ sender, asked, expected }) => {
+  const childIds = ['first-started-session', 'second-started-session'];
+  const limited = sender === 'limited token';
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  const completed = new Set<string>();
+  await withAdmittedSessionRun({
+    parentRuntime: true, resume: true, prepareAccountRoleOverrides: true, parentPermissionMode: 'yolo',
+    ...(limited ? { runPendingLimits: { models: null, permissionModes: ['default'] } } : {}),
+    tools: startSessionInDaemon(() => fixture, spawned, () => ({
+      type: 'success', disposition: 'created', sessionId: childIds[spawned.length]!,
+      executionTarget: { serverId: 'home', machineId: 'admitted-machine' },
+      organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+    })),
+    registerHomeRoutes(home) {
+      for (const childId of childIds) {
+        home.get('/v2/sessions/' + childId, async () => ({ session: createSessionRecordFixture({
+          id: childId, encryptionMode: 'plain', metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })),
+        }) }));
+        home.get('/v1/sessions/' + childId + '/turns', async () => ({
+          v: 1, sessionId: childId, updatedAt: 2, turns: completed.has(childId) ? [{
+            turnId: 'child-turn', startedAt: 1, status: 'completed', terminalAt: 2, updatedAt: 2,
+            transcriptAnchors: { finalAssistantMessageSeq: 2 },
+          }] : [],
+        }));
+        home.get('/v1/sessions/' + childId + '/messages', async () => ({
+          messages: [{ id: 'child-answer', seq: 2, localId: null, createdAt: 2, updatedAt: 2, messageRole: 'agent',
+            content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'message', message: 'Session answer.' } }) },
+          }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+        }));
+      }
+    },
+    registerArtifactHome(home, { accountId }) { registerPlainArtifactRoutes(home, accountId); },
+    async run(current) {
+      fixture = current;
+      const { session } = fixture;
+      const observed: { wokenByHelper: boolean; ceiling: string | undefined }[] = [];
+      const startingTurn = limited ? 2 : 1;
+      const started = Promise.withResolvers<string>();
+      const failures = serveRunAgents(fixture, async (tools, _opened, _context, { wokenByHelper, workAuthority }) => {
+        observed.push({ wokenByHelper, ceiling: workAuthority?.admittedPermissionCeiling });
+        if (limited && observed.length === 1) {
+          const response = await fetch(`${fixture.serverHttpBaseUrl}/v2/sessions/${session.sessionId}/execution-runs/${await started.promise}/pending`, {
+            method: 'POST', headers: { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json' },
+            body: JSON.stringify({ v: 1, localId: 'token-input', targetMachineId: fixture.requesterWorkAttributionV1.machineId,
+              content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start two read-only Sessions.' },
+                meta: withSessionInputRequestV1({}, { v: 1, producer: 'happierApp', caller: { kind: 'host' }, permission: {} }) } } }),
+          });
+          expect(response.status, await response.text()).toBe(200);
+        }
+        if (observed.length !== startingTurn) return;
+        for (const childId of childIds) {
+          const reply = await call(tools, 'session.spawn_new', {
+            creationKey: childId, directory: { kind: 'managed' }, permissionMode: 'read-only',
+          });
+          expect(reply, reply.text).toMatchObject({ isError: false, text: expect.stringContaining(childId) });
+        }
+      });
+      const starter = await fixture.start({ permissionMode: asked, retentionPolicy: 'resumable' });
+      started.resolve(starter.runId);
+      const waitForTurn = (count: number) => vi.waitFor(async () => {
+        expect(failures).toEqual([]);
+        expect(observed).toHaveLength(count);
+        expect(await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId: starter.runId },
+          { verifiedPeerAuthority: 'present_user' })).toMatchObject({ run: { status: 'succeeded' } });
+      }, { timeout: 15_000 });
+      await waitForTurn(startingTurn);
+      expect(observed.at(-1)?.ceiling).toBe(asked);
+      expect(spawned.map(item => item.permissionMode)).toEqual(['read-only', 'read-only']);
+      const retained = await readRetainedExecutionRunRecord(starter.runId);
+      expect(retained?.startedSessions).toMatchObject(childIds.map(sessionId => ({
+        sessionId, causalPermissionAuthority: { admittedPermissionCeiling: asked },
+      })));
+      const keepsSenderLimit = () => vi.waitFor(async () => {
+        expect((await readRetainedExecutionRunRecord(starter.runId))?.state.launch?.workLimitedBySender).toBe(true);
+      }, { timeout: 10_000 });
+      if (limited) await keepsSenderLimit();
+      const lowerRun = sender === 'owner after lowering the Run' ? async () => {
+        const kept = await readRetainedExecutionRunRecord(starter.runId);
+        if (!kept) throw new Error('Missing retained Run');
+        await retainExecutionRunState({ ...kept.state, permissionMode: 'default' });
+      } : undefined;
+
+      await fixture.restartDaemon();
+      for (const [index, childId] of childIds.entries()) {
+        completed.add(childId);
+        await fixture.replaceSessionHost(lowerRun);
+        await waitForTurn(startingTurn + index + 1);
+        expect(observed.at(-1)).toEqual({ wokenByHelper: true, ceiling: expected });
+        if (limited) await keepsSenderLimit();
       }
     },
   });

@@ -109,10 +109,12 @@ export type ExecutionRunPendingInputBinding = Readonly<{
     readWaitingSendNowLocalIds?: () => readonly string[];
     readTogetherWithLocalId?: () => string | undefined;
     getMetadataSnapshot: () => Metadata | null;
+    /** `refused`: this message is not for that Run. A failed read throws and leaves the message waiting. */
     readPermissionCeiling?: (
         request: SessionInputRequest,
         receipt: ReturnType<typeof assertSessionInputAdmissionReceiptForRequest>,
-    ) => AgentPermissionIntentV1 | undefined;
+        localId: string,
+    ) => Promise<AgentPermissionIntentV1 | 'refused' | undefined>;
     consume: (message: ExecutionRunAdmittedPendingInputV1, waitingSendNowLocalIds?: readonly string[]) => boolean;
     /** Home refused this claim before it reached the consumer, and the row was given back. */
     onClaimRefused?: (localId: string, code: SessionInputAdmissionRejectionCodeV1) => void;
@@ -429,15 +431,21 @@ async function reconcileProtectedPendingInput(params: Readonly<{
         }
     }
 
+    let runPermissionCeiling: AgentPermissionIntentV1 | 'refused' | undefined;
+    if (!settledAuthority && payload.role === 'user' && params.readRunPermissionCeiling) {
+        try {
+            runPermissionCeiling = await params.readRunPermissionCeiling(request, inputAdmissionReceipt, localId);
+        } catch {
+            return { status: 'outcomeUnknown' };
+        }
+    }
     let authority: SessionInputAuthority;
     let ownMode: AgentPermissionIntentV1 | undefined;
     try {
         if (settledAuthority) {
             authority = settledAuthority;
         } else {
-            const runPermissionCeiling = payload.role === 'user'
-                ? params.readRunPermissionCeiling?.(request, inputAdmissionReceipt)
-                : undefined;
+            if (runPermissionCeiling === 'refused') throw new Error('Returned work is not for this Run');
             const sessionMode = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent ?? 'default';
             const startedAgain = params.metadata?.permissionModeUpdatedAt === 0;
             const lifted = runPermissionCeiling === undefined && params.modeIsSealed

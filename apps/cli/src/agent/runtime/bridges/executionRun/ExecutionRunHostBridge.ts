@@ -1780,7 +1780,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       } : {}),
       homeRefused: this.homeRefused.signal,
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
-      readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
+      readPermissionCeiling: (request, receipt, localId) => this.readRunStarterPermissionCeiling(runId, request, receipt, localId),
       // A one-shot Run already holds the runner through its turn and drains input before it settles.
       allowInputDuringRunnerReplacement: bounded !== undefined,
       readRuntimeActivity: () => ({
@@ -6359,15 +6359,39 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return run ? refuseExecutionRunInputOutsideTokenLimits(run, input.inputAdmissionReceipt) : null;
   }
 
+  /** Returned work goes on with what it was started for, never above the Run's present permission or its sender's limit. */
+  private readReturnedWorkCeiling(run: ExecutionRunState, startedWith?: SessionInputCausalPermissionAuthorityV1) {
+    const work = narrowWorkAuthority(startedWith ?? readExecutionRunWorkAuthority(run, undefined), executionRunPermissionIntentV1(run.permissionMode));
+    return (run.launch?.workLimitedBySender
+      ? narrowWorkAuthority(work, readExecutionRunWorkAuthority(run, run.launch.workPermissionAuthority).admittedPermissionCeiling)
+      : work).admittedPermissionCeiling;
+  }
+
+  /** A Run this computer can't read right now decides nothing: its returned work waits for the next try. */
+  private readRunForReturnedWork(runId: string): ExecutionRunState {
+    const run = this.runs.get(runId);
+    if (!run) throw new Error('Run is not loaded');
+    return run;
+  }
+
   /** The Run's verified starter uses its permission for direct input. A helper's returned answer goes on with the Run's own work. */
-  private readRunStarterPermissionCeiling(
+  private async readRunStarterPermissionCeiling(
     runId: string,
     request: SessionInputRequest,
     receipt: SessionInputAdmissionReceiptV1,
+    localId: string,
   ) {
-    const run = this.runs.get(runId);
     // Home verified that this computer returned the answer. The request itself still names the lower limit.
     const returned = receipt.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
+    if (returned?.kind === 'session') {
+      const child = await findStartedSessionReturnSource(runId, localId, receipt, request.v === 1 ? request.returnedAnswer : undefined);
+      const run = this.readRunForReturnedWork(runId);
+      // Without a match the Session's own permission would count, which can be wider than the Run's.
+      if (!child || run.sessionId !== returned.sessionId || !this.sameWorkerReturnRequester(run, undefined,
+        child.actionRequestAttributionV1?.requester?.accountId ?? this.runtimeAccountId)) return 'refused' as const;
+      return this.readReturnedWorkCeiling(run, child.causalPermissionAuthority);
+    }
+    const run = returned ? this.readRunForReturnedWork(runId) : this.runs.get(runId);
     if (run && returned?.kind === 'execution_run' && returned.sessionId === run.sessionId) {
       return readExecutionRunWorkAuthority(run, run.launch?.workPermissionAuthority).admittedPermissionCeiling;
     }
@@ -6426,7 +6450,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       homeRefused: this.homeRefused.signal,
       isCurrent,
       getMetadataSnapshot: () => session.getMetadataSnapshot(),
-      readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
+      readPermissionCeiling: (request, receipt, localId) => this.readRunStarterPermissionCeiling(runId, request, receipt, localId),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
       refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
       onClaimRefused: refuseRecoveryInput,
