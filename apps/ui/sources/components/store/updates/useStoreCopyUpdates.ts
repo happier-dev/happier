@@ -19,7 +19,7 @@ type Results = RegistryUpdateCheckResultV1['results'];
 /** Each copied version's own answer; null when its check failed before the source answered. */
 type Checked = ReadonlyMap<string, Results | null>;
 
-const NOT_CHECKED: Readonly<{ checking: boolean; checked: Checked | null }> = Object.freeze({ checking: false, checked: null });
+const NOT_CHECKED: Readonly<{ pending: ReturnType<typeof useMountedActionExecution>['getSignal'] | null; checked: Checked | null }> = Object.freeze({ pending: null, checked: null });
 const NO_COPIES: readonly HeldCopy[] = Object.freeze([]);
 const NO_COPY_INVENTORY: readonly string[] = Object.freeze([]);
 const pointerKey = ({ kind, source }: HeldCopy) => JSON.stringify([kind, source.sourceId, source.itemId, source.version]);
@@ -42,11 +42,12 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
     }) : NO_COPIES, [artifacts]);
 
     const [state, setState] = React.useState(() => ({ scopeKey, ...NOT_CHECKED }));
-    const { checking, checked } = presented && state.scopeKey === scopeKey ? state : NOT_CHECKED;
-    const { execute, isCurrent } = execution;
+    const { pending, checked } = presented && state.scopeKey === scopeKey ? state : NOT_CHECKED;
+    const { execute, getSignal, isCurrent, ready } = execution;
+    const checking = ready && pending === getSignal;
     const checkNow = React.useCallback(async () => {
         if (!copies.length) return;
-        setState(before => ({ scopeKey, checking: true, checked: before.scopeKey === scopeKey ? before.checked : null }));
+        setState(before => ({ scopeKey, pending: getSignal, checked: before.scopeKey === scopeKey ? before.checked : null }));
         const unique = new Map(copies.map(copy => [pointerKey(copy), copy]));
         const answers = await Promise.all([...unique].map(async ([key, { kind, source }]): Promise<[string, Results | null]> => {
             const result = await execute('registries.updates.check', { kind, source }).catch(() => null);
@@ -57,8 +58,8 @@ export function useStoreCopyUpdates(execution: ReturnType<typeof useMountedActio
             const parsed = result?.ok ? REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].safeParse(result.result) : null;
             return [key, parsed?.data?.results ?? null];
         }));
-        if (isCurrent()) setState({ scopeKey, checking: false, checked: new Map(answers) });
-    }, [copies, execute, isCurrent, scopeKey]);
+        if (isCurrent()) setState({ scopeKey, pending: null, checked: new Map(answers) });
+    }, [copies, execute, getSignal, isCurrent, scopeKey]);
 
     return React.useMemo(() => {
         const entries: StoreCopyUpdate[] = [];

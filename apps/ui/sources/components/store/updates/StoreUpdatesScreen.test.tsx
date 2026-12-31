@@ -423,6 +423,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
     const copySourceUrl = 'https://copy-catalog.test/catalog.json';
     const copySourceId = deriveMarketplaceSourceId(copySourceUrl);
     let copySourceReads = 0;
+    let heldCopyResponse: Promise<Response> | null = null;
     let copySource: 'offered' | 'removed' | 'unreachable' = 'offered';
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, sources: [{ id: copySourceId, title: 'Copy catalog', url: copySourceUrl, format: 'happier-catalog',
@@ -434,6 +435,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
         if (url.href === copySourceUrl) {
             copySourceReads++;
+            if (heldCopyResponse) return heldCopyResponse;
             if (copySource === 'unreachable') return new Response('unavailable', { status: 503 });
             return Response.json({ v: 1, kind: 'happier-catalog', items: copySource === 'removed' ? [] : [{ summary: {
                 sourceId: copySourceId, kind: 'prompt', itemId: 'sample', version: '2', title: 'Copied prompt',
@@ -552,6 +554,31 @@ it('checks only the selected Project and keeps the last Home count in the badge'
             await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
         };
         // Its source no longer has it: the copy stays on the page and in the count, without a newer version, and opens.
+        const retired = createDeferred<Response>();
+        heldCopyResponse = retired.promise;
+        try {
+            const previousReads = copySourceReads;
+            await screen.pressByTestIdAsync('store.updates.checkNow');
+            await vi.waitFor(() => expect(copySourceReads).toBe(previousReads + 1));
+            const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+            const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+            const url = getServerProfileById(scope.serverId)!.serverUrl;
+            const previous = await TokenStorage.getCredentialsForServerUrl(url, { serverId: scope.serverId });
+            if (!previous) throw new Error('Expected the mounted Account credential');
+            await act(async () => {
+                await TokenStorage.setCredentialsForServerUrl(url, { serverId: scope.serverId },
+                    { ...previous, token: previous.token.replace(/[^.]+$/, 'renewed-signature') });
+            });
+            heldCopyResponse = null;
+            await checkAgain();
+            await vi.waitFor(() => expect(copySourceReads).toBeGreaterThan(previousReads + 1));
+            expect(screen.findByTestId(copyRow)).not.toBeNull();
+            await act(async () => retired.resolve(Response.json({ v: 1, kind: 'happier-catalog', items: [] })));
+            expect(screen.getTextContent()).toContain('1 → 2');
+        } finally {
+            heldCopyResponse = null;
+            retired.resolve(new Response(null, { status: 503 }));
+        }
         copySource = 'removed';
         await checkAgain();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.status.removed')));
