@@ -1,4 +1,5 @@
 import { z } from 'zod/mini';
+import { HeldExecutionRunAgentSchema } from '@/subprocess/supervision/sessionHolder';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema, type WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { AgentIsolationMemberNativeIdentitySchema } from '@/agent/runtime/session/process/agentRuntimeRunnerProtocol';
@@ -160,6 +161,7 @@ export const RetainedExecutionRunRecordSchema = z.strictObject({
   sessionHomeId: z.optional(z.string().check(z.minLength(1))),
   // A retired host leaves its resting checkpoint without a process owner.
   ownerPid: z.nullable(z.number().check(z.int(), z.positive())), ownerProcessStartTimeMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  heldAgents: z.optional(z.array(HeldExecutionRunAgentSchema)),
   requesterWorkAttributionV1: z.optional(RequesterWorkAttributionV1Schema),
   /** Original signed admission for requester hints after host loss; sealed with the private record. */
   executionAuthorizationToken: z.optional(z.string().check(z.minLength(1))),

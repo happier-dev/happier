@@ -38,7 +38,7 @@ import {
     type SupervisedPluginGracefulStop,
 } from '../../exec/processSupervisor';
 import { prepareWindowsProcessLaunchCustody, resolveProcessCustodySupportExecutable, type ProcessCustodySpawnSpec } from '@/subprocess/supervision/processCustody';
-import { currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, trackSessionManagedProcess, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
+import { captureHeldExecutionRunAgent, currentSessionHolderScope, resolveSessionProcessHolderLaunch, runWithSessionHolderScope, SessionHolderChild, trackSessionManagedProcess, type HeldExecutionRunAgent, type SessionHolderRole } from '@/subprocess/supervision/sessionHolder';
 import { resolveNativeAgentRootExitGraceMs } from '@/subprocess/supervision/terminationPolicy';
 import { readSessionTargetPlacement, resolveSessionHostCwd } from '@/subprocess/supervision/sessionTargetRelay';
 import { createSessionHolderAdoption, JSON_RPC_INITIALIZE_HANDSHAKE, JSON_STREAM_ADOPT_HANDSHAKES } from '@/subprocess/supervision/sessionHolderAdoption';
@@ -253,7 +253,11 @@ function assertNativeLaunchQualifier(qualifiers: NativeLaunchQualifiers, nativeL
 
 type NativeHolderLaunch = Readonly<{ role: SessionHolderRole; providerEnvironmentKeys?: readonly string[]; holderScope?: object }>;
 const INTERNAL_NATIVE_HOLDER_LAUNCHES = new WeakMap<object, NativeHolderLaunch>();
-const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, ReturnType<typeof createNativeProcessCustodyForHost>>();
+type NativeLaunchCustody = Readonly<{
+    owner: ReturnType<typeof createNativeProcessCustodyForHost> | null;
+    updateHeldAgent: (held: HeldExecutionRunAgent, ended: boolean) => Promise<void>;
+}>;
+const INTERNAL_NATIVE_LAUNCH_CUSTODY = new WeakMap<AgentNativeLaunchQualifier, NativeLaunchCustody>();
 const AUXILIARY_HOLDER_LAUNCH: NativeHolderLaunch = Object.freeze({ role: 'auxiliary' });
 
 /** Placement inputs for the exact native launch this host qualified. */
@@ -265,19 +269,38 @@ export function readAgentNativeHolderLaunchForHost(nativeLaunch: unknown): Nativ
 /** The Run host retains only processes started under its exact launch qualifier. */
 export function bindAgentNativeProcessCustodyForHost(
     nativeLaunch: AgentNativeLaunchQualifier,
-    owner: ReturnType<typeof createNativeProcessCustodyForHost>,
+    custody: NativeLaunchCustody,
 ): void {
-    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, owner);
+    INTERNAL_NATIVE_LAUNCH_CUSTODY.set(nativeLaunch, custody);
+}
+
+function retainNativeLaunchProcess(supervised: SupervisedPluginProcess, custody: NativeLaunchCustody | undefined): void {
+    if (!custody) return;
+    custody.owner?.retain(supervised);
+    const child = supervised.child;
+    if (!(child instanceof SessionHolderChild) || child.role !== 'auxiliary' || child.target) return;
+    const recorded = captureHeldExecutionRunAgent(child).then(async held => {
+        if (held) await custody.updateHeldAgent(held, false);
+        return held;
+    }).catch((error: unknown) => {
+        logger.warn('[PluginExec] Could not retain held Run Agent identity', { error });
+        return null;
+    });
+    child.once('exit', () => {
+        void recorded.then(held => held ? custody.updateHeldAgent(held, true) : undefined).catch((error: unknown) => {
+            logger.warn('[PluginExec] Could not clear exited Run Agent identity', { error });
+        });
+    });
 }
 
 export function spawnAgentNativeProcessForHost(
     nativeLaunch: AgentNativeLaunchQualifier | undefined,
     spawn: () => SupervisedPluginProcess,
 ): SupervisedPluginProcess {
-    const owner = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
-    owner?.assertOpen();
+    const custody = nativeLaunch ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(nativeLaunch) : undefined;
+    custody?.owner?.assertOpen();
     const process = runWithSessionHolderScope(readAgentNativeHolderLaunchForHost(nativeLaunch).holderScope, spawn);
-    owner?.retain(process);
+    retainNativeLaunchProcess(process, custody);
     return process;
 }
 
@@ -2419,7 +2442,7 @@ export function createStablePluginExecService(params: Readonly<{
             ? INTERNAL_NATIVE_LAUNCH_CUSTODY.get(options.nativeLaunch) : undefined;
         try {
             guard(options?.signal, lifetime);
-            nativeOwner?.assertOpen();
+            nativeOwner?.owner?.assertOpen();
         } catch (error) {
             void Promise.resolve().then(() => launch.release()).catch(() => {
                 logger.infoFile('[PluginExec] Cancelled launch preparation cleanup failed');
@@ -2452,7 +2475,7 @@ export function createStablePluginExecService(params: Readonly<{
             // native-tool handoffs) are held by the per-Session holder.
             ...(holderDecision.role ? { sessionHolder: holderDecision.role } : {}),
         }));
-        nativeOwner?.retain(supervised);
+        retainNativeLaunchProcess(supervised, nativeOwner);
         // A Session-owned managed process (an Agent server such as OpenCode's) launches that
         // Session's MCP relay as its own child; the Session MCP endpoint admits it by peer proof.
         if (managedCustody?.sessionOwned) {

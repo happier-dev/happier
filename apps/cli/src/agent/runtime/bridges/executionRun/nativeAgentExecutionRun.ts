@@ -83,6 +83,7 @@ import { resolveAgentContributionQualifiedId } from '@/plugins/projection/regist
 import { resolveNativeAgentSessionStateSharingPolicy } from '@/agent/runtime/registry/engineRegistry/stateSharingPolicy';
 import { createPublicAcpRuntimeProtocols } from '@/agent/acp/runtime/publicSession/createPublicAcpRuntimeProtocols';
 import { readRunnerDaemonMemberTranscriptFilesystem } from '@/agent/runtime/session/process/runnerDaemonPluginServices';
+import { updateRetainedExecutionRunAgent } from '@/daemon/executionRunRegistry';
 import { issueAgentNativeLaunchQualifierForHost, admitAgentNativeMcpPlacementForHost, bindAgentNativeProcessCustodyForHost, createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createNativeRunHappierMcpBridge } from './nativeRunHappierMcpBridge';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalContext';
@@ -2057,7 +2058,10 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             try {
                 assertUsable();
                 const qualifier = context.executionRun.services.nativeLaunch;
-                if (processOwner && qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
+                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, {
+                    owner: processOwner,
+                    updateHeldAgent: (held, ended) => updateRetainedExecutionRunAgent(runId, held, ended),
+                });
             } catch (error) {
                 const lease = executionRunContextLease;
                 executionRunContextLease = null;
@@ -2740,7 +2744,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             try {
                 assertUsable();
                 const qualifier = sessionContext.context.session.services.nativeLaunch;
-                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, processOwner);
+                if (qualifier) bindAgentNativeProcessCustodyForHost(qualifier, {
+                    owner: processOwner,
+                    updateHeldAgent: (held, ended) => updateRetainedExecutionRunAgent(runId, held, ended),
+                });
             } catch (error) {
                 await sessionContext.dispose();
                 throw error;

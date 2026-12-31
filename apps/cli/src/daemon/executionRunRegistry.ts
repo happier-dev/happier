@@ -37,6 +37,7 @@ import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { resolveMemberReviewWorkRoot } from '@/daemon/agentRuntime/memberReviewWorkPath';
 import { processGenerationProvesReuse, readCurrentProcessStartTimeMs, readProcessIdentityByPid } from './processIdentity';
+import { releaseHeldExecutionRunAgent, type HeldExecutionRunAgent } from '@/subprocess/supervision/sessionHolder';
 import {
   RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState, projectExecutionRunHostLoss,
   type RetainedExecutionRunRecord, type RetainedStartedSession,
@@ -664,6 +665,19 @@ export async function retainExecutionRunState(state: ExecutionRunState, terminal
   await writeRetainedExecutionRunCheckpoint(state, process.pid, terminalWorkerUpdate, requesterWorkAttributionV1);
 }
 
+export async function updateRetainedExecutionRunAgent(runId: string, agent: HeldExecutionRunAgent, ended: boolean): Promise<void> {
+  await serializeRetainedStateWrite(runId, async () => {
+    const record = await readRetainedExecutionRunRecord(runId);
+    if (!record || record.ownerPid !== process.pid
+      || record.ownerProcessStartTimeMs !== await readCurrentProcessStartTimeMs()) return;
+    const { heldAgents, ...state } = record;
+    if (ended && !heldAgents?.some(held => held.socketPath === agent.socketPath)) return;
+    const others = (heldAgents ?? []).filter(held => held.socketPath !== agent.socketPath);
+    const next = ended ? others : [...others, agent];
+    await writeRetainedExecutionRunRecord(next.length > 0 ? { ...state, heldAgents: next } : state, false, false, false);
+  });
+}
+
 export async function releaseRetainedExecutionRunHost(state: ExecutionRunState): Promise<void> {
   await writeRetainedExecutionRunCheckpoint(state, null);
 }
@@ -673,6 +687,8 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
   await serializeRetainedStateWrite(state.runId, async () => {
     const ownerProcessStartTimeMs = ownerPid === null ? undefined : await readCurrentProcessStartTimeMs();
     const current = await readRetainedExecutionRunRecord(state.runId);
+    const heldAgents = current && ownerPid !== null && current.ownerPid === ownerPid
+      && current.ownerProcessStartTimeMs === ownerProcessStartTimeMs ? current.heldAgents : undefined;
     const attribution = requesterWorkAttributionV1 ?? state.requesterWorkAttributionV1 ?? current?.requesterWorkAttributionV1;
     const executionAuthorizationToken = state.executionAuthorization?.token ?? current?.executionAuthorizationToken;
     const guestWorkKey = state.guestWorkKey ?? current?.guestWorkKey;
@@ -685,6 +701,7 @@ async function writeRetainedExecutionRunCheckpoint(state: ExecutionRunState, own
     const record: RetainedExecutionRunRecord = {
       ...(sessionHomeId ? { sessionHomeId } : {}),
       ownerPid,
+      ...(heldAgents ? { heldAgents } : {}),
       ...(attribution ? { requesterWorkAttributionV1: RequesterWorkAttributionV1Schema.parse(attribution) } : {}),
       ...(executionAuthorizationToken ? { executionAuthorizationToken } : {}),
       ...(guestWorkKey ? { guestWorkKey } : {}),
@@ -937,7 +954,7 @@ export async function readRetainedSessionWorkflowCaptureRuns(scope: Readonly<{
 }
 
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
-  return record.state.status === 'running' || Boolean(record.terminalEventId);
+  return record.state.status === 'running' || record.heldAgents !== undefined || Boolean(record.terminalEventId);
 }
 
 async function reconcileRetainedExecutionRunRecordsInternal(
@@ -1012,6 +1029,33 @@ async function reconcileRetainedExecutionRunRecordInternal(
     }
     if (!record || !retainedRecordMatchesScope(record, params.scope)) return null;
     unavailableRetainedEntries.delete(retainedStatePath(runId));
+    const ownerEnded = record.ownerPid !== null && (record.state.status === 'running' || record.heldAgents !== undefined)
+      && !await isRetainedRunOwnerAlive(record, params.isPidAlive);
+    let releasedHold = false;
+    if (ownerEnded && record.heldAgents) {
+      const dispositions = await Promise.allSettled(record.heldAgents.map(releaseHeldExecutionRunAgent));
+      const remaining = record.heldAgents.filter((_, index) => {
+        const disposition = dispositions[index];
+        if (disposition.status === 'rejected') {
+          logger.warn('[executionRunRegistry] Could not release a held Run Agent', { error: disposition.reason });
+        }
+        return disposition.status !== 'fulfilled' || !disposition.value;
+      });
+      if (remaining.length !== record.heldAgents.length) {
+        const { heldAgents: _released, ...rest } = record;
+        record = remaining.length > 0 ? { ...rest, heldAgents: remaining } : rest;
+        releasedHold = true;
+      }
+    }
+    const saveReleasedHold = async (record: RetainedExecutionRunRecord): Promise<void> => {
+      if (!releasedHold) return;
+      try {
+        await writeRetainedExecutionRunRecord(record, false, false, false, undefined, await getStorage());
+        onDirectoryMutated?.();
+      } catch (error) {
+        logger.warn('[executionRunRegistry] Could not clear released Run Agent identities', { error });
+      }
+    };
     let next = record;
     if (record.state.status === 'running') {
       const { ownerPid } = record;
@@ -1020,8 +1064,9 @@ async function reconcileRetainedExecutionRunRecordInternal(
         params.onRestingWithoutHost?.(record);
         return record;
       }
-      if (!await isRetainedRunOwnerAlive(record, params.isPidAlive)) {
+      if (ownerEnded) {
         if (record.state.interruptedInput && hasPersistedExecutionRunRecoveryWait(runId, record.state.sessionId === null)) {
+          await saveReleasedHold(record);
           params.onReconciled?.(record, true);
           params.onRestingWithoutHost?.(record);
           return record;
@@ -1033,6 +1078,8 @@ async function reconcileRetainedExecutionRunRecordInternal(
             next = { ...record, state };
             await writeRetainedExecutionRunRecord(next, false, false, false, undefined, await getStorage());
             onDirectoryMutated?.();
+          } else {
+            await saveReleasedHold(record);
           }
           params.onReconciled?.(next, true);
           params.onRestingWithoutHost?.(next);
@@ -1062,6 +1109,7 @@ async function reconcileRetainedExecutionRunRecordInternal(
         onDirectoryMutated?.();
       }
     }
+    if (next === record) await saveReleasedHold(record);
     if (next === record && record.terminalEventId) {
       const update = composeExecutionRunWorkerUpdate(record.state, record.terminalEventId);
       if (!update) {
