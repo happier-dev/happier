@@ -133,7 +133,8 @@ describe('Home Check now', () => {
                 const events = await db.automationRunEvent.findMany({
                     where: { runId: run.id }, select: { type: true, payload: true },
                 });
-                expect(events).toEqual([{ type: hostedAlertReadingEvent, payload: brokerResult }]);
+                const settledResult = { ...brokerResult, reading: { ...brokerResult.reading, told: false } };
+                expect(events).toEqual([{ type: hostedAlertReadingEvent, payload: settledResult }]);
                 expect(await db.automationTrigger.findUnique({ where: { id: trigger.id }, select: { nextRunAt: true } }))
                     .toEqual({ nextRunAt });
 
@@ -145,7 +146,7 @@ describe('Home Check now', () => {
                 const readings = await history(ownerToken, readingsRequest);
                 expect(readings.statusCode, readings.body).toBe(200);
                 expect(WorkflowRunReadingsResultV1Schema.parse(readings.json())).toEqual({
-                    readingsByTriggerId: { [trigger.id]: [{ runId: run.id, ...brokerResult,
+                    readingsByTriggerId: { [trigger.id]: [{ runId: run.id, ...settledResult,
                         ...(encryptionMode === 'e2ee' && { automationId: automation.id }) }] },
                 });
                 const listed = await history(ownerToken, {

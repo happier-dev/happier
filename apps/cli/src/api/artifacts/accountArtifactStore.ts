@@ -55,9 +55,11 @@ import { resolveInboxItemAttentionV1 } from '@happier-dev/protocol/sessions/foll
 import { type UsageNoticeArtifactHeaderV1,
   ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema,
   readAccountNoticeArtifactV1, readAccountNoticeArtifactHeaderV1, readUsageNoticeArtifactV1, readUsageNoticeArtifactHeaderV1,
-  WorkSuggestionNoticeEvidenceV1Schema,
+  readOwnedNoticeMetricCurveV1, WorkSuggestionNoticeEvidenceV1Schema,
   healthAlertIdentityTupleV1, ServiceHealthNoticeNotificationV1Schema,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+
+import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
@@ -181,7 +183,7 @@ function artifactReadHttpError(status: number, payload?: unknown, authorizationH
 export type AccountArtifactRevision = Readonly<{ headerVersion: number; bodyVersion: number }>;
 export type ArtifactAssociatedStoredContent = Readonly<{ t: 'plain'; v: unknown } | { t: 'encrypted'; c: string }>;
 /** Ephemeral acknowledged output, never a stored delivery queue or grant. */
-export type AccountNoticeWriteReceipt = Readonly<{
+export type AccountNoticeWriteReceipt = Readonly<{ notifyPresentation?: WorkflowCheckToldNoticeV1 }> & (Readonly<{
   artifactId: string; revision?: AccountArtifactRevision; changed: false; opened?: false; pushWorthy?: false;
 }> | Readonly<{
   artifactId: string; revision: AccountArtifactRevision; changed: true;
@@ -190,7 +192,14 @@ export type AccountNoticeWriteReceipt = Readonly<{
   /** New opening or quiet-to-actionable transition, decided from committed notice facts. */
   pushWorthy?: boolean;
   healthOpening?: ServiceHealthNoticeNotificationV1;
-}>;
+}>);
+
+function projectNotifyPresentation(
+  { title, body }: Pick<AccountNoticeArtifactHeaderV1, 'title' | 'body'>,
+  curve: WorkflowCheckToldNoticeV1['curve'],
+): WorkflowCheckToldNoticeV1 {
+  return { title, ...(body === undefined ? {} : { body }), ...(curve === undefined ? {} : { curve }) };
+}
 
 /** Content projection only; the committed writer alone decides a new opening. */
 export function projectServiceHealthNoticeNotification(input: Readonly<{
@@ -3702,8 +3711,9 @@ export function createAccountArtifactStore(params: Readonly<{
           }
         }
         // A replay of this request keeps the original title, body, and Inbox state.
-        if (current && isNotifyRequest) {
-          return { artifactId, revision: current.revision, changed: false, opened: false, pushWorthy: false };
+        if (current && notice && isNotifyRequest) {
+          return { artifactId, revision: current.revision, changed: false, opened: false, pushWorthy: false,
+            notifyPresentation: projectNotifyPresentation(notice, readOwnedNoticeMetricCurveV1(current, accountId)) };
         }
         const recoveryChoices = typeof input.recoveryChoices === 'function' ? input.recoveryChoices({ artifactId }) : input.recoveryChoices;
         const content = AccountNoticeArtifactBodyV1Schema.parse({ ...baseContent,
@@ -3782,7 +3792,8 @@ export function createAccountArtifactStore(params: Readonly<{
           const pushWorthy = suggestion === undefined && (opened || !health && header.status === 'open' && !header.resolved
             && notice !== null && !resolveInboxItemAttentionV1(notice.type).person.push && resolveInboxItemAttentionV1(header.type).person.push);
           const healthOpening = opening ? projectServiceHealthNoticeNotification({ header, accountId, artifactId: result.artifactId }) : null;
-          return { ...result, changed: true, opened, pushWorthy, ...(healthOpening ? { healthOpening } : {}) };
+          return { ...result, changed: true, opened, pushWorthy, ...(healthOpening ? { healthOpening } : {}),
+            ...(isNotifyRequest ? { notifyPresentation: projectNotifyPresentation(header, metricCurve) } : {}) };
         };
         if (!current) {
           if (input.resolved || content.healthPhase === 'recovered' && !content.platformTransition) return { artifactId, changed: false, opened: false, pushWorthy: false };

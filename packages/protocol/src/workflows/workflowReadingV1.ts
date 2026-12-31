@@ -6,6 +6,7 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { WorkflowMetricGranularityV1Schema, WorkflowMetricPeriodV1Schema, WorkflowMetricSeriesV1Schema,
   WorkflowMetricSeriesUnavailableReasonV1Schema } from './workflowMetricSeriesV1.js';
+import { WorkflowMetricNoticeCurveV1Schema } from './workflowMetricAnomalyV1.js';
 import { WorkflowAcceptedInvocationAddressV1Schema } from './workflowIdsV1.js';
 
 const name = z.string().check(z.minLength(1));
@@ -120,12 +121,23 @@ const publicCheckReading = {
   at: z.number().check(z.int(), z.nonnegative()),
   period: z.optional(WorkflowMetricPeriodV1Schema),
   outcome: z.enum(['good', 'crossed', 'failed']),
+  told: z.optional(z.boolean()),
 };
 export const WorkflowPublicCheckReadingV1Schema = lazyZodSchema(() => z.strictObject(publicCheckReading));
+export type WorkflowPublicCheckReadingV1 = z.infer<typeof WorkflowPublicCheckReadingV1Schema>;
+
+const WorkflowCheckToldNoticeV1Schema = lazyZodSchema(() => z.strictObject({
+  title: name,
+  body: z.optional(z.string()),
+  curve: z.optional(WorkflowMetricNoticeCurveV1Schema),
+}));
+export type WorkflowCheckToldNoticeV1 = z.infer<typeof WorkflowCheckToldNoticeV1Schema>;
 
 /** One settled view of a check, scoped to the Run that performed the look. */
 export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
   ...publicCheckReading,
+  /** A retained Inbox write, redacted to true where only public facts are visible. */
+  told: z.optional(z.union([z.boolean(), WorkflowCheckToldNoticeV1Schema])),
   value: z.optional(z.number()),
   limits: z.optional(z.array(z.number())),
   reason: z.optional(name),

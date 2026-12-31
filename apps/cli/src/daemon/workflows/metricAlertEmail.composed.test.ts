@@ -349,6 +349,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async request => ({ ok: true, result: await invokeView(ANALYTICS_VIEW_ACTION_IDS.readSeries, request.input as JsonValue) }) });
     let alertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    let checkReading: WorkflowProgressEnvelopeV1['checkReading'];
+    let noticeSettlement: { lifecycle: string; reason?: string } | undefined;
     const starts: { runId: string; input: unknown }[] = [];
     const sealedRoots = new Map<string, { recordId: string; contentEnvelope: string; key: Uint8Array }>();
     const runAt = async (runId: string, scheduledFor: number, beforeResume?: () => void) => {
@@ -410,6 +412,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
         expect(savedMessage()).toBe(admittedMessage);
         alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
+        checkReading = store.records.get(rootKey)?.checkReading;
         return admittedMessage;
       }
       if (runId === 'crossing-refused') {
@@ -428,7 +431,9 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       }
       const root = store.records.get(rootKey);
       alertConditionStates = root?.alertConditionStates;
-      if (investigation && root) {
+      checkReading = root?.checkReading;
+      noticeSettlement = [...store.records.values()].find(record => record.blockId === 'notice');
+      if ((investigation || checksInbox) && root) {
         const binding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId, recordId: root.recordId,
           sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' };
         const key = randomBytes(32);
@@ -446,6 +451,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const opened = openWorkflowProgressStoredEnvelopeV1({ mode, binding, envelope, ...(mode === 'e2ee' ? { runDataKey: key } : {}) });
         if (opened.kind !== 'available') throw new Error(opened.kind);
         alertConditionStates = opened.content.alertConditionStates;
+        checkReading = opened.content.checkReading;
       }
       return savedMessage();
     };
@@ -670,6 +676,11 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
             };
           });
           expect(body.metricCurve).toEqual({ points, pointIndex: 11 });
+          expect(checkReading?.told).toEqual({
+            title: item.header.title,
+            body: body.body,
+            curve: body.metricCurve,
+          });
           capturedNotices.set(item.artifactId, body.metricCurve);
           const receipt = await notify.mock.results.at(-1)?.value;
           expect(receipt).toMatchObject({
@@ -677,6 +688,8 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
             deliveredChannels: destination === 'email' && !smtpUnavailable ? 2 : 1,
           });
           expect(receipt.attemptedChannels).toBeGreaterThan(0);
+        } else {
+          expect(checkReading?.told).toBe(false);
         }
       }
       const pushes = push.mock.calls.slice(priorPush).flatMap(([messages]) => messages);
@@ -768,6 +781,28 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     for (const { artifactId } of inbox.items) {
       expect(await home.openNotice(artifactId)).toMatchObject({ source: { check: { automationId, triggerId } } });
     }
+    const look = (label: string, offset: number) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(label, jump + offset * unit));
+    workbench.recordPeriod(period(4), 10, 8);
+    await look('closed-period-in-range', 5);
+    expect(checkReading).toMatchObject({ outcome: 'good', told: false });
+    for (const [index, value] of [42, 43].entries()) {
+      workbench.recordPeriod(period(4), value, 8);
+      await look(`same-closed-period-corrected-${index}`, 5);
+      expect(checkReading).toMatchObject({ outcome: 'crossed', value, told: false });
+      expect(noticeSettlement).toMatchObject({ lifecycle: 'skipped', reason: 'condition_false' });
+    }
+    expect((await home.readInbox()).items).toHaveLength(inboxCount);
+
+    workbench.recordPeriod(period(5), 46, 8);
+    await look('new-period-crossed', 6);
+    const afterCrossing = await home.readInbox();
+    expect(afterCrossing.items).toHaveLength(inboxCount + 1);
+    const newNotice = afterCrossing.items.find(candidate => !capturedNotices.has(candidate.artifactId));
+    if (!newNotice) throw new Error('Missing Inbox notice for the new closed period');
+    const newBody = await home.openNotice(newNotice.artifactId);
+    expect(checkReading).toMatchObject({ outcome: 'crossed', value: 46,
+      told: { title: newNotice.header.title, body: newBody.body, curve: newBody.metricCurve } });
+
     expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
       const retainedRows = JSON.stringify([...home.rows.values()]);

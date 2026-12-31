@@ -1,5 +1,6 @@
 import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -39,20 +40,33 @@ export type WorkflowMetricNotice = Readonly<{
 export type WorkflowPrivateNotice = WorkflowMetricNotice
   | Readonly<{ kind: 'list'; items: readonly AccountNoticeListItemV1[] }>;
 type WorkflowPrivateNoticeContext = Readonly<{
-  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowPrivateNotice }>;
+  [workflowMetricNotice]?: Readonly<{
+    actionRequestId: string;
+    notice?: WorkflowPrivateNotice;
+    onInboxWritten?: (notice: WorkflowCheckToldNoticeV1) => void;
+  }>;
 }>;
 
 export function withWorkflowPrivateNotice<T extends ActionExecutorContext>(
   context: T,
   actionRequestId: string,
-  notice: WorkflowPrivateNotice,
+  notice: WorkflowPrivateNotice | undefined,
+  onInboxWritten?: (notice: WorkflowCheckToldNoticeV1) => void,
 ): T & WorkflowPrivateNoticeContext {
-  return { ...context, [workflowMetricNotice]: { actionRequestId, notice } };
+  return { ...context, [workflowMetricNotice]: { actionRequestId, notice, onInboxWritten } };
+}
+
+function readWorkflowPrivateNoticeContext(context: ActionExecutorContext) {
+  const snapshot = (context as ActionExecutorContext & WorkflowPrivateNoticeContext)[workflowMetricNotice];
+  return snapshot?.actionRequestId === context.actionRequestId ? snapshot : undefined;
 }
 
 export function readWorkflowPrivateNotice(context: ActionExecutorContext): WorkflowPrivateNotice | undefined {
-  const snapshot = (context as ActionExecutorContext & WorkflowPrivateNoticeContext)[workflowMetricNotice];
-  return snapshot?.actionRequestId === context.actionRequestId ? snapshot?.notice : undefined;
+  return readWorkflowPrivateNoticeContext(context)?.notice;
+}
+
+export function reportWorkflowPrivateNoticeWritten(context: ActionExecutorContext, notice: WorkflowCheckToldNoticeV1): void {
+  readWorkflowPrivateNoticeContext(context)?.onInboxWritten?.(notice);
 }
 
 export type WorkflowCanvasDiscussionAdmission = Readonly<{

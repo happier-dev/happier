@@ -1250,7 +1250,11 @@ export function applyWorkflowInvocationFactV1(
       ? { finishedAt: observedAt } : {}) } } : {}),
     ...(resultProvenance !== undefined ? { resultProvenance: mergeWorkflowResultProvenanceV1(currentProgress.resultProvenance, resultProvenance) } : {}),
     ...(alertConditionStates !== undefined ? { alertConditionStates: { ...currentProgress.alertConditionStates, ...alertConditionStates } } : {}),
-    ...(currentProgress.checkReading === undefined && checkReading !== undefined ? { checkReading } : {}),
+    ...(currentProgress.checkReading === undefined
+      ? (checkReading === undefined ? {} : { checkReading })
+      : (!currentProgress.checkReading.told && checkReading?.told
+        ? { checkReading: { ...currentProgress.checkReading, told: checkReading.told } }
+        : {})),
     ...(committedResult !== undefined ? { result: committedResult } : {}),
     ...(currentProgress.reading === undefined && reading !== undefined ? { reading } : {}),
     ...(failureReason ? { reason: { ...failureReason,

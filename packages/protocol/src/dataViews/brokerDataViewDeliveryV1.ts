@@ -8,7 +8,7 @@ import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/
 import { HostedDataViewReportSnapshotV1Schema } from '../reports/reportSnapshotV1.js';
 import { WorkflowMetricNoticeCurveV1Schema, workflowThresholdPolicyShape } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgressV1.js';
-import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '../workflows/workflowReadingV1.js';
+import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1, type WorkflowPublicCheckReadingV1 } from '../workflows/workflowReadingV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { BrokerDataViewSealedReadingV1Schema } from './brokerDataViewDeliveryReadingV1.js';
@@ -60,11 +60,18 @@ export {
 } from './brokerDataViewDeliveryReadingV1.js';
 
 export function projectBrokerDataViewReadingV1(
+    reading: WorkflowCheckReadingV1, mode: 'e2ee',
+): WorkflowPublicCheckReadingV1;
+export function projectBrokerDataViewReadingV1(
+    reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee',
+): WorkflowCheckReadingV1;
+export function projectBrokerDataViewReadingV1(
     reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee',
 ): WorkflowCheckReadingV1 {
     if (mode === 'plain') return reading;
-    const { at, period, outcome } = reading;
-    return period === undefined ? { at, outcome } : { at, period, outcome };
+    const { at, period, outcome, told } = reading;
+    return { at, outcome, ...(period === undefined ? {} : { period }),
+        ...(told === undefined ? {} : { told: Boolean(told) }) };
 }
 
 const brokerDataViewRunProjectionSchema = lazyZodSchema(() => z.strictObject({

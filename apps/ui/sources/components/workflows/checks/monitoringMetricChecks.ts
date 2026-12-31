@@ -34,6 +34,7 @@ export type MetricCheckReading = Readonly<{
     at: number;
     value: MetricCheckValue<number>;
     state: MetricCheckReadingState;
+    told?: WorkflowCheckReadingV1['told'];
     period?: WorkflowCheckReadingV1['period'];
     limits?: readonly number[];
     reason?: string;

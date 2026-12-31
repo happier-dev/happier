@@ -26,7 +26,7 @@ import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/wo
 import { z } from 'zod';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -270,7 +270,9 @@ it.each([
         const observedValue = 641927;
         const limit = 753891;
         const hourMs = 3_600_000;
-        const analyticsCadence = inboxOnly ? hourMs / 2 : 4 * hourMs;
+        const correctClosedPeriod = inboxOnly && fullInbox === undefined && !timedPause;
+        const analyticsCadence = correctClosedPeriod ? hourMs / 3 : inboxOnly ? hourMs / 2 : 4 * hourMs;
+        let correctedPreviousPeriod = false;
         const severeLimit = observedValue - 2;
         const severeValue = observedValue - 3;
         let healthyBucket = 0;
@@ -288,7 +290,7 @@ it.each([
                     { isTotal: 1, bucket: 0, events: limit * 2, actors: 0 },
                     ...Array.from({ length: 1 + Math.floor((Date.now() - healthyBucket) / hourMs) }, (_, offset) => ({
                         isTotal: 0, bucket: healthyBucket + offset * hourMs,
-                        events: (inboxOnly ? offset === 1 : offset === 4 || offset === 9 || offset === 17)
+                        events: (inboxOnly ? offset === 1 || (correctedPreviousPeriod && offset === 0) : offset === 4 || offset === 9 || offset === 17)
                             ? observedValue : !inboxOnly && (offset === 11 || offset === 20) ? severeValue : limit + 1,
                         actors: 0,
                     })),
@@ -309,12 +311,14 @@ it.each([
         });
         const pushToken = `ExponentPushToken[${randomUUID()}]`;
         let refusePhone = false;
+        let failPhone = false;
         let noticeIdsAtFirstPhoneAttempt: string[] | undefined;
         let onPhoneAlert: (() => void) | undefined;
         const push = vi.spyOn(Expo.prototype, 'sendPushNotificationsAsync')
             .mockImplementation(async batch => Promise.all(batch.map(async message => {
                 if (readPushTapRouteV1(message.data)?.topic === 'notify_me') {
                     onPhoneAlert?.();
+                    if (failPhone) return { status: 'error', message: 'Unavailable', details: { error: 'InvalidCredentials' } } as const;
                     if (refusePhone && message.to === pushToken) {
                         refusePhone = false;
                         noticeIdsAtFirstPhoneAttempt = (await inbox()).map(notice => notice.id);
@@ -470,6 +474,9 @@ it.each([
                         await vi.waitFor(() => expect(stopped).toBeDefined(), { timeout: HOSTED_DATA_VIEW_LIMITS.queryTimeoutMs });
                         await stopped;
                         onPhoneAlert = undefined;
+                        if (encryptionMode === 'plain') {
+                            await db.automation.update({ where: { id: automationId }, data: { name: 'Renamed before Inbox retry' } });
+                        }
                         const run = await db.automationRun.findFirstOrThrow({ where: runWhere });
                         expect(run.state).toBe('running');
                         const sendsBeforeReplay = outgoingAlerts.slice();
@@ -497,6 +504,14 @@ it.each([
                 } finally {
                     await worker.stop();
                 }
+            }
+            async function readSettledReading(triggerId: string, runId: string) {
+                const response = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, { operation: 'readings', triggerIds: [triggerId] });
+                expect(response.statusCode, response.body).toBe(200);
+                const history = WorkflowRunReadingsResultV1Schema.parse(response.json());
+                const settled = history.readingsByTriggerId[triggerId]?.find(look => look.runId === runId);
+                if (!settled || !('reading' in settled)) throw new Error('Expected the settled numeric look');
+                return settled.reading;
             }
             async function armDelivery(
                 view: { id: string; revision: number },
@@ -975,9 +990,17 @@ it.each([
             await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
             expect(await inbox()).toHaveLength(0);
             expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'recovery' } });
+            const correctedLooks = [];
             if (inboxOnly) {
-                await runDue(analyticsAutomation, analyticsStartsAt + analyticsCadence, 'succeeded');
-                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
+                correctedPreviousPeriod = correctClosedPeriod;
+                for (const offset of correctClosedPeriod ? [1, 2] : [1]) {
+                    const correctedAt = analyticsStartsAt + offset * analyticsCadence;
+                    correctedLooks.push(await runDue(analyticsAutomation, correctedAt, 'succeeded'));
+                    expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: {
+                        decision: 'skip', ...(correctClosedPeriod ? { reading: { outcome: 'crossed' } } : {}),
+                    } });
+                }
+                expect(await inbox()).toHaveLength(0);
             }
             const fellAt = analyticsStartsAt + (inboxOnly ? hourMs : analyticsCadence);
             if (fullInbox === 'encryptionSwitch') {
@@ -994,7 +1017,8 @@ it.each([
                 const refused = await runDue(analyticsAutomation, fellAt, 'failed');
                 expect(refused.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
                 expect(await readOwedNotices(refused.id)).toEqual([expect.objectContaining({
-                    kind: 'deliver', time: fellAt, facts: [expect.objectContaining({ value: observedValue, limit })],
+                    originRunId: refused.id, kind: 'deliver', time: fellAt,
+                    facts: [expect.objectContaining({ value: observedValue, limit })],
                     metricCurve: expect.anything(),
                 })]);
                 expect(await inbox()).toHaveLength(0);
@@ -1018,19 +1042,31 @@ it.each([
                     expect.objectContaining({ to: pushToken, title: 'Happier' }),
                 ]);
                 expect(JSON.stringify(phoneAlerts())).not.toContain(String(observedValue));
-                expect(await readOwedNotices(stillOwed.id)).toEqual([{ kind: 'deliver', time: fellAt }]);
+                expect(await readOwedNotices(stillOwed.id)).toEqual([{ originRunId: refused.id, kind: 'deliver', time: fellAt }]);
+                expect(await readSettledReading(analyticsTrigger, refused.id)).toEqual({
+                    at: fellAt, period: expect.anything(), outcome: 'crossed', told: true,
+                });
+                expect(await readSettledReading(analyticsTrigger, stillOwed.id)).toHaveProperty('told', false);
                 return;
             }
             if (fullInbox === 'inboxOnly') {
                 const freeBudget = await fillInboxBudget();
                 const refused = await runDue(analyticsAutomation, fellAt, 'failed');
                 expect(refused.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                expect(await readSettledReading(analyticsTrigger, refused.id)).toHaveProperty('told', false);
                 expect(await inbox()).toHaveLength(0);
                 await freeBudget();
                 const retried = await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
                 expect(retried.errorCode).toBeNull();
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
-                expect(await inbox()).toHaveLength(1);
+                const notices = await inbox();
+                expect(notices).toHaveLength(1);
+                const written = await openNotice(notices[0]!);
+                const { body, metricCurve } = readNoticeBody(written.body);
+                expect(await readSettledReading(analyticsTrigger, refused.id)).toHaveProperty('told', {
+                    title: AccountNoticeArtifactHeaderV1Schema.parse(written.header).title, body, curve: metricCurve,
+                });
+                expect(await readSettledReading(analyticsTrigger, retried.id)).toHaveProperty('told', false);
                 await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
                     ok: true, result: { decision: 'deliverRecovery', observation: { lastDeliveredAt: expect.any(Number) } },
@@ -1060,7 +1096,7 @@ it.each([
             const crossingReading = {
                 at: fellAt, period: { from: fellAt - hourMs, to: fellAt }, outcome: 'crossed',
             };
-            expect(storedReading.reading).toEqual(encryptionMode === 'plain'
+            expect(storedReading.reading).toMatchObject(encryptionMode === 'plain'
                 ? { ...crossingReading, value: observedValue, limits: [limit, severeLimit] } : crossingReading);
             if (encryptionMode === 'e2ee') {
                 const replay = await fetch(`https://broker.example.test${BROKER_JOBS_PATH_V1}?${BROKER_DATA_VIEW_READING_QUERY_PARAM_V1}=plain`, {
@@ -1121,11 +1157,21 @@ it.each([
                 const history = WorkflowRunReadingsResultV1Schema.parse(historyResponse.json());
                 expect(Object.keys(history.readingsByTriggerId)).toEqual([analyticsTrigger]);
                 const looks = history.readingsByTriggerId[analyticsTrigger]!;
-                expect(looks).toHaveLength(3);
+                expect(looks).toHaveLength(4);
+                const writtenBody = readNoticeBody(opened.body);
                 expect(looks[0]).toEqual({ runId: analyticsRun.id, reading: {
                     at: fellAt, period: { from: fellAt - hourMs, to: fellAt }, outcome: 'crossed',
                     ...(encryptionMode === 'plain' ? { value: observedValue, limits: [limit, severeLimit] } : {}),
+                    told: encryptionMode === 'plain' ? {
+                        title: crossingTitle, body: writtenBody.body, curve: writtenBody.metricCurve,
+                    } : true,
                 } });
+                for (const [index, run] of correctedLooks.entries()) {
+                    expect(looks[2 - index]).toMatchObject({ runId: run.id, reading: {
+                        period: { from: healthyBucket, to: analyticsStartsAt }, outcome: 'crossed', told: false,
+                    } });
+                }
+                expect(looks.filter(look => 'reading' in look && look.reading.told)).toHaveLength(1);
                 expect(await db.automationRun.count({ where: { accountId, triggerId: analyticsTrigger,
                     hostedDataViewDeliveryOutcome: 'delivered' } })).toBe(notices.length);
                 expect(fall).toMatchObject({
@@ -1137,8 +1183,16 @@ it.each([
                 expect(await inbox()).toHaveLength(1);
                 expect(phoneAlerts()).toEqual([expect.objectContaining(crossingPush)]);
 
+                await runDue(analyticsAutomation, fellAt + 2 * analyticsCadence, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
                 const recoveredAt = fellAt + hourMs;
+                failPhone = encryptionMode === 'e2ee';
                 const recoveredRun = await runDue(analyticsAutomation, recoveredAt, 'succeeded');
+                if (failPhone) {
+                    expect(recoveredRun.errorCode).toBe('hosted_data_view_alert_phone_not_delivered');
+                    expect(await readSettledReading(analyticsTrigger, recoveredRun.id)).toHaveProperty('told', true);
+                    failPhone = false;
+                }
                 const recoveryResult = retainedJobs.get(approval.ref.permissionId);
                 expect(recoveryResult).toMatchObject({ ok: true, result: { decision: 'deliverRecovery' } });
                 const recoveredNotices = (await inbox()).filter(notice => notice.id !== notices[0]!.id);
@@ -1635,7 +1689,7 @@ it.each([
                 if (typeof response !== 'object' || !response || !('result' in response)) {
                     throw new Error('Expected the retained alert result');
                 }
-                return BrokerDataViewDeliveryResultV1Schema.parse(response.result);
+                return { ...BrokerDataViewDeliveryResultV1Schema.parse(response.result), runId: run.id };
             }
             if (fullInbox === 'withChannel') {
                 const freeBudget = await fillInboxBudget();
@@ -1643,6 +1697,7 @@ it.each([
                 const phoneBefore = phoneAlerts().length;
                 const delivered = await runDue(alertAutomationId, startsAt, 'succeeded');
                 expect(delivered.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                expect(await readSettledReading(alertTriggerId, delivered.id)).toHaveProperty('told', false);
                 expect((await inbox()).map(notice => notice.id).sort()).toEqual(inboxBefore);
                 expect(phoneAlerts()).toHaveLength(phoneBefore);
                 expect(outgoingAlerts).toHaveLength(1);
@@ -1656,7 +1711,7 @@ it.each([
                 return;
             }
             const phoneBeforeTelegram = phoneAlerts().length;
-            const inboxBeforeDatabaseAlert = (await inbox()).length;
+            const inboxBeforeDatabaseAlert = await inbox();
             refuseChannel = encryptionMode === 'e2ee';
             const triggered = await alertOccurrence(startsAt, true);
             refuseChannel = false;
@@ -1666,7 +1721,17 @@ it.each([
             expect(outgoingAlerts).toHaveLength(1);
             expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
             const noticesBeforeRecovery = await inbox();
-            expect(noticesBeforeRecovery).toHaveLength(inboxBeforeDatabaseAlert + 1);
+            expect(noticesBeforeRecovery).toHaveLength(inboxBeforeDatabaseAlert.length + 1);
+            const replayedReading = await readSettledReading(alertTriggerId, triggered.runId);
+            const replayedNotice = noticesBeforeRecovery.find(notice => !inboxBeforeDatabaseAlert.some(before => before.id === notice.id));
+            if (!replayedNotice) throw new Error('Expected the Inbox notice retained across the retry');
+            const written = await openNotice(replayedNotice);
+            const writtenBody = readNoticeBody(written.body);
+            expect(replayedReading).toHaveProperty('told', encryptionMode === 'e2ee' ? true : {
+                title: AccountNoticeArtifactHeaderV1Schema.parse(written.header).title,
+                body: writtenBody.body,
+                ...(writtenBody.metricCurve && { curve: writtenBody.metricCurve }),
+            });
             expect(phoneAlerts()).toHaveLength(phoneBeforeTelegram + 1);
             const cooled = await alertOccurrence(startsAt + hour);
             expect(cooled).toMatchObject({ decision: 'cooldown', observation: {
@@ -1747,7 +1812,7 @@ it.each([
             }
             const priorSends = telegramCalls;
             const healthy = await runDue(privateAutomationId, startsAt, 'succeeded');
-            const readings = [{ run: healthy, reply: retainedJobs.get(privatePermissionId), due: startsAt, value: 13, outcome: 'good' }];
+            const readings = [{ run: healthy, reply: retainedJobs.get(privatePermissionId), due: startsAt, value: 13, outcome: 'good', told: false }];
             expect(retainedJobs.get(privatePermissionId)).toMatchObject({ ok: true, result: { decision: 'recovery',
                 observation: { signal: 'recovered', lastDeliveredAt: null, lastObservedPeriodTo: startsAt } } });
             let privateDeliveredAt: number | null | undefined;
@@ -1776,7 +1841,7 @@ it.each([
                     }),
                 } : undefined;
                 readings.push({ run, reply, due, value: decision === 'deliverRecovery' ? 13 : 2,
-                    outcome: decision === 'deliverRecovery' ? 'good' : 'crossed' });
+                    outcome: decision === 'deliverRecovery' ? 'good' : 'crossed', told: decision !== 'cooldown' });
                 expect(reply).toEqual({ ok: true, result: {
                     reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
@@ -1952,19 +2017,21 @@ it.each([
                 where: { runId, type: { in: ['hosted_data_view_alert_observation', 'hosted_data_view_alert_reading'] } },
                 select: { type: true, payload: true },
             });
-            for (const { run, reply, due, value, outcome } of readings) {
+            for (const { run, reply, due, value, outcome, told } of readings) {
                 const expected = { at: due, period: { from: due - hour, to: due }, outcome,
                     ...(encryptionMode === 'plain' ? { value, limits: [10] } : {}) };
                 expect.soft(reply).toHaveProperty('result.reading', expected);
                 expect.soft(await readEvents(run.id)).toEqual([
-                    { type: 'hosted_data_view_alert_observation', payload: { sealed: expect.any(String), reading: expected } },
+                    { type: 'hosted_data_view_alert_observation', payload: { sealed: expect.any(String), reading: {
+                        ...expected, told: told && encryptionMode === 'plain' ? expect.objectContaining({ title: expect.any(String) }) : told,
+                    } } },
                 ]);
             }
             const failedReading = { at: failedDue, outcome: 'failed',
                 ...(encryptionMode === 'plain' ? { reason: 'database_connection_unavailable' } : {}) };
             expect.soft(failedReply).toHaveProperty('details.reading', failedReading);
             expect.soft(await readEvents(failedLook.id)).toEqual([
-                { type: 'hosted_data_view_alert_reading', payload: { reading: failedReading } },
+                { type: 'hosted_data_view_alert_reading', payload: { reading: { ...failedReading, told: false } } },
             ]);
         } finally {
             vi.useRealTimers();

@@ -195,6 +195,7 @@ export function NumberCheckDetail(props: Readonly<{
     const stopped = kind === 'stopped';
     const waiting = looks.loaded && last === undefined && kind === 'unavailable';
     const kept = readRule(props.record, facts.unit);
+    const sent = facts.lastTold;
     const since = facts.since === null ? null : formatDay(facts.since);
     const nextLookAt = metric.nextLookAt ?? null;
     const again = !past && !unread && !paused && !stopped && nextLookAt !== null && nextLookAt > nowMs ? looksNext(nextLookAt, nowMs, last === undefined) : null;
@@ -301,11 +302,13 @@ export function NumberCheckDetail(props: Readonly<{
         <ItemGroup surface="none" title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.healthCheckInfo')} testID="number-check.then"><View style={styles.then}>
             <Text variant="body" emphasis="semiBold" style={styles.thenTitle}>{t('viewChecks.then')}</Text>
             <View style={phone ? styles.stack : styles.beside}>
-                {props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />
-                    : sided ? <CheckMessagePreview label={facts.lastPast ? t('viewChecks.asOn', { date: formatDay(facts.lastPast.at) }) : t('viewChecks.asExample')}
-                        curve={facts.lastPast && limit ? <CheckMessageCurve testID="number-check.message.curve" name={title} preview={facts.series} limit={limit.value} at={facts.lastPast.from} /> : null}
+                {sent && typeof sent.told === 'object' ? <CheckMessagePreview label={t('viewChecks.asOn', { date: formatDay(sent.at) })}
+                        curve={sent.told.curve ? <CheckMessageCurve testID="number-check.message.curve" name={title} curve={sent.told.curve} /> : null}
+                        title={sent.told.title} text={sent.told.body ?? null} />
+                    : props.sealed || facts.sealed ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null} title={t('viewChecks.homeSealed')} text={null} />
+                    : sided ? <CheckMessagePreview label={t('viewChecks.asExample')} curve={null}
                         title={kept?.title ?? t('viewChecks.defaultTitle', { name: title, ...sided })}
-                        text={facts.lastPast || kept?.message ? checkMessageOf(kept?.message ?? null, sided, facts.lastPast ? formatCheckNumber(facts.lastPast.value) : '…') : t('viewChecks.messageWords', sided)} /> : null}
+                        text={kept?.message ? checkMessageOf(kept.message, sided, '…') : t('viewChecks.messageWords', sided)} /> : null}
                 <View style={phone ? styles.stackedFields : styles.fields}>
                     <CheckSendTo testID="number-check.to" options={props.channelOptions?.filter(option => kept?.sendTo.some(({ channelId }) => channelId === option.value)) ?? null}
                         selected={kept?.sendTo ?? []} onChange={null} machineId={null} homeTells={metric.looker === 'home'} failure={null} />

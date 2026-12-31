@@ -36,7 +36,7 @@ import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1,
 import { db } from "@/storage/db";
 import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WorkflowCheckReadingV1Schema, WorkflowPublicCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
@@ -3793,10 +3793,9 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             rows: events.flatMap(({ id, payload }) => {
                 const { reading, sealedReading, ...rest } = readRecord(payload);
                 const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
-                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
-                const readingAlreadyPublic = reading === undefined || (parsed
-                    && parsed.value === undefined && parsed.limits === undefined && parsed.reason === undefined);
+                const readingAlreadyPublic = reading === undefined || WorkflowPublicCheckReadingV1Schema.safeParse(reading).success;
                 if (readingAlreadyPublic && (sealedReading === undefined || seal)) return [];
+                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
                 const projected = { ...rest,
                     ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
                     ...(seal && { sealedReading: seal }),

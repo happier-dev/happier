@@ -19,13 +19,23 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { ViewCheckSpecimen } = await import('@/components/dev/viewCheck/ViewCheckSpecimen');
 
 let close: (() => Promise<void>) | null = null;
-afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); });
+afterEach(async () => { await close?.(); close = null; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 /** The button stands in the header beside the menu; a phone has it in the menu only. */
 function onAComputer() {
     vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(1440);
     vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(900);
     window.dispatchEvent(new Event('resize'));
+}
+
+function measureCharts() {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+    vi.stubGlobal('ResizeObserver', class {
+        constructor(private readonly notify: ResizeObserverCallback) {}
+        observe(target: Element) { queueMicrotask(() => this.notify([{ target, contentRect: { width: 480, height: 200 } } as ResizeObserverEntry], this)); }
+        unobserve() {}
+        disconnect() {}
+    });
 }
 
 function openPage(scene: string) {
@@ -60,13 +70,28 @@ it('says that a quiet check has nothing to tell, and when it looks again', async
     expect(page.text('number-check.results')).toMatch(/Passing.*Today, /u);
 });
 
-it('leads with the day it went past its limit, and counts that as one telling', async () => {
+it('keeps a corrected crossing visible when the two looks did not write an Inbox notice', async () => {
+    measureCharts();
+    const page = await openPage('page-skipped');
+    expect(page.text('number-check.past')).toContain('Below 50 on ');
+    expect(page.text('number-check.facts')).toContain('38');
+    expect(page.text('number-check.facts')).toContain('Not yet');
+    await page.shown('number-check.chart.latest');
+    expect(page.find('number-check.chart.told')).toBeNull();
+    expect(page.text('view-check.message')).toContain('For example');
+    expect(page.find('number-check.message.curve')).toBeNull();
+});
+
+it('counts and shows the notice actually written, even when the current limit differs', async () => {
+    measureCharts();
     const page = await openPage('page-told');
     expect(page.text('number-check.past')).toContain('Below 50 on ');
     expect(page.text('number-check.facts')).toContain('41');
     expect(page.text('number-check.facts')).toContain('Once');
-    expect(page.find('number-check.chart')).not.toBeNull();
-    // The notice has said it: no second line repeats it over the chart.
+    expect(page.text('view-check.message')).toContain('The daily order check');
+    expect(page.text('view-check.message')).toContain('There were 41 orders when the limit was 55.');
+    await page.shown('number-check.chart.told');
+    await page.shown('number-check.message.curve.point');
     expect(page.find('number-check.happened')).toBeNull();
 });
 

@@ -57,12 +57,25 @@ const LOOK_WORDS = { looking: 'viewChecks.isLooking', looked: 'viewChecks.looked
 /** A check three weeks after it was set: quiet all the while, past its limit today, unread, paused, stopped, on an encrypted Account, or not looked yet. */
 function pageRow(scene: string, name: string, nowMs: number, asked: readonly MetricCheckReading[] = []): MetricCheckListRow {
     const today = Math.floor(nowMs / DAY) * DAY;
-    const values = scene === 'page-first' ? [] : scene.startsWith('page-told') ? [...QUIET, 62, 41] : QUIET;
+    const delivered = scene.startsWith('page-told');
+    const skipped = scene === 'page-skipped';
+    const values = scene === 'page-first' ? [] : delivered ? [...QUIET, 62, 41] : skipped ? [...QUIET, 42, 38] : QUIET;
     const sealed = scene === 'page-sealed';
     const readings = [...values.map((value, index): MetricCheckReading => {
         const at = nowMs - (values.length - 1 - index) * DAY - 5 * 60_000;
         const unread = scene === 'page-unread' && index === values.length - 1;
-        return { runId: `check-specimen-run-${index}`, at, period: { from: today - (values.length - index) * DAY, to: today - (values.length - 1 - index) * DAY },
+        const last = index === values.length - 1;
+        const to = today - (values.length - 1 - index) * DAY - (skipped && last ? DAY : 0);
+        const period = { from: to - DAY, to };
+        const told = delivered && last ? {
+            title: 'The daily order check',
+            body: 'There were 41 orders when the limit was 55.',
+            curve: { limit: { side: 'below' as const, value: 55 }, pointIndex: 1, points: [
+                { periodStart: period.from - DAY, periodEnd: period.from, value: 62 },
+                { periodStart: period.from, periodEnd: period.to, value },
+            ] },
+        } : false;
+        return { runId: `check-specimen-run-${index}`, at, period, told,
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
     }), ...asked];
     const last = readings.at(-1);

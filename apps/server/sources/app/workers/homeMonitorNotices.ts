@@ -3,6 +3,7 @@ import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/
 import type { BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { PushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { formatWorkflowMetricMissingUpdatesNotice, formatWorkflowRecoveryNoticeTitle } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { formatHostedDataViewAlertNotice } from '@/app/dataViews/hostedDataViewAlertNotice';
@@ -46,6 +47,10 @@ export async function publishHomeMonitorNotice(
     return tx ? await writeAccountNoticeInTx(tx, input) : await writeAccountNotice(input);
 }
 
+type HomeDataViewNoticeResult =
+    | Readonly<{ kind: 'inbox_retry' | 'inbox_refused' }>
+    | Readonly<{ kind: 'delivered' | 'phone_failed'; told: Exclude<WorkflowCheckReadingV1['told'], false | undefined> }>;
+
 export async function publishHomeDataViewNotice({
     accountId, automationId, triggerId, runId, artifactId, revision, time, kind, plainName, facts, metricCurve,
 }: Readonly<{
@@ -53,7 +58,7 @@ export async function publishHomeDataViewNotice({
     artifactId: string; revision: number; time: number; kind: 'deliver' | 'deliverRecovery' | 'missingUpdates';
     plainName?: string; facts?: BrokerDataViewPrivateAlertResultV1['facts'];
     metricCurve?: BrokerDataViewPrivateAlertResultV1['metricCurve'];
-}>): Promise<'delivered' | 'inbox_retry' | 'inbox_refused' | 'phone_failed'> {
+}>): Promise<HomeDataViewNoticeResult> {
     const identity = [accountId, automationId, triggerId, String(time)];
     // Keep the existing crossing ID. Recovery and missing updates can share its time.
     if (kind !== 'deliver') identity.push(kind);
@@ -76,20 +81,22 @@ export async function publishHomeDataViewNotice({
             'Failed to save Data View Inbox notice');
         return undefined;
     });
-    if (notice === undefined) return 'inbox_retry';
-    if (notice === null) return 'inbox_refused';
+    if (notice === undefined) return { kind: 'inbox_retry' };
+    if (notice === null) return { kind: 'inbox_refused' };
+    const told = notice.plainPresentation ?? true;
+    const phonePresentation = plainPresentation && notice.plainPresentation;
     if (notice.didWrite && await submitHomeAlert({
-        accountId, event: 'service_health', title: notice.plainPresentation?.title, retryRateLimited: true,
-        body: notice.plainPresentation?.body ?? missing?.body ?? `${title}.`, logModule: 'home-check-alerts',
+        accountId, event: 'service_health', title: phonePresentation?.title, retryRateLimited: true,
+        body: phonePresentation?.body ?? missing?.body ?? `${title}.`, logModule: 'home-check-alerts',
         readData: async () => ({
             topic: 'notify_me', homeServerIdentityId: await getOrCreateServerIdentityId(), accountId, dataView,
         } satisfies Extract<PushTapRouteV1, { topic: 'notify_me' }>['data']),
     }) === 'failed') {
         warn({ module: 'home-monitor', runId, errorCode: 'hosted_data_view_alert_phone_not_delivered' },
             'Data View phone alert was not delivered');
-        return 'phone_failed';
+        return { kind: 'phone_failed', told };
     }
-    return 'delivered';
+    return { kind: 'delivered', told };
 }
 
 export async function removeHomeMonitorNotice(accountId: string, noticeId: string): Promise<boolean> {

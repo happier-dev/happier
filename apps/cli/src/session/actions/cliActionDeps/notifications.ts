@@ -11,7 +11,7 @@ import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notificatio
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { AutomationTriggerReferenceV1Schema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { readWorkflowPrivateNotice } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowPrivateNotice, reportWorkflowPrivateNoticeWritten } from '@/daemon/workflows/workflowActionAdmission';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -309,7 +309,7 @@ function createCliNotificationActionDepsForHost(
         const check = metricCurve && automation?.cause.kind === 'trigger'
           ? AutomationTriggerReferenceV1Schema.parse({ automationId: automation.automationId, triggerId: automation.cause.triggerId })
           : undefined;
-        return runWithServerHttpBaseUrl(home, () => store.writeNotice({
+        const receipt = await runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
           source: { kind: 'host', topic: 'notify_me', actionRequestId: metricNotice?.occurrenceRequestId ?? context.actionRequestId ?? randomUUID(),
             ...(open ? { open } : {}), ...(check ? { check } : {}) },
@@ -324,6 +324,8 @@ function createCliNotificationActionDepsForHost(
           resolved: false,
           signal: context.signal,
         }));
+        if (receipt.notifyPresentation) reportWorkflowPrivateNoticeWritten(context, receipt.notifyPresentation);
+        return receipt;
       };
       const [sent, inbox] = await Promise.allSettled([
         selectsInbox && outboundChannels?.length === 0 ? undefined : send(),

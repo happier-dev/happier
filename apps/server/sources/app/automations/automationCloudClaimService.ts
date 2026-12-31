@@ -25,6 +25,7 @@ import { recordedPublicationTime, retainedScheduledPublication, selectedSchedule
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { updateRowsFromValuesInTx, type RowValueUpdate } from '@/storage/updateRowsFromValues';
 import { workflowRunSqlEnumList, workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './automationCloudMediaHandoffs';
 import { retainHostedDataViewResultInTx } from '@/app/dataViews/hostedDataViewRemovalService';
@@ -43,7 +44,8 @@ import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { projectBrokerDataViewReadingV1, type BrokerDataViewSealedReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
-import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 import { validateAutomationStoredContentEnvelopeOuterForMode } from './automationStoredContentRead';
@@ -873,6 +875,37 @@ export type CloudAutomationRunOutcome =
     | Readonly<{ kind: 'failed' | 'outcome_uncertain'; errorCode?: string; alertObservation?: WorkflowAlertConditionStateV1 }>
     | Readonly<{ kind: 'retry'; dueAt: number; alertObservation?: WorkflowAlertConditionStateV1; errorCode?: string }>;
 
+async function recordRetriedHostedDataViewInboxInTx(tx: Tx, input: Readonly<{
+    run: Pick<CloudRunCandidate, 'accountId' | 'automationId' | 'triggerId' | 'causeTriggerRevision'
+        | 'cloudDataViewId' | 'cloudDataViewRevision'>;
+    toldByRunId: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
+    encryptionMode: 'plain' | 'e2ee';
+}>): Promise<void> {
+    const { toldByRunId, encryptionMode, run: {
+        accountId, automationId, triggerId, causeTriggerRevision, cloudDataViewId, cloudDataViewRevision,
+    } } = input;
+    const rows: RowValueUpdate[] = [];
+    for (const runIds of portableQueryChunks({ values: [...toldByRunId.keys()], bindingsPerValue: 1, fixedBindings: 8 })) {
+        const events = await tx.automationRunEvent.findMany({
+            where: { runId: { in: [...runIds] }, type: hostedAlertObservationEvent, run: {
+                accountId, automationId, triggerId, causeTriggerRevision, cloudDataViewId, cloudDataViewRevision, cloudJobKind: 'data_view_run',
+            } },
+            select: { id: true, runId: true, payload: true },
+        });
+        for (const event of events) {
+            const told = toldByRunId.get(event.runId);
+            const payload = readRecord(event.payload);
+            const reading = WorkflowCheckReadingV1Schema.safeParse(payload.reading).data;
+            if (told === undefined || reading?.told !== false) continue;
+            const updated = projectBrokerDataViewReadingV1({ ...reading, told }, encryptionMode);
+            rows.push({ where: { id: event.id }, set: { payload: JSON.stringify({ ...payload, reading: updated }) } });
+        }
+    }
+    if (!await updateRowsFromValuesInTx(tx, { table: 'AutomationRunEvent', setTypes: { payload: 'jsonb' }, rows })) {
+        throw new Error('Inbox retry lost its original check reading while settling');
+    }
+}
+
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
     socialPublicationUsage?: 'used' | 'unused';
@@ -882,6 +915,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     dataViewCrossings?: readonly number[];
     dataViewInboxOwed?: readonly HostedDataViewInboxNotice[];
     dataViewInboxOwedPermission?: BrokerPermissionRefV1;
+    dataViewInboxTold?: ReadonlyMap<string, true | WorkflowCheckToldNoticeV1>;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
     )>;
@@ -917,7 +951,9 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content';
         const retainSourceLock = check || retiresManualSocialSchedule({ state: params.outcome.kind,
             errorCode: params.outcome.errorCode ?? null, run });
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
+        const dataViewInboxTold = run.cloudJobKind === 'data_view_run' ? params.dataViewInboxTold : undefined;
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId,
+            runIds: [params.runId, ...(dataViewInboxTold?.keys() ?? [])],
             additionalAccountIds: preparedVersionClose?.accountIds,
             automationIds: [...(run.automationId && retainSourceLock ? [run.automationId] : []),
                 ...crossingCandidates.map(trigger => trigger.automationId)] }, { intent });
@@ -1008,7 +1044,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             const { encryptionMode } = fence.account.currentness;
             const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, encryptionMode);
             const inboxOwed = encryptionMode === 'plain' ? params.dataViewInboxOwed
-                : params.dataViewInboxOwed?.map(({ kind, time }) => ({ kind, time }));
+                : params.dataViewInboxOwed?.map(({ originRunId, kind, time }) => ({ originRunId, kind, time }));
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
                 type: observation ? hostedAlertObservationEvent : hostedAlertReadingEvent,
                 payload: {
@@ -1022,6 +1058,11 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                     ...(reading ? { reading, ...(params.sealedReading ? { sealedReading: params.sealedReading } : {}) } : {}),
                 },
             } });
+        }
+        if (settled && dataViewInboxTold?.size) {
+            await recordRetriedHostedDataViewInboxInTx(tx, {
+                run, toldByRunId: dataViewInboxTold, encryptionMode: fence.account.currentness.encryptionMode,
+            });
         }
         if (settled && check && run.cloudDataViewId !== null && run.cloudDataViewRevision !== null) {
             const account = await tx.account.findUniqueOrThrow({

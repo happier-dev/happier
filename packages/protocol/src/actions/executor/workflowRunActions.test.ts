@@ -1205,8 +1205,9 @@ it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its o
   const at = plannedAt + 10_000;
   const key = randomBytes(32);
   const grant = { answerKey: base64.encodeBase64(key, 'base64url'), brokerId, homeId, triggerRevision };
+  const told = kind === 'scheduled';
   const fullReading = { at, period: { from: at - 100, to: at }, outcome: 'crossed', value: 721, limits: [500] };
-  const publicReading = { at: at - 20_000, period: { from: at - 200, to: at - 100 }, outcome: 'good' };
+  const publicReading = { at: at - 20_000, period: { from: at - 200, to: at - 100 }, outcome: 'good', told };
   const operationId = deriveBrokerScheduledJobOperationIdV1({ accountId, brokerId, homeId, permissionId,
     triggerId, triggerRevision, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: plannedAt });
   const manualOperationId = '24242424-2424-4242-8242-242424242424';
@@ -1217,7 +1218,7 @@ it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its o
   });
   const answerKind = kind === 'scheduled' ? BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 : BROKER_DATA_VIEW_DELIVERY_SCHEDULE_PRESS_ANSWER_KIND_V1;
   const answerOperationId = kind === 'scheduled' ? operationId : manualOperationId;
-  const sealedAnswer = sealBrokerAnswerV1(key, answerOperationId, answerKind, { reading: fullReading }, randomBytes);
+  const sealedAnswer = sealBrokerAnswerV1(key, answerOperationId, answerKind, { reading: { ...fullReading, told: !told } }, randomBytes);
   const ownerWith = (reviewRevision: number, reply = replyWith(sealedAnswer)) => createWorkflowAccountRunActionOwner({
     ...ownerDeps({ execute: async () => reply }),
     readHostedDataViewReadingGrants: async checks => {
@@ -1227,9 +1228,9 @@ it.each(['scheduled', 'manual'] as const)('opens a retained %s number with its o
   });
   const sameAccountOtherDevice = ownerWith(triggerRevision);
   await expect(sameAccountOtherDevice.readCheckHistory([triggerId]))
-    .resolves.toEqual(new Map([[triggerId, [{ runId, ...fullReading }]]]));
+    .resolves.toEqual(new Map([[triggerId, [{ runId, ...fullReading, told }]]]));
   await expect(sameAccountOtherDevice.readCheckHistoryPage(triggerId))
-    .resolves.toEqual({ readings: [{ runId, ...fullReading }] });
+    .resolves.toEqual({ readings: [{ runId, ...fullReading, told }] });
   if (kind === 'scheduled') {
     await expect(ownerWith(triggerRevision + 1).readCheckHistoryPage(triggerId))
       .resolves.toEqual({ readings: [{ runId, ...publicReading }] });

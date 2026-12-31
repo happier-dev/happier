@@ -2,6 +2,7 @@ import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import type { WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
@@ -342,6 +343,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     const notices = [...delivery.inboxOwed];
                     if (observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')) {
                         notices.push({
+                            originRunId: claim.runId,
                             kind: noticeKind,
                             time: crossingTimes?.at(-1) ?? observed.lastObservedPeriodTo,
                             facts: result.privateAlertFacts,
@@ -349,7 +351,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         });
                     }
                     if (result.privateAlertMissingUpdatesSince !== undefined) {
-                        notices.push({ kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
+                        notices.push({ originRunId: claim.runId, kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
                     }
                     const inboxOwed: typeof notices = [];
                     const attempted = new Set<string>();
@@ -357,6 +359,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     let inboxRefused = false;
                     let phoneFailed = false;
                     let delivered = false;
+                    const toldByRunId = new Map<string, true | WorkflowCheckToldNoticeV1>();
                     let numericDelivered = result.privateAlertChannelDelivered === true;
                     for (const effect of notices) {
                         const key = `${effect.kind}:${effect.time}`;
@@ -369,15 +372,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
                             plainName: delivery.plainName, ...effect,
                         });
-                        if (notice === 'inbox_retry' || notice === 'inbox_refused') {
+                        if (notice.kind === 'inbox_retry' || notice.kind === 'inbox_refused') {
                             inboxOwed.push(effect);
                             inboxRefused = true;
                         } else {
                             delivered = true;
                             numericDelivered ||= effect.kind !== 'missingUpdates';
-                            phoneFailed ||= notice === 'phone_failed';
+                            phoneFailed ||= notice.kind === 'phone_failed';
+                            if (!toldByRunId.has(effect.originRunId)) toldByRunId.set(effect.originRunId, notice.told);
                         }
                     }
+                    const told = toldByRunId.get(claim.runId) ?? false;
+                    toldByRunId.delete(claim.runId);
                     const alertObservation = observed ?? (notices.length > 0 ? delivery.previousObservation ?? undefined : undefined);
                     if (alertObservation) {
                         outcome = { ...outcome, alertObservation: numericDelivered
@@ -394,9 +400,10 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         }
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome, projection: result.projection, reading: result.reading, sealedReading: result.sealedReading,
+                        outcome, projection: result.projection,
+                        reading: result.reading && { ...result.reading, told }, sealedReading: result.sealedReading,
                         dataViewCrossings: crossingTimes, dataViewInboxOwed: inboxOwed,
-                        dataViewInboxOwedPermission: delivery.pin.permission });
+                        dataViewInboxOwedPermission: delivery.pin.permission, dataViewInboxTold: toldByRunId });
                     return;
                 }
                 if (view.sourceKind === 'broker_delivery') {

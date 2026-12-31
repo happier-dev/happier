@@ -6376,7 +6376,9 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             : undefined;
           const grant = sealed && hosted?.[1].get(triggerId)?.get(sealed.permissionId);
           const opened = sealed && hosted && grant ? openHostedCheckReading(sealed, grant, hosted[0], triggerId) : undefined;
-          readings.push({ ...(opened ?? entry.reading), runId: entry.runId });
+          // The Broker seals the measurement before the Home settles the Inbox write.
+          const reading = opened ? { ...opened, told: entry.reading.told } : entry.reading;
+          readings.push({ ...reading, runId: entry.runId });
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;

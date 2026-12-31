@@ -120,6 +120,18 @@ describe('workflow progress v1', () => {
     expect(applyWorkflowInvocationFactV1(settled, { interaction: { status: 'read' } }).replyOutcome).toEqual({ kind: 'pass' });
     expect(WorkflowProgressEnvelopeV1Schema.safeParse({ ...settled, replyOutcome: { kind: 'pass', guessedAnswer: true } }).success).toBe(false);
   });
+  it('retains the measured number and the first acknowledged Inbox presentation', () => {
+    const reading = { at: 100, period: { from: 0, to: 100 }, outcome: 'crossed' as const, value: 42, limits: [35], told: false };
+    const root = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'root',
+      invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: 'root',
+      checkReading: reading });
+    const told = { title: 'Order count crossed 35', body: 'It was 42.' };
+    const written = applyWorkflowInvocationFactV1(root, { checkReading: { ...reading, value: 43, told } });
+    expect(written.checkReading).toEqual({ ...reading, told });
+    expect(applyWorkflowInvocationFactV1(written, { checkReading: { ...reading, told: { title: 'Another notice' } } })
+      .checkReading).toEqual({ ...reading, told });
+  });
+
   it('retains the exact terminal runtime issue when recovery follows an earlier attention reason', () => {
     const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
       code: 'usage_limit', source: 'usage_limit', occurredAt: 100,

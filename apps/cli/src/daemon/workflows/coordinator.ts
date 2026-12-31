@@ -60,7 +60,7 @@ import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
-import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, WorkflowReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1, type WorkflowCheckToldNoticeV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -3142,7 +3142,7 @@ async function executeSequenceBlock(
         if (report?.kind === 'unavailable' && report.reason === 'command_failed') {
           const { root, at } = readingRoot;
           if (!root.checkReading) await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-            checkReading: { at, outcome: 'failed', reason: report.reason } });
+            checkReading: { at, outcome: 'failed', reason: report.reason, told: false } });
           throw new WorkflowLeafFailure('failed', error.code, error.collectable, error.resultFailureReason,
             error.reasonMessage, error.failureCause);
         }
@@ -3305,13 +3305,13 @@ function projectWorkflowCheckReading(
   incompletePeriod?: CompleteMetricPeriod['period'],
   missedUpdate?: true,
 ): WorkflowCheckReadingV1 {
-  if (missedUpdate) return { at, outcome: 'failed', reason: 'missing_updates' };
+  if (missedUpdate) return { at, outcome: 'failed', reason: 'missing_updates', told: false };
   const selected = evaluation?.kind === 'incomplete' || !measured ? incompletePeriod : measured.period;
   const period = selected ? { period: selected } : {};
   if (evaluation?.kind !== 'normal' && evaluation?.kind !== 'anomaly') {
-    return { at, ...period, outcome: 'failed', reason: evaluation?.kind ?? 'incomplete' };
+    return { at, ...period, outcome: 'failed', reason: evaluation?.kind ?? 'incomplete', told: false };
   }
-  return { at, ...period, outcome: evaluation.kind === 'anomaly' ? 'crossed' : 'good',
+  return { at, ...period, outcome: evaluation.kind === 'anomaly' ? 'crossed' : 'good', told: false,
     ...(measured && evaluation.comparedLimits !== undefined ? { value: measured.value, limits: evaluation.comparedLimits } : {}) };
 }
 
@@ -3397,7 +3397,7 @@ async function persistWorkflowMetricCheckNowReading(
   } catch (error) {
     if (!(error instanceof WorkflowInputResolutionError)) throw error;
     await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-      checkReading: { at, outcome: 'failed', reason: error.code } });
+      checkReading: { at, outcome: 'failed', reason: error.code, told: false } });
   }
 }
 
@@ -3413,7 +3413,7 @@ async function persistWorkflowMetricCheckNowFailure(
   const root = await store.readByLogicalInvocation(rootOwnerKey);
   if (root && root.checkReading === undefined) {
     await store.commitFact({ key: root.key, lifecycle: root.lifecycle,
-      checkReading: { at: root.acceptedAtMs, outcome: 'failed', reason } });
+      checkReading: { at: root.acceptedAtMs, outcome: 'failed', reason, told: false } });
   }
   return true;
 }
@@ -3465,7 +3465,7 @@ async function executeBlockBody(
         .catch(async (error: unknown) => {
           if (recordingRoot && at !== undefined && error instanceof WorkflowInputResolutionError) {
             await context.deps.store.commitFact({ key: recordingRoot.key, lifecycle: recordingRoot.lifecycle,
-              checkReading: { at, outcome: 'failed', reason: error.code } });
+              checkReading: { at, outcome: 'failed', reason: error.code, told: false } });
           }
           throw error;
         });
@@ -5276,8 +5276,14 @@ async function executeActionBlock(
     const privateNotice = admittedListItems
       ? { kind: 'list' as const, items: admittedListItems }
       : alertNotice?.notice;
-    const noticeActionContext = privateNotice && !recovery?.partial
-      ? withWorkflowPrivateNotice(approvalAwareContext, actionRequestId, privateNotice)
+    const routedNotice = recovery?.partial ? undefined : privateNotice;
+    const tracksInbox = actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+      && leaf.onlyWhen !== undefined && isWorkflowSeriesCondition(leaf.onlyWhen)
+      && context.automationCause?.kind === 'trigger';
+    const inbox: { written?: WorkflowCheckToldNoticeV1 } = {};
+    const noticeActionContext = routedNotice || tracksInbox
+      ? withWorkflowPrivateNotice(approvalAwareContext, actionRequestId, routedNotice,
+        tracksInbox ? notice => { inbox.written = notice; } : undefined)
       : approvalAwareContext;
     const actionContext: WorkflowActionApprovalContext = withWorkflowStepAdmissionWitness(noticeActionContext,
       context.hasApprovedOperation === false && !context.deps.resolveActionStepWitness
@@ -5423,6 +5429,15 @@ async function executeActionBlock(
         stepAdmissionWitness = undefined;
       }
     });
+    if (inbox.written) {
+      const readingRoot = await readWorkflowCheckRoot(context);
+      const root = readingRoot?.root;
+      if (root?.checkReading && !root.checkReading.told) {
+        // Keep the Inbox outcome before completing this step can advance the resume frontier.
+        await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,
+          checkReading: { ...root.checkReading, told: inbox.written } });
+      }
+    }
     if (invoked === undefined) {
       assertWorkflowAbortSignal(context);
       return await fail('code_step_timeout', 'failed', true, undefined, undefined, `Action step timed out after ${leaf.timeoutMs}ms.`);

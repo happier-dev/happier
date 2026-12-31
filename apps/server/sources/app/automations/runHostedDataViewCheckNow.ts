@@ -128,7 +128,7 @@ export async function runHostedDataViewCheckNow(params: Readonly<{
         const encryptionMode = fence.account.currentness.encryptionMode;
         await tx.automationRunEvent.create({ data: {
             runId: run.id, ts: finishedAt, type: hostedAlertReadingEvent,
-            payload: { reading: projectBrokerDataViewReadingV1(reading, encryptionMode), ...(sealedReading && { sealedReading }) },
+            payload: { reading: projectBrokerDataViewReadingV1({ ...reading, told: false }, encryptionMode), ...(sealedReading && { sealedReading }) },
         } });
         await publishOwnedAutomationWorkflowRunSummaryChangeTx(tx, { accountId, automationId, runId: run.id, sourceArtifactId: null });
         const cursor = await markAutomationRunSummaryChangedTx(tx, { accountId, automationId, runId: run.id });

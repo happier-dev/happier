@@ -128,12 +128,17 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         } });
         const publicReading = { at, outcome: "crossed" };
         const reading = { ...publicReading, value: 54321, limits: [123] };
+        const writtenReading = { ...publicReading, told: { title: "Private check name", body: "Private notice", curve: {
+            points: [{ periodStart: at - 1, periodEnd: at, value: 54321 }],
+            pointIndex: 0, limit: { value: 123, side: "above" },
+        } } };
         const sealedReading = { kind: "scheduled", permissionId: randomUUID(), plannedAt: at, sealedAnswer: "c2NoZWR1bGVkLWFuc3dlcg" };
         const type = "hosted_data_view_alert_reading";
         const legacy = await db.automationRunEvent.create({ data: { runId: run.id, type,
             payload: { reading, sealedReading: { ...sealedReading, unrecognizedField: 54321 } },
         } });
         const authenticShape = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading, sealedReading } } });
+        const written = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading: writtenReading } } });
         expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
             tx, accountId: account.id, toMode: "e2ee", directive: { action: "migrate", runs: [], templates: [{
                 automationId: automation.id, expectedTemplateVersion: 1, triggerDefinitionEnvelopes: [],
@@ -143,6 +148,7 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         const payload = async (id: string) => (await db.automationRunEvent.findUniqueOrThrow({ where: { id } })).payload;
         expect(await payload(legacy.id)).toEqual({ reading: publicReading });
         expect(await payload(authenticShape.id)).toEqual({ reading: publicReading, sealedReading });
+        expect(await payload(written.id)).toEqual({ reading: { ...publicReading, told: true } });
     });
 
     async function fixture() {
