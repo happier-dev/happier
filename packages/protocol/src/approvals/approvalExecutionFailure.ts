@@ -5,8 +5,9 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Schema, AccountActionHttpFailureDetailsV1Schema, ClientActionFailureDetailsV1Schema, ClientActionRpcFailureCodeV1Schema } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
-import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SessionInputHandoffResultV1Schema } from '../sessions/messages/sessionInputHandoffV1.js';
 import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
@@ -686,6 +687,15 @@ export function describePluginChangeBusyFailure(pluginId: string, awaitingApprov
  * This is a read projection, not a rewrite of the durable execution receipt.
  */
 function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 'execution' | 'status'>): ActionExecuteFailure | null {
+  if (request.actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1) {
+    const result = createStoredReadSchema(SessionInputHandoffResultV1Schema).safeParse(request.execution?.result);
+    if (result.success && result.data.kind === 'failed') return result.data.failure;
+    // A Session that refused the message answers as if the message had been sent directly.
+    if (result.success && result.data.kind === 'sendResult' && request.execution) {
+      return readDomainExecutionFailure({ status: request.status, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        execution: { ...request.execution, result: result.data.result } });
+    }
+  }
   if (request.actionId === 'discussion.second_opinion.start') return readSecondOpinionFailure(request.execution?.result);
   if (request.actionId === 'projects.open') {
     const result = createStoredReadSchema(OpenProjectRefusalV1Schema).safeParse(request.execution?.result);

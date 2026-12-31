@@ -22,7 +22,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import type { WorkflowActionExecute } from '@happier-dev/protocol/actions/executor/types';
 import { createUiActionExecutorBoundary, createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
@@ -46,6 +46,8 @@ import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { bindCallerInput } from '@happier-dev/protocol/actions/executor/callerInput';
 import { answerExternalActionAccountForHome, servedMachineActionRelayInstallationPublicKey, servedMachineActionRelayInstallationRecipient } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createHash } from 'node:crypto';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, projectExternalActionHttpError, projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
@@ -820,6 +822,85 @@ it('sends an ordinary sealed approval request without database finding material'
         authority: 'present_user' })).resolves.toEqual(execution);
     expect(opened!).toMatchObject({ input });
     expect(opened!).not.toHaveProperty('serviceDatabaseFinding');
+});
+
+it('approves a hosted-plugin handoff through the encrypted App transport and delivers once', async () => {
+    const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+    const { createAccountKeyProofRequiredFailure } = await import('@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission');
+    const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+    const target = { serverId: binding.serverIdentityId, sessionId: 'receiving-session' } as const;
+    const actionArgs = {
+        v: 1 as const,
+        sessionChoice: { kind: 'existing' as const, session: { selector: 'sessions' as const, addresses: [target] } },
+        delivery: 'send' as const,
+        input: { text: 'Design handoff from the hosted plugin' },
+        idempotencyKey: 'app-design-handoff-1',
+    };
+    let stored: ApprovalRequest | null = null;
+    let computerHasAccountKey = false;
+    const deliveries: unknown[] = [];
+    const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'session.input.handoff': { approvalRequiredSurfaces: ['plugin'] } } });
+    const sharedDeps = {
+        approvalsCreate: async ({ request }: { request: ApprovalRequest }) => {
+            stored = ApprovalRequestV2Schema.parse(request);
+            return { artifactId: 'app-design-handoff-approval' };
+        },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }: { request: ApprovalRequest }) => {
+            stored = ApprovalRequestV2Schema.parse(request);
+            return { ok: true as const };
+        },
+        isApprovalExecutionOriginCurrent: async () => true,
+        resolveSessionReference: async () => ({ kind: 'unique' as const, address: target }),
+        sessionSendMessage: async (input: unknown) => {
+            if (!computerHasAccountKey) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+            deliveries.push(input);
+            return { status: 'accepted' as const, localId: (input as { localId: string }).localId };
+        },
+    } satisfies Partial<ActionExecutorDeps>;
+    const computer = createActionExecutor(sharedDeps);
+    const created = await computer.execute('session.input.handoff', actionArgs, {
+        surface: 'plugin', authority: 'account_automation', serverId: binding.serverIdentityId,
+        serverIdentityId: binding.serverIdentityId, runtimeAccountId: binding.accountId,
+        expectedAccountId: binding.accountId, accountEncryptionMode: 'e2ee', defaultSessionId: 'origin-session',
+        actionRequestId: 'app-design-handoff-request', actionsSettings: settings,
+        actionCaller: { kind: 'plugin', pluginId: 'happier.design', contributionLocalId: 'mix/handoff',
+            occurrenceId: 'app-design-mix-handoff', sourceCustody: { kind: 'development', registeredRootId: 'design-root' } },
+    });
+    expect(created).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+
+    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(91));
+    if (!captured.serverIdentityId) throw new Error('Expected encrypted Account Home identity');
+    await answerExternalActionAccountForHome(homes, serverId, {
+        machineId: 'machine-1', actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, tokenEpoch: 0,
+        requesterInvocation: 'optional',
+        execute: async (input, transport) => {
+            const settled = await computer.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, input, {
+                surface: 'ui', authority: 'present_user', serverId: captured.serverIdentityId,
+                serverIdentityId: captured.serverIdentityId, runtimeAccountId: captured.accountId,
+                ...(transport.requestId ? { actionRequestId: transport.requestId } : {}),
+                ...(transport.authorization ? { externalActionExecutionAuthorization: transport.authorization } : {}),
+                externalActionTarget: transport.target,
+            });
+            return settled.ok ? settled.result : settled;
+        },
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+    });
+    const route = { ...binding, serverIdentityId: captured.serverIdentityId, accountId: captured.accountId,
+        actionId: APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, requestId: 'app-design-approval-1',
+        target: { kind: 'machine' as const, machineId: 'machine-1' } };
+    const input = { artifactId: 'app-design-handoff-approval', decision: 'approve' as const };
+    const first = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: route, input, authority: 'present_user' });
+    expect(first).toMatchObject({ ok: false, errorCode: 'account_key_proof_required', effectAttempted: false });
+    expect(stored).toMatchObject({ status: 'open' });
+    expect(deliveries).toHaveLength(0);
+
+    computerHasAccountKey = true;
+    const second = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+        binding: { ...route, requestId: 'app-design-approval-2' }, input, authority: 'present_user' });
+    expect(second).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(stored).toMatchObject({ status: 'executed' });
+    expect(deliveries).toHaveLength(1);
 });
 
 function answerOwnedMachine() {
