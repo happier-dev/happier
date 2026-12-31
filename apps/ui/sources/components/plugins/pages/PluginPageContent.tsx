@@ -1,6 +1,5 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { DefaultBackButton } from '@/components/navigation/Header';
 import { ownChromeHeaderLeft, ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { PluginUiOpenPageMachinePickerRequestV1Schema, PluginUiSetUnsavedChangesRequestV1Schema, type PluginUiOpenPageMachinePickerRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -23,6 +22,7 @@ import {
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { PluginPageBackStepProvider } from '@/components/plugins/shared/PluginPageBackStep';
+import { DetailPlaceBack } from '@/components/plugins/surfaces/pluginPageBar';
 import {
     PluginAppPageLoadingFrame, PluginPageColumnEdges, PluginPageIdentityHeaderProvider, pluginCanvasPageFrameStyle, pluginPageContentFrameStyle,
 } from '@/components/plugins/shared/PluginPageIdentityHeader';
@@ -572,8 +572,9 @@ export function PluginPageContent(props: Readonly<{
         if (router.canGoBack()) router.back();
         else router.replace((entryDismissHref ?? rootPath) as Parameters<typeof router.replace>[0]);
     }, [consumePageBack, entryDismissHref, rootPath, router]);
-    const headerFallbackLeft = React.useCallback(() => <DefaultBackButton label={backLabel} onPress={takeEntryBack} />,
-        [backLabel, takeEntryBack]);
+    const [entryPlace, publishEntryPlace] = React.useState<React.ComponentProps<typeof DetailPlaceBack>['place'] | null>(null);
+    const headerFallbackLeft = React.useCallback(() => <DetailPlaceBack label={backLabel} press={takeEntryBack} place={entryPlace ?? []} />,
+        [backLabel, entryPlace, takeEntryBack]);
     // A phone's main screen opened from More, and not kept on the bar, leads back from its head: the same rule and the
     // same Back as the App's own such screens.
     const destinationBack = usePhoneDestinationBack('plugin-app-page:back');
@@ -714,7 +715,7 @@ export function PluginPageContent(props: Readonly<{
                 <FloatingChromeClearedFrame testID="plugin-app-page-host" style={canvasPage ? pluginCanvasPageFrameStyle : pluginPageContentFrameStyle}>
                     <PluginPageColumnEdges canvas={canvasPage}>
                     {renderAccountReleaseChoice()}
-                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation}>
+                    <PluginPageBackStepProvider owner={locationOwner} readBackLocation={props.readBackLocation} publishPlace={publishEntryPlace}>
                     <NavigationLargeTitleProvider largeTitle={largeTitle}>
                     <PluginPageIdentityHeaderProvider pluginId={props.pluginId} title={headerTitle} icon={page.icon} description={page.description} headerStyle={page.headerStyle === 'toolbar' ? 'toolbar' : undefined}
                         largeTitle={largeTitle} entryDismissHref={props.entryDismissHref}

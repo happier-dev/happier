@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { HappierBreadcrumb, HappierPressable, type HappierDetailPlaceItem } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { usePluginPageBackStep } from '@/components/plugins/shared/PluginPageBackStep';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { useNavigationTitleChromePublisher, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { Text } from '@/components/ui/text/Text';
@@ -12,7 +13,8 @@ import { Typography } from '@/constants/Typography';
  * The way back and what the open item stands inside, on one line: "← Tasks / New checkout", deeper "← New checkout /
  * Build" (the two nearest). The nearest reads strongest, and only names give way to a narrow bar.
  */
-function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[] }>) {
+export function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | undefined; place: readonly HappierDetailPlaceItem[] }>) {
+    if (props.place.length === 0) return <DefaultBackButton onPress={props.press} label={props.label} />;
     const separator = <Text style={[Typography.variant('reading'), styles.quiet]}>/</Text>;
     return (
         <View style={styles.line}>
@@ -52,14 +54,15 @@ export function usePluginPageBar(): Readonly<{
     const publisher = useNavigationTitleChromePublisher();
     const setBack = publisher?.setBack;
     const setTitle = publisher?.setTitle;
+    // A page opened over another one leads the bar with its own Back, which returns there: it says the place too.
+    const { publishPlace: publishPagePlace } = usePluginPageBackStep();
     return React.useMemo(() => {
         if (!showsTitle || setBack === undefined) return setTitle === undefined ? {} : { publishTitle: setTitle };
         let title: string | undefined;
         let back: Readonly<{ press: () => void; label?: string }> | null = null;
         let place: readonly HappierDetailPlaceItem[] = [];
         const drawTitle = () => setTitle?.(title === undefined && back !== null ? null : title);
-        const drawBack = () => setBack(back === null ? null : place.length === 0
-            ? <DefaultBackButton onPress={back.press} label={back.label} />
+        const drawBack = () => setBack(back === null ? null
             : <DetailPlaceBack press={back.press} label={back.label} place={place} />);
         return {
             publishBack: (press, label) => {
@@ -71,13 +74,14 @@ export function usePluginPageBar(): Readonly<{
             publishPlace: (next) => {
                 place = next ?? [];
                 if (back !== null) drawBack();
+                publishPagePlace?.(next);
             },
             publishTitle: (next: string | undefined) => {
                 title = next;
                 drawTitle();
             },
         };
-    }, [setBack, setTitle, showsTitle]);
+    }, [publishPagePlace, setBack, setTitle, showsTitle]);
 }
 
 const styles = StyleSheet.create((theme) => ({

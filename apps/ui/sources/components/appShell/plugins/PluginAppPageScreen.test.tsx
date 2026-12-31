@@ -2316,6 +2316,45 @@ describe('plugin app page host route (EU-5b)', () => {
         }
     });
 
+    it('names what a Task opened over another page stands inside, after the Back that returns there', async () => {
+        const { Dimensions } = await import('react-native');
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { buildPluginAppPageRoutePath } = await import('@/components/plugins/pages/pluginPageRoute');
+        const { INTERNAL_TASK_SOURCE_V1, TRIAGE_TASKS_PAGE_DESTINATION_V1 } = await import('@happier-dev/triage-protocol/v1');
+        await restorePageAccount();
+        const { pluginId, localId } = TRIAGE_TASKS_PAGE_DESTINATION_V1;
+        await primePageArtifact(pluginId);
+        const subPath = 'tasks,mine/' + buildTriageEntryRouteSegmentV1({
+            source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal', entryId: 'ship',
+        });
+        const back = vi.fn();
+        const screen = await renderPage({ pluginId, localId, subPath,
+            projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'Tasks' } }),
+            wrap: children => <AuthProvider initialCredentials={pageConnection!.credentials}>
+                <DestinationInstanceHost tabId="task-over-board" ref={{ kind: `plugin:${pluginId}:${localId}`, params: {} }}
+                    pathname={buildPluginAppPageRoutePath({ pluginId, localId, subPath })} phone focused visible
+                    navigation={{ push() {}, replace() {}, back, canGoBack: () => true }}>{children}</DestinationInstanceHost>
+            </AuthProvider> });
+        const readChrome = () => (reactNativeSurfaceProps.at(-1) as Readonly<{ privateHostBindings?: Readonly<{ presentationHost?: Readonly<{
+            pageChrome?: Readonly<{ publishPlace?: (place: readonly Readonly<{ key: string; label: string; onPress: () => void }>[]) => void }> }> }> }> | undefined)
+            ?.privateHostBindings?.presentationHost?.pageChrome;
+        const names = () => screen.findByTestId('workspace-destination-header')!.findAll(node => node.props.children === 'New checkout').length;
+        try {
+            await vi.waitFor(() => expect(readChrome()?.publishPlace).toBeTypeOf('function'));
+            expect(names()).toBe(0);
+            await act(async () => { readChrome()!.publishPlace!([{ key: 'job', label: 'New checkout', onPress: () => undefined }]); });
+            expect(names()).toBeGreaterThan(0);
+            await act(async () => { screen.findByType(DefaultBackButton).props.onPress(); });
+            expect(back).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            viewport.mockRestore();
+        }
+    });
+
     it('gives a canvas page the host header\u2019s Back over a detail it pushed, and none on its own place', async () => {
         const { act } = await import('react-test-renderer');
         const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
