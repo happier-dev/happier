@@ -282,7 +282,7 @@ it.each(['person', 'guest', 'automation manual', 'automation scheduled', 'no pro
       expect(persisted.content.result).toEqual({ kind: 'text', value: `Finished\nThe document, version 1 (Artifact ${artifactId}): It couldn’t be added to the results.` });
       expect(readArtifactReturnedV1(header())).toBeFalsy();
       expect(log).toHaveBeenCalledWith('[Artifacts] Could not record return', {
-        code: scenario === 'foreign' ? 'not_found' : 'requester_account_context_unavailable',
+        code: scenario === 'foreign' ? 'artifact_owner_mismatch' : 'requester_account_context_unavailable',
       });
     } else {
       expect(persisted.content.result, JSON.stringify(log.mock.calls)).toEqual({ kind: 'text', value: `Finished\nThe document, version 1 (Artifact ${artifactId})`
