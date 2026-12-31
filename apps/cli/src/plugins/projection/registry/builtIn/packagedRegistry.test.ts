@@ -162,7 +162,7 @@ it('opens and validates zero individual bundled declarations during a default pa
             expect(merged.actionsById).toBe(registry.actionsById);
             expect(registry.actions?.length).toBeGreaterThan(0);
             const action = registry.actions![0]!;
-            expect(registry.resolveActionContribution?.(action.identity)).toEqual({ status: 'available', action });
+            expect(registry.resolveActionContribution?.(action.identity!)).toEqual({ status: 'available', action });
             // Assign the first real occurrence set. Cold declarations have no occurrences.
             const occurrenceIdsByPluginId = Object.fromEntries((registry.pluginDeclarations ?? []).map(
                 row => [row.pluginId, createPluginRuntimeOccurrenceId(row.pluginId)] as const,
@@ -193,7 +193,9 @@ it('opens and validates zero individual bundled declarations during a default pa
                 pluginContributionPoints: registry.pluginContributionPoints!.map(row => row !== point ? row : {
                     ...row, definition: { ...row.definition, protocols: row.definition.protocols.map(p => p !== protocol ? p : {
                         ...p, operations: { ...p.operations, [operation.role]: {
-                            ...p.operations[operation.role]!, resultSchema: { unsupported: true },
+                            ...p.operations[operation.role]!,
+                            // Deliberately outside the schema type: the registry must refuse it.
+                            resultSchema: { unsupported: true } as never,
                         } },
                     }) },
                 }),
