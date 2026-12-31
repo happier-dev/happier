@@ -2092,8 +2092,12 @@ describe('captured Account Action response decoding', () => {
     });
 
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
-    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'first start without a helper account', 'first start forbidding an alternate helper', 'first start with Ask First for helpers', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const helperLoan = caller === 'first start with a helper account';
+        const helperForbidden = caller === 'first start forbidding an alternate helper';
+        const helperAskFirst = caller === 'first start with Ask First for helpers';
+        const helperStart = helperLoan || helperForbidden || helperAskFirst || caller === 'first start without a helper account';
+        const offerHelperLoan = helperLoan || helperAskFirst;
         const missingDirectory = caller === 'start with no directory';
         const helperLabel = 'Guest Codex Work';
         const helperRef = { service: ownCodex.service, accountId: 'own-account' };
@@ -2178,7 +2182,7 @@ describe('captured Account Action response decoding', () => {
             installationId, installationPublicKey: encodeBase64(installedEd.publicKey), access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
                 role: fullMove ? 'manage' : 'use', resourceMode: foreground || ownPoolComputer ? 'e2ee' : 'plain', accessState: 'ready', sessionStart: 'scoped' as const },
             ...(foreground ? { managedMachineRef: managedCreation } : {}),
-            ...(helperLoan ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}) };
+            ...(helperStart ? { operationProtocolCapabilities: { sessionHelperAccountLoans: { protocolVersions: [1] } } } : {}) };
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
         const pickedSkillId = 'picked-skill';
         const pickedSkillFiles = [{ path: 'SKILL.md', contentKind: 'utf8',
@@ -2219,7 +2223,7 @@ describe('captured Account Action response decoding', () => {
         const resendAfterMiss = caller === 'confirmed-miss resend for a different window’s birth';
         const recoveringStart = signedOutBeforeReply || birthInAnotherWindow || resendAfterMiss;
         const { deriveScopedStartSessionIdV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1');
-        const sessionId = recoveringStart || helperLoan ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
+        const sessionId = recoveringStart || helperStart ? deriveScopedStartSessionIdV1({ homeId, accountId: root.accountId, machineId,
             requestId: root.requestId }) : 'accepted-encrypted-birth';
         if (lostMoveReply) {
             const requestIdentity = { actionId: root.actionId, requestId: root.requestId };
@@ -2256,6 +2260,7 @@ describe('captured Account Action response decoding', () => {
         let reviewedFirstInput: unknown;
         let foregroundPayload: { serialized: string; setup: unknown; prompts: unknown; input: unknown } | undefined;
         let sessionDataKey: Uint8Array | undefined;
+        let receivedHelperAdmission: import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1').RestrictedSessionStartValuesV1['sessionHelperAdmissionV1'];
         let receivedHelperDefaults: unknown;
         let receivedHelperRefs: unknown;
         let noticeAtGrant: ReturnType<typeof readPresentationNotice> = null;
@@ -2285,7 +2290,10 @@ describe('captured Account Action response decoding', () => {
                 actionId: root.actionId, requestId: root.requestId, target: { kind: 'machine', machineId }, inputDigest: expect.any(String),
             });
             if (approved && !fullAccess) expect(opened.invocation?.presentUserConfirmation).toBeUndefined();
-            if (helperLoan) receivedHelperDefaults = opened.startValues?.defaultsByAgentTargetKey;
+            if (helperStart) {
+                receivedHelperAdmission = opened.startValues?.sessionHelperAdmissionV1;
+                receivedHelperDefaults = opened.startValues?.defaultsByAgentTargetKey;
+            }
             if (project) expect(opened.startValues?.project).toBe(true);
             expect(opened.startValues?.automaticUsageLimitWait).toBe(automaticUsageLimitWait ? true : undefined);
             expect(JSON.stringify(opened)).not.toContain('Private quota resume instruction');
@@ -2433,7 +2441,7 @@ describe('captured Account Action response decoding', () => {
                 if (caller === 'lost Team pick reply') return { status: 502, body: { error: 'bad_gateway' } };
                 return { body: { ok: true, grants: [] } };
             }
-            if (helperLoan && grantRequest.operation === 'set') {
+            if (helperStart && grantRequest.operation === 'set') {
                 receivedHelperRefs = grantRequest.optionalConnectedAccounts;
                 noticeAtGrant = readPresentationNotice();
             }
@@ -2482,24 +2490,27 @@ describe('captured Account Action response decoding', () => {
         } });
         // The person's own Codex sign-in, picked right after a page load: the app has listed the plugin and not opened it yet.
         const { revision: ownCredentialRevision, expiry: ownExpiry } = ownCodex;
-        if (ownAccount || composer || helperLoan) {
-            if (ownAccount || helperLoan) await installOwnCodexAccount(captured);
+        if (ownAccount || composer || helperStart) {
+            if (ownAccount || offerHelperLoan) await installOwnCodexAccount(captured);
             const { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
             homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
                     payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}),
+                        ...(helperForbidden ? { sessionAgentSpawnPolicyV1: { allowBackendTargetOverride: false } } : {}),
                         ...(automaticUsageLimitWait ? { usageLimitRecoverySettingsV1: { mode: 'auto_wait',
                             resumePromptMode: 'custom', customResumePrompt: 'Private quota resume instruction' } } : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
-                        'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } }) } } });
+                        'session.message.send': { approvalRequiredSurfaces: ['agent'] },
+                        ...(helperAskFirst ? { [EXECUTION_RUN_START_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } : {}),
+                    } } } }) } } });
             // This person changed their reviewer. The Home of the other rows doesn't answer for Roles, which the start says.
             if (ownAccount) await answerChangedReviewer(requesterSecret);
             const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
             if (caller === 'own connected account') expect(readPluginAccountAvailability(captured!.accountLifetime.scope).readCurrentAccountExecution(ownCodex.service.pluginId))
                 .toMatchObject({ kind: 'unavailable', code: 'plugin_ui_declaration_pending' });
         }
-        if (helperLoan) {
+        if (helperStart) {
             if (!captured) throw new Error('Expected captured Account');
             const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
             const { sealConnectedAccountCatalogContentV1 } = await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
@@ -2514,8 +2525,8 @@ describe('captured Account Action response decoding', () => {
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) };
             homes.answer(serverId, 'GET /v1/account/entity-rows/connected-accounts/purposes', { body: {
                 status: 'present', revision: 1, content: sealConnectedAccountCatalogContentV1({ ...encryption,
-                    record: { key: 'purposes', value: { v: 1, bindings: [{ purpose: { consumer: agents.codex, purpose: 'primary' },
-                        target: { kind: 'account', account: helperRef } }] } } }),
+                    record: { key: 'purposes', value: { v: 1, bindings: offerHelperLoan ? [{ purpose: { consumer: agents.codex, purpose: 'primary' },
+                        target: { kind: 'account', account: helperRef } }] : [] } } }),
             } });
             homes.answer(serverId, 'GET /v1/account/profile', { body: { id: captured.accountId, connectedAccountsV4: [{
                 ref: helperRef, status: 'connected', authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
@@ -2685,11 +2696,11 @@ describe('captured Account Action response decoding', () => {
                 ...(recoveringStart ? { recoverScopedSessionStart: { attempt, beforeDispatch, readCommittedSession } } : {}),
                 ...(foreground ? { foregroundCreationSetup } : {}),
                 ...(moves ? { movesSession: { sessionId, sourceMachineId: 'machine-own', dataKey: movedKey, recap: { maxSeedChars: 9000 }, leave: async () => 0, onSecretsSent } } : {}),
-                ...(crewStart || helperLoan || missingDirectory ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
+                ...(crewStart || helperStart || missingDirectory ? { invocation: { caller: { kind: 'host' as const }, surface: 'ui' as const, authority: 'present_user' as const,
                     ...(crewStart ? { admittedSessionRolesV1: crewStart } : {}) } } : {}),
                 input: { ...projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({
                     creationKey: root.requestId, executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
-                    agentTarget: { kind: 'agent', identity: helperLoan ? agents.opencode : agents.codex },
+                    agentTarget: { kind: 'agent', identity: helperStart ? agents.opencode : agents.codex },
                     ...(foreground ? { initialInput: { text: 'Read the project notes.' }, managedCreation, promptStack: [{ id: 'session.instructions',
                         ref: { kind: 'doc', serverId, artifactId: typedInstructionsId }, enabled: true, required: true, placement: 'system_append' }] }
                         : caller === 'composer, Full access' ? { initialInput: { text: 'Run the reviewed release check.' } } : {}),
@@ -2789,6 +2800,46 @@ describe('captured Account Action response decoding', () => {
                 expect(outcome, JSON.stringify({ outcome, requests: homes.requests.map(request => request.path) })).toMatchObject(retiresAccount
                     ? { ok: false, errorCode: 'action_account_scope_changed' }
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
+            }
+            if (helperStart && !helperLoan) {
+                expect(receivedHelperDefaults).toBeUndefined();
+                expect(receivedHelperRefs ?? []).toEqual([]);
+                expect(readPresentationNotice()).toBeNull();
+            }
+            if (helperAskFirst) {
+                expect(receivedHelperAdmission).toBeUndefined();
+            } else if (helperStart) {
+                const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+                const { admitActionAgentStartV1, resolveActionAgentStartRequestsV1 } =
+                    await import('@happier-dev/protocol/actions/executor/agentStartAdmission');
+                const lead = { kind: 'agent' as const, identity: agents.opencode };
+                const helper = { kind: 'agent' as const, identity: agents.codex };
+                expect(receivedHelperAdmission?.workDepth).toBe(1);
+                expect(new Set(receivedHelperAdmission?.agentTargetKeys)).toEqual(
+                    new Set((helperForbidden ? [lead] : [lead, helper]).map(buildBackendTargetKeyV2)));
+                if (!receivedHelperAdmission) throw new Error('Expected the sealed helper answer');
+                const baseline = { machineId, directory: '/tmp', configuration: { agentTarget: lead, permissionMode: 'default' as const } };
+                const resolved = { caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }, baseline,
+                    roles: {}, ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'default' as const };
+                const context = { sessionHelperAdmissionV1: { sessionId, accountId: captured.accountId, evaluated: receivedHelperAdmission } };
+                const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+                function admit(backendTarget: typeof lead | typeof helper, overrides: Record<string, unknown> = {}) {
+                    const input = getActionSpec(actionId).inputSchema.parse({
+                        sessionId, backendTarget, intent: 'delegate', instructions: 'Inspect the result',
+                        permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+                        waitForCompletion: false, ...overrides,
+                    });
+                    const starts = resolveActionAgentStartRequestsV1({ actionId, input, context, baseline });
+                    if (!starts.ok || !starts.requests[0]) throw new Error('Expected a bounded attached Run');
+                    return admitActionAgentStartV1(context, starts.requests[0], resolved,
+                        { restrictedHelperInput: { actionId, input, sessionId } });
+                }
+                expect(admit(lead)).toMatchObject({ ok: true, stamped: { workDepth: 1, engine: { agentTargetKey: buildBackendTargetKeyV2(lead) } } });
+                expect(admit(helper)).toMatchObject(helperForbidden
+                    ? { ok: false, refusal: { code: 'policy_denied_field', field: 'agentTarget' } }
+                    : { ok: true, stamped: { workDepth: 1, engine: { agentTargetKey: buildBackendTargetKeyV2(helper) } } });
+                expect(admit(lead, { permissionMode: 'default' })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'permissionMode' } });
+                expect(admit(lead, { modelId: 'chosen-model' })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field: 'modelId' } });
             }
             if (helperLoan) {
                 expect(receivedHelperDefaults, 'sealed helper defaults at the installed host').toEqual({

@@ -1,5 +1,9 @@
 import { afterEach, beforeAll, expect, it } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -13,6 +17,7 @@ import {
     installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 import { createSessionStartAgentDefaultsReaderInContext } from './lendConnectedAccounts';
@@ -33,23 +38,37 @@ afterEach(async () => {
 const leader = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.opencode;
 const helper = BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.droid;
 const purposePath = '/v1/account/entity-rows/connected-accounts/purposes';
+const machineId = 'foreign-machine';
 
 it.each([
-    { title: 'reported and allowed', reported: true, settings: {}, shouldReadDefault: true, peers: true },
-    { title: 'on a Home without support', reported: true, settings: {}, shouldReadDefault: false, peers: false },
-    { title: 'on a Machine without support', reported: true, settings: {}, shouldReadDefault: false, peers: 'home-only' },
-    { title: 'not reported by the selected Machine', reported: false, settings: {}, shouldReadDefault: false },
-    { title: 'another Agent forbidden by the guest', reported: true,
-        settings: { sessionAgentSpawnPolicyV1: { allowBackendTargetOverride: false } }, shouldReadDefault: false },
-    { title: 'helpers switched off by the guest', reported: true,
-        settings: { featureToggles: { 'execution.runs': false } }, shouldReadDefault: false },
-])('leaves an unavailable saved loan out when the Agent is $title', async ({ reported, settings, shouldReadDefault, peers = true }) => {
-    const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now() });
+    { title: 'both available Agents are allowed', reported: true, settings: {}, eligible: [leader, helper], shouldReadDefault: true },
+    { title: 'the Home does not support helper loans', reported: true, settings: {}, peers: false },
+    { title: 'the Machine does not support helper loans', reported: true, settings: {}, peers: 'home-only' },
+    { title: 'the alternate Agent is unavailable on the Machine', reported: false, settings: {}, eligible: [leader] },
+    { title: 'the optional Machine catalog omits the selected lead', reported: false, leadReported: false,
+        settings: {}, eligible: [leader] },
+    { title: 'the guest forbids selecting an alternate Agent', reported: true, eligible: [leader],
+        settings: { sessionAgentSpawnPolicyV1: { allowBackendTargetOverride: false } } },
+    { title: 'the guest forbids selecting read-only explicitly', reported: true,
+        settings: { sessionAgentSpawnPolicyV1: { allowPermissionModeOverride: false } } },
+    { title: 'the guest has reached their work depth limit', reported: true, settings: { workDepthLimit: 0 } },
+    { title: 'the guest switches off helpers', reported: true, settings: { featureToggles: { 'execution.runs': false } } },
+    { title: 'the guest requires Ask First for this Machine', reported: true, settings: { actionsSettingsV1:
+        setScopedActionApprovalPreference({ settings: { v: 1, actions: {} }, actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+            scope: { kind: 'machine', machineId }, surface: 'agent', mode: 'required' }) } },
+    { title: 'the chosen approval profile asks about writes', reported: true, settings: {},
+        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+    { title: 'the chosen approval profile disables starting runs', reported: true, settings: {},
+        approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID },
+])('evaluates a Session helper without an available saved account when $title', async ({
+    reported, leadReported = true, settings, shouldReadDefault = false, eligible, approvalProfileId, peers = true,
+}) => {
+    const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
     rpc.state.machines.push(machine);
     rpc.setResponse(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
         protocolVersion: 1,
         projection: { v: 2, generation: 1, agentsById: {
-            opencode: { id: 'opencode', identity: leader, providerOwnedEnvironmentKeys: [] },
+            ...(leadReported ? { opencode: { id: 'opencode', identity: leader, providerOwnedEnvironmentKeys: [] } } : {}),
             ...(reported ? { droid: { id: 'droid', identity: helper, providerOwnedEnvironmentKeys: [] } } : {}),
         } },
     }));
@@ -70,7 +89,8 @@ it.each([
         const readDefaults = createSessionStartAgentDefaultsReaderInContext(context, machine.id);
         const agentTarget = { kind: 'agent', identity: leader } as const;
         const prepared = prepareSessionHelperLoans({
-            account: context, readDefaults,
+            account: context, readDefaults, readSettings: () => context.readSettings(),
+            approvalProfileId, readApprovalProfile: id => readBoundApprovalProfile(context, id),
             homeFeatures: FeaturesResponseSchema.parse({
                 features: { machines: { enabled: true, ...(peers === false ? {} : { sessionHelperAccountLoans: { enabled: true } }) } },
                 capabilities: {},
@@ -81,7 +101,16 @@ it.each([
         });
         // The ordinary lead read and an eligible helper share one start's persisted purpose row.
         if (shouldReadDefault) await readDefaults([agentTarget]);
-        await expect(prepared).resolves.toBeUndefined();
+        const result = await prepared;
+        if (eligible) {
+            expect(result).toEqual({ startValues: { sessionHelperAdmissionV1: {
+                workDepth: 1,
+                agentTargetKeys: expect.arrayContaining(eligible.map(identity => buildBackendTargetKeyV2({ kind: 'agent', identity }))),
+            } }, accounts: [], accountNames: [], grants: [] });
+            expect(result?.startValues.sessionHelperAdmissionV1.agentTargetKeys).toHaveLength(eligible.length);
+        } else {
+            expect(result).toBeUndefined();
+        }
         expect(account.home.requests.slice(previousRequests).filter(request => request.path === purposePath)).toHaveLength(shouldReadDefault ? 1 : 0);
         if (peers !== true) {
             expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)).toHaveLength(0);

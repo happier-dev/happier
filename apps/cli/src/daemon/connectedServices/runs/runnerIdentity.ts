@@ -152,7 +152,9 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
       ? readSessionRunOwnAgent(tracked, sessionAccountId, ownAgentDefinitionId) : undefined;
     const scoped = tracked.scopedSessionRequester;
     const target = readBackendTargetKeyV2(record?.state.launch?.runnerAgentTarget ?? record?.state.backendTarget);
-    const defaults = scoped?.guestWorkKey && target ? scoped.startValues?.defaultsByAgentTargetKey?.[target] : undefined;
+    const defaults = scoped?.guestWorkKey && scoped.startValues?.sessionHelperAdmissionV1 && target
+      && record?.state.admittedAccountId === scoped.attribution.accountId
+      ? scoped.startValues.defaultsByAgentTargetKey?.[target] : undefined;
     const named = defaults ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: defaults }) : null;
     const readSessionAccounts = createSessionLentConnectedAccountsReader(tracked);
     const readHelperGrants = params.readHelperGrants;

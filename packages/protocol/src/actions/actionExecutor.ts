@@ -5299,7 +5299,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 ...(stepLimits?.workspaceWrites ? { workspaceWrites: stepLimits.workspaceWrites } : {}),
               };
           const admission = frozenStamp ? { ok: true as const, stamped: frozenStamp }
-            : admitActionAgentStartV1(ctx, start, admissionContext);
+            : admitActionAgentStartV1(ctx, start, admissionContext, ctx.sessionHelperAdmissionV1 ? {
+                restrictedHelperInput: { actionId, input: authoredStart, sessionId: resolveExecutionRunScope(authoredStart, ctx) },
+              } : undefined);
           if (!admission.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, admission.error);
           if (start.kind === 'execution_run' || start.kind === 'spawn_new') {
             const reviewerIndex = reviewPositions?.[requestIndex];
@@ -5348,6 +5350,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           }
           ctx = { ...ctx, agentStartContext: startContext ?? undefined, agentStartWorkDepth: admission.stamped.workDepth,
             agentStartWorkspaceWrites: admission.stamped.workspaceWrites,
+            ...('admittedRestrictedSessionRunStart' in admission && admission.admittedRestrictedSessionRunStart
+              ? { admittedRestrictedSessionRunStart: admission.admittedRestrictedSessionRunStart } : {}),
             ...(admission.stamped.workCapacityShareV1 === undefined ? {} : { agentStartWorkCapacityShareV1: admission.stamped.workCapacityShareV1 }) };
         }
       }

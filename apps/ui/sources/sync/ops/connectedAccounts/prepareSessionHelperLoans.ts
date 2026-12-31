@@ -1,5 +1,10 @@
 import { admitAgentStartV1, type AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
+import { resolveProfiledActionsSettingsV1, type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { connectedEntitySubjectKeyV1, projectConnectedPresentationLabelsV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
@@ -9,7 +14,7 @@ import type { FeaturesResponse } from '@happier-dev/protocol/features';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { SESSION_HELPER_RUN_CHOICE_V1, type RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { DAEMON_AGENT_CATALOG_SECTIONS } from '@/agents/backendCatalog/agentCatalogSections';
@@ -19,7 +24,7 @@ import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { readConnectedMetadataCatalogInContext, readConnectedMetadataProfileInContext } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { nameQualifiedConnectedAccounts } from '@/sync/domains/connectedServices/qualifiedConnectedAccountServiceOptions';
 import { isActionAccountScopeChangedError } from '@/sync/domains/scope/actionAccountScopeError';
-import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
+import { isActionEnabledInState, resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -27,7 +32,8 @@ import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMeta
 import { createSessionStartAgentDefaultsReaderInContext, lendConnectedAccountsInContext } from './lendConnectedAccounts';
 
 type HelperLoans = Readonly<{
-    startValues: Pick<RestrictedSessionStartValuesV1, 'defaultsByAgentTargetKey' | 'providerDefaultModelSelectionsByAgentTargetKeyV1'>;
+    startValues: Required<Pick<RestrictedSessionStartValuesV1, 'sessionHelperAdmissionV1'>>
+        & Pick<RestrictedSessionStartValuesV1, 'defaultsByAgentTargetKey' | 'providerDefaultModelSelectionsByAgentTargetKeyV1'>;
     accounts: QualifiedConnectedAccountRef[];
     accountNames: string[];
     grants: RestrictedSpawnSelectedGrantV1[];
@@ -43,6 +49,9 @@ export async function prepareSessionHelperLoans(input: Readonly<{
     leader: AgentExecutionTargetV1;
     permissionMode: AgentStartContextV1['callerPermissionCeiling'];
     starterDepth: number;
+    readSettings: LazyActionAccountContext['readSettings'];
+    approvalProfileId?: string | null;
+    readApprovalProfile: (id: string) => Promise<BoundApprovalProfileV1>;
     readDefaults: ReturnType<typeof createSessionStartAgentDefaultsReaderInContext>;
     signal?: AbortSignal;
 }>): Promise<HelperLoans | undefined> {
@@ -53,37 +62,72 @@ export async function prepareSessionHelperLoans(input: Readonly<{
         if (signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
         return undefined;
     };
+    let withoutLoans: HelperLoans | undefined;
     try {
-        const settings = await account.readSettings();
-        if (!isActionEnabledInState({ settings }, EXECUTION_RUN_START_ACTION_ID_V1, { surface: 'agent' })) return;
+        const settings = await input.readSettings();
+        const actionId = EXECUTION_RUN_START_ACTION_ID_V1;
+        const caller = { kind: 'session' as const, sessionId: input.sessionId,
+            starterDepth: input.starterDepth, turnDepth: input.starterDepth };
+        if (!isActionEnabledInState({ settings }, actionId, { surface: 'agent' })) return undefined;
+        const approvalProfile = input.approvalProfileId ? await input.readApprovalProfile(input.approvalProfileId) : undefined;
+        if (approvalProfile?.profile === null) return undefined;
+        const spec = getActionSpec(actionId);
+        const actionsSettings = resolveExecutorActionsSettingsV1(settings);
+        const actionContext = { surface: 'agent' as const, authority: 'account_automation' as const, actionCaller: caller,
+            approvalProfileId: input.approvalProfileId, approvalProfile };
+        if (approvalProfile && !isActionEnabledByActionsSettings(actionId,
+            resolveProfiledActionsSettingsV1(actionsSettings, input.approvalProfileId, {
+                actionId, boundProfile: approvalProfile, context: actionContext,
+            }).settings,
+            { surface: 'agent', actionDefinition: spec })) return undefined;
+        if (resolveActionApprovalRouting({
+            actionId, spec, settings: actionsSettings, context: actionContext,
+            input: { sessionId: input.sessionId, ...SESSION_HELPER_RUN_CHOICE_V1 },
+            approvalScope: { kind: 'machine', machineId },
+        }).required) return undefined;
         const projection = await loadDaemonMergedProjectionInputs({
             machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
             sections: DAEMON_AGENT_CATALOG_SECTIONS, signal,
-        });
-        if (!projection?.pluginProjectionV2) return;
-        const reported = new Set(Object.values(projection.pluginProjectionV2.agentsById)
-            .flatMap(agent => agent.identity ? [buildQualifiedPluginContributionKey(agent.identity)] : []));
-        const entries = getResolvedBackendCatalogEntries({
-            ...projection, enabledAgentIds: getEnabledAgentIds(settings), backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
-        }).filter(entry => entry.enabled && entry.backendTarget.kind === 'agent'
-            && reported.has(buildQualifiedPluginContributionKey(entry.backendTarget.identity)));
+        }).catch(omitUnavailable);
+        const leadKey = buildBackendTargetKeyV2(leader);
+        // The start selects the lead. The optional daemon catalog supplies alternate Agents.
+        const entries = [{ target: leader, backendTargetKey: leadKey }];
+        if (projection?.pluginProjectionV2) {
+            const reported = new Set(Object.values(projection.pluginProjectionV2.agentsById)
+                .flatMap(agent => agent.identity ? [buildQualifiedPluginContributionKey(agent.identity)] : []));
+            const catalog = getResolvedBackendCatalogEntries({
+                ...projection, enabledAgentIds: getEnabledAgentIds(settings), backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
+            });
+            for (const { enabled, backendTarget: target, backendTargetKey } of catalog) {
+                if (enabled && target.kind === 'agent' && backendTargetKey !== leadKey
+                    && reported.has(buildQualifiedPluginContributionKey(target.identity))) {
+                    entries.push({ target, backendTargetKey });
+                }
+            }
+        }
         const context: AgentStartContextV1 = {
-            caller: { kind: 'session', sessionId: input.sessionId, starterDepth: input.starterDepth, turnDepth: input.starterDepth },
+            caller,
             baseline: { machineId, directory: input.directory, configuration: { agentTarget: leader, permissionMode } },
             callerPermissionCeiling: permissionMode, ledSubtreeSessionIds: [], roles: {},
             workDepthLimit: settings.workDepthLimit, allowLists: settings.sessionAgentStartAllowListsV1,
             availableAgentTargetKeys: entries.map(entry => entry.backendTargetKey),
         };
-        const candidates = entries.flatMap(({ backendTarget: target, backendTargetKey }) => {
-            if (target.kind !== 'agent' || backendTargetKey === buildBackendTargetKeyV2(leader)) return [];
+        const candidates = entries.flatMap(({ target, backendTargetKey }) => {
             const admission = admitAgentStartV1(settings.sessionAgentSpawnPolicyV1, {
-                kind: 'execution_run', source: 'execution_run', intent: 'delegate', backendTargets: [target], facts: { agentTarget: target },
+                kind: 'execution_run', source: 'execution_run', intent: SESSION_HELPER_RUN_CHOICE_V1.intent, backendTargets: [target],
+                facts: { agentTarget: target, permissionMode: executionRunPermissionIntentV1(SESSION_HELPER_RUN_CHOICE_V1.permissionMode) },
             }, context);
-            return admission.ok ? [target] : [];
+            return admission.ok ? [{ target, backendTargetKey, workDepth: admission.stamped.workDepth }] : [];
         });
-        if (!candidates.length) return;
-        const saved = await input.readDefaults(candidates);
-        if (!Object.keys(saved).length) return;
+        const first = candidates[0];
+        if (!first) return undefined;
+        const sessionHelperAdmissionV1 = { workDepth: first.workDepth,
+            agentTargetKeys: candidates.map(({ backendTargetKey }) => backendTargetKey) };
+        withoutLoans = { startValues: { sessionHelperAdmissionV1 }, accounts: [], accountNames: [], grants: [] };
+        const loanTargets = candidates.filter(({ backendTargetKey }) => backendTargetKey !== leadKey);
+        if (!loanTargets.length) return withoutLoans;
+        const saved = await input.readDefaults(loanTargets.map(({ target }) => target));
+        if (!Object.keys(saved).length) return withoutLoans;
         const scope = account.accountLifetime.scope;
         const { profile: retainedProfile, profileScope } = storage.getState();
         const retainedCatalog = getConnectedMetadataCatalog(scope);
@@ -94,12 +138,14 @@ export async function prepareSessionHelperLoans(input: Readonly<{
                 ? retainedCatalog.presentation
                 : readConnectedMetadataCatalogInContext(account, signal, undefined, false).then(catalog => catalog.presentation),
         ]);
-        if (presentation.status !== 'ready' && presentation.status !== 'partial') return;
+        if (presentation.status !== 'ready' && presentation.status !== 'partial') return withoutLoans;
         const now = Date.now();
         const active = new Set(profile.connectedAccountsV4.filter(entry => isQualifiedConnectedAccountProfileActiveV4(entry, now))
             .map(({ ref }) => connectedEntitySubjectKeyV1({ kind: 'account', account: ref })));
         const accountReads = new Map<string, ReturnType<typeof lendConnectedAccountsInContext>>();
-        const prepared = (await Promise.all(Object.entries(saved).map(async ([targetKey, bindings]) => {
+        const prepared = (await Promise.all(loanTargets.map(async ({ backendTargetKey: targetKey }) => {
+            const bindings = saved[targetKey];
+            if (!bindings) return undefined;
             // A Pool or Team selection never becomes a personal account loan.
             if (Object.values(bindings.bindingsByServiceId).some(binding => binding.source !== 'connected')) return;
             const picks = readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: bindings });
@@ -125,7 +171,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
             const loans = opened.filter(loan => loan !== undefined);
             return loans.length === picks.length ? { targetKey, bindings, model, loans } : undefined;
         }))).filter(entry => entry !== undefined);
-        if (!prepared.length) return;
+        if (!prepared.length) return withoutLoans;
 
         const names = nameQualifiedConnectedAccounts({
             accounts: profile.connectedAccountsV4,
@@ -134,13 +180,14 @@ export async function prepareSessionHelperLoans(input: Readonly<{
         });
         const named = prepared.filter(({ loans }) => loans.every(({ key }) => names.has(key)));
         const loans = [...new Map(named.flatMap(entry => entry.loans).map(loan => [loan.key, loan])).values()];
-        if (!loans.length) return;
+        if (!loans.length) return withoutLoans;
         const accountNames = loans.map(({ key }) => {
             const name = names.get(key)!;
             return name.inlineLabel ?? name.primaryLabel;
         });
         return {
             startValues: {
+                sessionHelperAdmissionV1,
                 defaultsByAgentTargetKey: Object.fromEntries(named.map(({ targetKey, bindings }) => [targetKey, bindings])),
                 providerDefaultModelSelectionsByAgentTargetKeyV1: Object.fromEntries(named.flatMap(({ targetKey, model }) => model ? [[targetKey, model]] : [])),
             },
@@ -149,6 +196,7 @@ export async function prepareSessionHelperLoans(input: Readonly<{
             grants: loans.map(({ grant }) => grant),
         };
     } catch (error) {
-        return omitUnavailable(error);
+        omitUnavailable(error);
+        return withoutLoans;
     }
 }

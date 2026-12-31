@@ -195,13 +195,59 @@ export type SessionHelperConnectedAccountDefaultsV1 = Record<string, ConnectedSe
 export const SessionHelperConnectedAccountDefaultsV1Schema: z.ZodMiniType<SessionHelperConnectedAccountDefaultsV1> =
   lazyZodSchema(() => z.record(z.string(), ConnectedServiceBindingsV2Schema));
 
-export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strictObject({
+/** The attached Run shape evaluated by the guest's approval and Agent-start settings. */
+export const SESSION_HELPER_RUN_CHOICE_V1 = {
+  intent: 'delegate', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+  runClass: 'bounded', ioMode: 'request_response',
+} as const;
+
+export type SessionHelperAdmissionV1 = Readonly<{
+  workDepth: number;
+  agentTargetKeys: readonly string[];
+}>;
+export const SessionHelperAdmissionV1Schema: z.ZodMiniType<SessionHelperAdmissionV1> = lazyZodSchema(() => z.strictObject({
+  workDepth: SessionWorkDepthV1Schema,
+  agentTargetKeys: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+}));
+
+export type BoundSessionHelperAdmissionV1 = Readonly<{
+  accountId: string;
+  sessionId: string;
+  evaluated: SessionHelperAdmissionV1;
+}>;
+export const BoundSessionHelperAdmissionV1Schema: z.ZodMiniType<BoundSessionHelperAdmissionV1> = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+  evaluated: SessionHelperAdmissionV1Schema,
+}));
+
+/** Host-private projection of the decision consumed by the attached Run owner. */
+export type AdmittedRestrictedSessionRunStartV1 = Readonly<{
+  accountId: string;
+  sessionId: string;
+  targetKey: string;
+  inheritsSessionAgent?: true;
+  agentStartAdmission: Pick<import('../../account/settings/admitAgentStartV1.js').StampedStartV1, 'workDepth' | 'workspaceWrites'>;
+}>;
+export const AdmittedRestrictedSessionRunStartV1Schema: z.ZodMiniType<AdmittedRestrictedSessionRunStartV1> = lazyZodSchema(() => z.strictObject({
+  accountId: z.string().check(z.minLength(1)),
+  sessionId: z.string().check(z.minLength(1)),
+  targetKey: z.string().check(z.minLength(1)),
+  inheritsSessionAgent: z.optional(z.literal(true)),
+  agentStartAdmission: z.strictObject({
+    workDepth: SessionWorkDepthV1Schema,
+    workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
+  }),
+}));
+
+const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictObject({
   agent: z.optional(RestrictedStartAgentV1Schema),
   /** The admitted child depth for a scoped Agent start whose parent stays on the requester's device. */
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
   automaticUsageLimitWait: z.optional(z.boolean()),
+  sessionHelperAdmissionV1: z.optional(SessionHelperAdmissionV1Schema),
   defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
   providerDefaultModelSelectionsByAgentTargetKeyV1: z.optional(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
@@ -246,6 +292,27 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   connectedAccountModel: z.optional(z.strictObject({ descriptor: ProviderModelDescriptorV1Schema,
     credentialKind: z.optional(ConnectedServiceCredentialKindSchema) })),
 }));
+function helperLoanTargetsWereEvaluated(values: Readonly<{
+  sessionHelperAdmissionV1?: SessionHelperAdmissionV1 | undefined;
+  defaultsByAgentTargetKey?: SessionHelperConnectedAccountDefaultsV1 | undefined;
+  providerDefaultModelSelectionsByAgentTargetKeyV1?: z.infer<typeof ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema> | undefined;
+}>): boolean {
+  const loanTargets = [
+    ...Object.keys(values.defaultsByAgentTargetKey ?? {}),
+    ...Object.keys(values.providerDefaultModelSelectionsByAgentTargetKeyV1 ?? {}),
+  ];
+  return loanTargets.every(target => values.sessionHelperAdmissionV1?.agentTargetKeys.includes(target));
+}
+const helperLoanEvaluationError = 'Helper account choices require evaluation for the same Agent';
+
+export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => RestrictedSessionStartValuesObjectV1Schema.check(
+  z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError),
+));
+export type RetainedRestrictedSessionStartValuesV1 = Omit<RestrictedSessionStartValuesV1, 'creationSetup'>;
+export const RetainedRestrictedSessionStartValuesV1Schema: z.ZodMiniType<RetainedRestrictedSessionStartValuesV1> =
+  lazyZodSchema(() => z.omit(RestrictedSessionStartValuesObjectV1Schema, { creationSetup: true })
+    .check(z.refine(helperLoanTargetsWereEvaluated, helperLoanEvaluationError)));
+
 export type RestrictedSessionStartValuesV1 = Readonly<z.infer<typeof RestrictedSessionStartValuesV1Schema>>;
 
 export type RestrictedRunStartContentV1 = Readonly<Pick<RestrictedSessionStartValuesV1, 'skills' | 'skillsIncomplete' | 'prompts' | 'mcp'> & {
@@ -317,6 +384,7 @@ export const ReadableRestrictedSessionStartValuesV1Schema = lazyZodSchema(() => 
   z.refine(values => values.recap === undefined, 'A readable start carries no handoff recap'),
   z.refine(values => values.agentStartWorkDepth === undefined, 'A readable start carries no scoped Agent depth'),
   z.refine(values => values.creationSetup === undefined, 'A readable start carries no private creation setup'),
+  z.refine(values => values.sessionHelperAdmissionV1 === undefined, 'A readable start carries no helper admission'),
   z.refine(values => values.defaultsByAgentTargetKey === undefined
     && values.providerDefaultModelSelectionsByAgentTargetKeyV1 === undefined, 'A readable start carries no helper defaults'),
   z.refine(values => !values.mcp?.servers.some(server => server.entry !== undefined), 'A readable start carries only tool-server names'),

@@ -41,6 +41,7 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
     | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild' | 'admittedPresetSecretBindingsV1'
     | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences' | 'executionRunLaunchOrigin'
+    | 'admittedRestrictedSessionRunStart'
 >> & {
     /** Admitted headless Resume invocation, retained only through the in-process native launcher. */
     resumeActionContext?: ActionExecutorContext;

@@ -1703,6 +1703,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const lentConnectedServices: RestrictedSpawnSelectedGrantV1[] = [];
     type HelperLoans = Awaited<ReturnType<typeof import('@/sync/ops/connectedAccounts/prepareSessionHelperLoans').prepareSessionHelperLoans>>;
     let preparedHelperLoans: Promise<HelperLoans> | undefined;
+    let helperSettingsSnapshot: ReturnType<typeof readExternalActionRequesterSettingsSnapshot> | undefined;
     let helperLoans: HelperLoans;
     const teamPicks: NonNullable<ReturnType<typeof readRestrictedSpawnTeamSelectionV1>> = [];
     const invalid = params.invalidResponseCode ?? 'invalid_action_output';
@@ -1999,6 +2000,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 createSessionStartAgentDefaultsReaderInContext(account, spawnMachineId, params.signal));
             return (await defaultsReader)(targets, source);
         };
+        let boundApprovalProfile: ReturnType<typeof import('@/sync/engine/settings/approvalProfileCatalog').readBoundApprovalProfile> | undefined;
+        const readStartApprovalProfile = (id: string) => boundApprovalProfile ??=
+            import('@/sync/engine/settings/approvalProfileCatalog').then(({ readBoundApprovalProfile }) =>
+                readBoundApprovalProfile(account, id, params.signal));
         const invocation = params.invocation;
         const { directory, agentTarget: leader } = spawnInput;
         if (encryptedRestrictedSpawn && foreignGuest && account.credentialAuthorityKind === 'account'
@@ -2007,6 +2012,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             && directory?.kind === 'path' && leader) {
             const path = directory.path;
             const permissionMode = spawnInput.permissionMode ?? 'default';
+            const { approvalProfileId } = spawnInput;
             const home = getCachedServerFeaturesSnapshot({ serverId: account.serverId });
             // Optional reads use the time already spent preparing and admitting the ordinary start.
             preparedHelperLoans = import('@/sync/ops/connectedAccounts/prepareSessionHelperLoans').then(({ prepareSessionHelperLoans }) =>
@@ -2017,6 +2023,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     sessionId: deriveScopedStartSessionIdV1({ homeId: binding.serverIdentityId, accountId: binding.accountId,
                         machineId: spawnMachineId, requestId: binding.requestId }),
                     directory: path, leader, permissionMode, starterDepth: params.restrictedStartWorkDepth ?? 0,
+                    readSettings: async () => {
+                        helperSettingsSnapshot ??= readExternalActionRequesterSettingsSnapshot(account, params.signal).catch(error => {
+                            helperSettingsSnapshot = undefined;
+                            throw error;
+                        });
+                        return settingsParse((await helperSettingsSnapshot).raw);
+                    },
+                    approvalProfileId, readApprovalProfile: readStartApprovalProfile,
                     readDefaults: readStartDefaults, signal: params.signal,
                 }),
             ).catch(() => undefined);
@@ -2032,10 +2046,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 encryptedRestrictedSpawn && foreignGuest && !params.startsWithoutSignIn && custody.accessClass === 'full', params.signal)(spawnInput.agentTarget),
             ...startAgentReads,
             readLaunchProfile: profileId => readSelectedProfileCatalogProfileInContext(account, profileId, { signal: params.signal }),
-            readApprovalProfile: async id => {
-                const { readBoundApprovalProfile } = await import('@/sync/engine/settings/approvalProfileCatalog');
-                return (await readBoundApprovalProfile(account, id, params.signal)).profile;
-            },
+            readApprovalProfile: async id => (await readStartApprovalProfile(id)).profile,
             selectProviderConnection: async connectionId => selectProviderConnectionForActionV1({ connectionId,
                 machineId: spawnMachineId, snapshot: await readProviderCatalogForAction(account.accountLifetime.scope, params.signal) }),
             readAgentSignInDefault: async (agentTarget, sessionSource) =>
@@ -2198,7 +2209,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             // held Settings can be older, or carry a change the Home has not saved.
             const snapshotOutcome = eagerSettingsPromise
                 ? await eagerSettingsPromise
-                : await settleRead(readExternalActionRequesterSettingsSnapshot(account, params.signal));
+                : await settleRead(helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal));
             if (!snapshotOutcome.ok) throw snapshotOutcome.error;
             const snapshot = snapshotOutcome.value;
             requesterRawSettings = snapshot.raw;
@@ -2311,7 +2322,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (foreignSessionSpawn && foreignGuest && restrictedStartValues) {
-        requesterSettings ??= await readExternalActionRequesterSettingsSnapshot(account, params.signal)
+        requesterSettings ??= await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
             .then(({ raw }) => settingsParse(raw)).catch(() => undefined);
         if (requesterSettings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
             restrictedStartValues = { ...restrictedStartValues, automaticUsageLimitWait: true };
@@ -2952,9 +2963,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             mode: 'e2ee' as const, dataKey: movedDataKey, dataEncryptionKey: encodeBase64(wrapped),
                         })) : createResourceDataKey({ mode: 'e2ee', encryptDataEncryptionKey: sealOwnKey }),
                         signedForeign ? preparedHelperLoans?.then(async loans => {
-                            if (loans && await tellRequesterMachineAccountNames(
+                            if (loans && (!loans.accountNames.length || await tellRequesterMachineAccountNames(
                                 account, root.serverIdentityId, root.machineId, loans.accountNames, params.signal,
-                            ).catch(() => false)) return loans;
+                            ).catch(() => false))) return loans;
                         }) : undefined,
                     ]);
                     if (key?.mode !== 'e2ee') return failure('requester_account_material_unavailable');

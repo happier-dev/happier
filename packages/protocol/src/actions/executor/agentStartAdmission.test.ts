@@ -22,6 +22,46 @@ const nativeTarget = { kind: 'agent' as const, identity: { pluginId: 'native.age
 const roleTarget = { kind: 'agent' as const, identity: { pluginId: 'role.agent', localId: 'agent' } };
 const callerTarget = { kind: 'agent' as const, identity: { pluginId: 'caller.agent', localId: 'agent' } };
 
+describe('an evaluated helper choice', () => {
+  const request = { sessionId: 'parent', backendTarget: nativeTarget, intent: 'delegate', instructions: 'Inspect the result',
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', waitForCompletion: false };
+  const evaluated = { workDepth: 2, agentTargetKeys: [buildBackendTargetKeyV2(nativeTarget)] };
+  const caller: AgentStartContextV1 = { caller: { kind: 'session', sessionId: 'parent', starterDepth: 1, turnDepth: 1 },
+    baseline: { machineId: 'machine', directory: '/test', configuration: { agentTarget: callerTarget, permissionMode: 'default' } },
+    roles: {}, ledSubtreeSessionIds: [], workDepthLimit: null, callerPermissionCeiling: 'default' };
+
+  function admit(overrides: Readonly<Record<string, unknown>> = {}, resolved = caller) {
+    const input = { ...request, ...overrides };
+    const context = { sessionHelperAdmissionV1: { accountId: 'guest', sessionId: 'parent', evaluated } };
+    const options = { restrictedHelperInput: { actionId: 'execution.run.start', input, sessionId: input.sessionId } };
+    const starts = resolveActionAgentStartRequestsV1({ actionId: 'execution.run.start', input, context, baseline: caller.baseline });
+    if (!starts.ok || !starts.requests[0]) throw new Error('Expected attached Run admission');
+    return admitActionAgentStartV1(context, starts.requests[0], resolved, options);
+  }
+
+  it('uses the evaluated attached selection at the admitted depth', () => {
+    expect(admit()).toMatchObject({ ok: true, stamped: { workDepth: 2, engine: { agentTargetKey: buildBackendTargetKeyV2(nativeTarget) } } });
+  });
+
+  it.each([
+    [{ modelId: 'chosen-model' }, 'modelId'],
+    [{ permissionMode: 'default' }, 'permissionMode'],
+    [{ backendTarget: roleTarget }, 'agentTarget'],
+    [{ runnerAgentTarget: roleTarget }, 'runnerAgentTarget'],
+    [{ cwd: '/different' }, 'cwd'],
+    [{ retentionPolicy: 'resumable' }, 'retentionPolicy'],
+    [{ ioMode: 'streaming' }, 'ioMode'],
+    [{ sessionId: 'different' }, 'sessionId'],
+  ])('refuses an unavailable or unevaluated choice', (input, field) => {
+    expect(admit({ permissionMode: 'read_only', ...input })).toMatchObject({ ok: false, refusal: { code: 'policy_denied_field', field } });
+  });
+
+  it('does not reuse the answer when the current requester carries a deeper turn', () => {
+    expect(admit({ permissionMode: 'read_only' }, { ...caller, caller: { kind: 'session', sessionId: 'parent', starterDepth: 1, turnDepth: 2 } }))
+      .toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+  });
+});
+
 describe('canonical Action agent-start adapter', () => {
   describe("a Team Preset's start on another person's computer", () => {
     const start = 'session.spawn_new';

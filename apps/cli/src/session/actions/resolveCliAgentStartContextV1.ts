@@ -61,6 +61,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   appliedChildSelection?: ExecutionRunAppliedParentSelection;
   directParentCustody?: true;
   retainedCrewRun?: true;
+  /** A bound helper uses the calling Session's Agent identity even without installed Account settings. */
+  usesBoundHelperAdmission?: true;
   /** Fresh, unrelated child Start consumes caller identity for Role defaults. */
   useCallerAgentForRoles?: true;
   /** Workflow daemon birth only: resolved child engine, never origin readback. */
@@ -166,7 +168,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
     connectedServices: inheritedTeamModel ? undefined : applied.connectedServices,
     capabilitySelection: readSessionCapabilitySelectionFromMetadataV1(metadata),
     ...(metadata.transcriptStorage === 'direct' || metadata.transcriptStorage === 'persisted' ? { transcriptStorage: metadata.transcriptStorage } : {}),
-  } : input.retainedCrewRun ? { agentTarget: input.backendTarget } : undefined;
+  } : input.retainedCrewRun || input.usesBoundHelperAdmission ? { agentTarget: input.backendTarget } : undefined;
   return {
     caller: workflowRun
       ? { kind: 'originless', runId: workflowRun.runId, runDepth: workflowRun.runDepth,

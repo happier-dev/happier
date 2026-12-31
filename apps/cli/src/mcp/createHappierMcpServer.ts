@@ -6,7 +6,7 @@ import { HappierMcpStructuredContentSchema } from '@/mcp/server/toolSchemas';
 import { McpServer, ProtocolError, ProtocolErrorCode } from "@/mcp/sdk/server";
 import type { CallToolResult } from "@/mcp/sdk/server";
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { APPROVAL_REQUEST_GET_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_GET_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isReviewRunStartActionIdV1, REVIEW_ENGINES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionRolesV1, resolveSessionCrewRowStartKindV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { isSessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -532,6 +532,7 @@ function createHappierMcpToolRuntime(
         hasCausalPermissionAuthority || actionOptions?.workDepth !== undefined
           || actionOptions?.workspaceWrites !== undefined || actionOptions?.startedCrewRow !== undefined
           || actionRequestAttributionV1 !== undefined || executionRunLaunchOrigin !== undefined
+          || actionOptions?.admittedRestrictedSessionRunStart !== undefined
           ? {
               surface: toolSurface,
               callerPermissionMode: resolveAgentCallerPermissionMode(),
@@ -539,6 +540,11 @@ function createHappierMcpToolRuntime(
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(executionRunLaunchOrigin ? { executionRunLaunchOrigin } : {}),
               ...(actionOptions?.agentStartContext ? { agentStartContext: actionOptions.agentStartContext } : {}),
+              ...(actionOptions?.admittedRestrictedSessionRunStart ? {
+                admittedRestrictedSessionRunStart: actionOptions.admittedRestrictedSessionRunStart,
+                ...(actionOptions.actionCaller ? { actionCaller: actionOptions.actionCaller } : {}),
+                ...(actionOptions.authority ? { authority: actionOptions.authority } : {}),
+              } : {}),
               ...(actionOptions?.workDepth !== undefined ? { agentStartWorkDepth: actionOptions.workDepth } : {}),
               ...(actionOptions?.workspaceWrites !== undefined ? { agentStartWorkspaceWrites: actionOptions.workspaceWrites } : {}),
               ...(actionOptions?.startedCrewRow ? { startedCrewRunRow: actionOptions.startedCrewRow, startedCrewRunRole: actionOptions.startedCrewRole } : {}),
@@ -1029,6 +1035,11 @@ function createHappierMcpToolRuntime(
         || isAgentStartActionInvocationV1(actionId, readRecord(input))
         ? await readAgentStartPolicy(signal)
         : undefined;
+      const boundHelper = policy && 'sessionHelperAdmissionV1' in policy ? policy.sessionHelperAdmissionV1 : undefined;
+      if (boundHelper && (actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || toolSurface !== 'agent'
+        || boundHelper.sessionId !== client.sessionId || client.getAgentStartRunCaller)) {
+        return refuseAgentActionWithoutRequesterSignInV1();
+      }
       if (policy === null) {
         // Another person's Session has no sign-in here to read their policy with, so its Agent is told what to do instead.
         if (client.hasOwnerMetadataAuthority?.() === false) return refuseAgentActionWithoutRequesterSignInV1();
@@ -1061,7 +1072,9 @@ function createHappierMcpToolRuntime(
           ...(actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1 ? {} : { callerPermissionMode: witness.callerPermissionMode ?? null }),
         } : {}),
         ...(signal ? { signal } : {}),
-        ...(policy?.sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 }),
+        ...(policy && 'sessionAgentSpawnPolicyV1' in policy && policy.sessionAgentSpawnPolicyV1 !== undefined
+          ? { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 } : {}),
+        ...(boundHelper ? { sessionHelperAdmissionV1: boundHelper } : {}),
         ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),
         ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns,
           readRetainedCrewRunStarts: client.getSessionRoleContext?.()?.readRetainedCrewRunStarts } : {}),

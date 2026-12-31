@@ -274,7 +274,7 @@ it.each([
   expect(identity.lentAccountsOwnMachine).toBe(ownMachine);
 });
 
-it("reopens only the helper Agent's named loan and respects withdrawal", async () => {
+it("opens the helper Agent's named loan only for the admitted guest and respects withdrawal", async () => {
   const running = run('running');
   const target = readBackendTargetKeyV2(running.backendTarget)!;
   const serviceId = 'happier.agent.codex/openai-codex';
@@ -288,11 +288,17 @@ it("reopens only the helper Agent's named loan and respects withdrawal", async (
       credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1 as const, values: { accessToken: 'lent-fixture' } } },
   };
   const requester = { attribution: running.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
-    guestWorkKey: 'work-key', startValues: { defaultsByAgentTargetKey: { [target]: selection(account.accountId) } } };
+    guestWorkKey: 'work-key', startValues: {
+      sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: [target] },
+      defaultsByAgentTargetKey: { [target]: selection(account.accountId) },
+    } };
   const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242,
     processStartTimeMs: 1, startedBy: 'daemon', happySessionId: 'session', scopedSessionRequester: requester,
     lentConnectedAccounts: new Map() };
-  await retainExecutionRunState({ ...running, sessionId: 'session' });
+  await retainExecutionRunState({ ...running, sessionId: 'session', admittedAccountId: requester.attribution.accountId });
+  const ownerRun = { ...running, runId: 'owner-run', admittedAccountId: 'computer-owner',
+    requesterWorkAttributionV1: { ...requester.attribution, accountId: 'computer-owner' } };
+  await retainExecutionRunState({ ...ownerRun, sessionId: 'session' });
   let withdrawn = false;
   const readHelperGrants = vi.fn(async () => withdrawn ? { connectedAccountMissing: true as const }
     : { grants: { environment: {}, teamCredentials: [], connectedServices: new Map([[serviceId, granted]]) },
@@ -302,13 +308,17 @@ it("reopens only the helper Agent's named loan and respects withdrawal", async (
     isCurrent: () => true, getApiMachineForSessions: () => null, readHelperGrants });
   const identity = await capture({ runnerPid: 4242, runId: running.runId });
   if (!identity || !('identity' in identity) || !identity.lentConnectedAccounts) throw new Error('The loan reader was not captured');
-  await expect(identity.lentConnectedAccounts(selection(account.accountId))).resolves.toMatchObject({ ok: true, accounts: new Map([[serviceId, granted]]) });
+  expect(await identity.lentConnectedAccounts(selection(account.accountId))).toMatchObject({ ok: true, accounts: new Map([[serviceId, granted]]) });
   const credential = { kind: 'connectedService', ...account };
   expect(readHelperGrants).toHaveBeenLastCalledWith('session', { ...requester, startConnectedAccounts: [credential] }, [
     { serviceId, credential },
   ]);
-  await expect(identity.lentConnectedAccounts(selection('account-named-by-the-computer')))
-    .resolves.toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  expect(await identity.lentConnectedAccounts(selection('account-named-by-the-computer')))
+    .toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  const owner = await capture({ runnerPid: 4242, runId: ownerRun.runId });
+  if (!owner || !('identity' in owner) || !owner.lentConnectedAccounts) throw new Error('The owner Run was not captured');
+  expect(await owner.lentConnectedAccounts(selection(account.accountId)))
+    .toMatchObject({ ok: false, code: 'connected_account_not_lent' });
   expect(readHelperGrants).toHaveBeenCalledOnce();
   withdrawn = true;
   await expect(identity.lentConnectedAccounts(selection(account.accountId))).rejects.toMatchObject({ code: 'credential_unavailable' });

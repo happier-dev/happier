@@ -57,6 +57,7 @@ export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, reviewReviewerIdsForStartV1, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
 import { openCrewStartDocumentsV1, type DefaultSubagentsListV1 } from '../../sessions/crews/openCrewStartDocumentsV1.js';
+import { SESSION_HELPER_RUN_CHOICE_V1 } from '../../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { SessionStartDocumentsV1 } from '../../sessions/creation/projectSessionSpawnStartV1.js';
 import { executeCrewActionV1 } from '../../sessions/crews/executeCrewActionV1.js';
 import { CrewActionOutputSchemasV1 } from '../../sessions/crews/crewActionsV1.js';
@@ -169,6 +170,10 @@ function isTeamPresetStartOnNewComputerV1(actionId: string, context: ActionExecu
  */
 export function readAdmittedAgentStartV1(actionId: string, context: ActionExecutorContext,
     input: Readonly<Record<string, unknown>>): Readonly<{ workDepth: number; workspaceWrites?: 'allow' | 'deny' }> | undefined {
+    // The local Run dispatcher accepted this exact choice from the attached Session.
+    if (actionId === EXECUTION_RUN_START_ACTION_ID_V1 && context.admittedRestrictedSessionRunStart) {
+        return context.admittedRestrictedSessionRunStart.agentStartAdmission;
+    }
     if (isAgentStartActionV1(actionId) && context.actionCaller?.kind === 'workflowRun'
         && context.executionRunWorkflowRunId === context.actionCaller.runId) {
         // The Run was admitted for the computers its Workflow names, not for one another person brought along.
@@ -1313,12 +1318,55 @@ export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutor
           { ...context, defaultSessionId: origin }, undefined, targets) : null;
     return { ...resolved, ledSubtreeSessionIds: !context.signal?.aborted && ids ? [...ids] : [] };
 }
+type RestrictedHelperInput = Readonly<{
+    actionId: string;
+    input: Readonly<Record<string, unknown>>;
+    sessionId: string | null;
+}>;
+
+/** The public choices consumed by a bounded attached helper. All launch overrides are opt-in. */
+const restrictedHelperFields = new Set([
+    'backendTarget', 'intent', 'instructions', 'ioMode', 'permissionMode',
+    'retentionPolicy', 'runClass', 'sessionId', 'waitForCompletion', 'waitTimeoutSeconds',
+]);
+
+function readRestrictedHelperRefusal(
+    bound: NonNullable<ActionExecutorContext['sessionHelperAdmissionV1']>,
+    request: AgentStartRequestV1,
+    resolved: AgentStartContextV1,
+    authored: RestrictedHelperInput | undefined,
+): AgentStartRefusalV1 | undefined {
+    const deny = (field: string): AgentStartRefusalV1 => ({ code: 'policy_denied_field', field });
+    if (authored?.actionId !== EXECUTION_RUN_START_ACTION_ID_V1 || request.kind !== 'execution_run'
+        || request.intent !== SESSION_HELPER_RUN_CHOICE_V1.intent) return deny('intent');
+    if (resolved.caller.kind !== 'session' || resolved.attachedCallerRunId || resolved.initiator
+        || resolved.caller.sessionId !== bound.sessionId || authored.sessionId !== bound.sessionId) return deny('sessionId');
+    const unevaluated = Object.keys(authored.input).find(key => authored.input[key] !== undefined && !restrictedHelperFields.has(key));
+    if (unevaluated) return deny(unevaluated);
+    if (authored.input.runClass !== SESSION_HELPER_RUN_CHOICE_V1.runClass) return deny('runClass');
+    if (authored.input.retentionPolicy !== SESSION_HELPER_RUN_CHOICE_V1.retentionPolicy) return deny('retentionPolicy');
+    if (authored.input.ioMode !== SESSION_HELPER_RUN_CHOICE_V1.ioMode) return deny('ioMode');
+    if (request.facts.machineId !== undefined && request.facts.machineId !== resolved.baseline.machineId) return deny('machineId');
+    const factOverride = Object.keys(request.facts).find(key => request.facts[key as keyof AgentStartFactsV1] !== undefined
+        && key !== 'agentTarget' && key !== 'machineId' && key !== 'permissionMode');
+    if (factOverride) return deny(factOverride);
+    const target = request.backendTargets.length === 1 ? request.backendTargets[0] : undefined;
+    const targetKey = target && buildBackendTargetKeyV2(target);
+    const factTarget = request.facts.agentTarget;
+    if (!targetKey || !factTarget || factTarget.kind === 'unresolved' || buildBackendTargetKeyV2(factTarget) !== targetKey
+        || !bound.evaluated.agentTargetKeys.includes(targetKey)) return deny('agentTarget');
+    if (authored.input.permissionMode !== SESSION_HELPER_RUN_CHOICE_V1.permissionMode
+        || request.facts.permissionMode !== executionRunPermissionIntentV1(SESSION_HELPER_RUN_CHOICE_V1.permissionMode)) return deny('permissionMode');
+    return undefined;
+}
+
 export function admitActionAgentStartV1(context: ActionExecutorContext, request: AgentStartRequestV1,
     resolved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>,
-    options?: Readonly<{ placedByOwner?: boolean }>) {
+    options?: Readonly<{ placedByOwner?: boolean; restrictedHelperInput?: RestrictedHelperInput }>) {
     if (!options?.placedByOwner) context = withRequesterMachineReach(context);
     if (resolved && 'ok' in resolved) return { ok: false as const, refusal: resolved.details, error: resolved };
-    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    const helper = context.sessionHelperAdmissionV1;
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(helper ? {} : context.sessionAgentSpawnPolicyV1 ?? {});
     if (!resolved || !policy.success) {
         const reason = !resolved ? 'agent_start_context_unavailable' as const : 'spawn_policy_invalid' as const;
         const error = actionStartTargetUnavailableV1(context, 'agent_start_context', reason);
@@ -1326,18 +1374,35 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
             error };
     }
     const callerMachineId = context.machineDriveReachCallerMachineId ?? resolved.machineDriveReachCallerMachineId;
-    const admission = admitAgentStartV1(policy.data, request, {
+    const restrictedRefusal = helper && readRestrictedHelperRefusal(helper, request, resolved, options?.restrictedHelperInput);
+    const admission = restrictedRefusal ? { ok: false as const, refusal: restrictedRefusal }
+        : admitAgentStartV1(policy.data, request, {
         ...resolved, machineDriveReach: context.machineDriveReach ?? resolved.machineDriveReach,
+        ...(helper ? { workDepthLimit: helper.evaluated.workDepth } : {}),
         ...(context.agentStartWorkCapacityV1 ? { workCapacityV1: context.agentStartWorkCapacityV1 } : {}),
         ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}),
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });
-    if (admission.ok) return admission;
+    if (admission.ok) {
+        const targetKey = admission.stamped.engine?.agentTargetKey;
+        if (!helper || !targetKey) return { ...admission, admittedRestrictedSessionRunStart: undefined };
+        const parent = resolved.baseline.configuration?.agentTarget;
+        return { ...admission, admittedRestrictedSessionRunStart: {
+            accountId: helper.accountId, sessionId: helper.sessionId, targetKey,
+            ...(parent && buildBackendTargetKeyV2(parent) === targetKey ? { inheritsSessionAgent: true as const } : {}),
+            agentStartAdmission: {
+                workDepth: admission.stamped.workDepth,
+                ...(admission.stamped.workspaceWrites === undefined ? {} : { workspaceWrites: admission.stamped.workspaceWrites }),
+            },
+        } };
+    }
     const { refusal } = admission;
     const error = refusal.code === 'work_depth_exceeded'
         ? 'This Agent cannot start another Agent because it has reached your Work depth limit. You can change the limit in Settings › Subagents › Work depth.'
-        : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
+        : helper && refusal.code === 'policy_denied_field'
+          ? 'This Session can start only helpers it was set up to use, with their saved choices and read-only permission.'
+          : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
     return { ok: false as const, refusal, error: {
         ok: false as const, errorCode: refusal.code, error, details: refusal,
     } satisfies ActionExecuteFailure };

@@ -12,7 +12,7 @@ import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessi
 import type { ReadGuestSessionFollowSourceProjection } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { decodeBase64 } from '@/api/encryption';
 import { configuration } from '@/configuration';
-import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
+import type { BoundSessionAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 
 import {
   AGENT_RUNTIME_DAEMON_SERVICES_PATH,
@@ -165,7 +165,7 @@ export const readCurrentRunnerGuestSessionFollowSourceProjection: ReadGuestSessi
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(
   sessionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
-): Promise<RequesterAgentStartPolicyV1 | null> {
+): Promise<BoundSessionAgentStartPolicyV1 | null> {
   const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
   if (!path) return null;
   const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({

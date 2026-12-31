@@ -1,4 +1,14 @@
 import { randomBytes } from 'node:crypto';
+import nacl from 'tweetnacl';
+import { installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openManagedControllerActionCodecV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import axios from 'axios';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol';
@@ -18,8 +28,8 @@ import { logger } from '@/ui/logger';
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { reloadConfiguration } from '@/configuration';
 import { adoptSessionsFromMarkers } from '@/daemon/reattach';
-import { readSessionMarker, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
-import { reopenScopedSessionAtHomeRequest } from '@/daemon/sessions/reopenScopedSession';
+import { readSessionMarker, removeSessionMarker, retainHostedCommandEnd, writeSessionMarker } from '@/daemon/sessionRegistry';
+import { readScopedSessionHere, reopenScopedSessionAtHomeRequest } from '@/daemon/sessions/reopenScopedSession';
 import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 
@@ -320,4 +330,120 @@ it.each([
   h.tracked.scopedSessionRequester = { ...h.tracked.scopedSessionRequester, limits: undefined };
   expect(await list()).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: 'approval_context_unavailable',
     error: expect.stringMatching(/start a new session/iu) } } });
+}, 120_000);
+
+it.each([false, true])('keeps encrypted guest helper custody through runner adoption and move when approval is %s', async (approved) => {
+  const custodianAccountId = 'installed-person';
+  const installedToken = `e30.${Buffer.from(JSON.stringify({ sub: custodianAccountId })).toString('base64url')}.signature`;
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    retainIncompleteRequesterCustody: true,
+    externalActionAccountId: custodianAccountId,
+    credentials: { token: installedToken, encryption: null },
+  });
+  const { serverId, accountId, machineId, installationId } = h.f.bootstrap.attribution;
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-start', binding: {
+    actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
+    accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
+    requestId: 'start-guest-agent', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+    restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
+  } });
+  const installation = nacl.sign.keyPair();
+  const [dataKey, contentRoot, guestWorkKey] = [nacl.randomBytes(32), nacl.randomBytes(32), nacl.randomBytes(32)];
+  const leadKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });
+  const helperKey = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+  const evaluated = { workDepth: 1, agentTargetKeys: [leadKey, helperKey] };
+  const helperServices = { v: 2, bindingsByServiceId: {
+    'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'guest-loan' },
+  } };
+  const helperModel = { v: 1, ref: { agentTargetKey: helperKey, providerConnectionId: null, modelId: 'guest-model' }, updatedAt: 1 };
+  const startValues = approved ? RestrictedSessionStartValuesV1Schema.parse({
+    sessionHelperAdmissionV1: evaluated,
+    defaultsByAgentTargetKey: { [helperKey]: helperServices },
+    providerDefaultModelSelectionsByAgentTargetKeyV1: { [helperKey]: helperModel },
+  }) : undefined;
+  const sealed = sealManagedControllerActionCodecV1({ authorization, material: { type: 'dataKey', machineKey: nacl.randomBytes(32) },
+    ...installationRecipientFixture(installation, installationId), randomBytes: nacl.randomBytes, guestWorkKey, startValues,
+    restrictedSessionBirth: { sessionId: h.sessionId, sessionDataKey: encodeBase64(dataKey),
+      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes: nacl.randomBytes,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), ownerMetadata: { v: 1, sessionId: h.sessionId } }),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session', contentRoot, dataKey, randomBytes: nacl.randomBytes })) } });
+  const opened = openManagedControllerActionCodecV1({ authorization: sealed, machineId, installationId, serverIdentityId: serverId,
+    includeInvocation: true, installationXWing: installationXWingFixture(installation.secretKey) });
+  if (!opened?.restrictedSessionBirth || !opened.guestWorkKey) throw new Error('Expected the opened guest start');
+  retainRestrictedSessionBirthCarrier(sealed, { birth: opened.restrictedSessionBirth, startValues: opened.startValues,
+    guestWorkKey: encodeBase64(opened.guestWorkKey) });
+  h.tracked.scopedSessionRequester = readScopedSessionRequester({ token: installedToken, options: { spawnActionContext: {
+    externalActionExecutionAuthorization: sealed } } });
+  expect(h.tracked.scopedSessionRequester?.attribution.accountId).toBe(accountId);
+  expect(h.tracked.scopedSessionRequester?.guestWorkKey).toEqual(encodeBase64(guestWorkKey));
+  const originalRead = vi.mocked(axios.get).getMockImplementation()!;
+  const homeReads: string[] = [];
+  vi.mocked(axios.get).mockImplementation(async (...args) => {
+    homeReads.push(new URL(String(args[0])).pathname);
+    return originalRead(...args);
+  });
+  const noApproval = { ok: false, error: { code: 'requester_agent_start_policy_unavailable' } };
+  const expectedPolicy = { ok: true, result: { kind: 'agent_start.policy',
+    policy: { sessionHelperAdmissionV1: { accountId, sessionId: h.sessionId, evaluated } } } };
+  expect(await h.dispatch({ kind: 'agent_start.policy.read' })).toMatchObject(approved ? expectedPolicy : noApproval);
+  expect(homeReads).toEqual([]);
+  if (!approved) return;
+
+  const marker = {
+    trackingKey: h.tracked.trackingKey, pid: h.runner.pid, processStartTimeMs: h.runner.processStartTimeMs,
+    startedBy: 'daemon', happySessionId: h.sessionId, cwd: h.cwd, respawn: { version: 1, directory: h.cwd },
+    scopedSessionRequester: h.tracked.scopedSessionRequester, requesterWorkAttributionV1: h.tracked.requesterWorkAttributionV1,
+  } as const;
+  await writeSessionMarker(marker);
+  const kept = await readSessionMarker(marker.trackingKey);
+  if (!kept) throw new Error('Expected the runner marker');
+  h.trackedSessionsByKey.clear();
+  const command = 'happier session-runner';
+  expect(await adoptSessionsFromMarkers({
+    markers: [kept], trackedSessionsByKey: h.trackedSessionsByKey,
+    happyProcesses: [{ pid: h.runner.pid, command, type: 'daemon-spawned-session' }],
+    processIdentityByPid: new Map([[h.runner.pid, { pid: h.runner.pid, processStartTimeMs: h.runner.processStartTimeMs, command }]]),
+  })).toMatchObject({ adopted: 1 });
+  const adopted = h.trackedSessionsByKey.get(marker.trackingKey);
+  const services = boundary.control?.agentRuntimeDaemonServices;
+  if (!adopted || !services) throw new Error('Expected the reattached daemon dispatcher');
+  const dispatch = async (operation: Parameters<typeof h.dispatch>[0]) => AgentRuntimeDaemonServiceResponseV1Schema.parse(await services.dispatch(
+    AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1, context: { token: 'a'.repeat(43), sessionId: h.sessionId }, operation }),
+    { sessionId: h.sessionId, runner: h.runner, trackedSession: adopted, retainedAgent: h.retainedAgent,
+      invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true, signal: h.signal },
+  ));
+  expect(await dispatch({ kind: 'agent_start.policy.read' })).toEqual(expectedPolicy);
+  const runSettings = (targetKey: string, requesterAccountId = accountId) => dispatch({
+    kind: 'admitted_facts.read', demand: { kind: 'execution_run_settings', admittedRestrictedSessionRunStart: {
+      accountId: requesterAccountId, sessionId: h.sessionId, targetKey,
+      agentStartAdmission: { workDepth: evaluated.workDepth, workspaceWrites: 'deny' },
+    } },
+  });
+  expect(await runSettings(helperKey)).toMatchObject({ ok: true, result: { kind: 'admitted_facts',
+    facts: { kind: 'execution_run_settings', settings: { settingsWithheld: true,
+      defaultsByAgentTargetKey: { [helperKey]: helperServices },
+      providerDefaultModelSelectionsByAgentTargetKeyV1: { [helperKey]: helperModel } } } } });
+  const lead = await runSettings(leadKey);
+  expect(lead).toMatchObject({ ok: true, result: { facts: { settings: {
+    settingsWithheld: true, providerDefaultModelSelectionsByAgentTargetKeyV1: {},
+  } } } });
+  expect(lead).not.toHaveProperty('result.facts.settings.defaultsByAgentTargetKey');
+  expect(await runSettings(helperKey, custodianAccountId)).toMatchObject({
+    ok: false, error: { code: 'requester_admitted_facts_unavailable' },
+  });
+  expect(homeReads).toEqual([]);
+
+  // The retired installation receives Session not found from Home after placement moves.
+  adopted.stopRequestedAtMs = Date.now();
+  expect(await dispatch({ kind: 'agent_start.policy.read' })).toMatchObject(noApproval);
+  expect(await retainHostedCommandEnd(kept)).toMatchObject({ hostedCommandEnded: true });
+  vi.mocked(axios.get).mockImplementation(async (...args) => new URL(String(args[0])).pathname === `/v2/sessions/${h.sessionId}`
+    ? { status: 404, data: { error: 'session_not_found' } } : originalRead(...args));
+  expect(await readScopedSessionHere({ token: installedToken }, { sessionId: h.sessionId },
+    async () => ({ 'x-installation-proof': 'fixture-home-boundary' }))).toBeNull();
+  const oldMarker = await readSessionMarker(marker.trackingKey);
+  expect(oldMarker?.scopedSessionRequester).toEqual({
+    attribution: h.tracked.scopedSessionRequester?.attribution,
+    homeServerIdentityId: h.tracked.scopedSessionRequester?.homeServerIdentityId,
+  });
 }, 120_000);

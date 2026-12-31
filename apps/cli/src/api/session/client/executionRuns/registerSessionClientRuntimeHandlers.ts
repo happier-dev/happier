@@ -523,8 +523,9 @@ export function registerSessionClientRuntimeHandlers(
     const readProtectedRunSettings: ExecutionRunRpcHandlerContext['readProtectedRunSettings'] =
         protectedRequesterLaunch ? async (context) => {
             const signal = context?.signal;
+            const admittedStart = context?.admittedRestrictedSessionRunStart;
             const caller = withoutSessionOwnerReceipt(params.sessionId, context);
-            const requesterAccountId = readAdmittedActionRequesterAccountId(caller)
+            const requesterAccountId = admittedStart?.accountId ?? readAdmittedActionRequesterAccountId(caller)
                 ?? (caller !== context && context?.authority === 'present_user' && !context.agentAuthoredContent
                     && !context.actionRequestAttributionV1 && !carriesNonLocalRequesterAuthority(caller)
                     && (!context.actionCaller || context.actionCaller.kind === 'host')
@@ -541,7 +542,10 @@ export function registerSessionClientRuntimeHandlers(
                 return projectProtectedSessionRunSettings(snapshot);
             }
             const resolver = await readRunAccountResolver(signal);
-            const facts = await resolver.readAdmittedFacts?.({ kind: 'execution_run_settings' }, signal);
+            const facts = await resolver.readAdmittedFacts?.({
+                kind: 'execution_run_settings',
+                ...(admittedStart ? { admittedRestrictedSessionRunStart: admittedStart } : {}),
+            }, signal);
             assertRunAccountResolverCurrent(resolver, signal);
             if (facts?.kind !== 'execution_run_settings') {
                 throw new PluginError({ code: REQUESTER_ADMITTED_FACTS_UNAVAILABLE,

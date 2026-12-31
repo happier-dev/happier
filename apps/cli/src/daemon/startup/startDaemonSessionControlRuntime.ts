@@ -15490,6 +15490,18 @@ export async function startDaemonSessionControlRuntime(
   const isCurrentScopedRunner = (tracked: TrackedSession) =>
     !shutdownCancellationDomains.daemonWorkSignal.aborted && !isRuntimePublicationQuiescing()
     && tracked.stopRequestedAtMs === undefined && isCurrentTrackedSession(params.trackedSessionsByKey, tracked);
+  const readCurrentScopedHelperRequester = async (
+    request: AgentRuntimeDaemonServiceRequestV1['context'],
+    { sessionId, trackedSession, signal, isCurrent }: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1],
+  ) => {
+    const scoped = trackedSession?.scopedSessionRequester;
+    const startValues = scoped?.startValues;
+    const evaluated = startValues?.sessionHelperAdmissionV1;
+    if (!trackedSession || scoped?.start?.binding.accountEncryptionMode !== 'e2ee' || !startValues || !evaluated
+      || trackedSession.happySessionId !== sessionId || request.executionRunSnapshotId
+      || signal?.aborted || !await isCurrent() || signal?.aborted || !isCurrentScopedRunner(trackedSession)) return null;
+    return { accountId: scoped.attribution.accountId, startValues, evaluated };
+  };
   const endScopedRunnerAfterGrantChange = (sessionId: string, tracked: TrackedSession) => {
     if (pendingGrantEnds.has(tracked)) return;
     const signal = shutdownCancellationDomains.daemonWorkSignal;
@@ -16323,6 +16335,16 @@ export async function startDaemonSessionControlRuntime(
                 await registry?.release().catch((error: unknown) => logger.debug('[Selected Skills] Registry release failed', { error: String(error) }));
               }
             };
+            if (operation.kind === 'admitted_facts.read' && operation.demand.kind === 'execution_run_settings'
+              && operation.demand.admittedRestrictedSessionRunStart) {
+              const admitted = operation.demand.admittedRestrictedSessionRunStart;
+              const scoped = await readCurrentScopedHelperRequester(request.context, context);
+              if (admitted.sessionId !== sessionId || !scoped || admitted.accountId !== scoped.accountId) return unavailable;
+              const { projectProtectedScopedHelperRunSettings } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+              return { ok: true, result: { kind: 'admitted_facts', facts: { kind: 'execution_run_settings',
+                settings: projectProtectedScopedHelperRunSettings(scoped.startValues, admitted.targetKey),
+              } } };
+            }
             const requester = trackedSession?.requesterSessionRuntimeContext;
             // A runner can read its admitted ACP launch. A scoped start also carries its own prompts and Skills.
             const scopedRequester = trackedSession?.scopedSessionRequester;
@@ -16805,6 +16827,13 @@ export async function startDaemonSessionControlRuntime(
           if (request.operation.kind === 'agent_start.policy.read') {
             const unavailable = { ok: false as const, error: { code: 'requester_agent_start_policy_unavailable',
               message: 'Requester Agent-start policy is unavailable' } };
+            if (keepsAccountContentClosed(trackedSession, params.externalActionAccountId)
+              && trackedSession?.scopedSessionRequester?.start?.binding.accountEncryptionMode !== 'plain') {
+              const scoped = await readCurrentScopedHelperRequester(request.context, context);
+              if (!scoped) return unavailable;
+              return { ok: true, result: { kind: 'agent_start.policy',
+                policy: { sessionHelperAdmissionV1: { accountId: scoped.accountId, sessionId, evaluated: scoped.evaluated } } } };
+            }
             if (!trackedSession || context.signal?.aborted || !await context.isCurrent()) return unavailable;
             const signal = context.signal
               ? AbortSignal.any([context.signal, shutdownCancellationDomains.daemonWorkSignal])

@@ -274,6 +274,8 @@ export function buildActionExecutorContextForRpc(
             ? { actionRequestAttributionV1: localActionContext.actionRequestAttributionV1 }
             : {}),
         ...(localActionContext?.admittedSessionRunStarter ? { admittedSessionRunStarter: localActionContext.admittedSessionRunStarter } : {}),
+        ...(localActionContext?.admittedRestrictedSessionRunStart
+            ? { admittedRestrictedSessionRunStart: localActionContext.admittedRestrictedSessionRunStart } : {}),
         ...(localActionContext?.admittedWorkflowRunNativeRequester === undefined ? {}
             : { admittedWorkflowRunNativeRequester: localActionContext.admittedWorkflowRunNativeRequester }),
         ...(localActionContext?.requesterWorkAttributionV1

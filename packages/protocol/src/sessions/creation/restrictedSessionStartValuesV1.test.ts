@@ -14,7 +14,7 @@ import type { ScmGitIdentity } from '../../scm/gitIdentity.js';
 import type { RestrictedStartProjectFolderV1, RestrictedStartProjectPromptsV1 } from './restrictedStartPromptsV1.js';
 import { resolvePromptStackSystemAppendBlocksV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
 import { createProviderErrorV1 } from '../../providers/errors.js';
-import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
+import { prepareRestrictedSessionStartV1, prepareRestrictedStartContentOmissionsV1, prepareRestrictedWorkflowStartContentV1, ReadableRestrictedSessionStartValuesV1Schema, readStartSkillArtifactV1, RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema } from './restrictedSessionStartValuesV1.js';
 
 it('accepts private creation setup only in the sealed start', () => {
   const creationSetup = {
@@ -25,6 +25,19 @@ it('accepts private creation setup only in the sealed start', () => {
   expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse({ creationSetup }).success).toBe(false);
   expect(RestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
   expect(ReadableRestrictedSessionStartValuesV1Schema.parse({ project: true })).toEqual({ project: true });
+});
+
+it('keeps an evaluated helper choice without a loan through retained sealed starts', () => {
+  const values = { sessionHelperAdmissionV1: { workDepth: 1, agentTargetKeys: ['agent:lead'] } };
+  expect(RestrictedSessionStartValuesV1Schema.parse(values)).toEqual(values);
+  expect(RetainedRestrictedSessionStartValuesV1Schema.parse(values)).toEqual(values);
+  expect(ReadableRestrictedSessionStartValuesV1Schema.safeParse(values).success).toBe(false);
+
+  const defaultsByAgentTargetKey = { 'agent:alternate': { v: 2, bindingsByServiceId: {} } };
+  for (const schema of [RestrictedSessionStartValuesV1Schema, RetainedRestrictedSessionStartValuesV1Schema]) {
+    expect(schema.safeParse({ defaultsByAgentTargetKey }).success).toBe(false);
+    expect(schema.safeParse({ ...values, defaultsByAgentTargetKey }).success).toBe(false);
+  }
 });
 
 const shared = formatSharedSavedSecretRefV1('resource-1');

@@ -54,6 +54,8 @@ import type { RpcActionExecutor } from './_actionDispatchAdapter';
 import { buildExecutionRunProfileCatalog } from '@/agent/executionRuns/profiles/intentRegistry';
 import { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -2025,6 +2027,89 @@ describe('executionRuns session RPC handlers', () => {
       { localActionContext: { surface: 'agent', bypassApprovals: true, agentStartContext } })).toMatchObject({ runId: expect.any(String) });
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true });
     expect(await client.call<any, any>(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId })).toMatchObject({ run: { status: 'cancelled' } });
+  });
+
+  it('starts a restricted Agent Run only with its private admission and inherits the Session Agent', async () => {
+    const sessionId = 'restricted-guest-session';
+    const accountId = 'restricted-guest';
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    const targetKey = readBackendTargetKeyV2(backendTarget)!;
+    const requester = { serverId: 'srv_execution_run_test', accountId };
+    const actionRequestAttributionV1 = {
+      requestRef: 'restricted-agent-request', requester, persona: { serverId: requester.serverId, sessionId }, origin: null,
+    } as const;
+    const actionCaller = { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } as const;
+    const admittedRestrictedSessionRunStart = {
+      sessionId, accountId, targetKey, inheritsSessionAgent: true,
+      agentStartAdmission: { workDepth: 1, workspaceWrites: 'deny' },
+    } as const;
+    const localActionContext = {
+      surface: 'agent', authority: 'account_automation', actionCaller,
+      actionRequestId: actionRequestAttributionV1.requestRef, admittedRestrictedSessionRunStart,
+      agentStartWorkDepth: 0, agentStartWorkspaceWrites: 'allow',
+    } as const;
+    const createBackend = vi.fn<TestExecutionRunRuntimeFactory>(() => createStaticBackend(JSON.stringify({
+      summary: 'Inspection complete.', deliverables: [{ id: 'inspection', title: 'Findings' }],
+    })));
+    const resolveAccountSettings = vi.fn(async () => { throw new Error('Installed Account settings must stay unopened'); });
+    const readProtectedRunSettings = vi.fn(async () => projectProtectedSessionRunSettings({
+      settings: accountSettingsParse({}), settingsWithheld: true,
+    }));
+    const register = (readSettings?: typeof readProtectedRunSettings) => createEncryptedRpcTestClient({
+      scopePrefix: sessionId,
+      registerHandlers: rpc => registerExecutionRunHandlers(rpc, {
+        sessionId, cwd: process.cwd(), parentProvider: 'claude', guestSessionRequesterAccountId: accountId, runtimeAccountId: undefined,
+        readHomeServerIdentityId: () => requester.serverId,
+        readProtectedRunSettings: readSettings, resolveAccountSettings, createBackend, sendAcp: async () => {},
+        sessionInteractionHost: {
+          ...createRunningSessionInteractionHost(sessionId),
+          readAppliedChildSelection: async () => ({
+            status: 'applied', backendTarget, modelId: 'inherited-claude-model', connectedServices: null,
+          }),
+        },
+      }),
+    });
+    const client = register(readProtectedRunSettings);
+    const start = {
+      sessionId, intent: 'delegate', backendTarget, childSelection: 'agentDefault', instructions: 'Inspect the change.',
+      permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    } as const;
+    const refused = { ok: false, errorCode: 'requester_account_material_unavailable',
+      failureCause: { nativeErrorReason: 'session_runs_without_requester_sign_in' } };
+
+    await expect(client.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      ...start, admittedRestrictedSessionRunStart, bypassApprovals: true, agentStartWorkDepth: 0,
+    })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, admittedRestrictedSessionRunStart: { ...admittedRestrictedSessionRunStart, accountId: 'installed-owner' },
+    } })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, actionRequestAttributionV1: {
+        ...actionRequestAttributionV1, requester: { ...requester, accountId: 'other-person' },
+      },
+    } })).resolves.toMatchObject(refused);
+    await expect(client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext: {
+      ...localActionContext, actionRequestAttributionV1: { ...actionRequestAttributionV1, requester: null },
+    } })).resolves.toMatchObject(refused);
+    expect(readProtectedRunSettings).not.toHaveBeenCalled();
+    expect(createBackend).not.toHaveBeenCalled();
+
+    const response = await client.manager.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext });
+    expect(response, JSON.stringify(response)).toMatchObject({ runId: expect.any(String) });
+    const started = ExecutionRunStartResponseSchema.parse(response);
+    const manager = executionRunTestManagers.at(-1)!;
+    await manager.waitForTerminal(started.runId);
+    const run = manager.get(started.runId);
+    expect(run, JSON.stringify(run?.error)).toMatchObject({
+      status: 'succeeded', admittedAccountId: accountId, depth: 1, workspaceWrites: 'deny', launch: { actionRequestAttributionV1 },
+    });
+    expect(createBackend).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'inherited-claude-model' }));
+
+    const withoutScopedSettings = register();
+    await expect(withoutScopedSettings.manager.invokeLocal(
+      SESSION_RPC_METHODS.EXECUTION_RUN_START, start, { localActionContext },
+    )).resolves.toMatchObject({ ok: false, errorCode: 'requester_admitted_facts_unavailable' });
+    expect(resolveAccountSettings).not.toHaveBeenCalled();
   });
 
   it('refuses to continue a Run while the settings were never read, and still reads and stops it', async () => {

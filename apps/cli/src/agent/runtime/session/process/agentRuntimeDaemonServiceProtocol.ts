@@ -8,6 +8,7 @@ import { ConfiguredAcpLaunchMaterialV1Schema } from '@/agent/acp/catalog/configu
 import { SessionGoalConditionsWriteResultSchema, SessionOwnerRuntimeFactsSchema } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { DeferredNativeGoalHandoffSchema } from '@/session/goalControls/deferredNativeGoal';
 import { CapabilitySelectionOwnerMetadataSchema } from '@/agent/runtime/capabilitySelectionApply';
+import { AdmittedRestrictedSessionRunStartV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { AgentSessionConnectedAccountIdentityObservedEventV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { MachineReachV1Schema, SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -45,6 +46,7 @@ import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/pr
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RetainedCrewRunStartsV1Schema } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
+import { BoundSessionHelperAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { McpRequestAuthOpenV1Schema, McpRequestAuthCloseV1Schema, McpRequestAuthResultV1Schema, McpRequestAuthClosedV1Schema } from '@/mcp/runtime/mcpRequestAuth';
@@ -109,12 +111,18 @@ export const TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING =
 
 const OpaqueIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 // Host-private projection: never transport the requester's Account document.
-const AgentStartPolicyV1Schema = z.strictObject({
-  machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
-  workDepthLimit: asHostProtocolZod(WorkDepthLimitV1Schema),
-  sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
-  sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),
-});
+const AgentStartPolicyV1Schema = z.union([
+  z.strictObject({
+    machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
+    workDepthLimit: asHostProtocolZod(WorkDepthLimitV1Schema),
+    sessionAgentStartAllowListsV1: asHostProtocolZod(SessionAgentStartAllowListsV1StrictSchema),
+    sessionAgentSpawnPolicyV1: asHostProtocolZod(SessionAgentSpawnPolicyV1StrictSchema),
+  }),
+  z.strictObject({
+    machineDriveReach: z.optional(asHostProtocolZod(MachineReachV1Schema)),
+    sessionHelperAdmissionV1: asHostProtocolZod(BoundSessionHelperAdmissionV1Schema),
+  }),
+]);
 const ActionExecuteResultSchema = z.custom<ActionExecuteResult>((value) => {
   const parsed = CanonicalActionExecuteResultSchema.safeParse(value);
   return parsed.success && (!parsed.data.ok || Object.prototype.hasOwnProperty.call(value, 'result'));
@@ -229,7 +237,10 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session_prompt_sources'), includeProject: z.boolean() }),
   z.strictObject({ kind: z.literal('workspace_worker_preferences') }),
   z.strictObject({ kind: z.literal('session_settings'), minimumVersion: z.nullable(z.int().check(z.gte(0))) }),
-  z.strictObject({ kind: z.literal('execution_run_settings') }),
+  z.strictObject({
+    kind: z.literal('execution_run_settings'),
+    admittedRestrictedSessionRunStart: z.optional(AdmittedRestrictedSessionRunStartV1Schema),
+  }),
   /** The tracked Session's capability selection and its apply and restart markers. */
   z.strictObject({ kind: z.literal('capability_selection'), includePendingGoal: z.optional(z.literal(true)) }),
   z.strictObject({ kind: z.literal('widget_references'),

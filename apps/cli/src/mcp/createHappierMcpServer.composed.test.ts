@@ -1254,6 +1254,69 @@ describe('createHappierMcpServer real host admission', () => {
     });
   }, 30_000);
 
+  it('starts a read-only helper from the Restricted Session that received the choice', async () => {
+    const sessionId = 'c666666666666666666666676';
+    const leader = { kind: 'backend', backendId: 'opencode', sourceKind: 'built_in' } as const;
+    const helper = { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' } as const;
+    const { buildBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+    const targetKey = buildBackendTargetKeyV2(helper);
+    const policy = { sessionHelperAdmissionV1: { accountId: 'guest-account', sessionId,
+      evaluated: { workDepth: 1, agentTargetKeys: [targetKey] } } };
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId,
+      dispatchService: async request => {
+        expect(request.operation.kind).toBe('agent_start.policy.read');
+        return { ok: true, result: { kind: 'agent_start.policy', policy } };
+      },
+      execute: async operation => { throw new Error(`Unexpected daemon Action: ${operation.actionId}`); },
+    });
+    const features = () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) });
+    const roles = createSessionRoleContext({ readMetadata: () => createTestMetadata(),
+      readOrganization: async () => ({}), readRoleSources: createRoleSourceReader({}),
+      readAppliedChildSelection: () => ({ status: 'applied', backendTarget: leader,
+        modelId: 'fixture-lead-model', connectedServices: null }),
+    });
+    const host = hostClient(sessionId, { runtimeActionMachineId: 'machine-1',
+      hasOwnerMetadataAuthority: () => false, getBackendTarget: () => leader,
+      getMetadataSnapshot: () => createTestMetadata({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: configuration.happyHomeDir }),
+      getSessionRoleContext: () => roles,
+      getServerFeaturesSnapshot: features,
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'catalog-turn', inputId: 'catalog-input', userMessageSeq: 1, userMessageSeqs: [1],
+        agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' } }),
+    });
+    const home = fastify();
+    home.get(`/v2/sessions/${sessionId}`, async request => {
+      expect(request.headers.authorization).toBe('Bearer guest-session-token');
+      return { session: createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', botPausedAt: null }) };
+    });
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: getTestServerBinding().serverUrl });
+    const runStart = vi.fn(async (_input: unknown, _context: unknown) => ({
+      runId: 'fixture-helper-run', callId: 'fixture-helper-call', sidechainId: 'fixture-helper-sidechain',
+    }));
+    host.rpcHandlerManager.registerHandler('execution.run.start', runStart);
+    const runtime = createHappierMcpServer(host, { authorityScope: 'session', sessionCredentials: { token: 'guest-session-token', encryption: null },
+      actionsSettingsProvider: createScopedRuntimeActionSettingsProvider(normalizeActionsSettingsV1({})),
+    });
+    try {
+      const args = { actionId: 'execution.run.start', input: { intent: 'delegate', backendTarget: helper,
+        instructions: 'Inspect the result', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+        ioMode: 'request_response', waitForCompletion: false } };
+      const reply = await runtime.executeTool({ toolName: 'action_execute', args, toolCallId: 'restricted-helper-start' });
+      expect(reply, JSON.stringify(reply)).toMatchObject({ ok: true, result: { runId: 'fixture-helper-run' } });
+      expect(runStart).toHaveBeenCalledOnce();
+      expect(runStart.mock.calls[0]?.[0]).toMatchObject({ childSelection: 'agentDefault', permissionMode: 'read_only' });
+      expect(runStart.mock.calls[0]?.[1]).toMatchObject({ localActionContext: {
+        admittedRestrictedSessionRunStart: { accountId: 'guest-account', sessionId, targetKey, agentStartAdmission: { workDepth: 1 } },
+      } });
+    } finally {
+      restoreHttp();
+      await runtime.mcp.close();
+      await daemon.close();
+      await home.close();
+    }
+  });
+
   it.each(['account', 'session'] as const)('retains intent-dependent policy repair and no-creation evidence through native MCP (%s)', async authorityScope => {
     const sessionId = 'c666666666666666666666671';
     const catalogs = await installAccountCatalogDaemonTransport({ sessionId, serveAccountCatalog: true,

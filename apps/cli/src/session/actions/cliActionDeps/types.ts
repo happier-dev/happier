@@ -2,7 +2,7 @@ import type { RpcLocalActionContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { ActionExecuteResult, ActionExecutorContext } from '@happier-dev/protocol';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import type { RequesterAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
+import type { BoundSessionAgentStartPolicyV1 } from '@/daemon/sessionEncryption/requesterAgentStartPolicy';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { createCliProviderActionExecuteV1 } from './createCliProviderActionDeps';
@@ -450,7 +450,7 @@ export type CliActionDepsParams = Readonly<{
   /** Exact Home-bound policy/settings snapshot owned by the runtime constructor. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   /** Authenticated narrow policy for the constructor's exact origin Session. */
-  readAgentStartPolicy?: (signal?: AbortSignal) => Promise<RequesterAgentStartPolicyV1 | null>;
+  readAgentStartPolicy?: (signal?: AbortSignal) => Promise<BoundSessionAgentStartPolicyV1 | null>;
   /** Existing Account workflow family owner, shared with notification link checks. */
   workflowAction?: ActionExecutorDeps['workflowAction'];
   /** Privately delivered requester credentials retained by the Machine custody owner. */

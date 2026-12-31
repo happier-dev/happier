@@ -89,6 +89,8 @@ import type { ManagedMachineActionIdV1, ManagedMachineActionInputV1 } from '../.
 import type { MachineReferenceCensusV1 } from '../../machines/machineReferenceCensusV1.js';
 import type { MachinePresetHttpActionIdV1, MachinePresetActionInputV1 } from '../../machines/managed/machinePresetActionsV1.js';
 import type { AgentStartContextV1, AgentStartSessionCallerV1, StampedStartV1 } from '../../account/settings/admitAgentStartV1.js';
+import type { AdmittedRestrictedSessionRunStartV1, BoundSessionHelperAdmissionV1 } from '../../sessions/creation/restrictedSessionStartValuesV1.js';
+export type { AdmittedRestrictedSessionRunStartV1 } from '../../sessions/creation/restrictedSessionStartValuesV1.js';
 import type { HomeHubLayoutActionId } from '../specs/homeHub.js';
 import type { HomeHubArtifactPortV1 } from '../../home/homeHubArtifactV1.js';
 import type { WidgetActionSurfacePortV1, WidgetActionInputResolverV1, WidgetCatalogSourceEntryV1, WidgetInstanceActionIdV1, WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
@@ -1391,6 +1393,10 @@ export type ActionExecutorContext = Readonly<{
   /** Mounted host launch provenance/correlation; never caller-supplied Action input. */
   executionRunLaunchOrigin?: ExecutionRunHostLaunchOrigin;
 
+  /** The evaluated choices for the exact attached Session, supplied by its daemon authority. */
+  sessionHelperAdmissionV1?: BoundSessionHelperAdmissionV1;
+  admittedRestrictedSessionRunStart?: AdmittedRestrictedSessionRunStartV1;
+
   /** Host-resolved caller, baseline and roles; never accepted from Action input. */
   agentStartContext?: AgentStartContextV1;
   /** The bound Session's retained requester sign-in may start its Crew rows as local Runs. */
@@ -1849,6 +1855,7 @@ type ExecutionRunActionOptions = Readonly<{
   /** Absolute host-admitted delegation depth, never public Run input. */
   workDepth?: number;
   workCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
+  admittedRestrictedSessionRunStart?: AdmittedRestrictedSessionRunStartV1;
   startedCrewRow?: StartedCrewRowV1;
   startedCrewRole?: ResolvedRoleV1;
   /** The admitted starter of this Run, never part of the public Run request. */
