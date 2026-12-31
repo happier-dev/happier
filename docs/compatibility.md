@@ -22693,3 +22693,19 @@ it. The schema is strict: update the 0.3 Home, App, CLI and SDK together. An ear
 reader refuses the access of a Session that has the field. Requests without
 `accessProjectionVersion=1` no longer carry `audienceContext`, because that projection
 leaves Teams out. 0.2 isn't affected.
+
+## Documents in a posted Task result (unreleased 0.3)
+
+A posted Task result names each document it brought back as a `reference` part of the
+kind `happier.artifactEdition`. An earlier 0.3 App that doesn't know this kind shows a
+titled card that opens nothing; the words and the Task card stay readable. Update the
+0.3 App to open the document. When the Home is too old to copy the documents for the
+readers, the result is posted without them. No database step is required.
+
+## A question with a set of photos (unreleased 0.3)
+
+Publishing a Design that is a set of photos sends the asking person's `sharerName`, and
+opening Share from its photos page sends `photoCount`. Both requests are strict: a
+computer with an earlier 0.3 Design plugin refuses to publish a set until it restarts,
+and an App tab from before refuses that Share until it is reloaded. Nothing is lost.
+Other Designs and their links send neither field. 0.2 isn't affected.
