@@ -57,6 +57,7 @@ import { TriageLinkEntryToSessionInputV1Schema } from '../actions/sessionLinksPr
 import { AgentsBackendsListOutputSchema } from '@happier-dev/protocol/actions/agentBackendInventory';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { OpenNewSessionOptions, OpenNewSessionRequest, PluginUiActionExecutionOptions } from '@happier-dev/plugin-sdk/ui';
+import { makeTodoGiveBackTakeKeyV1 } from '@happier-dev/plugin-sdk/protocol';
 
 type TestAccountActionContext = PluginAccountActionContext & Readonly<{ ui: PluginClientActionUi }>;
 
@@ -2288,7 +2289,7 @@ describe('configured action execution through the shared Session owner', () => {
         expect(invoker.callsFor('session.message.send')).toHaveLength(0);
         expect(takes).toEqual(mode === 'ask' ? [] : [{
             taskId: entryRef.entryId, expectedVersion: take.expectedVersion, state: 'started',
-            claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: delivery.idempotencyKey },
+            claim: { kind: 'take', attemptBinding: taskClaim.attempt, replaceAttempt: take.replaceAttempt, takeKey: makeTodoGiveBackTakeKeyV1(delivery.idempotencyKey) },
         }]);
         if (mode === 'refused') {
             expect(effects).toEqual(['take']);
