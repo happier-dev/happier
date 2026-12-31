@@ -97,6 +97,18 @@ describe('migrateAccountEncryptionMode', () => {
         && error.status === status && error.message === t(messageKey) && error.requestId === 'migration-request');
   });
 
+  it('retains an unrecognized Home refusal code for the App diagnostics', async () => {
+    const response = jsonResponse({ error: 'quota_exceeded', budget: 'unknown' }, 413);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
+    await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
+      .rejects.toSatisfy((error: unknown) => error instanceof HappyError
+        && error.code === 'quota_exceeded'
+        && error.status === 413
+        && error.message === t('settingsAccount.encryptionUpdateFailed')
+        && error.requestId === 'migration-request');
+  });
+
   it.each([
     { name: 'the Home refusing opt-out', request: PLAIN_REQUEST, body: { error: 'not_found' },
       code: 'not_found', message: 'Encryption opt-out is not enabled on this server' },

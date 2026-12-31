@@ -131,7 +131,9 @@ export function accountEncryptionMigrationResponseError(
     });
   }
 
-  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server', requestId });
+  const responseError = data !== null && typeof data === 'object' && 'error' in data ? data.error : undefined;
+  const code = typeof responseError === 'string' ? responseError : undefined;
+  return new HappyError('Failed to update encryption setting', false, { status, kind: 'server', requestId, code });
 }
 
 export async function migrateAccountEncryptionMode(

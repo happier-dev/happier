@@ -122,7 +122,9 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
         }
         const intent = inputRef.current?.intent ?? props.intent;
         if (auth.kind !== 'authenticated') {
-            await props.onResult(auth);
+            // Keep an authentication refusal on the key form so its owner can present the
+            // recovery-key sentence before a host observes any terminal continuation.
+            if (auth.kind !== 'failed' || props.mode === 'provision') await props.onResult(auth);
             return auth;
         }
         if (props.isCurrent?.() === false) {
