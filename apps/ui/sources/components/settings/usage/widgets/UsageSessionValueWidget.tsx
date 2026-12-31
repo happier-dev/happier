@@ -45,12 +45,18 @@ const SCATTER_AGENT_SLOTS = 3;
 
 /** The least y the plot's scale reaches, so a handful of kept lines keep a readable scale. */
 const LINES_SCALE_FLOOR = 10;
-/** A round top for the kept-lines scale: the first of 1, 2, 4, 5 or 8 times a power of ten that holds every point. */
-function linesScaleTop(largest: number): number {
-  const reach = Math.max(LINES_SCALE_FLOOR, largest);
-  const power = 10 ** Math.floor(Math.log10(reach));
-  return ([1, 2, 4, 5, 8].find(step => step * power >= reach) ?? 10) * power;
+/** A round top for a scale: the first of 1, 2, 4, 5 or 8 times a power of ten that holds every point. */
+function scaleTop(largest: number): number {
+  const power = 10 ** Math.floor(Math.log10(largest));
+  return ([1, 2, 4, 5, 8].find(step => step * power >= largest) ?? 10) * power;
 }
+/** The amount axis in four even steps (lab d2work "$0 · $10 · $20 · $30 · $40"): cents only where a step has some. */
+const AMOUNT_AXIS_STEPS = [0, 0.25, 0.5, 0.75, 1];
+const formatAmountTick = (value: number, currency: string | undefined) => {
+  if (currency === undefined) return formatLinesTick(value);
+  const digits = Number.isInteger(value) ? 0 : value < 0.1 ? 4 : 2;
+  return formatWithCachedNumberFormatter(value, undefined, { style: 'currency', currency, minimumFractionDigits: Math.min(digits, 2), maximumFractionDigits: digits });
+};
 const formatLines = (value: number) => formatWithCachedNumberFormatter(value);
 const formatLinesTick = (value: number) =>
   formatWithCachedNumberFormatter(value, undefined, { notation: 'compact', maximumFractionDigits: 1 });
@@ -193,7 +199,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
         const usedSlots = slots.filter(agentId => plot.rows.some(row => slotOf(row) === agentId));
         const costliest = plot.rows.reduce((best, row) => row.amount > best.amount ? row : best);
         const fullest = plot.rows.reduce((best, row) => row.linesKept.lines > best.linesKept.lines ? row : best);
-        const top = linesScaleTop(fullest.linesKept.lines);
+        const top = scaleTop(Math.max(LINES_SCALE_FLOOR, fullest.linesKept.lines));
+        const amountTop = costliest.amount > 0 ? scaleTop(costliest.amount) : null;
         return (
         <OutcomeScatter
           key={plot.key}
@@ -209,7 +216,8 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
           size="full"
           formatX={value => captioned(value, plot.moneyBasis)}
           formatY={count => t('usage.board.work.linesKeptCount', { count, lines: formatLines(count) })}
-          xDomain={costliest.amount > 0 ? [0, costliest.amount] : undefined}
+          xDomain={amountTop === null ? undefined : [0, amountTop]}
+          xTicks={amountTop === null ? undefined : AMOUNT_AXIS_STEPS.map(step => ({ value: step * amountTop, label: formatAmountTick(step * amountTop, plot.moneyBasis?.currency) }))}
           yDomain={[0, top]}
           yTicks={[0, top / 2, top].map(value => ({ value, label: formatLinesTick(value) }))}
           rate={plot.medianPerLine === null || plot.medianPerLine === 0 ? undefined

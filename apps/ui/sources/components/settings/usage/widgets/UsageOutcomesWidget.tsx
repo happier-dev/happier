@@ -6,6 +6,7 @@ import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { ChartDatum, HappierDataMetric, HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import type { UsageSessionToMerge } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatTokenCountLong } from '@/utils/format/usageNumbers';
@@ -44,9 +45,13 @@ import { UsageShippedStyleBody } from './UsageChartStyleBodies';
 import { usageStyleCardName } from './usageRhythmStyle';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
-/** Open to merged, from the host's own two timestamps; absent when either was not reported. */
-function mergedIn(row: UsageWorkOutcomeRow, formatDuration = formatUsageOpenTime): string | null {
-  const duration = usageWorkMergeDurationMs(row.outcome.pullRequest);
+/**
+ * How long a PR took to its merge: from its first Session, as the figure and the chart beside it count. A PR whose start
+ * isn't known says no time then; where none is known, each says open to merged, from the host's own two timestamps.
+ */
+function mergedIn(row: UsageWorkOutcomeRow, sessionToMerge: UsageSessionToMerge | undefined, formatDuration = formatUsageOpenTime): string | null {
+  const days = sessionToMerge?.rows.find(({ key }) => key === row.key)?.days;
+  const duration = days !== undefined ? days * DAY_MS : sessionToMerge ? null : usageWorkMergeDurationMs(row.outcome.pullRequest);
   return duration === null ? null : t('usage.board.work.mergedIn', { duration: formatDuration(duration) });
 }
 
@@ -196,7 +201,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
   const { theme: appTheme } = useUnistyles();
   const { fontSize, lineHeight } = usePageRowMetrics('list').subtitle;
   const read = useUsageWork(props.slice, props.query, props.serverId, { captionsBasis: true, shortMoney: true });
-  const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession } = read;
+  const { summary: projected, format, cell, datum, basisToSay, captioned, sessionLabel, navigateSession, sessionToMerge } = read;
   // The presentation owner mounted facts only after admitting this Work population.
   const summary = projected!;
   const disclosures = useUsageWorkDisclosures(summary.outcomes.map(row => ({
@@ -283,7 +288,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             rows: group.rows.map((row) => {
               const pullRequest = row.outcome.pullRequest;
               // "merged in 3 min" already says the state, so the line names it once (lab fidelity D12).
-              const merged = mergedIn(row);
+              const merged = mergedIn(row, sessionToMerge);
               return {
                 id: row.key,
                 value: row.amount,
@@ -303,7 +308,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             renderRow: (ranked, visual) => {
               const row = byKey.get(ranked.id)!;
               const testID = `${props.testID}.pr.${row.key}`;
-              const merged = mergedIn(row, formatUsageDuration);
+              const merged = mergedIn(row, sessionToMerge, formatUsageDuration);
               return (
                 <UsageWorkDisclosure
                   expanded={disclosures.isOpen(row.key)}

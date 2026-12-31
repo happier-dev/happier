@@ -63,6 +63,8 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   trackOpacity: 0.08,
   /** A context band behind a whole bucket (weekends): half a track, so it groups days without reading as data. */
   bucketShadeOpacity: 0.04,
+  /** The quiet ground behind a table's part rows (a Project's branches, lab d2work). */
+  subRowShadeOpacity: 0.02,
   proportionOpacity: 0.45,
   /** A legend's swatch beside each series name, and its corner (a chart legend, the hosted HTML kit's legend). */
   legendSwatchPx: 8,

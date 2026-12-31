@@ -52,6 +52,8 @@ export type OutcomeScatterProps = Readonly<{
   rate?: OutcomeScatterRate;
   /** Supplied y readings drawn as gridlines, each named beside the plot. */
   yTicks?: readonly Readonly<{ value: number; label: string }>[];
+  /** Supplied x readings in place of the domain's two ends, each named under its place on the axis. */
+  xTicks?: readonly Readonly<{ value: number; label: string }>[];
   /** What each supplied point colour stands for; the caller owns the grouping and its words. */
   legend?: readonly Readonly<{ id: string; label: string; color: string }>[];
   /** The x domain's own exact wording (money); it replaces the generic number on the axis, rows and guides. */
@@ -323,10 +325,21 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
           keyboard={keyboardHit ? { hit: { ...keyboardHit, testID: props.testID ? `${props.testID}-select` : undefined }, move: moveKeyboardHit,
             selected: selectedId === keyboardHit.key, nativeAdjustable: nativeTarget !== undefined } : undefined} /> : null}
       </View>
-      <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', justifyContent: 'space-between', paddingLeft: yTickWidth }}>
+      {props.xTicks?.length ? <View aria-hidden importantForAccessibility="no-hide-descendants"
+        style={{ height: captionLine, marginLeft: ring / 2 + yTickWidth, marginRight: ring / 2 }}>
+        {props.xTicks.map((tick) => {
+          const at = resolveHappierDataDomainFraction(tick.value, ...xDomain);
+          // A box of one column width around the reading's place; the two ends stay inside the plot.
+          return at === null ? null : <View key={tick.value} style={{ position: 'absolute', top: 0,
+            ...(at === 0 ? { left: 0 } : at === 1 ? { right: 0 } : { left: `${(at - 0.125) * 100}%`, width: '25%' }) }}>
+            <HappierText testID={props.testID ? `${props.testID}-x-tick-${tick.value}` : undefined} numberOfLines={1} tabularNumbers
+              style={{ ...text.caption, textAlign: at === 0 ? 'left' : at === 1 ? 'right' : 'center' }}>{tick.label}</HappierText>
+          </View>;
+        })}
+      </View> : <View aria-hidden importantForAccessibility="no-hide-descendants" style={{ flexDirection: 'row', justifyContent: 'space-between', paddingLeft: yTickWidth }}>
         <HappierText style={{ ...text.caption, flexShrink: 1 }} numberOfLines={1} tabularNumbers>{formatX(xDomain[0])}</HappierText>
         <HappierText style={{ ...text.caption, flexShrink: 1, textAlign: 'right' }} numberOfLines={1} tabularNumbers>{formatX(xDomain[1])}</HappierText>
-      </View>
+      </View>}
       <HappierText style={{ ...text.caption, paddingLeft: yTickWidth }}>{props.xLabel}</HappierText>
     </View> : null}
     {layout.showPlot && (props.legend?.length || rateLine) ? <View testID={props.testID ? `${props.testID}-legend` : undefined}

@@ -9,7 +9,7 @@ import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPrese
 import { t } from '@/text';
 import { usageOtherColor } from '../usageAccent';
 import type { UsageBodyProps } from './usageBodyKit';
-import { usageChartValuesLabels, useUsageChartHost } from './usageChartHost';
+import { usageChartDayLabel, usageChartValuesLabels, useUsageChartHost } from './usageChartHost';
 import { formatUsageElapsedLong } from './usageHowYouWorkPresentation';
 import type { useUsageWork } from './useUsageWork';
 import type { UsageWorkOutcomeRow } from './usageWorkPresentation';
@@ -58,11 +58,10 @@ function readMergeStory(slice: Pick<UsageQueryResultSlice, 'work' | 'accounting'
 /** Day names on the page's own calendar; a pull request merged the day it began says the two times instead. */
 function mergeTicks(startMs: number, endMs: number, offset: number): UsageSessionToMergeModel['ticks'] {
   const { bucketEndMs } = resolveUsageBucketBounds('day', startMs, offset);
-  const label = (atMs: number, options: Intl.DateTimeFormatOptions) => ({ atMs, label: formatUsageCalendarDate(atMs, offset, options) });
-  if (endMs < bucketEndMs) return [startMs, endMs].map(atMs => label(atMs, { hour: 'numeric', minute: '2-digit' }));
-  const day = { weekday: 'short', day: 'numeric' } as const;
-  const days = [label(startMs, day)];
-  for (let atMs = bucketEndMs; atMs <= endMs; atMs += DAY_MS) days.push(label(atMs, day));
+  if (endMs < bucketEndMs) return [startMs, endMs].map(atMs => ({ atMs, label: formatUsageCalendarDate(atMs, offset, { hour: 'numeric', minute: '2-digit' }) }));
+  const day = (atMs: number) => ({ atMs, label: usageChartDayLabel(atMs, offset) });
+  const days = [day(startMs)];
+  for (let atMs = bucketEndMs; atMs <= endMs; atMs += DAY_MS) days.push(day(atMs));
   return days;
 }
 

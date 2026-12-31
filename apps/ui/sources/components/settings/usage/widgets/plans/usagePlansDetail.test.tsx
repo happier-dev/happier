@@ -920,7 +920,8 @@ it('draws each ended week as a dot under a plan with its verdict, and says quiet
   expect(verdict('roomy')).toBe(words(t('usage.board.plans.fitRoomy'), t('usage.board.plans.fitNeverAbove', { percent: '50%' })));
   expect(verdict('big')).toBe(words(t('usage.board.plans.fitTooBig'), t('usage.board.plans.fitPeak', { percent: '10%' })));
   // Two of three weeks ran out: the count alone, no advice the lab has no rule for.
-  expect(verdict('small')).toBe(t('usage.board.plans.fitCappedWeeks', { count: 2, total: 3 }));
+  const fact = t('usage.board.plans.fitCappedWeeks', { count: 2, total: 3 });
+  expect(verdict('small')).toBe(fact.charAt(0).toLocaleUpperCase() + fact.slice(1));
   expect([dots('fits'), dots('roomy'), dots('big'), dots('new')]).toEqual([3, 3, 2, 0]);
   expect(String(screen.findHostByTestId('fit.plan.new.fit.insufficient')!.props.children)).toContain(t('usage.board.plans.fitNoneEnded'));
 });

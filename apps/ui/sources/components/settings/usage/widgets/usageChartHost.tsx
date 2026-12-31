@@ -147,6 +147,13 @@ export const usageChartValuesLabels = (): UsageChartValuesLabels => ({
   hide: t('usage.board.charts.hideValues'),
 });
 
+/** "Mon 7". US English alone turns the pair round ("7 Mon"); every other language keeps its own order. */
+export function usageChartDayLabel(atMs: number, offset: number): string {
+  const text = (options: Intl.DateTimeFormatOptions) => formatUsageCalendarDate(atMs, offset, options);
+  return getAppFormattingLocale().startsWith('en') ? `${text({ weekday: 'short' })} ${text({ day: 'numeric' })}`
+    : text({ weekday: 'short', day: 'numeric' });
+}
+
 /** "Jul", "Tue 18 Aug", "13 Jul", "Mon 7" on the query's own calendar. */
 export function usageChartDateLabels(
   query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>,
@@ -168,12 +175,7 @@ export function usageChartDateLabels(
         offset,
         { day: 'numeric', month: 'short' },
       ),
-    weekday: (date: string) => {
-      const text = (options: Intl.DateTimeFormatOptions) => formatUsageCalendarDate(at(date), offset, options);
-      // US English alone turns the pair round ("7 Mon"); every other language keeps its own order.
-      return getAppFormattingLocale().startsWith('en') ? `${text({ weekday: 'short' })} ${text({ day: 'numeric' })}`
-        : text({ weekday: 'short', day: 'numeric' });
-    },
+    weekday: (date: string) => usageChartDayLabel(at(date), offset),
   };
 }
 

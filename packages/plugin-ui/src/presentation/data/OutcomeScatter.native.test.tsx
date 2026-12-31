@@ -54,6 +54,20 @@ it.each([false, true])('leaves two overlapping axis targets to Exact values (rev
   expect(text).toEqual(expect.arrayContaining(['On axis', 'Near axis']));
 });
 
+it('names the supplied x readings under the axis in place of the domain\u2019s two ends', () => {
+  const scatter = (xTicks?: { value: number; label: string }[]) => <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+    <OutcomeScatter theme={theme} testID="axis" label="Samples" xLabel="Cost" yLabel="Lines" xDomain={[0, 40]} yDomain={[0, 100]}
+      formatX={value => `USD ${value}`} xTicks={xTicks} geometry={{ width: 320, height: 200 }}
+      points={[{ id: 'first', label: 'First', x: 1, y: 10 }, { id: 'second', label: 'Second', x: 38, y: 90 }]} />
+  </HappierUiPlatformProvider>;
+  act(() => { renderer = create(scatter()); });
+  const text = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
+  expect(text()).toEqual(expect.arrayContaining(['USD 0', 'USD 40']));
+  act(() => renderer!.update(scatter([0, 10, 20, 30, 40].map(value => ({ value, label: `$${value}` })))));
+  expect(text()).toEqual(expect.arrayContaining(['$0', '$10', '$20', '$30', '$40']));
+  expect(text()).not.toContain('USD 40');
+});
+
 it('draws the supplied y readings and one line at the supplied rate, named in the legend', () => {
   const scatter = (rate?: { yPerX: number; label: string }) => <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
     <OutcomeScatter theme={theme} testID="rate" label="Samples" xLabel="Cost" yLabel="Lines" xDomain={[0, 10]} yDomain={[0, 100]}

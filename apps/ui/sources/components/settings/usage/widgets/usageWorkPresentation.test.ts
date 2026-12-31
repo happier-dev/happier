@@ -632,6 +632,21 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(independent.unallocated).toBe(3);
     expect(summarize(allocate({ contributions: [unknown, free, known, partlyPriced], evidence: [] }), { metric: 'tokens', costBasis: 'reported' }).total).toBe(56);
   });
+  it('leaves an amount unknown where an engine total of zero stands beside turns without a price', () => {
+    const turn = { ...contribution('turn', 's1', 't1'), cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD', costSource: 'none' as const } };
+    const engineTotal = { ...contribution('engine-total', 's1', 't1'),
+      cost: { reportedUsd: 0, estimatedUsd: 0, invoiceUsd: null, currency: 'USD', costSource: 'provider_reported_api_equivalent' as const } };
+    const work = allocate({ contributions: [turn, engineTotal], evidence: [] });
+    for (const costBasis of ['auto', 'api_equivalent'] as const) {
+      const summary = summarize(work, { metric: 'cost', costBasis });
+      expect([summary.total, summary.sessions[0]?.amount, summary.projects[0]?.amount, summary.agents[0]?.amount, summary.flow[0]?.amount])
+        .toEqual([null, null, null, null, null]);
+      expect(summarizeSession(work, { metric: 'cost', costBasis }, 's1').turns.map(row => row.amount)).toEqual([null]);
+    }
+    // The same total beside a priced turn still adds up to what is known.
+    expect(summarize(allocate({ contributions: [turn, engineTotal, contribution('priced', 's1', 't2')], evidence: [] }),
+      { metric: 'cost', costBasis: 'auto' }).total).toBe(3);
+  });
   it('keeps allocated plus every unallocated reason equal to the admitted total, per metric and cost basis', () => {
     // s1 links two turns to two PRs; s2 links one turn to two PRs (ambiguous); s3 has no evidence; one row has no turn.
     const work = allocate({

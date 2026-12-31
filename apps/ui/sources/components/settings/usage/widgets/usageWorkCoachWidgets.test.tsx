@@ -2680,6 +2680,9 @@ describe('Work and Coach widget bodies', () => {
     );
     const scatter = screen.findByType(OutcomeScatter).props;
     expect(scatter.points).toMatchObject([{ id: 's1', x: 6, y: 60 }, { id: 's2', x: 3, y: 300 }]);
+    // A round amount axis in four even steps, its zero without cents (lab d2work).
+    expect(scatter.xDomain).toEqual([0, 8]);
+    expect(scatter.xTicks!.map((tick: { label: string }) => tick.label)).toEqual(['$0', '$2', '$4', '$6', '$8']);
     // The person's own median rate: half way between a tenth and a hundredth of a dollar a line.
     expect(1 / scatter.rate!.yPerX).toBeCloseTo(0.055);
     // Both ends by name, on amounts and words alone; the uncompared Session waits in the whole list.
@@ -3765,17 +3768,47 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
       const chart = part.findAllByType(UsageSessionToMerge)[0]!;
       expect(chart.props.model).toMatchObject({ startMs: 2 * DAY, sessions: [{ id: 's1' }],
         opened: { atMs: 3 * DAY }, merged: { atMs: 4 * DAY } });
+      expect(chart.props.model.ticks.map((tick: { label: string }) => tick.label)).toEqual(['Sat 3', 'Sun 4', 'Mon 5']);
       expect(part.getTextContent()).toContain('#2471');
 
       const whole = await show(read({ evidence: merged, sessionStarts: [start('s1', 2.4), start('s2', 1)] }));
       expect(figure(whole)).toMatchObject({ value: '2.3 d', caption: t('usage.board.work.sessionToMergeCaption') });
       expect(whole.findAllByType(ChartDatum).some(node => node.props.testID === 'bought.bought.sessionToMerge.detail')).toBe(false);
 
+      // Cost per PR counts from the first Session too, so its line and the chart beside it name one time.
+      const line = (screen: Awaited<ReturnType<typeof show>>, number: number) => String(screen.findAllByType(RankedRows)
+        .find(rows => rows.props.testID === 'outcomes.prs')?.props.rows.find((row: { label: string }) => row.label.includes(`#${number}`))?.annotation);
+      const mergedIn = (days: number) => t('usage.board.work.mergedIn', { duration: t('usage.board.howYouWork.durationDaysShort', { days: String(days) }) });
+      expect(line(part, 2471)).toContain(mergedIn(2));
+      expect(line(whole, 2480)).toContain(mergedIn(3));
+      // Beside such times, one counted from the opening would read as the same measure.
+      expect(line(part, 2480)).not.toContain(mergedIn(1));
+
       const none = await show(read({ evidence: merged }));
+      expect(line(none, 2471)).toContain(mergedIn(1));
       expect(figure(none)).toBeUndefined();
       expect(none.findAllByType(UsageSessionToMerge)).toHaveLength(0);
       expect(none.getTextContent()).not.toContain(t('usage.board.work.sessionToMerge'));
     });
+  });
+
+  it('says a branch\u2019s kept lines as one number, and its amount as its cost (lab d2work)', async () => {
+    const keptBy = async (rows: ReturnType<typeof keptLines>[]) => {
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+        <UsageProjectLedgerWidget {...props} slice={withFixtureWorkAccounting({ ...slice,
+          work: allocateFixtureWork({ contributions, evidence: [evidence('s1', 't1', 2493)], branchEvidence: rows }) })} id="usage_project_ledger" testID="ledger" />
+      </WidgetPresentationProvider>);
+      const { columns, rows: cells } = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.branches')!.props;
+      expect(columns.at(-1)!.label).toBe(t('usage.cost'));
+      return cells[0]![columns.findIndex((column: { label: string }) => column.label === t('usage.board.work.linesKept'))];
+    };
+    const [first, second] = [keptLines('s1', 't1', 'd', 60), keptLines('s2', 't2', 'e', 300)];
+    // Two commits against the branch's own head add up; one compared with something else never joins them.
+    expect(await keptBy([first, second])).toBe(360);
+    expect(await keptBy([first, { ...second, retainedChange: { ...second.retainedChange, targetSha: 'f'.repeat(40) } }])).toBe(60);
+    expect(await keptBy([first, { ...second, retainedChange: { ...second.retainedChange, status: 'partial' as const } } as typeof second]))
+      .toBe(`360 · ${t('usage.board.work.linesKeptPartial')}`);
   });
 
   it('names the computer beside a branch only where two rows would read the same', async () => {

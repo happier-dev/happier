@@ -1,7 +1,7 @@
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, createUsageSelectedCostFold, readUsageSelectedCostOperand, resolveUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
+import { projectUsageCostBucket, projectUsageSelectedCostBucket, readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -65,7 +65,7 @@ export function usageWorkContributionAmount(
 ): number | null {
   const contribution = allocation.contribution;
   return basis.metric === 'cost'
-    ? resolveUsageCostBasis(contribution.cost, basis.costBasis)?.amountUsd ?? null
+    ? projectUsageCostBucket(contribution.cost, basis.costBasis).amountUsd
     : resolveUsageMeasuredTokens(contribution.tokens).total;
 }
 
@@ -474,11 +474,11 @@ function finishAmounts(amounts: Iterable<AmountAccumulator>, basis: UsageWorkAmo
       target.tokensFromParts = measured.fromParts;
       continue;
     }
-    const selected = target.costAccumulator
-      ? target.costAccumulator.value().selected
-      : resolveUsageCostBasis(aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis), basis.costBasis);
-    target.amount = selected?.amountUsd ?? null;
-    target.moneyBasis = selected ? { kind: selected.kind, currency: selected.currency } : null;
+    const { amountUsd, basis: selected } = target.costAccumulator
+      ? projectUsageSelectedCostBucket(target.costAccumulator.value())
+      : projectUsageCostBucket(aggregateUsageContributionCosts(target.contributions ?? [], basis.costBasis), basis.costBasis);
+    target.amount = amountUsd;
+    target.moneyBasis = selected && amountUsd !== null ? { kind: selected.kind, currency: selected.currency } : null;
   }
 }
 
@@ -929,6 +929,17 @@ function sessionLinesKept(targets: Iterable<ReadonlyMap<string, SessionRetainedC
   return kept;
 }
 
+/** One branch's kept lines by the same rule: against its own head where that was compared, else its fullest target. */
+export function usageWorkBranchLinesKept(row: Pick<UsageWorkBranchRow, 'branch' | 'retainedChanges'>): UsageWorkSessionRow['linesKept'] {
+  const targets = new Map<string, Map<string, SessionRetainedChange>>();
+  for (const { commitSha, ...change } of row.retainedChanges) {
+    const commits = targets.get(change.targetSha) ?? new Map<string, SessionRetainedChange>();
+    targets.set(change.targetSha, commits.set(commitSha, change));
+  }
+  const atHead = targets.get(row.branch.branch.headSha);
+  return sessionLinesKept(atHead ? [atHead] : targets.values());
+}
+
 export type UsageWorkSessionAutopsy = UsageWorkIdentities & Readonly<{
   turns: readonly UsageWorkTurnRow[];
   outcomes: readonly UsageWorkOutcome[];
@@ -957,18 +968,19 @@ function groupUsageWorkTurns(
   }
   return [...groups.values()].flatMap((parts): UsageWorkTurnRow[] => {
     const first = parts[0]!;
-    let selected: ReturnType<typeof resolveUsageCostBasis> = null;
+    let selected: ReturnType<typeof projectUsageCostBucket> | null = null;
     if (basis.metric === 'cost') {
       if (hasReportedTotalScope) {
-        selected = resolveUsageCostBasis(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis);
+        selected = projectUsageCostBucket(aggregateUsageContributionCosts(parts.map(part => contributionOf(part.contributionId)), basis.costBasis), basis.costBasis);
       } else {
         const accumulator = createUsageCostPartitionAccumulator(createEmptyUsageCost(), basis.costBasis, createEmptyUsageCost);
         for (const part of parts) accumulator.add(contributionOf(part.contributionId).cost);
-        selected = resolveUsageCostBasis(accumulator.value(), basis.costBasis);
+        selected = projectUsageCostBucket(accumulator.value(), basis.costBasis);
       }
     }
     const measured = basis.metric === 'cost' ? null : measureTokens(parts.map(part => contributionOf(part.contributionId)));
     const amount = measured ? measured.total : selected?.amountUsd ?? null;
+    const moneyBasis = amount === null ? null : selected?.basis ?? null;
     if (first.turnId === null && amount === 0) return [];
     const unique = <T,>(values: readonly T[]) => [...new Set(values)];
     const withOutcome = parts.find(part => part.outcome !== null);
@@ -976,7 +988,7 @@ function groupUsageWorkTurns(
       ...first,
       contributionIds: parts.map(part => part.contributionId),
       amount,
-      moneyBasis: selected ? { kind: selected.kind, currency: selected.currency } : null,
+      moneyBasis: moneyBasis && { kind: moneyBasis.kind, currency: moneyBasis.currency },
       tokensFromParts: measured?.fromParts ?? false,
       outcome: withOutcome?.outcome ?? null,
       reason: withOutcome?.reason ?? first.reason,

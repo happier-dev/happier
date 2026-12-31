@@ -369,7 +369,8 @@ export function HappierDataRows(props: HappierDataRowsProps) {
                     trackColor={props.proportionAppearance?.trackColor ?? props.theme.colors.text}
                     trackOpacity={props.proportionAppearance?.trackColor ? undefined : HAPPIER_DATA_METRICS.trackOpacity} />}</View>
                 <View style={{ minWidth: besideAmountWidth, flexShrink: 0, alignItems: 'flex-end' }}>{amountTarget}</View>
-                {props.rowShares ? <View style={{ width: inkWidth(['100%']), flexShrink: 0 }}>{shareInk}</View> : null}
+                {/* One figure more than "100%": the percent sign is wider than a digit, and some languages set a space before it. */}
+                {props.rowShares ? <View style={{ width: inkWidth(['100 %']), flexShrink: 0 }}>{shareInk}</View> : null}
               </View>
               {factsLine}
             </> : props.amountAside ? <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: props.theme.spacing.medium }}>
@@ -580,9 +581,10 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
       accessibilityLabel={rowLabel}
       testID={props.testID ? `${props.testID}-row-${rowIndex}` : undefined}
       style={{ flexDirection: 'row', ...(lead ? { alignItems: 'center' as const } : {}), columnGap: HAPPIER_DATA_METRICS.columnGapPx,
-        paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx, ...(rowIndex < props.rows.length - 1 ? divider : {}),
-        ...(sub ? { backgroundColor: props.theme.colors.control } : {}) }}
+        paddingVertical: HAPPIER_DATA_METRICS.cellPaddingVerticalPx, ...(rowIndex < props.rows.length - 1 ? divider : {}) }}
     >
+      {sub ? <View pointerEvents="none" style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0,
+        backgroundColor: props.theme.colors.text, opacity: HAPPIER_DATA_METRICS.subRowShadeOpacity }} /> : null}
       {visible.map((index, position) => {
         const value = row[index];
         if (position === 0) {

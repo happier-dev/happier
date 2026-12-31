@@ -32,7 +32,7 @@ import { UsageWorkFlowBody } from './UsageWorkFlowBody';
 import { USAGE_WORK_FLOW_STYLE_NAME } from './usageRhythmStyle';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
-import { readUsageWorkPullRequestState, usageWorkAmountPer } from './usageWorkPresentation';
+import { readUsageWorkPullRequestState, usageWorkAmountPer, usageWorkBranchLinesKept } from './usageWorkPresentation';
 import type {
   UsageWorkBranchRow,
   UsageWorkIdentities,
@@ -151,7 +151,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   const compactFormat = (value: number) => props.query.metric === 'cost' && summary.moneyBasis
     ? formatUsageCostShort(value, summary.moneyBasis.currency) : format(value);
   const metricLabel = props.query.metric === 'cost' ? t('usage.cost') : t('usage.tokens');
-  // The tables end in what the work was worth (lab d2work); tokens keep their own word.
+  // Projects end in what the work was worth, Branches in what it cost (lab d2work); tokens keep their own word.
   const worthLabel = props.query.metric === 'cost' ? t('usage.board.work.worthColumn') : metricLabel;
   // Usage with no Session behind it is said for what it is; "0 sessions" reads as a contradiction beside its amount.
   const sessionsLine = (count: number) => count === 0 ? t('usage.board.work.noSessionLine') : t('usage.board.work.sessionCount', { count });
@@ -277,15 +277,13 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
     { label: perSessionLabel, trailing: true },
     { label: t('usage.board.work.prColumn'), tag: true, trailing: true },
     { label: t('usage.board.work.linesKept'), trailing: true, quiet: true },
-    { label: worthLabel, proportion: true, quiet: false },
+    { label: metricLabel, proportion: true, quiet: false },
   ];
-  // The lines a branch added and still has, as one number; its removals and the commits compared open with the row. Several
-  // comparisons have no one number, so they are all said.
+  // The lines a branch added and still has, as one number; its removals and the commits compared open with the row.
   const branchKept = (row: UsageWorkBranchRow) => {
-    const atHead = row.retainedChanges.filter(change => change.targetSha === row.branch.branch.headSha);
-    const kept = row.retainedChanges.length === 1 ? row.retainedChanges[0]! : atHead.length === 1 ? atHead[0]! : null;
-    if (!kept) return usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha);
-    return kept.status === 'partial' ? `${formatWithCachedNumberFormatter(kept.addedLines)} · ${t('usage.board.work.linesKeptPartial')}` : kept.addedLines;
+    const kept = usageWorkBranchLinesKept(row);
+    if (!kept) return '';
+    return kept.partial ? `${formatWithCachedNumberFormatter(kept.lines)} · ${t('usage.board.work.linesKeptPartial')}` : kept.lines;
   };
   const branchTableCells = (row: UsageWorkBranchRow) => [
     usageWorkBranchName(row.branch.branch.ref),
@@ -374,6 +372,9 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             density="compact"
             showProportionShares={false}
             valueFormatter={format}
+            // One form for a pull request's amount everywhere in Work (lab d2work-P "Cost per PR").
+            amountAside
+            proportionColors={prs.rows.map(() => usageAmountBarFill(appTheme))}
             rowIds={prs.rows.map((outcome) => outcome.key)}
             rowTitles={prs.rows.map((outcome) => usageWorkPullRequestTitleParts(outcome.outcome.pullRequest))}
             rowLeads={prs.rows.map((outcome) => (

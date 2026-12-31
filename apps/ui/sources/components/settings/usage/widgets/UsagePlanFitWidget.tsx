@@ -393,7 +393,8 @@ function PlanRow(
     </Text>
   );
   // The verdict reads the drawn peaks ("Right size · capped 2 of 10 weeks"); every counted window stays in Details.
-  const verdict = planFitVerdictText(fit);
+  const fitVerdict = readUsagePlanFitVerdict(fit.peaks);
+  const verdict = planFitVerdictText(fit, fitVerdict);
   const renewalKnown = isPlanRenewalKnown(account);
   // An unknown value is a quiet reason right under the plan's name, never a lone dash at the far edge.
   const secondary = [
@@ -409,7 +410,9 @@ function PlanRow(
   const wide = !props.compact && (presentation?.geometry?.width ?? 0) >= FIT_ONE_LINE_FROM_PX;
   const fitTrack = verdict === null ? null : <>
     <PlanFitTrack peaks={fit.peaks} wide={wide} testID={`${props.testID}.peaks`} />
-    <Text style={[styles.verdict, wide ? styles.verdictWide : null, text.detail]} testID={`${props.testID}.fit`}
+    <Text style={[styles.verdict, wide ? styles.verdictWide : null, text.detail,
+      // A plan with more room than it needs is worth a look, one far too big is money lost (lab `p2fit`); one that ends anyway is neither.
+      ending ? null : fitVerdict?.size === 'too_big' ? styles.danger : fitVerdict?.size === 'roomy' ? styles.warning : null]} testID={`${props.testID}.fit`}
       accessibilityLabel={`${t('usage.board.plans.fitTitle')}: ${verdict} · ${fitText}`}>
       {[fit.weekly ? null : fitWindow, verdict].filter(Boolean).join(' · ')}
     </Text>
@@ -466,22 +469,23 @@ function PlanRow(
   );
 }
 
-/** From this width a plan's name, its peaks and its verdict share one line. */
-const FIT_ONE_LINE_FROM_PX = 640;
+/** From this width a plan's name, its peaks and its verdict share one line: half a wide page's card has it (lab `p2fit`). */
+const FIT_ONE_LINE_FROM_PX = 600;
 
 const planFitPercent = (fraction: number) => Math.min(100, Math.ceil(fraction * 100 - 1e-6));
 
 /** "Right size · capped 2 of 10 weeks", "Roomy · never above 45%", "Too big · peak 10%": the advice, then the fact it rests on. */
-function planFitVerdictText(fit: UsagePlanFit): string | null {
-  const verdict = readUsagePlanFitVerdict(fit.peaks);
+function planFitVerdictText(fit: UsagePlanFit, verdict: ReturnType<typeof readUsagePlanFitVerdict>): string | null {
   if (!verdict) return null;
   const percent = `${planFitPercent(verdict.peak)}%`;
   const fact = verdict.usedUp > 0
     ? fit.weekly ? t('usage.board.plans.fitCappedWeeks', { count: verdict.usedUp, total: verdict.total })
       : t('usage.board.plans.fitRanOut', { count: verdict.usedUp, total: verdict.total })
     : verdict.size === 'roomy' ? t('usage.board.plans.fitNeverAbove', { percent }) : t('usage.board.plans.fitPeak', { percent });
-  return [verdict.size === null ? null : t(verdict.size === 'too_big' ? 'usage.board.plans.fitTooBig'
-    : verdict.size === 'roomy' ? 'usage.board.plans.fitRoomy' : 'usage.board.plans.fitRightSize'), fact].filter(Boolean).join(' · ');
+  // Without an advice the fact opens the line, so it takes the line's capital.
+  if (verdict.size === null) return fact.charAt(0).toLocaleUpperCase() + fact.slice(1);
+  return [t(verdict.size === 'too_big' ? 'usage.board.plans.fitTooBig'
+    : verdict.size === 'roomy' ? 'usage.board.plans.fitRoomy' : 'usage.board.plans.fitRightSize'), fact].join(' · ');
 }
 
 /** Each ended window's peak as a dot over the roomy, right and nearly full zones, the newest darkest (lab `p2fit`). */
@@ -642,6 +646,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   quiet: { ...Typography.default(), color: theme.colors.text.tertiary },
   warning: { color: theme.colors.state.warning.textForeground },
+  danger: { color: theme.colors.state.danger.foreground },
   note: {
     ...Typography.default(),
     color: theme.colors.text.tertiary,
