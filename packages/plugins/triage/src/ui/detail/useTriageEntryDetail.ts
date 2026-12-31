@@ -317,6 +317,7 @@ async function readTriageEntryDetailStateThrough(
 export function useTriageEntryDetail(
   source: TriageEntryDetailInputSourceV1 | null,
   refreshGeneration = 0,
+  localTaskEdition: Readonly<{ baseVersion?: number; version?: number }> | null = null,
 ): TriageMountedEntryDetailStateV1 | null {
   const hostApi = usePluginHostApi();
   const owner = usePluginUiEphemeralSharedScope();
@@ -367,6 +368,8 @@ export function useTriageEntryDetail(
   const currentObservation = useRef(observation);
   currentObservation.current = observation;
   const snapshotVersion = observation?.snapshot.version;
+  const writtenVersion = localTaskEdition?.version;
+  const writtenFromVersion = localTaskEdition?.baseVersion;
 
   const publish = useCallback((next: TriageEntryDetailStateV1 | null): void => {
     stateOwner.current = owner;
@@ -588,12 +591,19 @@ export function useTriageEntryDetail(
       readObservation.current = { version: snapshotVersion };
       return;
     }
-    if (readObservation.current.version === snapshotVersion) return;
+    const previous = readObservation.current.version;
+    if (previous === snapshotVersion) return;
+    // Native status and field edits do not change Account connections or linked Sessions.
+    if (previous !== undefined && snapshotVersion !== undefined && snapshotVersion === writtenVersion
+      && previous === writtenFromVersion && snapshotVersion === previous + 1) {
+      readObservation.current = { version: snapshotVersion };
+      return;
+    }
     // A genuine snapshot revision change also admits same-id connection metadata refreshes.
     // Finish the current Account read before acquiring that newer projection.
     if (readPending.current) refreshAfterRead.current = true;
     else setRetryGeneration((generation) => generation + 1);
-  }, [active, snapshotVersion, readiness.pending, readiness.ready]);
+  }, [active, snapshotVersion, readiness.pending, readiness.ready, writtenVersion, writtenFromVersion]);
 
   return useMemo(() => {
     if (entryRef === undefined || sourceInstanceId === undefined) return null;

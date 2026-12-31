@@ -149,7 +149,7 @@ import { readTriageListWindowSnapshot, refreshTriageListWindow } from './window/
 import { renderSurface as renderShellSurface } from './surface.js';
 import { TriageResourceSurface } from './resourceSurface.js';
 import { renderSurface as renderEntrySessionCompanion } from './detail/sessionCompanion.js';
-import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
+import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1, triageEntryRowKey } from '../projection/listWindow.js';
 import { createTriageEphemeralSharedScopeFixture, createTriageEphemeralSharedScopeOriginFixture } from './window/ephemeralSharedScope.test-support.js';
 import { useTriageListWindow } from './window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from './window/useTriageListWindowViewDemand.js';
@@ -6506,33 +6506,102 @@ it('marks an open Task as done from its menu, which then no longer offers it', a
 });
 
 it.each([
-    { initialState: 'unstarted' as const, initialDone: false, action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
-    { initialState: 'completed' as const, initialDone: true, action: 'Open again', target: 'To do', finalState: 'unstarted' as const, finalDone: false },
-])('keeps both Task status controls moving until the $action reread settles', async ({ initialState, initialDone, action, target, finalState, finalDone }) => {
+    { initialState: 'unstarted' as const, initialDone: false, surface: 'List', action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
+    { initialState: 'unstarted' as const, initialDone: false, surface: 'Board', action: 'Mark as done', target: 'Done', finalState: 'completed' as const, finalDone: true },
+    { initialState: 'completed' as const, initialDone: true, surface: 'Task page', action: 'Open again', target: 'To do', finalState: 'unstarted' as const, finalDone: false },
+])('shows $action on $surface before the write finishes and while its reread is pending', async ({ initialState, initialDone, surface, action, target, finalState, finalDone }) => {
     const graph = await graphFixture();
+    const write = Promise.withResolvers<void>();
+    const writeStarted = Promise.withResolvers<void>();
     try {
         const { parentId: _parent, ...task } = graph.readStored('old');
         graph.rows.get('todo.old')!.value = { ...task, state: initialState, done: initialDone };
-        const page = initialState === 'completed'
-            ? await openGraphPage(graph, 'old')
-            : await openGraphPage(graph, 'old', { query: 'Existing task' });
-        if (initialState !== 'completed') await pressGraphButton(page, 'Existing task');
+        const page = await openGraphPage(graph, 'old', {
+            ...(initialState === 'completed' ? {} : { query: 'Existing task' }),
+            executeAction: async ({ action: invoked }) => {
+                if (invoked === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 || invoked === 'tasks.internal.transition') {
+                    writeStarted.resolve();
+                    await write.promise;
+                }
+                return undefined;
+            },
+        });
+        const rowKey = encodeURIComponent(triageEntryRowKey(graph.ref('old')));
+        const listStatus = (name: string) => document.querySelector(
+            `[data-testid="triage-task-order-drop:${rowKey}"] [aria-label="Change status, ${name}"]`,
+        );
+        // On the Board the passive status mark is a ring for To do and gains a check for Done.
+        const boardMark = () => document.querySelector(`[data-testid="triage-entry-row:${rowKey}:chrome"] svg`);
+        if (surface !== 'Task page') {
+            await measureFillRegion(1440);
+            if (surface === 'Board') await pressToolbarMenuItem(page, 'View', 'menuitemradio', 'Board');
+            await pressGraphButton(page, 'Existing task');
+            await vi.waitFor(() => {
+                expect(queryDetailButton('Change status, To do')).toBeDefined();
+                if (surface === 'List') expect(listStatus('To do')).not.toBeNull();
+                else expect(boardMark()?.querySelectorAll('path')).toHaveLength(0);
+            });
+        }
         await vi.waitFor(() => expect(document.body.textContent).toContain(initialState === 'completed' ? 'Done' : 'To do'));
         const release = currentHarness!.blockNextReobservation('old');
         try {
-            if (action === 'Mark as done') await pressGraphMenu(page, action);
+            let press: Promise<void>;
+            if (action === 'Mark as done') press = pressGraphMenu(page, action);
             else {
                 await pressGraphButton(page, action);
-                await writeWhatIsMissing(page);
+                press = writeWhatIsMissing(page);
             }
+            await writeStarted.promise;
+            try {
+                await vi.waitFor(async () => {
+                    if (surface === 'Task page') {
+                        expect(await page.queryByRole('button', { name: `Change status, ${target}` })).toBeDefined();
+                    } else {
+                        expect(queryDetailButton(`Change status, ${target}`)).toBeDefined();
+                        if (surface === 'List') expect(listStatus(target)).not.toBeNull();
+                        else expect(boardMark()?.querySelectorAll('path')).toHaveLength(1);
+                    }
+                });
+                expect(graph.readStored('old')).toMatchObject({ state: initialState, done: initialDone });
+            } finally { write.resolve(); }
+            await press;
             await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: finalState, done: finalDone }));
-            if (initialState === 'unstarted') {
-                await vi.waitFor(() => expect(document.body.textContent).toContain(`Moving to ${target}…`));
+            await expect(page.findByRole('button', { name: `Change status, ${target}` })).resolves.toBeDefined();
+            expect(document.body.textContent).not.toContain(`Moving to ${target}…`);
+            if (action === 'Open again') {
+                // A second press is admitted against the edition written by the first, before its exact read returns.
+                await pressGraphMenu(page, 'Mark as done');
+                await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', done: true }));
             }
         } finally {
+            write.resolve();
             release();
         }
-        await vi.waitFor(() => expect(page.queryByText(target)).resolves.toBeDefined());
+        await expect(page.findByRole('button', { name: 'Change status, Done' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('reobserves the changed Task once without reading its Account detail again', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'unstarted', done: false };
+        const page = await openGraphPage(graph, 'old');
+        await page.findByRole('button', { name: 'Change status, To do' });
+        const harness = currentHarness!;
+        const count = () => ({
+            exact: harness.exactReads.filter(input => input.entryRef.entryId === 'old').length,
+            source: harness.getEntryIds.filter(id => id === 'old').length,
+            detail: harness.readDetailInputs.filter(input => input.entryRef.entryId === 'old').length,
+        });
+        const before = count();
+        await pressGraphMenu(page, 'Mark as done');
+        await page.findByRole('button', { name: 'Open again' });
+        await vi.waitFor(() => expect(count().source - before.source).toBe(1));
+        await act(async () => {});
+        const after = count();
+        expect({ exact: after.exact - before.exact, source: after.source - before.source, detail: after.detail - before.detail })
+            .toEqual({ exact: 1, source: 1, detail: 0 });
     } finally { await graph.kit.dispose(); }
 });
 

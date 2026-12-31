@@ -1,4 +1,5 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import type { PluginActionInputById } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionHandlerInvocationNotStartedAdvisory } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -119,10 +120,12 @@ function withdrawalOutcome(value: unknown): string | undefined {
     return typeof outcome === 'string' ? outcome : undefined;
 }
 
+type OpenTaskInput = PluginActionInputById['tasks.internal.transition'] & Readonly<{ state: 'unstarted' }>;
 export function createTriageTaskChangeRequestV1(
     host: ChangeRequestHost,
     edition: TriageTaskChangeRequestEditionV1 & Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageEntryRefV1 }>,
     alreadyOpened = false,
+    commitOpen?: (input: OpenTaskInput) => Promise<unknown>,
 ): (words: string) => Promise<TriageTaskChangeRequestResultV1> {
     let press: Promise<TriageTaskChangeRequestResultV1> | undefined;
 
@@ -208,20 +211,27 @@ export function createTriageTaskChangeRequestV1(
 
     async function openFinishedTask(): Promise<
         | Readonly<{ kind: 'opened'; version: number | undefined }>
-        | Extract<TriageTaskChangeRequestResultV1, { kind: 'changed' | 'uncertain' }>
+        | Extract<TriageTaskChangeRequestResultV1, { kind: 'changed' | 'uncertain' | 'refused' }>
     > {
         let opened: unknown;
         try {
-            opened = await host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport({
+            const input: OpenTaskInput = {
                 taskId: edition.taskId ?? edition.anchorTask.entryId,
                 ...(edition.ownerAccountId === undefined ? {} : { ownerAccountId: edition.ownerAccountId }),
                 expectedVersion: edition.version, state: 'unstarted',
-            }));
+            };
+            opened = await (commitOpen === undefined
+                ? host.executeAction('tasks.internal.transition', projectNativeJsonValueForTransport(input))
+                : commitOpen(input));
         } catch (error) {
             return { kind: 'uncertain', failure: projectTriageNewSessionFailureV1(error) ?? { codes: ['action_failed'] } };
         }
         const status = actionStatus(opened);
-        if (status === 'refused') return { kind: 'changed', reason: 'task_version_conflict' };
+        if (status === 'refused') {
+            const reason = opened !== null && typeof opened === 'object' && 'reason' in opened
+                && typeof opened.reason === 'string' ? opened.reason : 'task_version_conflict';
+            return reason === 'task_version_conflict' ? { kind: 'changed', reason } : { kind: 'refused', reason };
+        }
         if (status !== 'applied') return { kind: 'uncertain' };
         return { kind: 'opened', version: actionVersion(opened) };
     }

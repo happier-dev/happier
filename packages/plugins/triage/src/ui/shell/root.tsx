@@ -1,8 +1,9 @@
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import { readTriageListSortFieldsV1, selectTriageListSourcesV1 } from '../../projection/listSort.js';
 import * as React from 'react';
-import { createTriageListPublicationV1 } from '../list/publication.js';
 import { TriageRowBylinePublication } from '../list/rowBylinePublication.js';
+import { createTriageListPublicationV1, type TriageListItemPlannerV1 } from '../list/publication.js';
+import { useTriageTaskWriteRow, useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { triageTaskStatusGroups } from '../list/taskGroupMembership.js';
 import { useTriageTaskGroupDisclosure } from './taskGroupDisclosure.js';
 import { readPluginErrorRequestIdV1 } from '@happier-dev/plugin-sdk';
@@ -171,7 +172,6 @@ import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraft
 import { useTriageTaskInventory } from '../detail/job/useTriageTaskInventory.js';
 import { TriageJobNoticePlacement } from '../detail/job/JobNotice.js';
 import { useArrivedTaskDeletion, useHeldTaskDeletion } from '../detail/job/useHeldTaskDeletion.js';
-import { useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import {
   admitTriagePageSubPathV1,
@@ -495,8 +495,9 @@ function useTriageStoreEntry(store: TriageListWindowStoreV1 | null | undefined, 
 
 function useTriagePublishedListItem(item: TriageListItemV1): TriageListItemV1 {
   const publication = React.useContext(TriageEntryPublicationContext);
-  const row = useTriagePublishedEntry(item.key);
-  const current = React.useMemo(() => row === null || publication === null ? item : publication.readItem(item.key) ?? item, [item, publication, row]);
+  useTriagePublishedEntry(item.key);
+  useTriageTaskWriteState(item.task == null ? null : item.row.entryRef);
+  const current = publication?.readItem(item.key) ?? item;
   const blockers = current.task?.relations?.blockedBy;
   const hasBlockers = blockers !== undefined && blockers.length > 0;
   // A dependent row reads only its referenced blocker names. A name update does
@@ -513,7 +514,8 @@ function useTriagePublishedListItem(item: TriageListItemV1): TriageListItemV1 {
 
 function useTriagePublishedDetailHeader(key: string | null): ReturnType<typeof renderTriageDetailHeaderV1> | undefined {
   const readHeader = React.useContext(TriageHeaderPublicationContext);
-  const row = useTriagePublishedEntry(key);
+  const { accountScope } = useSurfaceContext();
+  const row = useTriageTaskWriteRow(useTriagePublishedEntry(key), accountScope?.accountId);
   return key === null ? undefined : readHeader?.(key, row);
 }
 
@@ -857,7 +859,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const taskProjectionEntries = window.snapshot.taskProjection?.entries;
   const taskEntriesByKey = React.useMemo(() => new Map(taskProjectionEntries
     ?.map(entry => [triageEntryRowKey(entry.entryRef), entry] as const)), [taskProjectionEntries]);
-  const planItems = React.useCallback((rows: readonly TriageListRowV1[], previous: readonly TriageListItemV1[] = NO_LIST_ITEMS, incremental = false) => {
+  const planItems = React.useCallback<TriageListItemPlannerV1>((rows, previous = NO_LIST_ITEMS, incremental = false, projectDisplayedRow) => {
     const pins = incremental ? rows.flatMap(row => {
       const pin = pinsByEntry.get(triageEntryRowKey(row.entryRef));
       return pin === undefined ? [] : [pin];
@@ -865,7 +867,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     return planTriageListItemsV1({
           rows,
           pins,
-          readRows: incremental ? [] : readPinnedRows(),
+          readRows: incremental ? [] : readPinnedRows().map(listPublication.projectTaskRow),
+          projectDisplayedRow,
           removedKeys: removedFromList,
           lens: { query: windowLens.query, filters: windowLens.filters, sort: windowLens.sort },
           groupOf,
@@ -895,7 +898,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           } }),
     }, previous);
   },
-    [completedSinceMs, groupOf, taskEntriesByKey, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, removedFromList, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
+    [completedSinceMs, groupOf, taskEntriesByKey, listPublication, listedStale, staleCompletedAtMs, marks.pins, pinsByEntry, removedFromList, personalTaskOrder.value, readPinnedRows, readSourceDescriptor, sessionActivity.agentStates, sessionActivity.linkedSessions, sessionActivity.readStartedTaskGroup, surfaceContext.locale, taskAudience, text, viewInventory, windowLens.filters, windowLens.query, windowLens.sort, workflowSubjectOf]
   );
   listPublication.setPlanner(planItems);
   const items = listsItems ? listPublication.getItems() : NO_LIST_ITEMS;

@@ -110,6 +110,8 @@ export type TriageListIssueWorkV1 = Readonly<{
 /** A task row's status and relation facts, read from the source's live snapshot (never stored by Happier). */
 export type TriageListTaskFactsV1 = Readonly<{
   category: ReturnType<typeof triageTaskStatusCategoryV1>;
+  /** Keep the active write control mounted while its displayed status changes. */
+  settledCategory?: TriageListTaskFactsV1['category'];
   /** The word shown on the row; null when the source names none. */
   statusLabel: string | null;
   /** When the row shows a derived status, the workflow menu still selects the stored state. */
@@ -231,6 +233,8 @@ function readSignal(row: TriageListRowV1 | null, locale: string, say: TriageEntr
 
 export function planTriageListItemsV1(input: Readonly<{
   rows: readonly TriageListRowV1[];
+  /** A pending edit changes the card's words while its action remains mounted in its original group. */
+  projectDisplayedRow?: (row: TriageListRowV1) => TriageListRowV1;
   pins: readonly TriagePinnedEntryV1[];
   /**
    * Retained rows and exact detail reads outside the active window supply a pin's known facts for filtering and
@@ -321,10 +325,13 @@ export function planTriageListItemsV1(input: Readonly<{
       workflowSubject: input.workflowSubjectOf(row.entryRef),
       agentActive: agentStatesOf(key).some((state) => state.workStatus.bucket === 'working'),
     }));
-  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null) => {
+  const projectTaskRow = (row: TriageListDisplayRowV1, projected: TriageListRowV1 | null, settled: TriageListRowV1 | null) => {
     const internal = isInternalTaskReferenceV1(row.entryRef);
     if (input.tasks === undefined && !internal) return { row };
-    const read = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    const facts = readTaskFacts(projected, input.tasks?.capabilitiesOf?.(row.entryRef));
+    const settledState = settled?.content?.outcome.snapshot.state;
+    const read = facts === null || projected === settled || settledState === undefined ? facts
+      : Object.freeze({ ...facts, settledCategory: triageTaskStatusCategoryV1(settledState) });
     const jobTasks = input.tasks?.jobTasksOf?.(row.key);
     const task = read === null || jobTasks === undefined ? read
       : Object.freeze({ ...read, relations: { ...read.relations, children: { total: jobTasks.total,
@@ -351,8 +358,9 @@ export function planTriageListItemsV1(input: Readonly<{
     return included(pin.entryRef, projected) && (matchesLens?.(projected ?? pin) ?? true);
   }).map((pin) => {
     const projected = projectedByKey.get(triageEntryRowKey(pin.entryRef)) ?? null;
-    const row = projectTriagePinnedRow(pin, projected, input.display);
-    const shown = projectTaskRow(row, projected);
+    const displayed = projected === null ? null : input.projectDisplayedRow?.(projected) ?? projected;
+    const row = projectTriagePinnedRow(pin, displayed, input.display);
+    const shown = projectTaskRow(row, displayed, projected);
     return Object.freeze({
       key: row.key,
       ...shown,
@@ -369,11 +377,12 @@ export function planTriageListItemsV1(input: Readonly<{
   const outsideWorkOf = input.tasks?.outsideWorkOf;
   for (const windowRow of input.rows) {
     if (!included(windowRow.entryRef, windowRow)) continue;
-    const row = projectTriageWindowRow(windowRow, pinIndex, input.display);
+    const displayed = input.projectDisplayedRow?.(windowRow) ?? windowRow;
+    const row = projectTriageWindowRow(displayed, pinIndex, input.display);
     if (row.pinned || input.removedKeys?.includes(row.key)) continue;
     const inListedJob = standsInListedJob(row.key, windowRow);
     if (inListedJob && outsideWorkOf?.(row.key)?.about === undefined) continue;
-    const shown = projectTaskRow(row, windowRow);
+    const shown = projectTaskRow(row, displayed, windowRow);
     const statusGroup = statusGroupOf(windowRow, row.key);
     (inListedJob ? workInListedJobs : items).push(Object.freeze({
       key: row.key,
@@ -541,6 +550,7 @@ function sameTaskFacts(left: TriageListTaskFactsV1 | null | undefined, right: Tr
   if (left === right) return true;
   if (left == null || right == null) return false;
   return left.category === right.category
+    && left.settledCategory === right.settledCategory
     && left.statusLabel === right.statusLabel
     && left.storedStatusLabel === right.storedStatusLabel
     && left.version === right.version

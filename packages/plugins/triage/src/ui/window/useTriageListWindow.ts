@@ -85,6 +85,7 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
     setTriageListWindowAccountDataSources(hostApi, sharedScope, accountDataSources);
   }, [hostApi, sharedScope, accountDataSources]);
 
+  const viewerAccountId = surface.accountScope?.accountId;
   const subscribe = useCallback((listener: () => void) => {
     const lease = acquireTriageListWindow(
       hostApi,
@@ -95,15 +96,17 @@ export function useTriageListWindow(publication?: TriageListPublicationV1): Tria
       committedAccountDataSources.current,
     );
     if (committedLens.current !== undefined) setTriageListWindowLens(committedLens.current, hostApi, sharedScope);
+    const unsubscribeWrites = active ? publication?.subscribeTaskWrites(sharedScope, viewerAccountId, listener) : undefined;
     const unsubscribe = active ? subscribeToTriageListWindow(hostApi, change => {
       publication?.synchronize(readTriageMountedWindowReadState(hostApi, sharedScope).snapshot, change);
       listener();
     }, sharedScope) : undefined;
     return () => {
       unsubscribe?.();
+      unsubscribeWrites?.();
       lease.release();
     };
-  }, [hostApi, sharedScope, publication, dataClient, active]);
+  }, [hostApi, sharedScope, publication, dataClient, active, viewerAccountId]);
 
   // Host identity addresses this artifact's local lease; Account/plugin/install
   // isolation and retirement belong to the injected shared scope.

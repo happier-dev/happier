@@ -156,6 +156,7 @@ import { useTriageDetailFixPullRequest } from './useTriageDetailFixPullRequest.j
 import { planTriageDetailTabsV1 } from './tabs.js';
 import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageTaskWriteFields, projectTriageTaskWriteRow, readTriageTaskWriteEdition, useTriageTaskWriteState } from './taskWrite.js';
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { readTaskSteps } from './taskSteps.js';
@@ -1510,10 +1511,18 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     primaryWrite: { value: sourcePrimaryWrite, offer: offerPrimaryWrite, offerStatus },
   }), [insertion, offerPrimaryWrite, offerStatus, props.sourcePanelActions, sourcePrimaryWrite]);
 
+  const taskWrite = useTriageTaskWriteState(row.entryRef);
+  const displayedRow = React.useMemo(() => projectTriageTaskWriteRow(row, taskWrite, context.accountScope?.accountId),
+    [row, taskWrite.pending, taskWrite.confirmed, context.accountScope?.accountId]);
+  // Action visibility follows the last settled facts so preparing an action cannot unmount its own control.
+  const settledRow = taskWrite.pending === null ? displayedRow : projectTriageTaskWriteRow(row, { ...taskWrite, pending: null }, context.accountScope?.accountId);
+  const localTaskEdition = isInternalTaskReferenceV1(row.entryRef)
+    ? readTriageTaskWriteEdition(taskWrite, selection?.sourceInstanceId) : null;
   const observedDetail = useTriageEntryDetail(
     props.lastKnown === true || selection === null || observation === null ? null
       : { selection, observation, ...(props.exactRead?.detailData === undefined ? {} : { detailData: props.exactRead.detailData }) },
     props.refreshGeneration,
+    localTaskEdition === null ? null : { baseVersion: localTaskEdition.baseVersion, version: localTaskEdition.answer.version },
   );
   const detail = props.exactReadFailure !== undefined
     ? { kind: 'unreachable' as const, ...props.exactReadFailure, retry: props.completePostMutation }
@@ -1541,7 +1550,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const detailFailed = readFailure !== undefined || detail?.kind === 'unreachable'
     || detail?.kind === 'refused' || detail?.kind === 'unavailable';
   const header = React.useMemo(() => projectTriageDetailHeaderV1({
-    row,
+    row: displayedRow,
     lanes: props.lanes,
     connectionLabel: props.connectionLabel,
     sourceDescriptor,
@@ -1554,7 +1563,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     pullRequestDetailFailed: detailFailed,
     taskList: props.taskInventory?.list,
     text,
-  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, props.taskInventory?.list, pullRequestStatus, row, sourceDescriptor, statusOffered, statusReading, text]);
+  }), [detailFailed, detailSourceStatus, linkedSessions, linkedSessionsHasMore, props.connectionLabel, props.lanes, props.taskInventory?.list, pullRequestStatus, displayedRow, sourceDescriptor, statusOffered, statusReading, text]);
 
   const completePostMutation = props.completePostMutation;
   const onTaskGraphChanged = props.onTaskGraphChanged;
@@ -1592,7 +1601,9 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ? <WorkflowRunsForSubject subject={row.entryRef}
         start={observation && selection ? { sourceInstanceId: selection.sourceInstanceId,
           sourceInstanceRowId: selection.sourceInstanceRowId, lastKnownLocator: observation.locator } : undefined} /> : null;
-  const snapshot = observation?.snapshot;
+  const snapshot = readTriageSelectedObservationV1(settledRow)?.observation.snapshot;
+  const { fields: taskFields, version: taskVersion } = projectTriageTaskWriteFields(taskWrite, selected?.sourceInstanceId ?? '',
+    props.exactRead?.taskVersion, props.exactRead?.taskFields);
   const job = useTriageJob({ entryRef: isInternalTaskReferenceV1(row.entryRef) ? row.entryRef : null,
     inventory: props.taskInventory });
   const prepareJobAccept = React.useRef<TriageJobEditing['prepareOwnAccept']>(undefined);
@@ -2463,8 +2474,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
       startedTaskReadyForReview={startedTaskGroup === 'ready_for_review'}
       stoppedWord={startedTaskGroup === 'stopped' && liveSession.state !== null ? readTriageTaskWorkerStopWord(liveSession.state) : undefined}
-      taskFields={props.exactRead?.taskFields}
-      taskVersion={props.exactRead?.taskVersion}
+      taskFields={taskFields}
+      taskVersion={taskVersion}
       {...(!canWriteTask || personTaskRef === null || display === null || actionPresentation === null || selected === null ? {} : {
         changeRequest: {
           entry: { entryRef: row.entryRef, display, presentation: actionPresentation,
@@ -2478,12 +2489,12 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       taskFieldChoices={props.exactRead?.taskFieldChoices}
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       {...(assignedAgentBrand === undefined ? {} : { assignedAgentMark: <BrandMark pluginId={assignedAgentBrand} size="small" externallyLabelled /> })}
-      row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
+      row={settledRow} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
       taskInventory={props.taskInventory} readParentKeys={job.readParentKeys} parentNamed={job.path.length > 0} prepareAccept={prepareAccept}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
-      const taskPersonId = props.exactRead?.taskFields?.assigneeIds?.[0];
+      const taskPersonId = taskFields?.assigneeIds?.[0];
       const reopenSessionId = task.askForChange?.offered ? task.askForChange.sessionId : undefined;
       const reopenAgentName = reopenSessionId === undefined ? undefined : linkedSessionStates.get(reopenSessionId)?.state?.agent?.displayName;
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);

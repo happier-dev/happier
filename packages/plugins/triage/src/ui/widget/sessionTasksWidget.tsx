@@ -11,10 +11,12 @@ import {
   defineUiSurface,
   useHappierCollection,
   usePluginTranslation,
+  usePluginUiEphemeralSharedScope,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 
 import { triageEntryRowKey } from '../../projection/listWindow.js';
+import { subscribeTriageTaskWriteRows } from '../detail/taskWrite.js';
 import { useSessionTasks } from '../../sessions/useSessionTasks.js';
 import { projectTriageSourceDescriptorsV1, projectTriageSourceWorkflowSubjectV1 } from '../detail/sourceSurface.js';
 import { useTriageListAnatomyV1 } from '../list/rows.js';
@@ -42,6 +44,8 @@ function SessionTasksWidget(): React.ReactElement {
   const text = usePluginTranslation();
   const surfaceContext = useSurfaceContext();
   const { locale, targetedContributions } = surfaceContext;
+  const sharedScope = usePluginUiEphemeralSharedScope();
+  const viewerAccountId = surfaceContext.accountScope?.accountId;
   const { tasks, window, openTask, active } = useSessionTasks();
   const [view, setView] = React.useState<'list' | 'board'>('list');
   const [status, setStatus] = React.useState('');
@@ -59,8 +63,18 @@ function SessionTasksWidget(): React.ReactElement {
     entryRefs, active, acquisition: window.snapshot.passes, sourceAcquisitions: window.snapshot.sourcePasses,
     taskProjection: window.snapshot.taskProjection,
   });
+  const taskKeys = React.useMemo(() => new Set(entryRefs.map(triageEntryRowKey)), [entryRefs]);
+  const [writes, setWrites] = React.useState<ReturnType<typeof subscribeTriageTaskWriteRows>>();
+  const [writeRevision, changedTask] = React.useReducer((revision: number) => revision + 1, 0);
+  const notifyTaskWrite = React.useEffectEvent((key: string) => { if (taskKeys.has(key)) changedTask(); });
+  React.useLayoutEffect(() => {
+    const subscription = subscribeTriageTaskWriteRows(sharedScope, viewerAccountId, notifyTaskWrite);
+    setWrites(subscription);
+    return subscription.unsubscribe;
+  }, [sharedScope, viewerAccountId]);
   const items = React.useMemo(() => tasks.length === 0 ? EMPTY_ITEMS : planTriageListItemsV1({
-    rows: tasks,
+    rows: writes === undefined ? tasks : tasks.map(row => writes.project(row, false)),
+    projectDisplayedRow: writes === undefined ? undefined : row => writes.project(row, true),
     pins: [],
     locale,
     display: { text, stale },
@@ -73,7 +87,7 @@ function SessionTasksWidget(): React.ReactElement {
       hasSessions: hasSession,
       capabilitiesOf: ref => readSourceDescriptor(ref.source)?.kinds.find(kind => kind.id === ref.kindId)?.taskCapabilities,
     },
-  }), [tasks, locale, text, stale, readSourceDescriptor, agentStates, readStartedTaskGroup]);
+  }), [tasks, locale, text, stale, readSourceDescriptor, agentStates, readStartedTaskGroup, writes, writeRevision]);
 
   const workers = React.useMemo(() => [...new Set(items.flatMap(item => {
     const assignee = assigneeOf(item);
