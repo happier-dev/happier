@@ -83,14 +83,14 @@ function SaveWorkOnce(props: Readonly<{
 
 /** "Save as tasks" for what this Session's helpers are doing, and the line that says how it went. */
 export function useSaveWorkAsTasks(input: Readonly<{
-    sessionId: string; serverId: string | null; own: boolean; sources: Sources | null; place: WorkTasksPlace;
+    sessionId: string; serverId: string | null; own: boolean; sources: Sources | null; place: WorkTasksPlace; onAdded?: () => void;
 }>): Readonly<{
     /** Null while nothing here is, or could become, a Task. */
     action: ItemAction | null;
     /** Only in the place where it was pressed. */
     line: React.ReactElement | null;
 }> {
-    const { sessionId, serverId, own, sources, place } = input;
+    const { sessionId, serverId, own, sources, place, onAdded } = input;
     const projection = sources?.projection;
     const activityEntries = sources?.agentActivity.entries;
     const activitySubagents = sources?.agentActivity.subagents;
@@ -152,7 +152,8 @@ export function useSaveWorkAsTasks(input: Readonly<{
         endSelecting();
         setShow('everything');
         setView('board');
-    }, [endSelecting, refreshTaskItems, setShow, setView]);
+        onAdded?.();
+    }, [endSelecting, onAdded, refreshTaskItems, setShow, setView]);
     // Another Session or Account never shows this answer.
     const shown = work && press?.place === place && press.sessionId === sessionId && press.serverId === serverId && press.account === account ? press : null;
     const line = shown && finished

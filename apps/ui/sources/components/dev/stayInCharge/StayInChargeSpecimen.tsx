@@ -97,10 +97,10 @@ function SpendScene({ reached = false, paused = false, undecided = false }: Read
 
 type AskedPerson = React.ComponentProps<typeof HandOverForm>['person'];
 const nobodyAsked: AskedPerson = { answer: null, busy: false, refusal: null, refusalOf: 'question', note: null, person: null, gaveBack: null, ready: true,
-    newLead: null, askedBefore: false, otherAsk: null, current: null, jobTitle: 'Gift cards', readFailed: false, retryRead: noop, shareFailures: null, canStillOpen: undefined, canRetry: false, accessKept: [], othersWhoEdit: [], endAccess: noop, openSharing: noop,
+    newLead: null, askedBefore: false, otherAsk: null, current: null, jobTitle: 'Gift cards', readFailed: false, hadQuestion: false, retryRead: noop, shareFailures: null, canStillOpen: undefined, opensPart: false, partlyShared: false, canRetry: false, accessKept: [], othersWhoEdit: [], endAccess: noop, openSharing: noop,
     choose: async () => false, clear: noop, ask: async () => undefined, postAgain: noop, takeBack: async () => undefined };
 const askedMoments: Readonly<Record<string, Partial<AskedPerson>>> = {
-    chosen: { canStillOpen: false, current: { workSpendingLimit: {} } as unknown as AskedPerson['current'] }, asked: { answer: 'asked', note: { state: 'over', text: 'Gift cards are almost done.', localId: 'specimen' } }, resumed: { answer: 'asked', canRetry: true, canStillOpen: true }, taken: { answer: 'taken' },
+    chosen: { canStillOpen: false, current: { workSpendingLimit: {} } as unknown as AskedPerson['current'] }, asked: { answer: 'asked', note: { state: 'over', text: 'Gift cards are almost done.', localId: 'specimen' } }, resumed: { answer: 'asked', partlyShared: true, canRetry: true, canStillOpen: true }, taken: { answer: 'taken' },
     led: { answer: 'taken', newLead: { name: 'Sam', sessionId: 'sams', key: 'specimen' } },
     back: { answer: 'gaveBack', askedBefore: true, canStillOpen: true, gaveBack: { name: 'Sam', line: 'Not this week, sorry.', endsAccess: true } },
     kept: { askedBefore: true, canStillOpen: true, accessKept: [{ accountId: 'sam', name: 'Sam', accessBefore: 'none' }] },
@@ -117,12 +117,13 @@ const specimenJob = (title: string) => ({ ownerAccountId: 'me', taskId: title, t
 function PersonScene({ moment }: Readonly<{ moment: string }>) {
     const lifetime = useActiveServerAccountScopeLifetime();
     const phone = useDeviceType() === 'phone';
+    const [needsTasks, setNeedsTasks] = React.useState(false);
     if (!lifetime) return null;
     const saved = moment !== 'unsaved';
     const person: AskedPerson = { ...nobodyAsked, ...(saved ? { person: { accountId: 'sam', name: 'Sam', chosen: ['chosen', 'passedon', 'passedons', 'refused', 'unshared', 'jobs'].includes(moment), mark: <Avatar id="sam" size={24} /> } } : {}), ...askedMoments[moment] };
     return <View style={[styles.pageScene, phone ? styles.pageScenePhone : null]}><HandOverForm sessionId="lead" title="Gift cards" agentId="claude" agent="Claude" lifetime={lifetime} accountId="me" below={null} phone={phone}
         facts={{ ...readHandOverFacts({ projection: limitedWork.projection, metadata: null, question: null }), goal: 'Gift cards are live on Friday at 9:00', back: backPieces }}
-        savedJobs={saved ? [specimenJob('Gift cards')] : []} jobChoices={moment === 'jobs' ? <View>{['Gift cards', 'Memberships'].map(name => <HandOverWay key={name} testID="specimen-job" icon="list-checks" title={name} selected={name === 'Gift cards'} onPress={noop} />)}</View> : null} moveJobs={async () => []} onNothingMoved={noop} person={person} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
+        savedJobs={saved ? [specimenJob('Gift cards')] : []} jobChoices={moment === 'jobs' ? <View>{['Gift cards', 'Memberships'].map(name => <HandOverWay key={name} testID="specimen-job" icon="list-checks" title={name} selected={name === 'Gift cards'} onPress={noop} />)}</View> : null} moveJobs={async () => []} onNothingMoved={noop} person={person} needsTasks={needsTasks} setNeedsTasks={setNeedsTasks} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
 }
 
 const specimenRun = (key: string, title: string, kind: HandOverRun['kind'], reachable = true): HandOverRun =>
@@ -149,7 +150,7 @@ function RunsScene({ moment }: Readonly<{ moment: string }>) {
         const facts = readHandOverFacts({ projection: limitedWork.projection, metadata: null, question: null });
         return <View style={[styles.pageScene, phone ? styles.pageScenePhone : null]}><HandOverForm sessionId="lead" title="Gift cards" agentId="claude" agent="Claude" lifetime={lifetime} accountId="me" below={null} phone={phone}
             facts={moment === 'only' ? { ...facts, helpers: [], todo: [], asking: [] } : { ...facts, goal: 'Gift cards are live on Friday at 9:00', back: backPieces }} runs={specimenRuns}
-            savedJobs={[]} moveJobs={async () => []} onNothingMoved={noop} person={{ ...nobodyAsked, person: null }} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
+            savedJobs={[]} moveJobs={async () => []} onNothingMoved={noop} person={{ ...nobodyAsked, person: null }} needsTasks={false} setNeedsTasks={noop} saveAsTasks={noop} saved={null} onBegin={noop} /></View>;
     }
     return <View style={styles.scene}><HandOverBoard
         goods={[...goods('over').filter(good => good.key === 'goal' || good.key === 'helpers').map(good => good.key === 'helpers' ? { ...good, helpers: helpers.map(helper => ({ ...helper, stays: false })) } : good),

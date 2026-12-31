@@ -17,11 +17,17 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } 
 import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { Pressable } from 'react-native';
 import type { WorkPiece } from '@/components/sessions/work/workPieces';
+import { useSaveWorkAsTasks } from '@/components/sessions/work/useSaveWorkAsTasks';
+import { WorkTasksPressProvider } from '@/components/sessions/work/workTasksPress';
+import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, useServerCredentialAccountScopes } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
 import { changeTodoAskV1, createTodoItemV1, handoverTodoSavedLeadV1, readTodoLeadSessionIdV1, TodoAskChangeV1Schema, TodoItemV1StoredSchema, type TodoItemV1, updateTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
-import { buildTaskAddressKeyV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import {
+    buildTaskAddressKeyV1, TaskAccessGrantRemoveRequestV1Schema, TaskAccessGrantSetRequestV1Schema, type TaskAccessGrantRowV1,
+} from '@happier-dev/protocol/todos/taskResourceV1';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { InternalTaskListOutputSchema, TaskResourceMutateRequestV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { Modal } from '@/modal';
@@ -46,7 +52,7 @@ vi.mock('@/sync/api/discussions/discussionActions', async importOriginal => {
 vi.mock('@/components/sessions/authoring/presentTaskParticipantSelection', () => ({ presentTaskParticipantSelection: pickPerson }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
-import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+import { SessionWorkSourcesProvider, useSessionWorkSources, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 
 // The saved job's own call, which leaves for the Home; everything else keeps its real way.
 const editJob = vi.hoisted(() => vi.fn());
@@ -69,7 +75,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
             }
             return homeTask && action.startsWith('tasks.internal.') ? homeTask(action, rest[0]) : execute(action, ...rest);
         }) as typeof execute, { confirmed: ((action, ...rest) => runHost && isRun(action)
-            ? runHost.executeConfirmed(action, ...rest) : execute.confirmed(action, ...rest)) as typeof execute.confirmed });
+            ? runHost.executeConfirmed(action, ...rest)
+            : homeTask && action === 'tasks.internal.create' ? homeTask(action, rest[0]) : execute.confirmed(action, ...rest)) as typeof execute.confirmed });
     } };
 });
 
@@ -87,6 +94,8 @@ import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/ex
 import { deriveAgentActivityEntries, toLocalAgentActivityEntry } from '@happier-dev/session-core/transcript';
 import type { HandOverGood } from './HandOverBoard';
 import { HandOverPage } from './HandOverPage';
+import { changePersonTaskOffer, readPersonOfferTask, type PersonTaskActions } from './personTaskOffer';
+import { t } from '@/text';
 
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
 let previous: ReturnType<ReturnType<typeof getStorage>['getState']>;
@@ -100,6 +109,9 @@ const written: { url: string; localId: string; content: { v: unknown } }[] = [];
 let refusals = 0;
 const taskRows = new Map<string, ReturnType<typeof TaskResourceV1Schema.parse>>();
 const taskDetailReads: string[] = [];
+const taskGrants = new Map<string, Map<string, TaskAccessGrantRowV1>>();
+let grantWriteFailure: (taskId: string) => boolean;
+let taskReadFailure: (taskId: string) => boolean;
 const base = stayInChargeWorkSources({ limited: false });
 let work: SessionWorkSources = base;
 /** What the page is given after `work` changed. */
@@ -139,6 +151,9 @@ beforeEach(async () => {
     useRealTaskEdits = false;
     taskRows.clear();
     taskDetailReads.length = 0;
+    taskGrants.clear();
+    grantWriteFailure = () => false;
+    taskReadFailure = () => false;
     editOutcomes.length = 0;
     step = false;
     computers = [];
@@ -151,13 +166,36 @@ beforeEach(async () => {
     vi.mocked(Modal.show).mockClear();
     const request = createSessionReadBatchFetchBoundary(async (url, init) => {
         const { pathname: path, searchParams } = new URL(String(url));
-        if (path === '/v1/tasks') return Response.json({ tasks: [...taskRows.values()] });
+        if (path === '/v1/tasks') {
+            const selection = searchParams.get('selection');
+            if (!selection) return Response.json({ tasks: [...taskRows.values()] });
+            const { tasks } = JSON.parse(selection) as { tasks: { taskId: string }[] };
+            return Response.json({ selectionApplied: true, tasks: tasks.flatMap(({ taskId }) => taskRows.get(taskId) ?? []) });
+        }
+        const grantsId = /^\/v1\/tasks\/account_a\/([^/]+)\/grants$/.exec(path)?.[1];
+        if (grantsId && taskRows.has(grantsId)) {
+            const grants = taskGrants.get(grantsId) ?? new Map<string, TaskAccessGrantRowV1>();
+            if (!init?.method || init.method === 'GET') return Response.json({
+                ownerAccountId: 'account_a', taskId: grantsId, access: 'owner', grants: [...grants.values()],
+            });
+            if (init.method === 'DELETE') {
+                const { principal } = TaskAccessGrantRemoveRequestV1Schema.parse(JSON.parse(String(init.body)));
+                return Response.json({ changed: principal.kind === 'account' && grants.delete(principal.accountId) });
+            }
+            if (grantWriteFailure(grantsId)) return Response.json({ error: 'task_access_forbidden' }, { status: 403 });
+            const { principal, accessLevel } = TaskAccessGrantSetRequestV1Schema.parse(JSON.parse(String(init.body)));
+            if (principal.kind !== 'account') throw new Error('Expected a direct grant');
+            grants.set(principal.accountId, { principal, accessLevel, createdByAccountId: 'account_a', createdAt: 1, display: { name: null } });
+            taskGrants.set(grantsId, grants);
+            return Response.json({ changed: true });
+        }
         if (path === '/v1/kv/bulk') return Response.json({ values: [] });
         const taskId = /^\/v1\/tasks\/account_a\/([^/]+)$/.exec(path)?.[1];
         const task = taskId && taskRows.get(taskId);
         if (task) {
             if (init?.method !== 'PUT') {
                 taskDetailReads.push(task.taskId);
+                if (taskReadFailure(task.taskId)) return Response.json({ error: 'task_storage_unavailable' }, { status: 503 });
                 return Response.json(task);
             }
             const edit = TaskResourceMutateRequestV1Schema.parse(JSON.parse(String(init.body)));
@@ -726,11 +764,35 @@ function homeWithJob({ shared = false, jobId = 'job', group = false }: { shared?
     };
 }
 const changeWork = (next: SessionWorkSources) => { work = next; showWork(); };
-async function openPage() {
+function SaveElsewhere({ serverId, sources }: { serverId: string; sources: SessionWorkSources }) {
+    const { action, line } = useSaveWorkAsTasks({ sessionId: 'lead', serverId, own: true, sources, place: 'pane' });
+    return <><Pressable testID="save-elsewhere" onPress={action?.onPress} />{line}</>;
+}
+
+function SaveContext({ lifetime, elsewhere, children }: React.PropsWithChildren<{
+    lifetime: NonNullable<ReturnType<typeof captureActiveServerAccountScopeLifetime>>; elsewhere: boolean;
+}>) {
+    const { serverId } = lifetime.scope;
+    const binding = useServerCredentialAccountScopeBinding(serverId);
+    const operationBinding = useServerCredentialAccountScopes([serverId]).get(serverId);
+    const current = useSessionWorkSources();
+    const sources = React.useMemo(() => ({ ...(current ?? work), operationBinding }), [current, operationBinding]);
+    return <ServerCredentialAccountScopeBindingProvider serverId={serverId} state={binding}>
+        <WorkTasksPressProvider>
+            <SessionWorkSourcesProvider value={sources}>
+                {children}{elsewhere ? <SaveElsewhere serverId={serverId} sources={sources} /> : null}
+            </SessionWorkSourcesProvider>
+        </WorkTasksPressProvider>
+    </ServerCredentialAccountScopeBindingProvider>;
+}
+
+async function openPage(save?: 'here' | 'elsewhere') {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the Account of this chat');
     const screen = await renderScreen(<HandOverPage sessionId="lead" lifetime={lifetime} scopeId={null} />, {
-        wrapper: ({ children }) => <InjectedAuthProvider credentials={null}><Work>{children}</Work></InjectedAuthProvider>,
+        wrapper: ({ children }) => <InjectedAuthProvider credentials={null}><Work>
+            {save ? <SaveContext lifetime={lifetime} elsewhere={save === 'elsewhere'}>{children}</SaveContext> : children}
+        </Work></InjectedAuthProvider>,
     });
     await act(async () => { screen.findByTestId('hand-over')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 704, height: 600 } } }); });
     return screen;
@@ -1073,4 +1135,202 @@ it('asks for the chosen job by address when the chat leads two titled jobs', asy
     const note = JSON.stringify(postedNote.mock.calls.at(-1));
     expect(note).toContain('Piece of second');
     expect(note).not.toContain('Piece of first');
+});
+
+/** Native Task and grant requests go through the real Action and resource client above. */
+function nativeJob(pieceCount = 1) {
+    useRealTaskEdits = true;
+    const ownerAccountId = 'account_a';
+    const address = { ownerAccountId, taskId: 'job' };
+    const scope = { serverId: account.home.id, accountId: ownerAccountId };
+    const put = (todo: TodoItemV1, version = 4) => taskRows.set(todo.id, TaskResourceV1Schema.parse({
+        ownerAccountId, taskId: todo.id, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null,
+        version, content: { t: 'plain', v: todo },
+    }));
+    const saved = (taskId: string) => {
+        const row = taskRows.get(taskId);
+        if (!row || row.content.t !== 'plain') throw new Error('Expected a saved plain Task');
+        return { todo: TodoItemV1StoredSchema.parse(row.content.v), version: row.version };
+    };
+    put({ ...createTodoItemV1({ id: 'job', title: 'Gift cards', group: true, owner: ownerAccountId }, 1),
+        createdBy: ownerAccountId, planOrigin: { sessionId: 'lead', source: { kind: 'message', id: 'plan' }, digest: 'saved' } });
+    for (let index = 0; index < pieceCount; index++) {
+        const piece = createTodoItemV1({ id: `piece-${index}`, title: `Piece ${index}`, parentId: 'job' }, 1);
+        put(index === 0 ? { ...piece, state: 'started' } : piece);
+    }
+    work = withSavedJob(work);
+    pickPerson.mockReturnValue({ close() {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'sam', label: 'Sam' } }) });
+    const run = createFrontDoorActionExecute();
+    const execute: PersonTaskActions = (action, input) => run(action, input, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: scope.serverId, expectedAccountId: ownerAccountId,
+    });
+    const answer = (taskId: string, change: 'take' | 'not_now') => {
+        const { todo, version } = saved(taskId);
+        const result = changeTodoAskV1(todo, change, 'sam', version + 1);
+        if (!result.ok) throw new Error(result.reason);
+        put(result.todo, version + 1);
+    };
+    const share = async (taskId: string, recipient = 'sam') => {
+        const result = await execute('tasks.internal.share', { ownerAccountId, taskId, scope, principal: { kind: 'account', accountId: recipient }, accessLevel: 'edit' });
+        expect(result).toMatchObject({ ok: true, result: { status: 'applied' } });
+    };
+    const edit = async (taskId: string, recipient: string) => {
+        const result = await execute('tasks.internal.edit', { ownerAccountId, taskId, expectedVersion: saved(taskId).version, ask: { ask: recipient } });
+        expect(result).toMatchObject({ ok: true, result: { status: 'applied' } });
+    };
+    const read = async () => {
+        const task = await readPersonOfferTask(execute, address);
+        if (!task) throw new Error('Expected the saved job from the read Action');
+        return task;
+    };
+    return { address, scope, execute, answer, share, edit, read, saved };
+}
+
+it.each([false, true])('asks Sam immediately from the real take-back answer after Not now: %s', async declined => {
+    const job = nativeJob();
+    const change = async (next: { ask: string } | 'take_back', shown?: Awaited<ReturnType<typeof job.read>>) =>
+        changePersonTaskOffer({ execute: job.execute, address: job.address, scope: job.scope, lead: 'lead', shown: shown ?? await job.read(), change: next });
+    expect(await change({ ask: 'sam' })).toMatchObject({ kind: 'applied' });
+    if (declined) job.answer('job', 'not_now');
+    const back = await change('take_back');
+    expect(back).toMatchObject({ kind: 'applied', task: { state: 'unstarted' } });
+    if (back.kind !== 'applied') throw new Error('Expected the actual take-back answer');
+    expect(await job.read()).toMatchObject({ state: 'started', version: back.task.version, owner: back.task.owner });
+    expect(await change({ ask: 'sam' }, back.task)).toMatchObject({ kind: 'applied', task: { ask: { to: 'sam' } } });
+
+    const nextBack = await change('take_back');
+    if (nextBack.kind !== 'applied') throw new Error('Expected the second take-back answer');
+    await job.share('job', 'eve');
+    await job.edit('job', 'eve');
+    expect(await change({ ask: 'sam' }, nextBack.task)).toMatchObject({ kind: 'changed', task: { ask: { to: 'eve' } } });
+});
+
+it('takes a partly shared job and offers Change sharing without asking twice', async () => {
+    const job = nativeJob(14);
+    await job.share('job');
+    await job.share('piece-0');
+    await job.edit('job', 'sam');
+    job.answer('job', 'take');
+    const screen = await openPage();
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('stayInCharge.personTook', { person: 'Sam' })), SLOW);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('stayInCharge.personGetsPartly', { person: 'Sam' })), SLOW);
+    const before = job.saved('job');
+    await screen.pressByTestIdAsync('hand-over-sharing');
+    expect(Modal.show).toHaveBeenCalledOnce();
+    expect(job.saved('job')).toEqual(before);
+});
+
+it('shares all fourteen pieces when the Task grant requests succeed', async () => {
+    const job = nativeJob(14);
+    const shown = await job.read();
+    expect(await changePersonTaskOffer({ execute: job.execute, address: job.address, scope: job.scope, lead: 'lead',
+        shown, change: { ask: 'sam' } })).toMatchObject({ kind: 'applied' });
+    expect([...taskGrants.values()].filter(grants => grants.has('sam'))).toHaveLength(15);
+});
+
+it('keeps the saved question visible after losing the final job read with pieces missing', async () => {
+    const job = nativeJob(14);
+    grantWriteFailure = taskId => taskId.startsWith('piece-') && taskId !== 'piece-0';
+    taskReadFailure = taskId => taskId === 'job' && taskGrants.get('piece-0')?.has('sam') === true;
+    const screen = await openPage();
+    await screen.pressByTestIdAsync('hand-over-person');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')?.props.disabled).toBe(false), SLOW);
+    await screen.pressByTestIdAsync('hand-over-ask');
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job')).not.toBeNull(), SLOW);
+    expect(job.saved('job').todo.ask).toMatchObject({ to: 'sam' });
+    expect([...taskGrants.keys()].sort()).toEqual(['job', 'piece-0']);
+    expect(screen.getTextContent()).toContain(t('stayInCharge.personPiecesUnshared', { count: 13 }));
+    expect(screen.getTextContent()).not.toContain(t('stayInCharge.personJobUnread'));
+    expect(screen.findByTestId('hand-over-take-back')).not.toBeNull();
+});
+
+it('names the part Sam can still open after taking the job question back', async () => {
+    const job = nativeJob();
+    const start = await job.read();
+    expect(await changePersonTaskOffer({ execute: job.execute, address: job.address, scope: job.scope, lead: 'lead',
+        shown: start, change: { ask: 'sam' } })).toMatchObject({ kind: 'applied' });
+    // The piece has its own question. It stays with the person when the job question is withdrawn.
+    await job.edit('piece-0', 'sam');
+    job.answer('piece-0', 'take');
+    const screen = await openPage();
+    const before = await job.read();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over-take-back')).not.toBeNull(), SLOW);
+    await screen.pressByTestIdAsync('hand-over-take-back');
+    await vi.waitFor(() => expect(job.saved('job').version).toBeGreaterThan(before.version!), SLOW);
+    await vi.waitFor(() => expect(taskGrants.get('job')?.has('sam')).toBe(false), SLOW);
+    expect(taskGrants.get('piece-0')?.has('sam')).toBe(true);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam can still open part of the job.'), SLOW);
+    expect(screen.getTextContent()).not.toContain(t('stayInCharge.personStillOpens', { person: 'Sam' }));
+});
+
+it.each(['here', 'elsewhere', 'failed'] as const)('continues to the person picker only after saving from that choice (%s)', async mode => {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the signed-in Account');
+    const { scope } = lifetime;
+    const rows = new Map<string, { key: string; value: unknown; version: number }>();
+    let saveResult: string | undefined;
+    const port: AccountJsonKvCollectionPort = {
+        read: async key => rows.get(key) ?? { value: null, version: -1 },
+        list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+        mutate: async mutations => {
+            if (mode === 'failed') throw new Error('The task store did not save');
+            const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+            for (const row of results) rows.set(row.key, row);
+            return { success: true, results };
+        },
+    };
+    homeTask = async (action, input) => {
+        if (action !== 'tasks.internal.create' && action !== 'tasks.internal.list' && action !== 'tasks.internal.read') {
+            throw new Error(`Unexpected Task Action ${action}`);
+        }
+        const result = await executeInternalTaskAction({ actionId: action, input, scope, port, requireCurrent() {}, createId: () => 'unused' });
+        if (action === 'tasks.internal.create') saveResult = result.status;
+        return { ok: true, result };
+    };
+    const refresh = async () => {
+        const response = await homeTask!('tasks.internal.list', {}) as { result: unknown };
+        const list = InternalTaskListOutputSchema.parse(response.result);
+        if (list.status !== 'ok') throw new Error('Could not load the saved Work');
+        const jobs = list.todos.filter(task => task.savedLeadSessionId === 'lead');
+        const linkedRefs = jobs.map(task => ({ kind: 'task', pluginId: 'happier.triage',
+            qualifiedId: { serverId: scope.serverId, id: task.id } }) as const);
+        const items = new Map(linkedRefs.map((ref, index) => {
+            const todo = jobs[index]!;
+            if (todo.version === undefined || todo.savedLeadSessionId === undefined) throw new Error('Expected saved Task and lead');
+            return [buildWorkBoardItemKeyV1(ref), { title: todo.title, category: null, linkedSessions: [],
+                task: { address: { ownerAccountId: scope.accountId, taskId: todo.id },
+                    savedTaskHandover: { leadSessionId: todo.savedLeadSessionId, expectedVersion: todo.version } } }] as const;
+        }));
+        changeWork({ ...work, taskItems: { sessionId: 'lead', scope, links: [],
+            items: { refs: linkedRefs, linkedRefs, items, complete: true, settled: true, refresh: () => { void refresh(); } } } });
+    };
+    work = { ...work, agentActivity: { ...work.agentActivity, readSubagentForEntry: () => null } };
+    await refresh();
+    pickPerson.mockReturnValue({ close() {}, result: Promise.resolve({ kind: 'taskParticipant', choice: { kind: 'person', id: 'sam', label: 'Sam' } }) });
+    const screen = await openPage(mode === 'elsewhere' ? 'elsewhere' : 'here');
+    if (mode !== 'elsewhere') {
+        await screen.pressByTestIdAsync('hand-over-person');
+        expect(screen.findByTestId('hand-over-person')?.props.accessibilityState.selected).toBe(true);
+    }
+    expect(pickPerson).not.toHaveBeenCalled();
+    const saveButton = mode === 'elsewhere' ? 'save-elsewhere' : 'hand-over-save-tasks';
+    await vi.waitFor(() => expect(screen.findByTestId(saveButton)?.props.onPress).toBeTypeOf('function'), SLOW);
+    await screen.pressByTestIdAsync(saveButton);
+    await vi.waitFor(() => expect(saveResult, screen.getTextContent()).toBeDefined(), SLOW);
+    if (mode === 'failed') {
+        expect(rows.size).toBe(0);
+        await vi.waitFor(() => expect(screen.findByTestId('work-tasks-save-check')).not.toBeNull(), SLOW);
+        expect(pickPerson).not.toHaveBeenCalled();
+    } else {
+        expect(saveResult).toBe('plan_applied');
+        await vi.waitFor(() => expect(work.taskItems?.items.linkedRefs.length).toBe(1), SLOW);
+        if (mode === 'here') {
+            await vi.waitFor(() => expect(screen.findByTestId('hand-over-ask')).not.toBeNull(), SLOW);
+            expect(pickPerson).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('hand-over-person')?.props.accessibilityState.selected).toBe(true);
+        } else {
+            expect(pickPerson).not.toHaveBeenCalled();
+        }
+    }
 });

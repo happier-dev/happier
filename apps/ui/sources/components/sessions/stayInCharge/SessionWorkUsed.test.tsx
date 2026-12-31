@@ -609,6 +609,27 @@ describe('What it used', () => {
         }
     });
 
+    it.each(['partial', 'complete'] as const)('shows zero usage only when the zero is complete (%s)', async status => {
+        const complete = status === 'complete';
+        const home = await setupHome({ usage: { ...runningTotal,
+            totals: { ...runningTotal.totals, eventCount: complete ? 1 : 0, tokens: { ...createEmptyUsageTokens(), total: 0 } },
+            coverage: { ...runningTotal.coverage, status, range: { complete }, reasons: complete ? [] : ['incomplete_history'],
+                sources: [], missingDimensions: [] } } });
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
+            await screen.pressByTestIdAsync('work-used-action');
+            await expect.poll(() => screen.findByTestId('session-work-used')).not.toBeNull();
+            const shown = screen.getTextContent(screen.findByTestId('session-work-used')!);
+            expect(shown.includes(`0 ${t('stayInCharge.usedUnit')}`)).toBe(complete);
+            expect(shown.includes(t('stayInCharge.usedMissing'))).toBe(!complete);
+            expect(screen.findByTestId('session-work-used-empty')).toBeNull();
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
     it('says that a limit with nothing counted does not act only once somebody has finished a turn', async () => {
         const home = await setupHome({ usage: { ...runningTotal, totals: { ...runningTotal.totals, eventCount: 0, tokens: createEmptyUsageTokens() },
             coverage: { ...runningTotal.coverage, status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [] } } });

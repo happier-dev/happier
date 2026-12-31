@@ -81,8 +81,9 @@ export function WorkUsed({ rows, workers, tokens, money, elsewhere, readAtMs, sc
     const scale = readWorkUsedScale(tokens.amount ?? 0);
     const inPlans = !money.amount && rows.length > 0 && rows.every(({ cost }) => cost.billingContext === 'subscription_included');
     const recorded = tokens.amount !== null || Boolean(money.amount);
+    const incompleteZero = tokens.amount === 0 && tokens.bound !== 'exact' && !money.amount;
     return <View testID="session-work-used" style={styles.body}>
-        {recorded ? <View style={styles.sum}>
+        {incompleteZero ? null : recorded ? <View style={styles.sum}>
             <Text style={styles.amount}>{tokens.amount === null ? '–' : scale.format(tokens.amount)}</Text>
             <View style={styles.sumWords}>
                 <Text style={styles.unit}>{t(SCALE_UNITS[scale.unit])}</Text>

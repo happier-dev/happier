@@ -91,6 +91,8 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
     const [selected, setSelected] = React.useState<string>();
     // A person takes over one job. Of several, "A person" asks which one first and goes on with it.
     const [choosingJob, setChoosingJob] = React.useState(false);
+    // "A person" was pressed while nothing here is saved yet.
+    const [needsTasks, setNeedsTasks] = React.useState(false);
     const [shownJob, setShownJob] = React.useState<SavedTaskHandoverSelection>();
     // While jobs go to another chat, those left here say nothing about whom the page is for.
     const [handing, setHanding] = React.useState<Readonly<{ job: SavedTaskHandoverSelection | undefined }> | null>(null);
@@ -115,7 +117,10 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
                 selected={key === jobKey} onPress={() => { setSelected(key); setChoosingJob(true); }} />;
         })}
     </View> : null;
-    const saving = useSaveWorkAsTasks({ sessionId, serverId, own: true, sources, place: 'handOver' });
+    const onTasksSaved = React.useCallback(() => {
+        if (needsTasks) setChoosingJob(true);
+    }, [needsTasks]);
+    const saving = useSaveWorkAsTasks({ sessionId, serverId, own: true, sources, place: 'handOver', onAdded: onTasksSaved });
     // The first saved job this page learns of belongs to the form already open; another job begins with nobody chosen.
     const [firstJob, setFirstJob] = React.useState(jobKey);
     if (firstJob === undefined && jobKey !== undefined && selected === undefined) setFirstJob(jobKey);
@@ -128,7 +133,7 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
         facts={begun?.facts ?? facts} runs={begun?.runs ?? runs} questionHeld={held} savedJobs={savedJobs} moveJobs={moveJobs} onNothingMoved={() => setHanding(null)}
         // A later read of Tasks this page already knows holds nothing up.
         unread={taskItems?.items.complete === false ? taskItems.items.nativeTasksRead : undefined} onReadAgain={taskItems?.items.refresh}
-        saveAsTasks={saving.action?.onPress} saved={saving.line} onBegin={() => setBegun(current => current ?? { facts, runs })} />;
+        needsTasks={needsTasks} setNeedsTasks={setNeedsTasks} saveAsTasks={saving.action?.onPress} saved={saving.line} onBegin={() => setBegun(current => current ?? { facts, runs })} />;
 }
 
 function HandOverJobForm({ selectedJob, leads, onChanged, ...form }: Omit<React.ComponentProps<typeof HandOverForm>, 'person'> & Readonly<{
@@ -155,7 +160,7 @@ function useAskedQuestion(asker: string | null, serverId: string, sessionId: str
 }
 
 /** The page over facts somebody hands it; exported for the dev scene. */
-export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accountId, facts, runs = EMPTY_RUNS, savedJobs, moveJobs, onNothingMoved, unread, onReadAgain, person, questionHeld = false, saveAsTasks, saved, onBegin, below, phone, jobChoices, jobFacts = facts, onChooseJob, choosesPerson = false }: Readonly<{
+export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accountId, facts, runs = EMPTY_RUNS, savedJobs, moveJobs, onNothingMoved, unread, onReadAgain, person, questionHeld = false, needsTasks, setNeedsTasks, saveAsTasks, saved, onBegin, below, phone, jobChoices, jobFacts = facts, onChooseJob, choosesPerson = false }: Readonly<{
     sessionId: string; title: string; agentId: string | null; agent: string; lifetime: ServerAccountScopeLifetime; accountId: string;
     facts: HandOverFacts; runs?: readonly HandOverRun[]; savedJobs: readonly SavedTaskHandoverSelection[];
     moveJobs: (to: string, jobs: readonly SavedTaskHandoverSelection[]) => Promise<readonly SavedJobMoveOutcome[]>;
@@ -168,6 +173,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     questionHeld?: boolean;
     /** Of several saved jobs: which one, what belongs to it, how to ask for it, and that a person comes next. */
     jobChoices?: React.ReactNode; jobFacts?: HandOverFacts; onChooseJob?: () => void; choosesPerson?: boolean;
+    needsTasks: boolean; setNeedsTasks: (needs: boolean) => void;
     saveAsTasks: (() => void) | undefined; saved: React.ReactNode; onBegin: () => void; below: React.ReactNode; phone: boolean;
 }>) {
     const { serverId } = lifetime.scope;
@@ -175,8 +181,6 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     const leadsSavedJob = savedJobs.length > 0;
     const navigateToSession = useNavigateToSession();
     const [destination, setDestination] = React.useState<Destination | null>(null);
-    // "A person" was pressed while nothing here is saved yet.
-    const [needsTasks, setNeedsTasks] = React.useState(false);
     const [stays, setStays] = React.useState<ReadonlySet<string>>(NOBODY);
     const [moves, setMoves] = React.useState<ReadonlyMap<string, HandoverMove>>(NOT_BEGUN);
     const [jobs, setJobs] = React.useState<Jobs | null>(null);
@@ -262,9 +266,11 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     };
     const askPerson = () => { setReading(false); void person.ask(message); };
     const choosePerson = useEventCallback(() => {
-        setNeedsTasks(!leadsSavedJob && !waits);
+        if (!leadsSavedJob) setNeedsTasks(!waits);
         if (onChooseJob) onChooseJob();
-        else if (leadsSavedJob) void person.choose().then(chosen => { if (chosen) { setDestination(null); setStays(NOBODY); setWording(null); } });
+        else if (leadsSavedJob) void person.choose().then(chosen => {
+            if (chosen) { setNeedsTasks(false); setDestination(null); setStays(NOBODY); setWording(null); }
+        });
     });
     // The job was the question in between: the person who pressed "A person" goes on to who it is.
     const continued = React.useRef(false);
@@ -335,7 +341,9 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
             void move(destination, going.map(helper => helper.key), savedJobs.filter(address => buildTaskAddressKeyV1(address) === key), goingRuns);
         } : undefined }),
         ...(person.refusal && destination === null ? [{ key: 'job', icon: 'list-checks', title: person.readFailed || !somebody || person.refusalOf !== 'question' ? person.jobTitle ?? title : t('stayInCharge.personNotAsked', { person: somebody.name }),
-            line: person.readFailed ? t('stayInCharge.personJobUnread') : person.shareFailures ? person.shareFailures.pieces > 0 ? t('stayInCharge.personPiecesUnshared', { count: person.shareFailures.pieces }) : t('stayInCharge.personJobUnshared') : person.refusal, state: 'failed',
+            line: person.readFailed && !person.hadQuestion ? t('stayInCharge.personJobUnread')
+                : person.shareFailures ? person.shareFailures.pieces > 0 ? t('stayInCharge.personPiecesUnshared', { count: person.shareFailures.pieces }) : t('stayInCharge.personJobUnshared')
+                : person.refusal, state: 'failed',
             ...(person.readFailed || person.refusalOf === 'unknown' ? { onTryAgain: person.retryRead } : somebody?.chosen ? { onTryAgain: askPerson } : {}) } satisfies HandOverGood] : []),
         ...(somebody && person.note?.state === 'failed' ? [{ key: 'message', icon: 'chat', title: t('stayInCharge.personMessage', { person: somebody.name }), line: person.note.reason,
             state: 'failed', onTryAgain: person.postAgain } satisfies HandOverGood] : []),
@@ -374,10 +382,12 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
     const said = person.gaveBack;
     // "Not now" takes nothing away; taking the question back gives the person the access they had before it.
     const press = (testID: string, title: string, onPress: () => void) => <Text testID={testID} accessibilityRole="button" style={styles.link} onPress={onPress}>{title}</Text>;
-    const kept = person.accessKept.map((entry, index) => ({ key: `kept:${entry.accountId}`, text: <>{t('stayInCharge.personStillOpens', { person: entry.name })}{' '}
+    const kept = person.accessKept.map((entry, index) => ({ key: `kept:${entry.accountId}`, text: <>
+        {t(person.opensPart && somebody?.accountId === entry.accountId ? 'stayInCharge.personStillOpensPart' : 'stayInCharge.personStillOpens', { person: entry.name })}{' '}
         {press(index === 0 ? 'hand-over-end-access' : `hand-over-end-access:${entry.accountId}`, t('common.retry'), () => person.endAccess(entry))}</> }));
     const access = somebody && !person.accessKept.some(entry => entry.accountId === somebody.accountId) && person.canStillOpen !== false && (person.canStillOpen || person.askedBefore || person.shareFailures) ? [{ key: 'access', text: <>
-        {t(!person.canStillOpen ? 'stayInCharge.personMayOpen' : person.askedBefore ? 'stayInCharge.personStillOpens' : 'stayInCharge.personAlreadyOpens', { person: somebody.name })}{' '}
+        {t(!person.canStillOpen ? 'stayInCharge.personMayOpen' : person.opensPart ? 'stayInCharge.personStillOpensPart'
+            : person.askedBefore ? 'stayInCharge.personStillOpens' : 'stayInCharge.personAlreadyOpens', { person: somebody.name })}{' '}
         {said?.endsAccess ? press('hand-over-take-back', t('stayInCharge.takeItBack'), () => { void person.takeBack(); }) : press('hand-over-sharing', t('stayInCharge.personSharing'), person.openSharing)}</> }] : [];
     const others = person.othersWhoEdit.length ? [{ key: 'others', text: <>{person.othersWhoEdit.length === 1 ? t('stayInCharge.personStillOpens', { person: person.othersWhoEdit[0]! })
         : t('stayInCharge.peopleStillOpen', { people: formatAgentNameListFolded(person.othersWhoEdit) })}{' '}{press('hand-over-others-sharing', t('stayInCharge.personSharing'), person.openSharing)}</> }] : [];
@@ -390,7 +400,7 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
                 : { title: t('stayInCharge.whereTo'), mark: null, line: '' }}
             choice={begun || asked ? null : <><HandOverWay testID="hand-over-choose" icon="chat-circle-dots" title={t('stayInCharge.anotherChat')} line={t('stayInCharge.anotherChatWhy')}
                 selected={destination !== null} onPress={choose} />
-                <HandOverWay testID="hand-over-person" icon="user-circle" title={t('stayInCharge.aPerson')} line={t('stayInCharge.aPersonWhy')} selected={toPerson || needs !== null} onPress={choosePerson} />
+                <HandOverWay testID="hand-over-person" icon="user-circle" title={t('stayInCharge.aPerson')} line={t('stayInCharge.aPersonWhy')} selected={toPerson || needsTasks} onPress={choosePerson} />
                 {destination ? null : jobChoices}
                 {phone ? needs : null}</>}
             beside={reading && !begun && !taken ? <View style={styles.message}><FieldTextInput testID="hand-over-message" value={message} onChangeText={setWording} editable={!asked} multiline minLines={11}
@@ -399,10 +409,11 @@ export function HandOverForm({ sessionId, title, agentId, agent, lifetime, accou
             notes={toPerson ? [
                 { key: 'until', text: taken ? t(past ? 'stayInCharge.personChose' : 'stayInCharge.personTook', { person: somebody.name }) : t('stayInCharge.untilAccepted', { agent, person: somebody.name }) },
                 { key: 'stays', text: taken ? t('stayInCharge.oldChatOpen', { agent }) : <>{before}{asked && !person.note ? t('stayInCharge.summaryWord') : summary}{after}</> },
-                { key: 'gets', text: asked && person.canRetry ? t('stayInCharge.personGetsPartly', { person: somebody.name })
+                { key: 'gets', text: person.partlyShared ? <>{t('stayInCharge.personGetsPartly', { person: somebody.name })}
+                    {taken ? <>{' '}{press('hand-over-sharing', t('stayInCharge.personSharing'), person.openSharing)}</> : null}</>
                     : t('stayInCharge.personGets', { person: somebody.name, count: jobFacts.back.length + jobFacts.todo.length }) },
                 ...(person.current?.workSpendingLimit ? [{ key: 'limit', text: t('stayInCharge.personLimit', { person: somebody.name }) }] : []),
-                ...(asked ? [] : access),
+                ...(asked || (taken && person.partlyShared) ? [] : access),
                 ...others,
                 ...kept,
             ] : [

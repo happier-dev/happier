@@ -16,7 +16,8 @@ export type AccessBefore = 'none' | 'view';
 
 type OfferOutcome =
     | { kind: 'applied' | 'changed'; task: PersonOfferTask }
-    | { kind: 'readFailed' | 'piecesUnavailable' }
+    | { kind: 'readFailed'; task?: PersonOfferTask; pieces?: number }
+    | { kind: 'piecesUnavailable' }
     | { kind: 'shareFailed'; pieces: number; job: boolean; task?: PersonOfferTask }
     | { kind: 'refused'; reason: string; task: PersonOfferTask | null };
 type SharedAccess = Awaited<ReturnType<typeof readTaskJobPersonAccess>>;
@@ -32,9 +33,12 @@ export async function readPersonOfferTask(execute: PersonTaskActions, address: T
     return task?.version !== undefined ? task : null;
 }
 
-function sameOffer(left: PersonOfferTask, right: PersonOfferTask) {
-    return left.state === right.state && left.savedLeadSessionId === right.savedLeadSessionId
-        && left.owner === right.owner && sameStrictJsonValue(left.ask, right.ask, { omitUndefinedObjectMembers: true });
+function sameOpenOffer(shown: PersonOfferTask, current: PersonOfferTask) {
+    // A group read and an edit reply can show different progress at the same saved Task version.
+    return current.state !== 'completed' && current.state !== 'canceled'
+        && (shown.version === current.version || shown.state === current.state)
+        && shown.savedLeadSessionId === current.savedLeadSessionId && shown.owner === current.owner
+        && sameStrictJsonValue(shown.ask, current.ask, { omitUndefinedObjectMembers: true });
 }
 
 function readAccessBefore(access: Awaited<ReturnType<typeof readTaskPersonAccess>>): AccessBefore | undefined {
@@ -126,8 +130,7 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     };
     const current = await readPersonOfferTask(execute, address);
     if (!current) return { kind: 'readFailed' };
-    if (!sameOffer(shown, current) || current.savedLeadSessionId !== lead
-        || current.state === 'completed' || current.state === 'canceled') return { kind: 'changed', task: current };
+    if (!sameOpenOffer(shown, current) || current.savedLeadSessionId !== lead) return { kind: 'changed', task: current };
     const oldAsk = current.ask?.by === accountId ? current.ask : undefined;
     const previous = oldAsk?.accessBefore === undefined ? undefined : { accountId: oldAsk.to, accessBefore: oldAsk.accessBefore };
     if (change === 'take_back') {
@@ -160,7 +163,7 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
         return withAccess({ kind: 'shareFailed', pieces: 0, job: true });
     }
     const refreshed = await readPersonOfferTask(execute, address);
-    if (!refreshed || !sameOffer(current, refreshed)) {
+    if (!refreshed || !sameOpenOffer(current, refreshed)) {
         if (!refreshed && previous) kept.set(previous.accountId, previous);
         await endSavedAccess(entry);
         return withAccess(refreshed ? { kind: 'changed', task: refreshed } : { kind: 'readFailed' });
@@ -187,7 +190,7 @@ export async function changePersonTaskOffer({ execute, address, shown, lead, sco
     const latest = pieces.addresses.length ? await readPersonOfferTask(execute, address) : saved;
     if (!latest) {
         if (entry) kept.set(recipient, entry);
-        return withAccess({ kind: 'readFailed' });
+        return withAccess({ kind: 'readFailed', task: saved, pieces: failedPieces });
     }
     const latestAsk = latest.ask;
     const declined = latestAsk?.answer === 'not_now' && latestAsk.to === recipient

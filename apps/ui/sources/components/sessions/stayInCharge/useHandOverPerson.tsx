@@ -130,7 +130,14 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
             });
             if ('task' in result && result.task) setRead({ kind: 'loaded', task: result.task });
             switch (result.kind) {
-                case 'readFailed': setRead({ kind: 'failed', task }); break;
+                case 'readFailed':
+                    if (result.task) {
+                        if (result.pieces) setShareFailures({ pieces: result.pieces, job: false });
+                        refuse(t('errors.operationFailed'), 'unknown');
+                    } else {
+                        setRead({ kind: 'failed', task });
+                    }
+                    break;
                 case 'changed': refuse(t('session.planOutput.saveConflict')); break;
                 case 'piecesUnavailable': refuse(t('errors.operationFailed')); break;
                 case 'shareFailed':
@@ -176,6 +183,7 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
             setBusy(false);
         }
     };
+    const partlyShared = (answer === 'asked' || answer === 'taken') && effectiveAccess?.fullyShared === false;
     const leadsHere = task?.savedLeadSessionId === lead;
     const theirLead = answer === 'taken' && !leadsHere ? task?.savedLeadSessionId : undefined;
     // The line keeps the name it was written with, so it waits for the name.
@@ -191,15 +199,22 @@ export function useHandOverPerson({ lifetime, job, leads, lead, onChanged }: Rea
         answer, busy, current: task, refusal: read?.kind === 'failed' ? t('errors.operationFailed') : refusal?.text ?? null, refusalOf: refusal?.of ?? null, note, shareFailures,
         jobTitle: job?.title,
         readFailed: read?.kind === 'failed',
-        retryRead() { setRefusal(null); setRead(null); setAttempt(value => value + 1); },
+        hadQuestion: read?.task?.ask !== undefined,
+        retryRead() {
+            setRefusal(null);
+            setRead(current => current?.task?.ask ? current : null);
+            setAttempt(value => value + 1);
+        },
         person: other === undefined ? null : {
             accountId: other, name: nameOf(other), chosen: chosen !== null && (answer === null || answer === 'gaveBack'),
             mark: <Avatar {...resolveAccountActorAvatar({ serverId: scope.serverId, accountId: other }, accounts.get(other) ?? null, scope)} size={24} />,
         },
         gaveBack: answer === 'gaveBack' && ask ? { name: nameOf(ask.to), line: person?.kind === 'givenBack' ? person.line : undefined, endsAccess: ask.accessBefore !== undefined } : null,
         canStillOpen: effectiveAccess?.canStillOpen,
+        opensPart: effectiveAccess?.canStillOpen === true && effectiveAccess.job?.canOpen === false,
         canTakeBackAccepted: answer === 'taken' && leadsHere && (!group || effectiveAccess?.piecesAllowTakeBack === true),
-        canRetry: answer === 'asked' && ask?.by === scope.accountId && effectiveAccess?.fullyShared === false,
+        partlyShared,
+        canRetry: answer === 'asked' && partlyShared,
         accessKept: kept.map(entry => ({ accountId: entry.accountId, name: nameOf(entry.accountId), accessBefore: entry.accessBefore })),
         /** Others who may edit the job, such as somebody who had it and passed it on. */
         othersWhoEdit: othersWhoEdit.map(nameOf),
