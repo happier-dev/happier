@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { MCP_APP_PROTOCOL_VERSION, type McpAppDocumentChannel } from '@/components/ui/surfaces/hostedHtml/mcpAppChannel';
+import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import { ServerCredentialAccountScopeBindingProvider, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -87,5 +88,22 @@ it('keeps the working MCP App card after its retained Session page hides and sho
     expect(screen.findByTestId('transcript-mcp-app-resource')).toBeNull();
     expect(boundary.reads).toHaveLength(1);
     expect(boundary.frames.at(-1)?.html).toBe(resource.html);
+    await screen.unmount();
+});
+
+it('does not offer to restart a Session to recover an MCP App from its previous connection', async () => {
+    const resume = vi.fn(async () => true);
+    const screen = await renderScreen(<SessionResumeProvider onResumeSession={resume}>
+        {renderApp(true)}
+    </SessionResumeProvider>);
+
+    await act(async () => {
+        boundary.reads[0]!.resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+    });
+
+    expect(screen.findByTestId('transcript-mcp-app-unavailable')).toBeTruthy();
+    expect(screen.findByTestId('transcript-mcp-app-unavailable-action')).toBeNull();
+    expect(boundary.reads).toHaveLength(1);
+    expect(boundary.frames).toHaveLength(0);
     await screen.unmount();
 });

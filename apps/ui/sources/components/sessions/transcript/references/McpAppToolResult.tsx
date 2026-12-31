@@ -13,7 +13,6 @@ import {
 } from '@happier-dev/protocol/mcp/apps/mcpAppSessionV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
-import { useSessionResumeAction } from '@/components/sessions/model/SessionResumeContext';
 import { CodeView } from '@/components/ui/media/CodeView';
 import { McpAppFrameLoading } from '@/components/ui/surfaces/hostedHtml/HostedHtmlMcpAppSurface';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
@@ -75,14 +74,14 @@ export default function McpAppToolResult(props: Props): React.ReactElement {
 
 type ResourceState =
     | Readonly<{ kind: 'ready'; resource: McpAppResourceReadOutputV1 }>
-    | Readonly<{ kind: 'unavailable'; failure: ActionExecuteFailure; recovery: 'resume' | 'rerun' | 'retry' }>;
+    | Readonly<{ kind: 'unavailable'; failure: ActionExecuteFailure; recovery: 'rerun' | 'retry' }>;
 
 function unavailableResource(failure: ActionExecuteFailure): Extract<ResourceState, { kind: 'unavailable' }> {
     switch (failure.errorCode) {
         case MCP_APP_ORIGIN_UNAVAILABLE_CODE_V1:
-            return { kind: 'unavailable', failure, recovery: 'rerun' };
         case 'target_unavailable':
-            return { kind: 'unavailable', failure, recovery: 'resume' };
+            // A replacement session host cannot reopen the original MCP connection's app reference.
+            return { kind: 'unavailable', failure, recovery: 'rerun' };
         default:
             return { kind: 'unavailable', failure, recovery: 'retry' };
     }
@@ -153,14 +152,11 @@ function McpAppResourceFailure({ state, retry }: Readonly<{
     state: Extract<ResourceState, { kind: 'unavailable' }>;
     retry: () => void;
 }>) {
-    const resume = useSessionResumeAction();
     const { failure, recovery } = state;
     const reason = recovery === 'retry'
         ? resolveActionExecutionFailureMessage(failure, t('common.requestFailed'), { closedCodesOnly: true })
         : t('session.mcpAppRerun');
-    const action = recovery === 'retry' ? { label: t('common.retry'), onPress: retry }
-        : recovery === 'resume' && resume ? { label: t('sessionGitPane.paused.resume'), onPress: resume }
-        : undefined;
+    const action = recovery === 'retry' ? { label: t('common.retry'), onPress: retry } : undefined;
     return <SurfaceStateCard testID={`${TEST_ID}-unavailable`} kind="unavailable" size="line"
         title={t('common.unavailable')} reason={reason} diagnosticCode={failure.errorCode}
         diagnosticDetail={failure.requestId} action={action} />;
