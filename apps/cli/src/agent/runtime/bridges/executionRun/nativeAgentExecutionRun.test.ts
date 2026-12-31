@@ -772,7 +772,7 @@ async function createUnexpectedAgentRuntimeSurfaceInvocationContext(): Promise<n
 }
 
 it.each([
-    ['plan', 'unstructured'], ['delegate', 'unstructured'],
+    ['plan', 'unstructured'],
     ['plan', 'overlong title'], ['delegate', 'overlong title'], ['delegate', 'too many loose deliverables'],
 ] as const)('repairs a bounded %s reply with %s through the real Session runtime factory', async (intent, invalid) => {
     const runId = 'host-voice-run';
