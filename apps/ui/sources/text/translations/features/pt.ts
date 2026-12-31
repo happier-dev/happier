@@ -10393,7 +10393,7 @@ const pt: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Eliminá-lo agora, com os seus ficheiros' : 'Eliminá-los agora, com os seus ficheiros'),
         removeWithoutBrokerWithdrawalBody: 'Revogue a chave ou o início de sessão no fornecedor. O Happier não o pode fazer por si. Aqui, o fornecedor é apenas removido deste Home.',
         abandonComputersBody: ({ computers }: { computers: string }) => `O Happier perderá o acesso a estes computadores. Elimine-os no fornecedor para evitar mais custos.\n\n${computers}`,
-        replaceBrokerBody: 'A nova chave é usada nos novos computadores. Os existentes mantêm a chave atual. Mantenha a chave antiga no fornecedor enquanto esses computadores existirem.',
+        replaceBrokerBody: 'Os computadores novos usam a chave nova. Se for da mesma conta do fornecedor, os existentes também passam a usá-la. Caso contrário, mantenha a chave antiga no fornecedor enquanto esses computadores existirem.',
         keyStored: 'Guardada',
         replaceKey: 'Substituir',
         lastStart: 'Último início',

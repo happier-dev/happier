@@ -16,7 +16,7 @@ import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerifierSe
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 import { admitBrokerAccount, brokerAccountClosureSchema, inBrokerTransaction, lockBrokerAccount } from './privateBrokerAccountStore';
-import { brokerRentalSchema, retainRentalEnvelope } from './privateBrokerRentalStore';
+import { brokerRentalSchema, listBrokerRentalEntryVersions, retainRentalEnvelope } from './privateBrokerRentalStore';
 
 const install = `${brokerAccountClosureSchema}
     CREATE TABLE IF NOT EXISTS broker_credential_binding (
@@ -110,7 +110,7 @@ export type BrokerEntryRow = Readonly<{
     installation?: JsonValue;
 }>;
 
-export type BrokerPinnedEntryRow = BrokerEntryRow & Readonly<{ pinned_digest: string }>;
+export type BrokerPinnedEntryRow = BrokerEntryRow & Readonly<{ pinned_digest: string; replaced_by_digest?: string | null }>;
 export type BrokerEntryConsumeResult = BrokerPinnedEntryRow[] | BrokerEntryConsumeRefusal | undefined;
 
 export type BrokerCloudStartScope = Readonly<{
@@ -431,7 +431,7 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             });
         },
         async saveRentalEntry(header: BrokerEntryHeaderV1, envelope: BrokerSealedSecretV1, digest: string,
-            previousDigest?: string, admittedClient?: PoolClient): Promise<boolean> {
+            previousDigest?: string, admittedClient?: PoolClient, moveEntryDigests: readonly string[] = []): Promise<boolean> {
             const save = async (client: PoolClient) => {
                 const current = await client.query(`SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1 AND NOT withdrawn`, [digest]);
                 if (current.rowCount === 1) return true;
@@ -448,10 +448,17 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                     VALUES ($1, $2, $3, '{"kind":"entry"}'::jsonb, $4, $5, $6, 1) ON CONFLICT (resource_id) DO NOTHING`,
                     [previousDigest ? digest : header.entryId, header.entryVersion, header, header.ownerSigningPublicKey, envelope, digest]);
                 if (inserted.rowCount !== 1) return false;
-                if (previousDigest) await client.query(`UPDATE broker_credential_binding
-                    SET envelope = CASE WHEN entry_digest = $1 THEN ${retainRentalEnvelope} ELSE envelope END,
-                        withdrawn = true, replaced_by_digest = $2
-                    WHERE entry_digest = $1 OR replaced_by_digest = $1`, [previousDigest, digest]);
+                if (previousDigest) {
+                    if (moveEntryDigests.length) {
+                        // Settle against the same bindings locked first by rental deletion.
+                        await listBrokerRentalEntryVersions(client, header);
+                        await client.query(`UPDATE broker_rental SET entry_digest = $1
+                            WHERE entry_digest = ANY($2::text[]) AND NOT gone AND NOT abandoned`, [digest, moveEntryDigests]);
+                    }
+                    await client.query(`UPDATE broker_credential_binding
+                        SET envelope = ${retainRentalEnvelope}, withdrawn = true, replaced_by_digest = $2
+                        WHERE entry_digest = $1 OR replaced_by_digest = $1`, [previousDigest, digest]);
+                }
                 return true;
             };
             return (admittedClient ? await save(admittedClient) : await admitBrokerAccount(pool, header, save)) === true;
@@ -651,11 +658,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
         },
         async readEntries(digests: readonly string[], { standingRental = false, client = pool }:
             { standingRental?: boolean; client?: Pick<PoolClient, 'query'> } = {}) {
-            // A running rental keeps the signed provider terms and envelope it was admitted with.
-            // Only withdrawal follows the signed successor.
+            // Standing controls pass the rental's current digest for terms and credentials.
+            // Withdrawal follows the provider entry's successor even for rentals staying on an older key.
             const entry = standingRental ? 'pin' : 'live';
             const { rows } = await client.query<BrokerPinnedEntryRow & { resource_id: string }>(`SELECT
                 ${entry}.resource_id, ${entry}.scope, ${entry}.entry_digest, pin.entry_digest AS pinned_digest, ${entry}.envelope,
+                pin.replaced_by_digest,
                 live.withdrawn OR live.target->>'oauth' IS NOT DISTINCT FROM 'replaced' AS withdrawn,
                 live.target ? 'accountCloseWithdrawal' AS account_close_withdrawal,
                 ${entry}.storage_version, ${entry}.reauth_required, ${entry}.target->>'oauth' = 'connected' AS oauth_completed, ${entry}.target->'installation' AS installation, ${credentialFailure},

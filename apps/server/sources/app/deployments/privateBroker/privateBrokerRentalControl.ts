@@ -40,7 +40,7 @@ import {
     BROKER_RENTAL_HOME_PATH_V1, BrokerRentalAbandonmentV1Schema, BrokerRentalCloseInputV1Schema, BrokerRentalControlV1Schema, BrokerRentalHomeControlV1Schema, BrokerRentalTermsV1Schema,
 } from './privateBrokerRentalWire';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
-import type { BrokerEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
+import type { BrokerEntryRow, BrokerPinnedEntryRow, connectPrivateBrokerStore } from './privateBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain, runConsumedPrivateBrokerOperation } from './runPrivateBrokerOperation';
 
 type Store = Awaited<ReturnType<typeof connectPrivateBrokerStore>>;
@@ -52,6 +52,10 @@ const actionByCommand = {
     inspect: MANAGED_INSPECT_ACTION_ID_V1, lookup: MANAGED_INSPECT_ACTION_ID_V1, delete: MANAGED_DELETE_ACTION_ID_V1,
     repair: MACHINE_REPAIR_ACTION_IDS_V1.restart, close: ACCOUNT_DELETE_ACTION_ID_V1, wake: MANAGED_POWER_SET_ACTION_ID_V1, extend: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } as const;
+
+function currentRentalEntryDigest(entry: BrokerPinnedEntryRow): string {
+    return entry.replaced_by_digest ?? entry.entry_digest;
+}
 
 function readRentalCloseDeadline(rental: Pick<BrokerRentalRow, 'retention' | 'paused_at' | 'ends_at'>, accountClosed = false): number {
     if (rental.retention.kind === 'run') return rental.retention.endsAt;
@@ -118,16 +122,15 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
     }
 
     async function authorize(input: SignedControl, job: BrokerJobV1, authenticatedHome: string | undefined, expiredClose = false) {
-        const { homeId, requester: { accountId }, entries: pins } = job.press.request;
+        const { homeId, requester: { accountId } } = job.press.request;
         if (homeId !== authenticatedHome) return brokerUnavailable();
         const rentals = await readBrokerRentals(store.pool, homeId, input.managedIds);
         const signingColumn = input.command === 'delete' && input.authority === 'rental-withdrawal'
             ? 'withdrawal_public_key' : 'renter_signing_public_key';
         const key = rentals[0]?.[signingColumn];
-        const digests = [...new Set(rentals.map(row => row.entry_digest))].sort();
+        const rentalDigests = new Set(rentals.map(row => row.entry_digest));
         if (rentals.length !== input.managedIds.length || !key || !rentals.every(row =>
-            row.account_id === accountId && row[signingColumn] === key)
-            || pins.length !== digests.length || !pins.every((pin, i) => pin.entryDigest === digests[i])) {
+            row.account_id === accountId && row[signingColumn] === key)) {
             return brokerFailure('broker_signer_unavailable');
         }
         const allowWithdrawn = input.command === 'delete' || input.command === 'close';
@@ -142,14 +145,29 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 requiresClosedAccount = true;
             }
         }
+        let rentalEntries: BrokerPinnedEntryRow[] = [];
         const admission = await admitBrokerPress({ job, settings, authenticatedHome, allowWithdrawn,
-            store: { readEntries: digests => store.readEntries(digests, { standingRental: true }) },
+            store: { readEntries: async digests => {
+                const signedDigests = new Set(digests);
+                // Resolve both sets against one view of the entry versions.
+                const rows = await store.readEntries([...new Set([...signedDigests, ...rentalDigests])], { standingRental: true });
+                rentalEntries = rows.filter(row => rentalDigests.has(row.entry_digest));
+                return rows.filter(row => signedDigests.has(row.pinned_digest));
+            } },
             operation: { actionId: actionByCommand[input.command], allowsSessionRequester: true },
             resolveSigningKey: () => key, ...(closeUntil === undefined ? {} : { proofLifetimeMs: closeUntil - job.press.request.issuedAt }),
             ...(expiredClose ? { verificationTime: job.press.request.expiresAt - 1 } : {}) });
         if (!admission.ok) return admission;
         if (requiresClosedAccount && !await isBrokerAccountClosed(store.pool, { homeId, accountId })) return brokerUnavailable();
-        return { ...admission, rentals, allowWithdrawn, renterSigningPublicKey: key };
+        const currentByRentalDigest = new Map(rentalEntries.map(entry => [entry.entry_digest, currentRentalEntryDigest(entry)]));
+        const rentalCurrents = new Set(currentByRentalDigest.values());
+        const signedCurrents = new Set(admission.entries.map(currentRentalEntryDigest));
+        if (currentByRentalDigest.size !== rentalDigests.size || signedCurrents.size !== rentalCurrents.size
+            || [...signedCurrents].some(digest => !rentalCurrents.has(digest))) {
+            return brokerFailure('broker_signer_unavailable');
+        }
+        return { ...admission, entries: rentalEntries, signedEntries: admission.entries, currentByRentalDigest, digests: [...rentalDigests].sort(),
+            rentals, allowWithdrawn, renterSigningPublicKey: key };
     }
 
     async function runSigned(input: SignedControl, job: BrokerJobV1,
@@ -166,14 +184,16 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
                 const consume = async (client: PoolClient) => {
                     if (input.command === 'wake') {
                         // Lock grants in the same digest order as the standing rental pins.
-                        for (const entry of admission.entries) {
+                        for (const entry of admission.signedEntries) {
                             const teamId = entry.scope.settings.rentalTeamId;
                             const owner = readBrokerOwnerV1(entry.scope);
-                            if (typeof teamId !== 'string' || owner.kind !== 'account' || owner.accountId === accountId
-                                || !rentals.some(rental => rental.entry_digest === entry.entry_digest && rental.funding.teamId === teamId)) continue;
+                            if (typeof teamId !== 'string' || owner.kind !== 'account' || owner.accountId === accountId) continue;
+                            const current = currentRentalEntryDigest(entry);
+                            if (!rentals.some(rental => rental.funding.teamId === teamId
+                                && admission.currentByRentalDigest.get(rental.entry_digest) === current)) continue;
                             const permission = await admitPrivateBrokerRentalPerson(client, settings, {
                                 homeId, brokerId: settings.brokerId, teamId, ownerAccountId: owner.accountId, accountId,
-                                signingPublicKey: admission.renterSigningPublicKey, entryDigest: entry.entry_digest,
+                                signingPublicKey: admission.renterSigningPublicKey, entryDigest: entry.pinned_digest,
                             });
                             if (!permission.ok) {
                                 permissionFailure = permission;

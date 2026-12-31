@@ -10356,7 +10356,7 @@ const ja: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? '今すぐファイルごと削除' : '今すぐファイルごとすべて削除'),
         removeWithoutBrokerWithdrawalBody: 'キーまたはサインインは、プロバイダー側で取り消してください。Happier が代わりに取り消すことはできません。ここでは、この Home からプロバイダーを削除するだけです。',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier はこれらのコンピューターにアクセスできなくなります。料金がかかり続けないよう、プロバイダー側で削除してください。\n\n${computers}`,
-        replaceBrokerBody: '新しいキーは新しいコンピューターに使われます。既存のコンピューターは現在のキーを維持します。これらのコンピューターがなくなるまで、プロバイダー側の古いキーを残してください。',
+        replaceBrokerBody: '新しいコンピューターは新しいキーを使います。同じプロバイダーアカウントのキーであれば、既存のコンピューターも新しいキーに切り替わります。そうでない場合は、それらのコンピューターがなくなるまで、プロバイダー側の古いキーを残してください。',
         keyStored: '保存済み',
         replaceKey: '置き換える',
         lastStart: '前回の起動',

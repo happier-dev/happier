@@ -8,7 +8,7 @@ import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccou
 import { finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { db } from '@/storage/db';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, TeamComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1, HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1, TeamComputeReadV1Schema } from '@happier-dev/protocol/home/governance';
 import { TEAM_COMPUTE_START_PERMISSIONS_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { TEAM_COMPUTE_ACTION_IDS_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
@@ -77,6 +77,7 @@ import * as serverRelease from '@/app/runtime/serverRelease';
 import { BROKER_RENTAL_LEASE_KIND } from '@/app/sandboxes/homeComputeProviderStorage';
 import { reserveHostedSandboxLease, resolveSandboxResourceTier } from '@/app/sandboxes/sandboxLedger';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
+import { hostedMachineProvisionerTargets } from '@/app/workers/hostedMachineProvisionerTargets';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
@@ -158,6 +159,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const e2b = createE2bWeb(homeId, () => Date.now());
         const revoked = new Set<string>();
         const deletionKeys: string[] = [];
+        const rentalKeyAccounts = new Map<string, string>();
+        let failedInspectionKey: string | undefined;
         let refuseDeletionFor: string | undefined;
         let blockedRequest: { suffix: string; entered: () => void; released: Promise<void> } | undefined;
         const enrollmentCommands: Array<{ command: string; stdin: string }> = [];
@@ -186,6 +189,15 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 await released;
             }
             const credential = new Headers(init?.headers).get('authorization') ?? '';
+            const nativeId = /^\/api\/v1\/sandboxes\/(\w+)$/.exec(new URL(String(url)).pathname)?.[1];
+            if (nativeId && init?.method === 'GET') {
+                const resource = provider.sandboxes.get(nativeId);
+                const keyAccount = resource && rentalKeyAccounts.get(resource.managedId);
+                if (credential === failedInspectionKey) return new Response(null, { status: 503 });
+                if (keyAccount && !credential.startsWith(keyAccount)) {
+                    return Response.json({ ok: false, code: 'not_found' }, { status: 404 });
+                }
+            }
             if (init?.method === 'DELETE') {
                 deletionKeys.push(credential);
                 if (credential === refuseDeletionFor) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
@@ -403,6 +415,19 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 inputDigest: computeActionInputApprovalDigestV1(actionId, input) } satisfies BrokerPressV1;
             return { input, press: { request, signature: await signer.sign(createBrokerPressSigningInputV1(request)) } };
         };
+        const prepareRentalKey = async (scope: BrokerEntryHeaderV1, owner: typeof renter, token: string, previousEntryDigest?: string) => {
+            const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(scope, key.keyId),
+                { credentialValues: { token }, configurationValues: {} });
+            const entry = { ...scope, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
+            const digest = computeBrokerEntryDigestV1(entry);
+            const enrollment = { entry, sealedSecret, signature: await owner.sign(createBrokerEntrySigningInputV1(entry)) };
+            const action = previousEntryDigest ? HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1 : HOME_COMPUTE_PROVIDER_CONNECT_ACTION_ID_V1;
+            return { digest, payload: await signed(action, { kind: 'rental-entry-save', enrollment,
+                ...(previousEntryDigest ? { previousEntryDigest } : {}) }, [digest], owner) };
+        };
+        const rentalBinding = async (id: string) => (await storage.database.query(
+            'SELECT entry_digest, gone FROM broker_rental WHERE managed_id = $1', [id],
+        )).rows[0];
         const publicOperationId = randomUUID();
         const callsBeforePublicAcquire = provider.calls.length;
         const existingProviders = process.env.HAPPIER_COMPUTE_PROVIDERS;
@@ -1736,6 +1761,41 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 expect(await (await wake()).json()).toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
             }
 
+            if (plain) {
+                const next = await prepareRentalKey({ ...scope, entryVersion: 2 }, teamOwner, 'key-of-moved-team', teamEntry);
+                expect((await sendRoutedJob(next.payload)).statusCode).toBe(200);
+                expect.soft(await rentalBinding(allocated.managedId), '(b) Team rental moved').toMatchObject({ entry_digest: next.digest });
+                const foreignId = randomUUID();
+                const foreign = await prepareRentalKey({ ...scope, entryId: foreignId, ref: { ...scope.ref, accountId: foreignId },
+                    settings: { ...scope.settings, rental: { ...scope.settings.rental, provider: { ...scope.settings.rental.provider, id: foreignId } } },
+                }, teamOwner, 'key-of-other-team-provider');
+                expect((await sendRoutedJob(foreign.payload)).statusCode).toBe(200);
+                const beforeForeignPin = provider.calls.length;
+                const refusedPin = await sendRoutedJob(await signed(MANAGED_INSPECT_ACTION_ID_V1, {
+                    kind: 'rental-control', command: 'inspect', managedIds: [allocated.managedId],
+                }, [foreign.digest], teamMember));
+                expect.soft(refusedPin.statusCode, 'foreign pin from a different provider entry of the same Team is refused').toBe(403);
+                expect.soft(refusedPin.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                expect.soft(provider.calls).toHaveLength(beforeForeignPin);
+                revoked.add('Bearer key-of-team-owner');
+                try {
+                    const stopped = await toBroker(BROKER_RENTAL_HOME_PATH_V1, {
+                        homeId, command: 'pause', managedIds: [allocated.managedId],
+                    });
+                    expect.soft(stopped.status, '(b) member can stop a moved rental').toBe(200);
+                    const wake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
+                        managedIds: [allocated.managedId], lease: allocated.input.lease }, [teamEntry], teamMember);
+                    expect.soft((await sendRoutedJob(wake)).json(), '(b) member wakes with old grant').toMatchObject({
+                        ok: true, result: { rentals: [{ power: 'running' }] },
+                    });
+                    const refused = await tryTeam(403);
+                    expect.soft(refused.response.json(), '(f) old grant cannot start after move').toMatchObject({
+                        ok: false, errorCode: 'broker_credential_withdrawn',
+                    });
+                } finally {
+                    revoked.delete('Bearer key-of-team-owner');
+                }
+            }
             const withdrawal = await toBroker(BROKER_TEAM_COMPUTE_PERMISSIONS_PATH, plain
                 ? { kind: 'withdraw', teamId, accountIds: [teamMember.accountId] }
                 : { kind: 'withdraw', teamId, entryDigests: [teamEntry] });
@@ -1746,12 +1806,154 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect(rejected.response.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
             const wake = await signed(MANAGED_POWER_SET_ACTION_ID_V1, { kind: 'rental-control', command: 'wake',
                 managedIds: [allocated.managedId], lease: allocated.input.lease }, [teamEntry], teamMember);
-            expect(await (await toBroker(BROKER_JOBS_PATH_V1, wake)).json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+            expect.soft(await (await toBroker(BROKER_JOBS_PATH_V1, wake)).json(), '(b) withdrawn member grant cannot wake').toMatchObject({
+                ok: false, errorCode: 'broker_credential_withdrawn',
+            });
             expect(provider.calls).toHaveLength(callsAfterWithdrawal);
             const deletion = await signed(MANAGED_DELETE_ACTION_ID_V1,
                 { kind: 'rental-control', command: 'delete', managedIds: [allocated.managedId] }, [teamEntry], teamMember);
             expect(await (await toBroker(BROKER_JOBS_PATH_V1, deletion)).json()).toMatchObject({ ok: true });
         };
+        const rotationOwner = await account(94);
+        const rotationProviderId = randomUUID();
+        const rotationScope = { ...header, entryId: rotationProviderId, accountId: rotationOwner.accountId,
+            ownerSigningPublicKey: rotationOwner.publicKey, ref: { ...header.ref, accountId: rotationProviderId },
+            settings: { rental: { ...header.settings.rental, provider: { ...header.settings.rental.provider, id: rotationProviderId } } } };
+        const firstKey = await prepareRentalKey(rotationScope, rotationOwner, 'key-of-rental-account-a');
+        const connectedRotation = await sendRoutedJob(firstKey.payload);
+        expect(connectedRotation.statusCode, connectedRotation.body).toBe(200);
+        const startOn = (digest: string) => start(digest, rotationOwner, 86_400_000, undefined, 200, undefined, undefined,
+            { providerId: rotationProviderId });
+        const onA = await startOn(firstKey.digest);
+        rentalKeyAccounts.set(onA.managedId, 'Bearer key-of-rental-account-a');
+        const nextKey = await prepareRentalKey({ ...rotationScope, entryVersion: 2 }, rotationOwner, 'key-of-rental-account-b2', firstKey.digest);
+        const unsigned = await sendRoutedJob({ input: nextKey.payload.input });
+        expect(unsigned.statusCode).toBeGreaterThanOrEqual(400);
+        const foreign = await signed(HOME_COMPUTE_PROVIDER_REPLACE_ACTION_ID_V1, nextKey.payload.input, [nextKey.digest], renter);
+        const unauthorized = await sendRoutedJob(foreign);
+        expect(unauthorized.statusCode).toBe(403);
+        expect(await rentalBinding(onA.managedId)).toEqual({ entry_digest: firstKey.digest, gone: false });
+        const boatTarget = hostedMachineProvisionerTargets[`${service.pluginId}/${service.localId}`]!;
+        const loadProvider = boatTarget.load.bind(boatTarget);
+        // Exercise the real host with a provider contribution that does not advertise an Inspect action.
+        const withoutInspect = vi.spyOn(boatTarget, 'load').mockImplementation(async () => {
+            const provider = await loadProvider();
+            const { manifest } = provider.PLUGIN;
+            const machineProvisioners = manifest.contributes.machineProvisioners?.map(item => {
+                if (item.id !== service.localId) return item;
+                const actions = { ...item.actions };
+                Reflect.deleteProperty(actions, 'inspect');
+                return { ...item, actions };
+            });
+            return { ...provider, PLUGIN: { ...provider.PLUGIN, manifest: {
+                ...manifest, contributes: { ...manifest.contributes, machineProvisioners },
+            } } };
+        });
+        let savedSecond: Awaited<ReturnType<typeof sendRoutedJob>>;
+        try {
+            savedSecond = await sendRoutedJob(nextKey.payload);
+        } finally {
+            withoutInspect.mockRestore();
+        }
+        expect.soft(savedSecond.statusCode, 'a provider without Inspect can still replace its key').toBe(200);
+        expect.soft(await rentalBinding(onA.managedId), 'a provider without Inspect keeps its standing rental on the old key')
+            .toEqual({ entry_digest: firstKey.digest, gone: false });
+        // Keep the remaining independent cases runnable if missing Inspect refuses the first press.
+        if (savedSecond.statusCode !== 200) {
+            const retry = await sendRoutedJob(nextKey.payload);
+            expect(retry.statusCode, retry.body).toBe(200);
+        }
+        const onB = await startOn(nextKey.digest);
+        const recovering = await startOn(nextKey.digest);
+        const closingRental = await startOn(nextKey.digest);
+        for (const rental of [onB, recovering, closingRental]) rentalKeyAccounts.set(rental.managedId, 'Bearer key-of-rental-account-b');
+        const closePress = await signed(ACCOUNT_DELETE_ACTION_ID_V1, {
+            kind: 'rental-control', command: 'close', managedIds: [closingRental.managedId],
+        }, [nextKey.digest], rotationOwner);
+        await storage.database.query('UPDATE broker_rental SET native_result = NULL, installation = NULL WHERE managed_id = $1', [recovering.managedId]);
+        await storage.database.query('UPDATE broker_operation SET result = NULL WHERE operation_id = (SELECT start_operation_id FROM broker_rental WHERE managed_id = $1)',
+            [recovering.managedId]);
+        const newestKey = await prepareRentalKey({ ...rotationScope, entryVersion: 3 }, rotationOwner, 'key-of-rental-account-b3', nextKey.digest);
+        failedInspectionKey = 'Bearer key-of-rental-account-b3';
+        try {
+            const refused = await sendRoutedJob(newestKey.payload);
+            expect.soft(refused.statusCode, '(e) unanswered inspection refuses the replacement').toBe(503);
+            expect.soft(refused.json(), '(e) unavailable is typed').toMatchObject({ ok: false, errorCode: 'home_compute_provider_unavailable' });
+            expect.soft((await storage.database.query('SELECT 1 FROM broker_credential_binding WHERE entry_digest = $1',
+                [newestKey.digest])).rowCount, '(e) no successor saved').toBe(0);
+            expect.soft(await rentalBinding(onB.managedId), '(e) prior placement remains').toEqual({ entry_digest: nextKey.digest, gone: false });
+        } finally {
+            failedInspectionKey = undefined;
+        }
+        let replaced: Awaited<ReturnType<typeof sendRoutedJob>> | undefined;
+        await expectIndependent('/stop', () => pause(onB.managedId), async () => { replaced = await sendRoutedJob(newestKey.payload); });
+        expect(replaced?.statusCode, replaced?.body).toBe(200);
+        expect.soft((await sendRoutedJob(newestKey.payload)).json(), '(e) replacement replay').toEqual(replaced?.json());
+        expect.soft(await rentalBinding(onB.managedId), '(a) present account moves').toEqual({ entry_digest: newestKey.digest, gone: false });
+        expect.soft(await rentalBinding(recovering.managedId), '(d) proven group carries a start missing its native ID').toEqual({
+            entry_digest: newestKey.digest, gone: false,
+        });
+        expect.soft(await rentalBinding(onA.managedId), '(a) another account stays').toEqual({ entry_digest: firstKey.digest, gone: false });
+        const bindings = (await storage.database.query('SELECT entry_digest, envelope IS NOT NULL AS has_key FROM broker_credential_binding WHERE entry_digest = ANY($1)',
+            [[firstKey.digest, nextKey.digest]])).rows;
+        expect.soft(bindings, '(a) retain the first key and clear the emptied one').toEqual(expect.arrayContaining([
+            { entry_digest: firstKey.digest, has_key: true }, { entry_digest: nextKey.digest, has_key: false },
+        ]));
+        const controlRotation = async (target: typeof onA, digest: string, command: string, action: BrokerPressV1['actionId'], details = {}) =>
+            (await sendRoutedJob(await signed(action, { kind: 'rental-control', command, managedIds: [target.managedId], ...details },
+                [digest], rotationOwner))).json();
+        revoked.add('Bearer key-of-rental-account-b2');
+        expect.soft(await controlRotation(onA, firstKey.digest, 'inspect', MANAGED_INSPECT_ACTION_ID_V1), '(a) old account remains reachable')
+            .toMatchObject({ ok: true, result: { rentals: [{ availability: 'present' }] } });
+        expect.soft(await controlRotation(onB, nextKey.digest, 'wake', MANAGED_POWER_SET_ACTION_ID_V1, { lease: onB.input.lease }), '(b) owner wakes with old pin')
+            .toMatchObject({ ok: true, result: { rentals: [{ power: 'running' }] } });
+        expect.soft(await controlRotation(onB, nextKey.digest, 'extend', MANAGED_RETENTION_UPDATE_ACTION_ID_V1, { storageMs: 90_000_000 }),
+            'old pin can extend storage').toMatchObject({ ok: true });
+        expect.soft((await sendRoutedJob(onB.payload)).json(), '(d) settled start replays its original answer').toEqual(onB.response.json());
+        const resumed = await sendRoutedJob(recovering.payload);
+        expect.soft(resumed.statusCode, '(d) interrupted start uses the moved key').toBe(200);
+        if (resumed.statusCode === 200) {
+            const receipt = openBrokerAnswerV1(recovering.answerKey, recovering.operationId, 'rental-start',
+                resumed.json().result.sealedAnswer, SignedBrokerRentalReceiptV1Schema);
+            expect.soft(receipt?.receipt.entryDigest, '(d) receipt keeps the signed digest').toBe(nextKey.digest);
+        }
+        expect.soft(await controlRotation(onB, nextKey.digest, 'delete', MANAGED_DELETE_ACTION_ID_V1), 'delete with old pin and revoked key')
+            .toMatchObject({ ok: true, result: { rentals: [{ availability: 'absent' }] } });
+        expect.soft(deletionKeys.at(-1), 'provider receives the new key').toBe('Bearer key-of-rental-account-b3');
+        const accountChange = await prepareRentalKey({ ...rotationScope, entryVersion: 4 }, rotationOwner,
+            'key-of-rental-account-c', newestKey.digest);
+        const accountChanged = await sendRoutedJob(accountChange.payload);
+        expect(accountChanged.statusCode, accountChanged.body).toBe(200);
+        expect(await rentalBinding(recovering.managedId)).toEqual({ entry_digest: newestKey.digest, gone: false });
+        expect.soft(await controlRotation(recovering, nextKey.digest, 'inspect', MANAGED_INSPECT_ACTION_ID_V1),
+            'the original pin still inspects a moved rental after another account replaces the key').toMatchObject({
+            ok: true, result: { rentals: [{ availability: 'present' }] },
+        });
+        const mixedInspection = await sendRoutedJob(await signed(MANAGED_INSPECT_ACTION_ID_V1, {
+            kind: 'rental-control', command: 'inspect', managedIds: [onA.managedId, recovering.managedId].sort(),
+        }, [firstKey.digest, nextKey.digest], rotationOwner));
+        expect.soft(mixedInspection.json(), 'one signed order inspects rentals on keys 1 and 3 with their own credentials').toMatchObject({
+            ok: true,
+            result: {
+                rentals: expect.arrayContaining([onA, recovering].map(({ managedId }) =>
+                    expect.objectContaining({ managedId, availability: 'present' }))),
+            },
+        });
+        const laterReplay = await sendRoutedJob(recovering.payload);
+        expect.soft(laterReplay.json(), 'the original start still replays its recorded answer after another account replaces the key')
+            .toEqual(resumed.json());
+        const deletesBeforeClose = deletionKeys.length;
+        const signedClose = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1, {
+            operation: 'account.close', accountId: rotationOwner.accountId, homeId, rentalPress: closePress,
+        });
+        expect.soft(await signedClose.json(), '(c) close accepts proof signed before the move').toMatchObject({
+            ok: true, rentals: { ok: true, result: { rentals: [{ managedId: closingRental.managedId, availability: 'absent' }] } },
+        });
+        expect.soft(provider.sandboxes.size && [...provider.sandboxes.values()].some(sandbox => sandbox.managedId === closingRental.managedId),
+            '(c) close deletes the moved resource').toBe(false);
+        expect.soft(deletionKeys[deletesBeforeClose], 'Account close uses the key the moved rental kept')
+            .toBe('Bearer key-of-rental-account-b3');
+
         await verifyTeamStart(false);
         try {
             await verifyTeamStart(true);

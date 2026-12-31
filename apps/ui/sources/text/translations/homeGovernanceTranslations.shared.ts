@@ -1204,7 +1204,7 @@ export const en = {
         connect: ({ name }: { name: string }) => `Connect ${name}`,
         replaceTitle: ({ name }: { name: string }) => `Replace the key for ${name}`,
         replaceBody: 'Use a key of the same account, so the computers it already has keep working.',
-        replaceBrokerBody: 'The new key is used for new computers. Existing computers keep their current key. Keep the old key at the provider until these computers are gone.',
+        replaceBrokerBody: 'New computers use the new key. If it belongs to the same provider account, existing computers move to it too. If not, keep the old key at the provider until those computers are gone.',
         runningEmptyTitle: 'Nothing is running',
         runningEmptyBody: 'Computers this Home starts appear here while they are on.',
         runningFailed: 'Couldn’t load the running computers',

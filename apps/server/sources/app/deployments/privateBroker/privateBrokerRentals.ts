@@ -127,7 +127,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
         const retention = body.retention.kind === 'scheduled-run'
             ? { kind: 'run' as const, endsAt: startsAt + body.retention.durationMs } : body.retention;
         const entryIndex = body.entries.findIndex(pin => pin.entryDigest === routing.entryDigest);
-        const entry = authority.entries.find(row => row.entry_digest === routing.entryDigest);
+        const entry = authority.entries.find(row => row.pinned_digest === routing.entryDigest);
         if (entryIndex === -1 || !entry || body.entries.length !== authority.digests.length
             || body.entries.some(pin => !authority.digests.includes(pin.entryDigest))) {
             return reply.code(403).send(brokerUnavailable());
@@ -156,6 +156,9 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
             if (recovering && (!retained || retained.gone || retained.abandoned || retained.paused_at !== null)) {
                 return reply.code(409).send(brokerUnavailable());
             }
+            const [recoveryEntry] = retained
+                ? await store.readEntries([retained.entry_digest], { standingRental: true }) : [];
+            if (retained && !recoveryEntry) return reply.code(409).send(brokerFailure('credential_unavailable'));
             const receiptSeed = settings.rentalReceiptSeed;
             if (!rentalScope && !receiptSeed) return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
             if (!homeUrl || routing.lease.endsAt <= Date.now() || routing.lease.endsAt > startsAt + PRIVATE_PROVISION_BROKER_MAX_LEASE_SECONDS_V1 * 1000
@@ -241,7 +244,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                 const { managedId, lease } = routing;
                 const result = await runConsumedPrivateBrokerOperation({
                     store, operationId: attemptId, digest, signal, success: BrokerJobSuccessV1Schema,
-                    consume: () => retained ? Promise.resolve(entry) : consumeBrokerRentalStart(store, { body: { ...body, retention }, choices, provider: provider.provider, entryDigest: entry.entry_digest,
+                    consume: () => retained ? Promise.resolve(recoveryEntry) : consumeBrokerRentalStart(store, { body: { ...body, retention }, choices, provider: provider.provider, entryDigest: entry.entry_digest,
                         homeId, accountId, pressOperationId: operationId, operationId: attemptId, routing, entryIndex, digest,
                         permissionResourceId }),
                     readOutcome: async () => (await decideRouting()).kind === 'replay' ? store.readOutcome(attemptId) : undefined,
@@ -251,7 +254,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                         if (settled.ok || settled.errorCode !== 'broker_operation_outcome_uncertain') await store.settle(attemptId, settled);
                     },
                     run: async consumed => {
-                        const opened = await openRentalProvider(settings, consumed, provider.provider);
+                        const opened = await openRentalProvider(settings, consumed, retained?.provider ?? provider.provider);
                         if (!opened) return brokerFailure('credential_unavailable');
                         if (presetLaunchDigest !== undefined && presetLaunch?.schemaVersion !== opened.schemaVersion) {
                             return brokerFailure('provider_unavailable');
@@ -300,7 +303,7 @@ export function createPrivateBrokerRentalPress(store: Store, settings: BrokerRen
                             }
                             if (!await recordManualBrokerRentalInstallation(store.pool, managedId, attemptId, provisioned.installation)) return brokerUncertain();
                             const receipt = { v: 1 as const, brokerId: settings.brokerId, homeId, operationId,
-                                entryDigest: entry.entry_digest, managedId, size: body.funding.size, retention,
+                                entryDigest: routing.entryDigest, managedId, size: body.funding.size, retention,
                                 installation: provisioned.installation };
                             const signature = await signBrokerReceipt(createBrokerRentalReceiptSigningInputV1(receipt), Uint8Array.from(authorization.receiptSeed));
                             return { ok: true, result: { managedId, endsAt: retention.kind === 'run' ? retention.endsAt : null,

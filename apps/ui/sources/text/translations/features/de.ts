@@ -10408,7 +10408,7 @@ const de: typeof en = {
         takeOutDelete: ({ count }: { count: number }): string => (count === 1 ? 'Jetzt löschen, mit seinen Dateien' : 'Jetzt löschen, mit ihren Dateien'),
         removeWithoutBrokerWithdrawalBody: 'Widerrufe den Schlüssel oder die Anmeldung beim Anbieter. Happier kann das nicht für dich tun. Hier wird nur der Anbieter aus diesem Home entfernt.',
         abandonComputersBody: ({ computers }: { computers: string }) => `Happier verliert den Zugriff auf diese Computer. Lösche sie beim Anbieter, damit keine weiteren Kosten entstehen.\n\n${computers}`,
-        replaceBrokerBody: 'Der neue Schlüssel gilt für neue Computer. Vorhandene Computer behalten ihren aktuellen Schlüssel. Behalte den alten Schlüssel beim Anbieter, bis es diese Computer nicht mehr gibt.',
+        replaceBrokerBody: 'Neue Computer verwenden den neuen Schlüssel. Gehört er zum selben Konto beim Anbieter, wechseln auch die vorhandenen Computer. Wenn nicht, behalte den alten Schlüssel beim Anbieter, bis es diese Computer nicht mehr gibt.',
         keyStored: 'Gespeichert',
         replaceKey: 'Ersetzen',
         lastStart: 'Letzter Start',

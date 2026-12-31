@@ -97,11 +97,11 @@ export function consumeBrokerRentalStart(store: Store, input: Readonly<{
     }).then(consumed => consumed ?? undefined);
 }
 
-type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'entry_digest' | 'lease_id' | 'ends_at' | 'native_result'>
+type RentalAttempt = Pick<BrokerRentalRow, 'managed_id' | 'lease_id' | 'ends_at' | 'native_result'>
     & { hold_id: string | null; entry_index: number; digest: string; result: unknown };
 
 export async function readBrokerRentalAttempts(database: Pool | PoolClient, operationId: string) {
-    const { rows } = await database.query<RentalAttempt>(`SELECT r.managed_id, r.entry_digest, r.lease_id, r.ends_at,
+    const { rows } = await database.query<RentalAttempt>(`SELECT r.managed_id, r.lease_id, r.ends_at,
         r.native_result, r.hold_id, r.entry_index, o.digest, o.result FROM broker_rental r
         JOIN broker_operation o ON o.operation_id = r.start_operation_id
         WHERE r.press_operation_id = $1 OR (r.press_operation_id IS NULL AND r.start_operation_id = $1)
@@ -116,7 +116,8 @@ export function decideBrokerRentalRouting(attempts: readonly RentalAttempt[], in
     if (!first) return { kind: 'new' } as const;
     if (first.digest !== input.digest) return { kind: 'different-proof' } as const;
     const { routing, entryIndex } = input;
-    const pinned = attempts.find(attempt => attempt.entry_digest === routing.entryDigest);
+    // The verified digest identifies the signed order, whose pin positions survive key replacement.
+    const pinned = attempts.find(attempt => attempt.entry_index === entryIndex);
     if (pinned && pinned.managed_id === routing.managedId && pinned.lease_id === routing.lease.id
         && pinned.hold_id === routing.holdId
         && (pinned.result !== null || Number(pinned.ends_at) === routing.lease.endsAt)) {
@@ -205,6 +206,13 @@ export async function abandonBrokerRentalEntry(client: PoolClient, entryDigests:
         UPDATE broker_credential_binding SET withdrawn = true, envelope = NULL WHERE entry_digest = ANY($1::text[]) RETURNING entry_digest
     ) UPDATE broker_rental AS rental SET abandoned = true FROM ended
       WHERE rental.entry_digest = ended.entry_digest AND NOT rental.gone`, [entryDigests]);
+}
+
+export async function listStandingBrokerRentals(database: Pool, entryDigests: readonly string[]) {
+    const { rows } = await database.query<Pick<BrokerRentalRow, 'entry_digest' | 'provider' | 'native_result'>>(
+        `SELECT entry_digest, provider, native_result FROM broker_rental
+        WHERE entry_digest = ANY($1::text[]) AND NOT gone AND NOT abandoned`, [entryDigests]);
+    return rows;
 }
 
 export async function listUnconfirmedBrokerRentalEntry(database: Pool | PoolClient, entryDigests: readonly string[]) {
