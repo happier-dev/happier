@@ -287,7 +287,7 @@ describe('Account trigger reads through real Action and Automation owners', () =
         onTestFinished(() => controller.retire());
         const screen = await renderAccountScreen(<DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
             demand={{ mounted: true, visible: true, focused: true }} machineName={id => id} environmentTitle={() => 'Staging'}
-            definitionDocument={{ document: '', changed: false, change: () => {} }} lifetime={lifetime} />);
+            definitionDocument={{ document: '', changed: false, change: () => {}, readDraft: () => null }} lifetime={lifetime} />);
         const checkRow = () => screen.findByTestId('project-deployments.environment.settings.checks-alerts.saved.app-http');
         const checkText = () => checkRow()?.findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string')
             .map(node => node.props.children).join(' ');

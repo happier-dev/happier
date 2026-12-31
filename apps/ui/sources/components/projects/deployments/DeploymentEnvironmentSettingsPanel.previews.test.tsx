@@ -70,7 +70,7 @@ it('keeps Workers Builds choices and shows a retryable continuation error', asyn
     .mockResolvedValueOnce({ ok: true, environmentId, revision,
       workerBuildsOptions: { options: [{ value: 'two', label: 'Second Worker' }] } });
   const screen = await renderScreen(<ListPresentationProvider value="page">
-    <DeploymentEnvironmentSettingsPanel detail={detail} controller={controller} definitionDocument={{ document: '', changed: false, change() {} }}
+    <DeploymentEnvironmentSettingsPanel detail={detail} controller={controller} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }}
       lifetime={null} demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
       editing={{ actions: { updateWorkerBuilds, setController: vi.fn(), updateEnvironment: vi.fn() }, serverId: detail.environment.serverId,
         review: { pendingId: null, request() {}, open() {} }, onChanged() {} }} />
@@ -179,7 +179,7 @@ it.each([
       <DeploymentEnvironmentSettingsPanel
         detail={detail}
         controller={controller}
-        definitionDocument={{ document: '', changed: false, change() {} }}
+        definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }}
         lifetime={null}
         demand={{ mounted: false, visible: false, focused: false }}
         machineName={id => id}

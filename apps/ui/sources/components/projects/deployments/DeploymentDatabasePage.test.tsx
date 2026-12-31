@@ -1166,7 +1166,7 @@ async function renderDatabase(
         demand={shown} lifetime={account.accountLifetime} serverId={serverId} accountId={account.accountId} />
         : Settings ? settingsOpen && <ListPresentationProvider value="page">
           <Settings controller={controller} detail={settingsDetail} demand={shown} lifetime={account.accountLifetime}
-            review={noReview} definitionDocument={{ document: '', changed: false, change() {} }}
+            review={noReview} definitionDocument={{ document: '', changed: false, change() {}, readDraft: () => null }}
             machineName={id => id} environmentTitle={() => null} />
         </ListPresentationProvider> : workbench ? <workbench.Host environment={workbench.environment}
           presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>

@@ -803,7 +803,7 @@ it.each([
             const detail = { ...stored, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(stored), builtInUrls: null,
                 memberVersions: {}, secretRevisions: [] };
             screen = await renderScreen(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                definitionDocument={{ changed: false, document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {} }}
+                definitionDocument={{ changed: false, document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {}, readDraft: () => null }}
                 lifetime={accountLifetime} demand={{ mounted: false, visible: false, focused: false }}
                 machineName={id => id} environmentTitle={() => null}
                 editing={{ actions: createDeploymentActions(accountLifetime, 'source-production'), serverId: connection.serverId,
@@ -2344,7 +2344,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
                 const detail = { ...stored, runtimeTargetLink: null, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
                 try {
                     await screen.update(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                        definitionDocument={{ document: '', changed: false, change: () => {} }}
+                        definitionDocument={{ document: '', changed: false, change: () => {}, readDraft: () => null }}
                         lifetime={lifetime} demand={{ mounted: true, visible: true, focused: true }}
                         machineName={id => id} environmentTitle={() => null} /></ItemList>);
                     const testId = 'project-deployments.environment.settings.checks-alerts.saved.http-2';
