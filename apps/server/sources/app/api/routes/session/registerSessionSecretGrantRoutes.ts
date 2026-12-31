@@ -30,7 +30,7 @@ import {
 } from "@/app/session/secretGrants/sessionSecretGrants";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { AccountRouteAuthenticationForbiddenResponseSchema } from "@/app/api/utils/enableAuthentication";
-import { isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
+import { isDirectMachineSignIn, isNonMachinePresentUserSignIn, isVerifiedPresentPersonRequest } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { type Fastify } from "../../types";
 
@@ -122,6 +122,8 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
             && !(changesAttachedSelection && (request.authOtherComputer || request.externalActionExecutionAuthorized));
         const actor = { accountId: request.userId, presentUserIssuer,
             ...(presentUserIssuer && request.authSignInId ? { requesterSignInIssuerEpoch: request.authTokenEpoch } : {}),
+            ...(request.authAuthority === 'account_automation' && isDirectMachineSignIn(request)
+                ? { agentMachineSignInId: request.authSignInId } : {}),
             ...(request.authSignInId && (request.authMachineId && isVerifiedPresentPersonRequest(request)
                 || request.authOtherComputer?.machineId === request.body.machineId)
                 ? { machineSignInId: request.authSignInId } : {}),

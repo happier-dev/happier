@@ -743,6 +743,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
         installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true; restrictedWorkflowStart?: true; pressedWorkflowStep?: true;
         admittedSource?: AdmittedHttpSessionSource;
+        restrictedSpawnPublisherSignInId?: string;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
     browserSessionId?: string;
@@ -1660,7 +1661,8 @@ class AuthModule {
             const workSignInId = startingSignInId === undefined ? undefined
                 : await inTx(tx => ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId));
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink, managedPersonStartDigest);
+                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput, signedInArtifactLink,
+                { managedPersonStartDigest, restrictedSpawnPublisherSignInId: selection?.restrictedSpawnPublisherSignInId });
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.
@@ -1754,7 +1756,7 @@ class AuthModule {
         requesterSignInId?: string,
         presentOwnMachineSessionInput = false,
         signedInArtifactLink?: true,
-        managedPersonStartDigest?: string,
+        homeClaims?: Readonly<{ managedPersonStartDigest?: string; restrictedSpawnPublisherSignInId?: string }>,
     ): Promise<ExternalActionExecutionAuthorizationV1> {
         if (!this.externalActionExecutionAuthorizationTokens) throw new Error('Auth module not initialized');
         const token = await this.externalActionExecutionAuthorizationTokens.generator.new({
@@ -1764,7 +1766,9 @@ class AuthModule {
                 ...(deploymentReadArtifactIds ? { deploymentReadArtifactIds } : {}),
                 ...(signedInArtifactLink ? { signedInArtifactLink } : {}),
                 ...(presentOwnMachineSessionInput ? { presentOwnMachineSessionInput: true } : {}),
-                ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
+                ...(homeClaims?.managedPersonStartDigest ? { managedPersonStartDigest: homeClaims.managedPersonStartDigest } : {}),
+                ...(homeClaims?.restrictedSpawnPublisherSignInId
+                    ? { restrictedSpawnPublisherSignInId: homeClaims.restrictedSpawnPublisherSignInId } : {}),
                 ...(requesterSignInId ? { sid: requesterSignInId } : {}) },
         });
         return { v: 1, token: ExternalActionExecutionAuthorizationV1Schema.shape.token.parse(token), binding };
@@ -1902,6 +1906,7 @@ class AuthModule {
         requesterSignInId?: string;
         presentOwnMachineSessionInput?: true;
         managedPersonStartDigest?: string;
+        restrictedSpawnPublisherSignInId?: string;
         signedInArtifactLink?: true;
     }> | null> {
         if (!this.externalActionExecutionAuthorizationTokens) {
@@ -1924,7 +1929,11 @@ class AuthModule {
             if (sid !== undefined && (typeof sid !== "string" || !sid)) return null;
             const managedPersonStartDigest = extras?.managedPersonStartDigest;
             if (managedPersonStartDigest !== undefined && (typeof managedPersonStartDigest !== 'string' || !managedPersonStartDigest)) return null;
+            const restrictedSpawnPublisherSignInId = extras?.restrictedSpawnPublisherSignInId;
+            if (restrictedSpawnPublisherSignInId !== undefined
+                && (typeof restrictedSpawnPublisherSignInId !== 'string' || !restrictedSpawnPublisherSignInId)) return null;
             return { binding: binding.data, ...(managedPersonStartDigest ? { managedPersonStartDigest } : {}),
+                ...(restrictedSpawnPublisherSignInId ? { restrictedSpawnPublisherSignInId } : {}),
                 ...(artifactIds ? { deploymentReadArtifactIds: artifactIds } : {}),
                 ...(extras?.signedInArtifactLink === true ? { signedInArtifactLink: true as const } : {}),
                 ...(extras?.presentOwnMachineSessionInput === true ? { presentOwnMachineSessionInput: true as const } : {}),

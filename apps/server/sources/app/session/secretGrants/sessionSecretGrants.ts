@@ -145,6 +145,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
      * Machine: it publishes only what its own signed start proves.
      */
     machineSignInId?: string;
+    /** A Machine's own CLI sign-in at Agent authority. Only its Home-admitted spawn can publish. */
+    agentMachineSignInId?: string;
     /** The computer enrolled for one Workflow Run, admitted for a step Session of that Run it just started. */
     enrolledStepIssuer?: boolean;
     /** The Home itself, for the saved secrets a start by the person's own API key names. */
@@ -165,7 +167,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     }
     let issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
-        if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer) && actor.restrictedSpawnPublicationProof)) {
+        if (!actor.presentUserIssuer && !(actor.restrictedSpawnPublicationProof
+            && (actor.machineSignInId || actor.agentMachineSignInId || actor.enrolledStepIssuer || actor.apiTokenStartIssuer))) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
@@ -222,6 +225,10 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             && session.runtimeMachineTarget != null) {
             const placement = readStoredSessionMachineBinding(session);
             const claims = placement && await auth.verifyExternalActionExecutionAuthorizationClaims(publicationProof);
+            const publisherSignInId = claims?.restrictedSpawnPublisherSignInId;
+            if (publisherSignInId !== undefined && publisherSignInId !== actor.agentMachineSignInId) {
+                return failure('machine_unavailable');
+            }
             const binding = claims?.binding;
             const start = binding && readRestrictedSpawnSessionIdentityV1(binding);
             const moves = binding?.movesSession;
@@ -230,7 +237,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const leaves = placement && moves && !alreadyThere
                 && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
             if (placement && binding && start && 'authentication' in binding
-                && (binding.authentication.kind === 'account' && actor.presentUserIssuer
+                && (publisherSignInId !== undefined
+                    || binding.authentication.kind === 'account' && actor.presentUserIssuer
                     || actor.enrolledStepIssuer && binding.enrolledWorkflowRunStep !== undefined
                     // A key taken back since the start hands out nothing more.
                     || actor.apiTokenStartIssuer && binding.startedByApiTokenId !== undefined && await auth.verifyCurrentApiTokenPrincipal({

@@ -1791,8 +1791,9 @@ signed spawn. Home uses that tag and the requester Account to bind the
 Home-assigned Session ID to the invocation. The birth transaction commits that
 installation as the Session's runtime placement using the publisher's placement
 writer. A replay returns the same active Session. The trusted requester then
-writes the AccessKey and issues any selected grants. The enrolled installation
-can then read only that Session's placement
+writes the AccessKey and issues any selected grants. For a scoped Agent start
+from its own CLI Machine sign-in, Home binds grant publication to that sign-in
+in the signed spawn. The enrolled installation can then read only that Session's placement
 key envelope or selected grants. The grant read also proves the exact request
 body under the installation key. The Home checks current placement for both
 reads. The installed transport exposes neither the Account's AccessKey data

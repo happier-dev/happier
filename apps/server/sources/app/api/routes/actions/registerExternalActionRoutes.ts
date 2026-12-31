@@ -1717,6 +1717,8 @@ export function registerExternalActionRoutes(
                         accessClass: selectedInstallation ? admission.selectedInstallationAccessClass : machine?.accessClass,
                         effectiveAccessClass,
                         admittedSource,
+                        ...(scopedSessionOriginStart && isDirectMachineSignIn(request)
+                            ? { restrictedSpawnPublisherSignInId: request.authSignInId } : {}),
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),
                         ...(restrictedWorkflowStart ? { restrictedWorkflowStart } : {}),
                         ...(enrolledWorkflowRunStep?.pressed ? { pressedWorkflowStep: true } : {}),
