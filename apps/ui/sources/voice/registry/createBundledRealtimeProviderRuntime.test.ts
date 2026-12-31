@@ -1343,7 +1343,10 @@ describe('createBundledRealtimeProviderRuntime', () => {
       expect(sentControls).toEqual([{ kind: 'context', text: 'context after prepared startup' }]);
       const readProviderConversationState = hostLease.host.readProviderConversationState;
       if (!readProviderConversationState) throw new Error('Expected the real provider conversation persistence reader');
-      const persistedConversation = { providerId, conversationSessionId: environment.historySessionId };
+      const conversation = { providerId, conversationSessionId: environment.historySessionId };
+      const accountLifetime = hostLease.host.resolveProviderConversationAccountLifetime(conversation);
+      if (!accountLifetime) throw new Error('Expected the conversation Account');
+      const persistedConversation = { ...conversation, accountLifetime };
       expect(nativeProviderConversationId).toBe('sdk-native-conversation');
       // A native SDK can connect without an admitted replay identity. Do not retain its handle.
       expect(await readProviderConversationState(persistedConversation)).toBeNull();

@@ -898,7 +898,7 @@ describe('createDaemonStreamingSttController with actual capture and daemon clie
       emitPcm();
       await resumedAudioHeard.promise;
       const stopped = await owner.stopCapture({ sessionId, provider: 'local_neural' });
-      expect(stopped.text).toBe('Send it to Cedar no, to Willow please');
+      expect(stopped).toMatchObject({ text: 'Send it to Cedar no, to Willow please' });
     } finally {
       unsubscribe();
       call.abort();

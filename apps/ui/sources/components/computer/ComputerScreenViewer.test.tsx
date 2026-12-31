@@ -415,7 +415,7 @@ describe('ComputerScreenViewer', () => {
       serverId: scope.serverId, expectedAccountId: scope.accountId, runtimeAccountId: scope.accountId } as const;
     const geometry = { captureWidth: 120, captureHeight: 80, nativeWidth: 120, nativeHeight: 80,
       originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 120, height: 80 } };
-    async function capture(captureId: string, base64: string) {
+    const capture = async (captureId: string, base64: string) => {
       const result = await feature.executeComputerAction('computer.capture', {}, scope, async () => ({ ok: true, result: {
         status: 'captured', sourceId: binding.sourceId, target: source.target, provider: source.provider, captureId, geometry,
         frame: { mimeType: 'image/png', base64 },
@@ -424,8 +424,8 @@ describe('ComputerScreenViewer', () => {
         throw new Error('Expected the capture target returned to Voice');
       }
       return result.result.target;
-    }
-    function Viewer() {
+    };
+    const Viewer = () => {
       const voice = useMachineComputerVoiceShare({ feature, accountLifetime,
         scope: { serverId: scope.serverId, machineId: source.machineId, source: { kind: 'machine-person', personId: scope.accountId } },
         selection: { sourceId: binding.sourceId, selectedTarget: source.target, provider: source.provider, access: 'use',
@@ -433,7 +433,7 @@ describe('ComputerScreenViewer', () => {
         execute,
       });
       return <><ComputerScreenViewer {...props({ heldAnnotation: voice.heldAnnotation })} />{voice.controls}</>;
-    }
+    };
     const screen = await renderScreen(<Viewer />);
     const arrow = (id: string, x: number) => ({ kind: 'mark.add', mark: { id, kind: 'arrow', color: 'blue', size: 'm',
       from: { x: 100, y: 100 }, to: { x, y: 500 } } } as const);
@@ -455,7 +455,7 @@ describe('ComputerScreenViewer', () => {
       const firstDraw = await apply(first, { operations: [arrow('voice-arrow', 500)] });
       expect(firstDraw, JSON.stringify(firstDraw)).toMatchObject({ ok: true, result: { status: 'replaced' } });
       await layOutHeldPicture();
-      expect(canvas().guidance.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 60, y: 40 } }]);
+      expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 60, y: 40 } }]);
 
       let second: unknown;
       await act(async () => { second = await capture('second', 'BAUG'); });
@@ -463,7 +463,7 @@ describe('ComputerScreenViewer', () => {
       expect(await apply(second, { operations: [arrow('voice-arrow', 750)] })).toMatchObject({ ok: true, result: { status: 'replaced' } });
       await layOutHeldPicture();
       expect(canvas().annotator.source.uri).toBe('data:image/png;base64,BAUG');
-      expect(canvas().guidance.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
+      expect(canvas().guidance?.marks).toMatchObject([{ id: 'voice-arrow', to: { x: 90, y: 40 } }]);
       if (change === 'replace') return;
 
       await screen.pressByTestIdAsync('computer-voice-mark');
@@ -476,7 +476,7 @@ describe('ComputerScreenViewer', () => {
       });
       expect(await apply(first, change === 'reset' ? { reset: true } : { operations: [{ kind: 'mark.remove', id: 'voice-arrow' }] }))
         .toMatchObject({ ok: true, result: { status: change === 'reset' ? 'reverted' : 'replaced' } });
-      expect(canvas().guidance.marks).toEqual([]);
+      expect(canvas().guidance?.marks).toEqual([]);
       expect(annotator.store.getState().document.marks).toEqual([personMark]);
     } finally {
       await screen.unmount();

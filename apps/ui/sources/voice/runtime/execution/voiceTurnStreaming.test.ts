@@ -731,6 +731,7 @@ describe('Voice streaming through retained initialization, execution transport a
                     return { status: 'dispatched' };
                 },
                 async listTargets() { return [{ target, title: 'Editor' }]; },
+                probeWindow: async () => {},
                 async captureFrame() { throw new Error('The test observes a still picture'); },
                 close: async () => {},
             }),
