@@ -106,6 +106,14 @@ export type SessionControlActionInputById = {
         };
         pausedAt?: null | number | undefined;
         settings?: undefined | {
+            automaticFixRounds: null | {
+                maxRounds: null | number;
+            };
+        } | {
+            coordinationAutonomousCheckIn: null | {
+                afterTurns: null | number;
+            };
+        } | {
             coordinationBigWork: 'show_plan_first' | 'start_right_away' | null;
         } | {
             coordinationHelperQuietReport: ActionDtoShape_f9bd59be0bf8b77d;
