@@ -475,6 +475,7 @@ export function DeploymentPlatformTargetEditor(
     serverId: props.lifetime.scope.serverId,
     machineId: props.environment.controllerMachineId,
     enabled: teamResourcesEnabled && !hosted,
+    includeOwnBrokeredTeamShares: true,
   });
   const [enteredValues, setValues] =
     React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);

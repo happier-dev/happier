@@ -56,6 +56,40 @@ afterEach(async () => {
 });
 
 describe('Account-scoped Team credential catalog demand', () => {
+    it('keeps Session catalogues own-share-free while deployment discovery opts in', async () => {
+        const serverId = await home.addHome({ name: 'Deployment picker Home', serverUrl: 'https://deployment-picker.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'owners-brokered-share', teamId: 'team-1', displayName: teamCredentialDisplayNameFixture('Owner share'),
+            sourceOwnerDisplayName: 'Recipient', resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [{ source: 'team_resource', resourceId: 'owners-brokered-share', deliveryMode: 'brokered' }],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [],
+        });
+        answerDiscovery(serverId, []);
+        home.answer(serverId, DISCOVER, { select: input => ({
+            body: { resources: typeof input === 'object' && input !== null && input.includeOwnBrokeredTeamShares === true ? [resource] : [],
+                nextCursor: null, failures: [] },
+        }) });
+        const catalog = await renderHook(() => ({
+            session: useHomeTeamCredentialModelCatalog({ serverId, enabled: true }),
+            deployment: useHomeTeamCredentialModelCatalog({ serverId, enabled: true, includeOwnBrokeredTeamShares: true }),
+        }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(catalog.getCurrent().session.current).toBe(true);
+                expect(catalog.getCurrent().deployment.current).toBe(true);
+            });
+            expect(catalog.getCurrent().session.resources).toEqual([]);
+            expect(catalog.getCurrent().deployment.resources).toEqual([resource]);
+            expect(catalogRequests().some(request => request.input.includeOwnBrokeredTeamShares === true)).toBe(true);
+            expect(catalogRequests().some(request => request.input.includeOwnBrokeredTeamShares !== true)).toBe(true);
+        } finally {
+            await catalog.unmount();
+        }
+    });
+
     it('discovers and revokes a share for a recipient with no Teams', async () => {
         const serverId = await home.addHome({ name: 'Recipient Home', serverUrl: 'https://account-share.example.test',
             accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });

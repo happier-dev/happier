@@ -44,12 +44,12 @@ const EMPTY_RESOURCES: readonly TeamCredentialResourceCatalogEntryV1[] = Object.
 type CatalogSelection = ReturnType<typeof homeTeamCredentialCatalogSelection>;
 
 function useObserveCatalogSelections(enabled: boolean, scope: ServerAccountScope | null, selections: readonly CatalogSelection[]) {
-    const selectionKey = React.useMemo(() => scope ? JSON.stringify(selections.map(({ address, application, executionMachineId, plannedSession }) =>
-        teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, undefined, plannedSession))) : '', [scope, selections]);
+    const selectionKey = React.useMemo(() => scope ? JSON.stringify(selections.map(({ address, application, executionMachineId, plannedSession, includeOwnBrokeredTeamShares }) =>
+        teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, undefined, plannedSession, includeOwnBrokeredTeamShares))) : '', [scope, selections]);
     React.useEffect(() => {
         if (!enabled || !scope) return;
-        const releases = selections.map(({ address, application, executionMachineId, plannedSession }) =>
-            observeTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession));
+        const releases = selections.map(({ address, application, executionMachineId, plannedSession, includeOwnBrokeredTeamShares }) =>
+            observeTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession, includeOwnBrokeredTeamShares));
         return () => { for (const release of releases) release(); };
         // The key is the loader's identity for every observed selection.
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -76,6 +76,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     loadMachineDeclarations?: boolean;
     /** A mounted caller's current projection for the catalog Machine; null means not admitted. */
     declarationProjection?: PluginProjectionV2 | null;
+    /** Deployment pickers may include the owner's brokered Team shares; Session pickers retain their own-only policy. */
+    includeOwnBrokeredTeamShares?: true;
 }>): HomeTeamCredentialModelCatalog {
     // Embed model choices come from the admitted grant/options projection, never Account Team discovery.
     const enabled = input.enabled && !isEmbedWindowContext();
@@ -120,13 +122,13 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             ? [{ serverId: accountSharesServerId, teamId: null }, ...rows.map(row => row.address)]
             : rows.map(row => row.address);
         const catalogSelections = addresses.flatMap(address => applications.map(application =>
-            homeTeamCredentialCatalogSelection(address, application, executionMachineId, input.plannedSession)));
+            homeTeamCredentialCatalogSelection(address, application, executionMachineId, input.plannedSession, input.includeOwnBrokeredTeamShares)));
         return {
             catalogSelections,
             genericSelections: catalogSelections.filter(selection => !selection.application),
             applicationSelections: catalogSelections.filter(selection => selection.application),
         };
-    }, [accountSharesServerId, rows, applications, executionMachineId, input.plannedSession]);
+    }, [accountSharesServerId, rows, applications, executionMachineId, input.plannedSession, input.includeOwnBrokeredTeamShares]);
 
     // A placement change only replaces application observers. An in-flight
     // generic read still belongs to this Home and keeps its observer.
@@ -137,8 +139,8 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         if (!enabled) return;
         directory.refresh();
         if (!scope) return;
-        await Promise.all(catalogSelections.map(({ address, application, executionMachineId, plannedSession }) =>
-            refreshTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession)));
+        await Promise.all(catalogSelections.map(({ address, application, executionMachineId, plannedSession, includeOwnBrokeredTeamShares }) =>
+            refreshTeamCredentialResourceCatalog(scope, address, application, executionMachineId, undefined, plannedSession, includeOwnBrokeredTeamShares)));
     }, [directory.refresh, catalogSelections, enabled, scope]);
 
     const subscribeCatalogs = React.useCallback((listener: () => void) =>

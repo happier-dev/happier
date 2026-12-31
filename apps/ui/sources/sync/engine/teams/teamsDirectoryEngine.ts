@@ -934,6 +934,7 @@ type TeamCredentialResourceCatalogTarget = ScopedLoadTarget & Readonly<{
     executionMachineId?: string;
     resourceId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
+    includeOwnBrokeredTeamShares?: true;
 }>;
 
 function credentialResourceCatalogTargetFor(
@@ -943,10 +944,11 @@ function credentialResourceCatalogTargetFor(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): TeamCredentialResourceCatalogTarget | null {
     if (scope.serverId !== address.serverId) return null;
     return {
-        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession)}`,
+        key: `credential-catalog:${teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares)}`,
         serverId: scope.serverId,
         scope,
         address,
@@ -954,6 +956,7 @@ function credentialResourceCatalogTargetFor(
         ...(executionMachineId ? { executionMachineId } : {}),
         ...(resourceId ? { resourceId } : {}),
         ...(plannedSession ? { plannedSession } : {}),
+        ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}),
     };
 }
 
@@ -983,7 +986,7 @@ async function loadCredentialCatalogWave(
     const audience = new Set(group.map(load => load.target.address.teamId));
     const teamIds = [...audience].filter(teamId => teamId !== null);
     let includeAccountShares: true | undefined = audience.has(null) ? true : undefined;
-    const { scope, plannedSession } = group[0]!.target;
+    const { scope, plannedSession, includeOwnBrokeredTeamShares } = group[0]!.target;
     const failures = new Map<string, HomeDomainFailure>();
     const shouldContinue = () => group.some(load => load.context.isCurrent());
     let failure: HomeDomainFailure | undefined;
@@ -994,6 +997,7 @@ async function loadCredentialCatalogWave(
             const application = applicationProjections[0]?.application;
             const outcome = await discoverEntitledTeamCredentialResources({
                 scope, teamIds, includeAccountShares, signal, shouldContinue,
+                ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares: true as const } : {}),
                 ...(executionMachineId ? { executionMachineId } : {}),
                 ...(plannedSession ? { plannedSession } : {}),
                 ...(batch ? { applications: applicationProjections.map(projection => projection.application) }
@@ -1057,7 +1061,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     // Same retention as the directory: a catalog changes only through its Teams/credential wake.
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     loadGroupKey: (target) => target.resourceId !== undefined ? target.key
-        : `${serverAccountScopeKeySuffix(target.scope)}${target.plannedSession ? JSON.stringify(target.plannedSession) : ''}`,
+        : `${serverAccountScopeKeySuffix(target.scope)}${target.plannedSession ? JSON.stringify(target.plannedSession) : ''}:${target.includeOwnBrokeredTeamShares === true}`,
     loadMany: async (loads, signal) => {
         const group = loads.filter(load => !load.context.signal.aborted);
         if (group.length === 0) return;
@@ -1100,7 +1104,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         }
         const demands = new Map<string, CredentialCatalogLoad[]>();
         for (const load of group) {
-            const key = JSON.stringify([load.target.executionMachineId ?? null, load.target.application ?? null]);
+            const key = JSON.stringify([load.target.executionMachineId ?? null, load.target.application ?? null, load.target.includeOwnBrokeredTeamShares === true]);
             const demand = demands.get(key);
             if (demand) demand.push(load);
             else demands.set(key, [load]);
@@ -1109,7 +1113,7 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         let generic: { teamSet: string; loads: CredentialCatalogLoad[] } | undefined;
         for (const loads of demands.values()) {
             const { executionMachineId, application } = loads[0]!.target;
-            const teamSet = JSON.stringify([...new Set(loads.map(load => load.target.address.teamId))].sort());
+            const teamSet = JSON.stringify([[...new Set(loads.map(load => load.target.address.teamId))].sort(), loads[0]!.target.includeOwnBrokeredTeamShares === true]);
             if (!application && executionMachineId === undefined) {
                 generic = { teamSet, loads };
                 continue;
@@ -1131,8 +1135,8 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
         await Promise.all([...waves.values()].map(({ machine, loads }) =>
             loadCredentialCatalogWave(loads, machine, signal)));
     },
-    shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId, plannedSession }) => {
-        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId, plannedSession);
+    shouldLoadOnObserve: ({ scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares }) => {
+        const current = getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
         if (!current) return true;
         if (current.stale) return true;
         return current.data === null && current.status !== 'loading';
@@ -1140,8 +1144,8 @@ const credentialResourceCatalogLoader = createScopedSnapshotLoader<TeamCredentia
     invalidateServer: (serverId) => {
         invalidateTeamsSnapshotsForServer(serverId);
     },
-    invalidateTarget: ({ scope, address, application, executionMachineId, resourceId, plannedSession }, reason) => {
-        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId, plannedSession);
+    invalidateTarget: ({ scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares }, reason) => {
+        invalidateTeamCredentialResourceCatalog(scope, address, application, { retainSelection: reason === 'reload' }, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
     },
     prepareWake: teamCredentialResourcesPrepareWake,
     matchesWake: teamCredentialResourcesMatchWake,
@@ -1186,8 +1190,9 @@ export function observeTeamCredentialResourceCatalog(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): () => void {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
     return target ? credentialResourceCatalogLoader.observe(target) : () => {};
 }
 
@@ -1199,8 +1204,9 @@ export async function refreshTeamCredentialResourceCatalog(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): Promise<void> {
-    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession);
+    const target = credentialResourceCatalogTargetFor(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
     if (!target) return;
     await credentialResourceCatalogLoader.refresh(target);
 }

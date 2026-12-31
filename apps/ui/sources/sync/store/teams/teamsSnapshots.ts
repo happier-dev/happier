@@ -209,6 +209,7 @@ type TeamCredentialResourceCatalogDemand = Readonly<{
     executionMachineId?: string;
     resourceId?: string;
     plannedSession?: PlannedSessionTeamCredentialContextV1;
+    includeOwnBrokeredTeamShares?: true;
 }>;
 
 type TeamCredentialResourceCatalogAddress = TeamCredentialResourceCatalogDemand & Readonly<{ scope: ServerAccountScope }>;
@@ -472,7 +473,7 @@ export function subscribeTeamsSnapshots(listener: () => void, selection?: Readon
     if (selection) {
         const { scope } = selection;
         return credentialCatalogs.subscribe(scope ? selection.credentialCatalogs.map(demand =>
-            teamCredentialResourceCatalogKey(scope, demand.address, demand.application, demand.executionMachineId, demand.resourceId, demand.plannedSession)) : [], listener);
+            teamCredentialResourceCatalogKey(scope, demand.address, demand.application, demand.executionMachineId, demand.resourceId, demand.plannedSession, demand.includeOwnBrokeredTeamShares)) : [], listener);
     }
     listeners.add(listener);
     return () => {
@@ -699,9 +700,10 @@ export function getTeamCredentialResourceCatalogSnapshot(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): TeamCredentialResourceCatalogSnapshot | null {
     if (!scope || !address) return null;
-    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession)) ?? null;
+    return credentialCatalogs.get(teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares)) ?? null;
 }
 
 function catalogSelectionKey(snapshots: readonly (TeamCredentialResourceCatalogSnapshot | null)[]): string {
@@ -713,8 +715,8 @@ function catalogSelectionKey(snapshots: readonly (TeamCredentialResourceCatalogS
 }
 
 function readCatalogSnapshots(scope: ServerAccountScope | null | undefined, demands: readonly TeamCredentialResourceCatalogDemand[]) {
-    return demands.map(({ address, application, executionMachineId, resourceId, plannedSession }) =>
-        getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId, plannedSession));
+    return demands.map(({ address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares }) =>
+        getTeamCredentialResourceCatalogSnapshot(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares));
 }
 
 /** Picker facts exclude observation time; data identities are reconciled on admission below. */
@@ -747,10 +749,12 @@ export function createTeamCredentialResourceCatalogSelectionReader(
 /** One identity shared by the retained snapshot and its in-flight loader. */
 export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1, executionMachineId?: string, resourceId?: string,
-    plannedSession?: PlannedSessionTeamCredentialContextV1): string {
+    plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true): string {
     return JSON.stringify([serverAccountScopeKeySuffix(scope), address.serverId, address.teamId,
         application ? teamCredentialProviderApplicationKeyV1(application) : null, executionMachineId ?? null, resourceId ?? null,
-        ...(plannedSession ? [plannedSession.primaryTeamId, plannedSession.teamVisibilityTeamIds] : [])]);
+        ...(plannedSession ? [plannedSession.primaryTeamId, plannedSession.teamVisibilityTeamIds] : []),
+        includeOwnBrokeredTeamShares === true]);
 }
 
 /** Recipient-safe cached names for an exact Account; display reads confer no resource authority. */
@@ -1267,8 +1271,8 @@ export type TeamCredentialResourceCatalogUpdate =
 export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCredentialResourceCatalogUpdate[]): void {
     const changedSlices = new Set<string>();
     for (const update of updates) {
-        const { scope, address, application, executionMachineId, resourceId, plannedSession } = update;
-        const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession);
+        const { scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares } = update;
+        const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
         const current = credentialCatalogs.get(key);
         const target = {
             scope,
@@ -1277,6 +1281,7 @@ export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCre
             ...(executionMachineId ? { executionMachineId } : {}),
             ...(resourceId ? { resourceId } : {}),
             ...(plannedSession ? { plannedSession } : {}),
+            ...(includeOwnBrokeredTeamShares ? { includeOwnBrokeredTeamShares } : {}),
         };
         let snapshot: TeamCredentialResourceCatalogSnapshot;
         switch (update.kind) {
@@ -1354,8 +1359,9 @@ export function invalidateTeamCredentialResourceCatalog(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): boolean {
-    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true, executionMachineId, resourceId, plannedSession);
+    const changed = markTeamCredentialResourceCatalogStale(scope, address, application, options?.retainSelection === true, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
     if (!changed) return false;
     notify([sliceKey(scope, 'credentialCatalog')]);
     return true;
@@ -1369,8 +1375,9 @@ function markTeamCredentialResourceCatalogStale(
     executionMachineId?: string,
     resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1,
+    includeOwnBrokeredTeamShares?: true,
 ): boolean {
-    const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession);
+    const key = teamCredentialResourceCatalogKey(scope, address, application, executionMachineId, resourceId, plannedSession, includeOwnBrokeredTeamShares);
     const current = credentialCatalogs.get(key);
     if (!current || (current.stale && (retainSelection || !current.selectionCurrent))) return false;
     credentialCatalogs.set(key, Object.freeze({ ...current, stale: true,

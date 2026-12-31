@@ -703,6 +703,80 @@ it('opens on the platform the person already chose in the draft', async () => {
   }
 });
 
+it('offers the owner’s brokered Team connection beside the personal deployment connection', async () => {
+  const pluginId = 'com.example.owner-team-deploy';
+  const accountId = 'owner';
+  const teamId = 'team-1';
+  const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
+  const authored = createDeploymentTargetsTestPlugin(pluginId);
+  const serverId = await homes.addHome({ name: 'Team deploy', serverUrl: 'https://owner-team-deploy.test',
+    accountId, currentAccount: true, serverIdentityId: 'srv_owner_team_deploy', teamsEnabled: true, credentialResourcesEnabled: true });
+  const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+  const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+  const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+  const features = createRootLayoutFeaturesResponse({ capabilities: { connectedServices: {
+    qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: false },
+  } } });
+  tryWriteServerEnabledBitInPlace(features, 'teams', true);
+  tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true);
+  for (const path of ['/v1/features', '/v1/features/authenticated']) homes.answer(serverId, path, { body: features });
+  primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+  const { teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+  const { answerTeamCredentialDiscoveryForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const { TeamCredentialResourceCatalogEntryV1Schema } = await import('@happier-dev/protocol/teams');
+  const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const context = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+    accountLifetime: context.accountLifetime, publishProjection: true });
+  const previous = storage.getState();
+  const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+    id: 'owners-team-share', teamId,
+    displayName: { content: { t: 'plain', v: 'Shared cloud connection' }, recipientEnvelope: null },
+    resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+    mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+    sessionUsePolicy: 'personal_allowed', providerModels: [],
+    connectedServiceSelections: [{ source: 'team_resource', resourceId: 'owners-team-share', deliveryMode: 'brokered' }],
+    sourcePresentation: { kind: 'connected_service', service },
+  });
+  homes.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: teamId })], nextCursor: null } });
+  answerTeamCredentialDiscoveryForTests(homes, serverId, input => ({
+    resources: input.includeOwnBrokeredTeamShares === true ? [resource] : [], nextCursor: null, failures: [],
+  }));
+  const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{
+    ref: { service, accountId: 'personal-token' }, status: 'connected', authenticationModeId: 'token',
+    revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+    configurationReady: true, configurationRevision: null, displayName: 'Personal cloud connection', scopes: [],
+  }] });
+  homes.answer(serverId, '/v1/account/profile', { body: profile });
+  try {
+    storage.setState({ profile, profileScope: context.accountLifetime.scope });
+    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+    await act(async () => showDeploymentPlatformTargetSheet({ name: 'Site',
+      environment: { id: 'environment', revision: 4, definition: { kind: 'repository' }, projectSourceId: '' },
+      ownerAccountId: accountId, lifetime: context.accountLifetime, actions: createDeploymentActions(context.accountLifetime, ''),
+      onApproval: () => {}, initialTargetKey: pluginId + '/beta' }));
+    const menu = () => screen.root.findAllByType(DropdownMenu)
+      .find(node => node.props.testID === 'project-deployments.platform.account:menu');
+    const choices = () => menu()?.props.items.map((item: { title: string; disabled?: boolean }) =>
+      ({ title: item.title, disabled: item.disabled === true }));
+    await waitForHomeGovernance(() => {
+      expect(screen.findByTestId('project-deployments.platform.account')).not.toBeNull();
+      expect(screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.teamCredentialCatalog?.current).toBe(true);
+    });
+    await screen.pressByTestIdAsync('project-deployments.platform.account');
+    await waitForHomeGovernance(() => {
+      expect(choices().map(({ title }) => title)).toContain('Personal cloud connection');
+      expect(choices().map(({ title }) => title)).toContain('Shared cloud connection');
+    });
+  } finally {
+    storage.setState({ profile: previous.profile, profileScope: previous.profileScope });
+    await installed.dispose();
+    context.dispose();
+  }
+});
+
 it.each(['push', 'retry'] as const)('continues with an acknowledged platform token after profile %s', async delivery => {
   const pluginId = 'com.example.connect-deploy';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
