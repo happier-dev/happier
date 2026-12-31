@@ -31,7 +31,8 @@ function ReopenForm({ ask, name }: Readonly<{ ask: TriageAskForChangeV1; name: s
           value={ask.words} onChange={ask.setWords} disabled={ask.opening} onEscape={() => { ask.close(); return true; }} />
         {ask.answer === null ? null : ask.answer === 'changed'
           ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
-          : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} requestId={ask.answer.failure?.requestId} inline={{
+          : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} details={ask.failureDetails}
+            requestId={ask.answer.failure?.requestId} inline={{
             ...(ask.answer.opened !== true ? {
               fallback: text('plugins.triage.tasks.reopen.notOpened', 'It wasn’t opened again. Try again.'),
               withReason: reason => text('plugins.triage.tasks.reopen.notOpenedReason', 'It wasn’t opened again. {reason}', { reason }),

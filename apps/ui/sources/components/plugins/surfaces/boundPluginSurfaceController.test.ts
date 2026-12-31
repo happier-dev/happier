@@ -1444,7 +1444,7 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         });
         onTestFinished(carrier.dispose);
         const error: unknown = await carrier.api.executeAction('refresh-index', {}).catch(error => error);
-        expect(error).toMatchObject({ code: 'unavailable', message: 'Studio Mac is offline.',
+        expect(error).toMatchObject({ code: 'machine_offline', message: 'Studio Mac is offline.',
             data: { diagnostics: [{ code: 'plugin_surface_action_projection_unavailable', severity: 'error' }] } });
         expect(execute).not.toHaveBeenCalled();
         expect(isPluginActionHandlerInvocationNotStartedAdvisory(error)).toBe(true);
@@ -1521,8 +1521,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         await hook.unmount();
     });
 
-    it('uses the Home Machine owner’s reason when the roster is offline', async () => {
-        const outage = { kind: 'offline' as const, sentence: t('widgetGlances.appUnlistedOffline', { machine: 'Studio Mac' }) };
+    it('carries the settled two-computer outage on an Action refusal without a selected Machine', async () => {
+        const outage = { kind: 'unreachable' as const, sentence: t('widgetGlances.appUnlistedMany', { count: 2 }) };
         const controller = createBoundPluginSurfaceController({ facts: {
             ...FACTS, machineId: null, machineDisplayName: null, occurrenceId: null, executionOrigin: null,
             daemonInteractionEnabled: false, executionOriginSelectionKind: 'unavailable',
@@ -1532,8 +1532,8 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         try {
             const invocation = request('executeAction', { action: 'refresh-index', input: {} });
             await expect(settlePluginSurfaceHostApiRequest(invocation, () => controller.hostApi.handleRequest(invocation)))
-                .resolves.toMatchObject({ kind: 'error', payload: { code: 'unavailable',
-                    message: outage.sentence } });
+                .resolves.toMatchObject({ kind: 'error', payload: { code: 'machine_unreachable',
+                    actionHandlerInvocation: 'notStarted', message: outage.sentence } });
         } finally { controller.dispose(); }
     });
 

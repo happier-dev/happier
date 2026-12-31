@@ -7371,6 +7371,55 @@ function returnGraphTask(graph: TaskGraphFixture, report: string, edition: numbe
             attempt, returnVersion: edition, prRef: { url: 'https://example.test/pull/61' },
             ...(handoff.merged ? { mergeCommitSha: 'a'.repeat(40) } : {}) } }) } });
 }
+it.each(['returned', 'finished'] as const)('presents the Session’s computer when a $0 Task send is refused', async kind => {
+    const graph = await graphFixture();
+    const machineId = 'tasks-own-computer';
+    const message = '2 machines can’t be reached.';
+    const presentActionFailure = vi.fn<NonNullable<PluginUiTestkitHostHandlers['presentActionFailure']>>(
+        ({ failure }) => ({ reason: failure.message ?? null, nextStep: null, technicalDetails: [] }),
+    );
+    try {
+        returnGraphTask(graph, 'The first draft is ready.', 3);
+        if (kind === 'finished') {
+            graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), state: 'completed', done: true,
+                assignee: { kind: 'session', sessionId: 'session' }, formerWorkers: [digestTodoWorkerSessionIdV1('session')] };
+        }
+        const readSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const session = await readSession(request);
+                return session && { ...session, workspace: { machineId } };
+            },
+            executeAction: async ({ action }) => {
+                if (testkitTriageActionId(action) === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
+                    throw Object.assign(new PluginError({ code: 'machine_unreachable', message }), {
+                        actionHandlerInvocation: 'notStarted' as const,
+                    });
+                }
+                return undefined;
+            },
+            presentActionFailure,
+        });
+        await pressGraphButton(page, kind === 'returned' ? 'Ask for a change' : 'Open again');
+        const label = kind === 'returned' ? 'What should change?' : 'What’s missing?';
+        const field = await vi.waitFor(() => {
+            const field = document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`);
+            expect(field).not.toBeNull();
+            return field!;
+        });
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, missingWords);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await pressGraphButton(page, kind === 'returned' ? 'Send it to Pi' : 'Open it again for Pi');
+        await seesText(message);
+        expect(document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)?.value).toBe(missingWords);
+        expect(presentActionFailure).toHaveBeenCalledWith(expect.objectContaining({
+            failure: expect.objectContaining({ errorCode: 'machine_unreachable', details: { machineId } }),
+        }));
+    } finally { await graph.kit.dispose(); }
+});
+
 const seesText = (words: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words));
 const YES = { returnVersion: 3, attempt: { sessionId: 'session' }, acceptedBy: { kind: 'person', accountId: 'account' } };
 

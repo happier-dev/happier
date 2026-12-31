@@ -8,6 +8,7 @@ import { describeAccountRoleSettingsStartRefusalV1, REQUESTER_ACCOUNT_SETTINGS_W
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { getMachineSentenceName, readMachineName } from '@/utils/sessions/machineDisplayNames';
 import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
@@ -446,6 +447,17 @@ function readFailureMessage(value: unknown, options?: FailureMessageOptions): st
     if (record.type === 'error') {
         const spawn = readSessionSpawnNewFailure(record);
         return spawn ? resolveSessionSpawnNewResultFailureMessage(spawn, undefined, options?.spawnCodePlacement) : null;
+    }
+    if (isMachineUnreachableFailureCode(code) && options?.detailsAudience !== 'recipient') {
+        const machineId = asRecord(record.details)?.machineId;
+        if (typeof machineId === 'string') {
+            const displays = readRegisteredStorageState()?.machineDisplayById;
+            const machine = displays && Object.hasOwn(displays, machineId) ? displays[machineId] : undefined;
+            const name = machine?.revokedAt ? null : readMachineName(machine);
+            if (machine && name && isMachineOnline(machine) === false) {
+                return resolveMachineAvailabilityReasonCopy('machine_offline', getMachineSentenceName(machine, name));
+            }
+        }
     }
     const pluginError = isPluginError(value);
     // Resource snapshots retain adapter diagnostics in `message`; only an

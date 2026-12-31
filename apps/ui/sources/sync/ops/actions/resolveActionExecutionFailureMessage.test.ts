@@ -24,7 +24,7 @@ import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/prot
 import { withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createSharedPoolRunSignInRefusalV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { presentRecordedApprovalFailure } from '@/components/tools/shell/approvals/approvalFailurePresentation';
 import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
@@ -399,6 +399,28 @@ describe('Action failure presentation', () => {
     it('names a typed Session id that opens no Session, rather than a missing artifact', () => {
         expect(resolveActionExecutionErrorMessage({ errorCode: 'session_not_found' }, '', { closedCodesOnly: true }))
             .toBe(t('errors.sessionNotFound'));
+    });
+
+    it('names the locally known offline computer and keeps the original reason otherwise', async () => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { machineDisplayById: previous } = storage.getState();
+        const metadata = { ...createMachineFixture().metadata!, host: 'Studio Mac' };
+        const offline = createAnsweredMachineFixture({ id: 'offline-computer', active: false, metadata });
+        const online = createAnsweredMachineFixture({ id: 'online-computer', active: true, activeAt: Date.now(), metadata });
+        const unnamed = createAnsweredMachineFixture({ id: 'unnamed-computer', active: false, metadata: null });
+        const revoked = createAnsweredMachineFixture({ id: 'revoked-computer', active: false, revokedAt: Date.now(), metadata });
+        storage.setState({ machineDisplayById: { ...previous, [offline.id]: offline,
+            [online.id]: online, [unnamed.id]: unnamed, [revoked.id]: revoked } });
+        const message = t('widgetGlances.appUnlistedMany', { count: 2 });
+        const explain = (machineId: string) => resolveActionExecutionFailureMessage({
+            ok: false, errorCode: 'machine_unreachable', message, details: { machineId },
+        }, 'Fallback');
+        try {
+            for (const id of [online.id, unnamed.id, revoked.id, 'unknown-computer']) expect(explain(id)).toBe(message);
+            expect(explain(offline.id)).toBe(t('errors.machineNotAnsweringNamed', { machine: 'Studio Mac' }));
+        } finally {
+            storage.setState({ machineDisplayById: previous });
+        }
     });
 
     it('uses the secure-access wording for a locked computer detail Action', async () => {

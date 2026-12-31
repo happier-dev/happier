@@ -35,7 +35,7 @@ type TriageTaskChangeRequestEditionV1 = Readonly<{
 type ChangeRequestHost = TriageSessionStartHostV1
     & TriageNewSessionSeedHostV1 & Pick<PluginUiHostApi, 'selectActionInput'>
     & Readonly<{ readSession(...args: Parameters<PluginUiHostApi['readSession']>): Promise<
-        Pick<NonNullable<Awaited<ReturnType<PluginUiHostApi['readSession']>>>, 'lifecycle' | 'serverId'> | null>; }>;
+        Pick<NonNullable<Awaited<ReturnType<PluginUiHostApi['readSession']>>>, 'lifecycle' | 'serverId' | 'workspace'> | null>; }>;
 
 export type TriageTaskChangeRequestEntryV1 = Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['entries'][number]
     & NonNullable<Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['linkEntry']>;
@@ -43,7 +43,7 @@ export type TriageTaskChangeRequestEntryV1 = Parameters<typeof requestTriageNewS
 export type TriageTaskChangeRequestResultV1 =
     | Readonly<{ kind: 'sent'; activityFailure?: TriageNewSessionFailureV1; undo?: () => Promise<TriageTaskChangeRequestUndoResultV1> }>
     | Readonly<{ kind: 'changed'; reason: 'task_version_conflict' }>
-    | Readonly<{ kind: 'refused'; reason: string; /** The finished Task is open by now. */ opened?: true;
+    | Readonly<{ kind: 'refused'; reason: string; machineId?: string; /** The finished Task is open by now. */ opened?: true;
         /** Only this version, the last one this press itself wrote, may be sent on again. */ retryVersion?: number; /** The host's own sentence for it. */ message?: string; failure?: TriageNewSessionFailureV1; cause?: TriageEntrySessionDeliveryFailureV1['failureCause']; giveBackFailure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'uncertain'; opened?: true; failure?: TriageNewSessionFailureV1 }>
     | Readonly<{ kind: 'composerOpened' }>;
@@ -281,6 +281,7 @@ export function createTriageTaskChangeRequestV1(
         }
         if (session === null || session.lifecycle === 'archived') return compose(version);
 
+        const machineId = session.workspace?.machineId;
         const localId = mintTriageOpaqueIdV1();
         let result;
         try {
@@ -301,15 +302,15 @@ export function createTriageTaskChangeRequestV1(
                 return { kind: 'uncertain', failure };
             }
             if (failure?.codes.some(code => unavailableRecipient.has(code))) return compose(version);
-            return { kind: 'refused', reason: error.code, message: error.message, failure, cause: error.data.failureCause, ...retryAt(version) };
+            return { kind: 'refused', reason: error.code, machineId, message: error.message, failure, cause: error.data.failureCause, ...retryAt(version) };
         }
         if ('type' in result && result.type === 'linkPending') {
             if (result.takeRefusal === 'task_version_conflict') return { kind: 'changed', reason: result.takeRefusal };
-            return { kind: 'refused', reason: result.takeRefusal ?? result.failure?.codes[0] ?? 'linkPending', failure: result.failure, ...retryAt(version) };
+            return { kind: 'refused', reason: result.takeRefusal ?? result.failure?.codes[0] ?? 'linkPending', machineId, failure: result.failure, ...retryAt(version) };
         }
-        if (!('type' in result)) return { kind: 'refused', reason: 'approval_required' };
+        if (!('type' in result)) return { kind: 'refused', reason: 'approval_required', machineId };
         if (result.type !== 'opened' && result.type !== 'linked' && result.type !== 'openPending') {
-            return { kind: 'refused', reason: result.type };
+            return { kind: 'refused', reason: result.type, machineId };
         }
         if (result.delivery === 'accepted' || result.delivery === 'alreadyAccepted') {
             const undo = createAgentUndo(edition.attempt.sessionId, session.serverId,
@@ -334,7 +335,7 @@ export function createTriageTaskChangeRequestV1(
             return compose(result.takeExpectedVersion);
         }
         const giveBackFailure = result.type === 'openPending' ? result.failure : undefined;
-        return { kind: 'refused', reason: code ?? failure?.codes[0] ?? result.delivery, failure,
+        return { kind: 'refused', reason: code ?? failure?.codes[0] ?? result.delivery, machineId, failure,
             cause: deliveryFailure?.failureCause, giveBackFailure,
             ...retryAt(result.type === 'openPending' ? result.takeExpectedVersion : undefined) };
     }

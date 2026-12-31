@@ -43,8 +43,11 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   const moved = reopening && !opening && (offer === null ? control?.offered === false && control.moved === true : offer.edition !== about.edition);
   // Without a version to send on again the refusal is the last thing this press can say.
   const settled = answer !== null && answer !== 'changed' && answer.opened === true && answer.retryVersion === undefined;
+  const machineId = answer !== null && answer !== 'changed' ? answer.machineId : undefined;
+  const failureDetails = React.useMemo(() => machineId === undefined ? undefined : { details: { machineId } }, [machineId]);
   return {
-    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer: moved && !settled ? 'changed' : answer, sending, close, start,
+    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer: moved && !settled ? 'changed' : answer,
+    failureDetails, sending, close, start,
     /** A finished Task is opened again with what is missing. */
     reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
     reopening, opening, canReopen: offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
@@ -96,7 +99,7 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
 
 /** What should change, written where the result stands (lab 13-8): the words go back to the agent whose work it is. */
 export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<{
-  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'sending' | 'close'>;
+  ask: Pick<TriageAskForChangeV1, 'words' | 'setWords' | 'answer' | 'failureDetails' | 'sending' | 'close'>;
   agentName: string | undefined;
   narrow: boolean | undefined;
   onSend: () => void;
@@ -110,7 +113,8 @@ export function TriageAskForChange({ ask, agentName, narrow, onSend }: Readonly<
         value={ask.words} onChange={ask.setWords} disabled={sending} onEscape={() => { ask.close(); return true; }} />
       {ask.answer === null ? null : ask.answer === 'changed'
         ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
-        : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} requestId={ask.answer.failure?.requestId} inline={{
+        : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} details={ask.failureDetails}
+          requestId={ask.answer.failure?.requestId} inline={{
           fallback: text('plugins.triage.tasks.returned.notSent', 'It wasn’t sent, and the task still waits for your answer. Try again.'),
           withReason: reason => text('plugins.triage.tasks.returned.notSentReason', 'It wasn’t sent, and the task still waits for your answer. {reason}', { reason }),
         }} />}

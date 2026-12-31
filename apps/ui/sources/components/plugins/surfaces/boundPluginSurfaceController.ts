@@ -2049,9 +2049,9 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             if (settledMachineRefusal && request.method === 'executeAction'
                 && (error.code === 'unavailable' || isPluginSurfaceCodeUnreachable(error.code))) {
                 const { machineId, daemonReachable, homeMachineOutage } = readActionInputFacts();
-                if (machineId && daemonReachable !== true && homeMachineOutage) {
+                if (daemonReachable !== true && homeMachineOutage) {
                     return { ...error, code: homeMachineOutage.kind === 'offline' ? 'machine_offline' : 'machine_unreachable',
-                        message: isPluginSurfaceCodeUnreachable(error.code)
+                        message: machineId && isPluginSurfaceCodeUnreachable(error.code)
                             ? homeMachineOutage.sentence : error.message ?? sentence ?? homeMachineOutage.sentence };
                 }
             }
