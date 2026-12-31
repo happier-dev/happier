@@ -3,12 +3,14 @@ import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { useSessionSelector } from '@/sync/store/hooks';
 
 /**
  * The one presentation of an answer the Home keeps until the Session's computer is back: what was answered, and that
  * the agent has yet to get it. It stands where the answer's buttons were; a card that lists its answers itself
- * (a question) leaves `answer` out. Once the Session's process is lost, a question's answer waits until the Session is
+ * (a question) leaves `answer` out. Once the Session's process is lost, or a person stopped the Session on its computer,
+ * a question's answer waits until the Session is
  * resumed, which this person's answer may have begun, and any other has nothing left to act on. While the kept answer
  * can't be read yet, it says only that it loads.
  * `notSent`: the agent never got the answer. The request `ended` before, or somebody else's answer came first
@@ -19,10 +21,13 @@ export function PermissionAnswerWaitingNotice(props: Readonly<{ answer?: string;
     const source = useSessionTranscriptSource();
     const { processLost } = source.useInteraction();
     const resuming = useSessionSelector(source.sessionId, source.serverId, session => session?.resumingAt != null);
-    const notSent = props.notSent ?? (processLost && !props.question ? 'ended' : null);
+    const stopped = useSessionSelector(source.sessionId, source.serverId,
+        session => session !== null && session.active !== true && isSessionHeldByPersonStop(session));
+    const processEnded = processLost || stopped;
+    const notSent = props.notSent ?? (processEnded && !props.question ? 'ended' : null);
     const status = t(notSent === 'overtaken' ? 'tools.askUserQuestion.anotherAnswerFirst'
         : notSent ? 'session.pendingMessages.answerNoLongerAwaited'
-        : !processLost ? 'session.pendingMessages.answerWaitsForComputer'
+        : !processEnded ? 'session.pendingMessages.answerWaitsForComputer'
             : resuming ? 'session.resuming' : 'session.pendingMessages.answerWaitsForResume');
     return (
         <HappierBodyEdgeContext.Provider value>
