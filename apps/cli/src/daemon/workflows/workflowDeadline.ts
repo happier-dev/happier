@@ -41,8 +41,17 @@ export function createPausableWorkflowDeadline(reason: string) {
   };
 }
 
+export type WorkflowObservationClock = Readonly<{
+  signal: AbortSignal;
+  expired(): boolean;
+  readExpiresAt(): number | undefined;
+  arm(expiresAt: number): void;
+  observeAttention(waiting: boolean): ObservationDeadline | undefined;
+  dispose(): void;
+}>;
+
 /** The Workflow alone owns the serialized working-time budget for its exact input. */
-export function createWorkflowObservationClock(initial: ObservationDeadline | undefined) {
+export function createWorkflowObservationClock(initial: ObservationDeadline | undefined): WorkflowObservationClock {
   const timer = createPausableWorkflowDeadline('workflow_step_timeout');
   let retained = initial;
   let disposed = false;
@@ -81,5 +90,3 @@ export function createWorkflowObservationClock(initial: ObservationDeadline | un
     },
   };
 }
-
-export type WorkflowObservationClock = ReturnType<typeof createWorkflowObservationClock>;

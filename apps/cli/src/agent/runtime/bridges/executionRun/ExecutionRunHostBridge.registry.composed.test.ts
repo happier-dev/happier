@@ -481,7 +481,8 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
               intentInput: ReviewStartInputSchema.parse({ sessionId, cwd: repo.rootPath, scope: 'changes',
                 changeType: 'committed', source: { kind: 'commit', commit },
                 reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: nested }),
-            });
+            }, { runtimeAccountContext: { surface: 'rpc', authority: 'present_user',
+              runtimeAccountId: fixture.requesterWorkAttributionV1.accountId } });
             expect(result, `Session Run admission: ${JSON.stringify({ result, daemon: fixture.daemonObservations })}`).toMatchObject({ runId: expect.any(String) });
             const { runId } = ExecutionRunStartResponseSchema.parse(result);
             try {
