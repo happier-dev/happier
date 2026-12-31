@@ -5329,7 +5329,7 @@ export function useSessionComposerController({
 
     // Handle resuming an inactive session
     const handleResumeSession = React.useCallback(async (opts?: { silent?: boolean; approvedNewDirectoryCreation?: boolean;
-        invocation?: CurrentUiContextCommandInvocation; heldOriginalLocalId?: string;
+        invocation?: CurrentUiContextCommandInvocation; heldOriginalLocalId?: string; retryFailedStart?: boolean;
         /** An Embed's visitor may not start the stopped computer: a Send lets Home keep the message instead. */
         onWaitsForPerson?: () => void }): Promise<boolean> => {
         const silent = opts?.silent === true;
@@ -5402,11 +5402,11 @@ export function useSessionComposerController({
         }
 
         if (needsMachine && !isMachineReachable) {
-            if (pendingActivationPresentation?.primaryAction === 'process_when_online') {
+            if (!opts?.retryFailedStart && pendingActivationPresentation?.primaryAction === 'process_when_online') {
                 return await handlePendingActivationRequest('process_when_online', opts?.invocation);
             }
-            maybeAlert(t(pendingActivationPresentation?.titleKey ?? (machineReachability === 'unknown'
-                ? 'newSession.machineUnavailableStatus' : 'session.machineOfflineCannotResume')));
+            const reachabilityKey = machineReachability === 'unknown' ? 'newSession.machineUnavailableStatus' : 'session.machineOfflineCannotResume';
+            maybeAlert(t(opts?.retryFailedStart ? reachabilityKey : pendingActivationPresentation?.titleKey ?? reachabilityKey));
             return false;
         }
 
@@ -7479,12 +7479,13 @@ export function useSessionComposerController({
         // transcript (machine-pick-1204 t-wake), from the same projection and recovery as the badge above.
         // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start. It would
         // leave a refused message waiting: once an account was chosen, that message's own Send now is the next step.
-        const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
+        const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput
+            && (inactiveUi.noticeKind === 'none' || (inactiveUi.noticeKind === 'machine-offline' && !inactiveUi.resumeBlockedWhileStarting))
             && !sessionMachineAccessRemoved && offersResume && !offersPendingDeliverAndResume(pendingMessages, session)
             && !(startFailureChosenAccount && pendingMessages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session)))
             ? { busy: sessionStatus.state === 'resuming',
-                run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
-            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, offersResume,
+                run: () => fireAndForget(handleResumeSession({ retryFailedStart: true }), { tag: 'SessionView.startFailure.retry' }) }
+            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, inactiveUi.resumeBlockedWhileStarting, sessionMachineAccessRemoved, offersResume,
                 pendingMessages, session, startFailureChosenAccount, sessionStatus.state, handleResumeSession]);
         const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;

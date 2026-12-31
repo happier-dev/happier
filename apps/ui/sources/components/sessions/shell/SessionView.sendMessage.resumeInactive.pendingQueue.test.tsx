@@ -1139,6 +1139,51 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('keeps failed-start Retry available offline and opens the same Session after reconnect', async () => {
+        setMachineOnline(true);
+        const firstInput = durablePendingRow('first-input', 'enqueue');
+        await publishDurablePendingState(firstInput, {
+            requestId: firstInput.localId!, requestedAt: 300, status: 'failed', failureCode: 'runtime_start_failed',
+        });
+        updateSession({ lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 301,
+            code: 'agent_session_error', agentId: 'opencode',
+            failureCause: {
+                phase: 'client_start', failureReason: 'unknown', code: 'agent_startup_transport_failed',
+                actionCause: { phase: 'managed_service.health', errorClass: 'Error',
+                    errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
+                providerErrorCode: 127,
+            },
+        } });
+        const retry = 'session-start-failure-retry';
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(retry)).not.toBeNull());
+
+            await act(async () => {
+                publishMachineActivityForTest([storage.getState().machines['m-target']!], { active: false, activeAt: 0 });
+            });
+            expect(resolveMachineReachability(scope(), storage.getState().machines['m-target']!)).toBe('unreachable');
+            expect(screen.findByTestId(retry)).not.toBeNull();
+            await screen.pressByTestIdAsync(retry);
+            expect(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]).toBe('session.machineOfflineCannotResume');
+            expect(screen.findByTestId(retry)).not.toBeNull();
+            expect(resumeCalls()).toHaveLength(0);
+            expect(actionWrites()).toHaveLength(0);
+
+            await act(async () => {
+                publishMachineActivityForTest([storage.getState().machines['m-target']!], { active: true, activeAt: Date.now() });
+            });
+            expect(resumeCalls()).toHaveLength(0);
+            resumeResponse = async () => ({ type: 'success', sessionId: 's1' });
+            await screen.pressByTestIdAsync(retry);
+            await vi.waitFor(() => expect(resumeCalls()).toMatchObject([{ targetId: 'm-target', payload: { sessionId: 's1' } }]));
+            expect(storage.getState().sessionPending.s1.messages).toMatchObject([{ localId: firstInput.localId }]);
+            expect(pendingWrites()).toHaveLength(0);
+            expect(homeSends).toHaveLength(0);
+        } finally { await screen.unmount(); }
+    });
+
     it('lets a start failure go once another permission mode was chosen, and keeps the message that waits', async () => {
         setMachineOnline(true);
         updateSession({ activeAt: 300, pendingActivationAuthorization: null, lastRuntimeIssue: {
