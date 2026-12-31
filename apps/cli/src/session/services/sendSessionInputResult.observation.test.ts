@@ -192,13 +192,19 @@ it.each(['weekly', 'stored-provider-rate-limit'] as const)(
   expect(readHome.mock.calls.filter(([url]) => url.endsWith('/turns'))).toHaveLength(1);
 });
 
-it('pushes a native tool approval and its decision into the Workflow Run attention without duplicate publications', async () => {
+it.each(['unlimited', 'timed', 'answered_offline'] as const)('pushes native approval into Workflow attention across a restart (%s)', async (mode) => {
+  const timed = mode !== 'unlimited';
+  if (timed) {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(1);
+  }
   const sessionId = 'c' + 'a'.repeat(24), runId = 'native-approval-run', accountId = 'account', machineId = 'machine';
   const workspace = { machineId, directory: '/repo', checkoutRootPath: '/repo' };
   const definition = { version: 1 as const, inputs: [], defaults: {
     agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
   }, blocks: [{ kind: 'step' as const,
-    id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }] };
+    id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' as const },
+    ...(timed ? { timeoutMs: 60_000 } : {}) }] };
   const materialized = await materializeWorkflowAcceptedSnapshotV1({ definition,
     context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
       workspaceTarget: { project: workspace }, authorization: { principal: { kind: 'host' } } },
@@ -289,13 +295,38 @@ it('pushes a native tool approval and its decision into the Workflow Run attenti
       return opened.content;
     };
     expect(readPermissionAttention()).toMatchObject({ sessionPermissionPending: true, execution: { kind: 'session', sessionId } });
+    const paused = readPermissionAttention().observationDeadline;
+    if (timed) {
+      expect(readPermissionAttention().observationDeadline).toEqual({ kind: 'waiting_for_person', remainingMs: expect.any(Number) });
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(stored.run()).toMatchObject({ state: 'running', invocationAttentionRequired: true });
+    }
     const attentionRevision = stored.run().revision;
     controller.abort('workflow_runtime_interrupted');
     await running.catch(error => { if (!(error instanceof WorkflowRuntimeInterruption)) throw error; });
+    const approve = () => {
+      agentState = { requests: { 'exec-native': approval }, completedRequests: {
+        'exec-native': { ...approval, status: 'approved', completedAt: 3 },
+      } };
+    };
+    if (mode === 'answered_offline') {
+      approve();
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
     const replyReads = requests.filter(url => url.endsWith('/reply')).length;
     controller = new AbortController();
     running = coordinator.run({ ...materialized.snapshot, runId, signal: controller.signal });
     await vi.waitFor(() => expect(requests.filter(url => url.endsWith('/reply')).length).toBeGreaterThanOrEqual(replyReads + 2));
+    if (mode === 'answered_offline') {
+      await vi.waitFor(() => expect(readPermissionAttention()).toMatchObject({
+        observationDeadline: { kind: 'at' }, sessionPermissionPending: false,
+      }));
+      const deadline = readPermissionAttention().observationDeadline;
+      if (deadline?.kind !== 'at' || paused?.kind !== 'waiting_for_person') throw new Error('Expected resumed deadline');
+      expect(Date.parse(deadline.expiresAt)).toBeGreaterThanOrEqual(Date.now() + paused.remainingMs - 100);
+      expect(stored.run()).toMatchObject({ state: 'running', invocationAttentionRequired: false });
+      return;
+    }
     expect(stored.run()).toMatchObject({ invocationAttentionRequired: true, revision: attentionRevision });
     const snapshotReads = () => requests.filter(url => url.endsWith(`/v2/sessions/${sessionId}`)).length;
     const beforePushReads = snapshotReads();
@@ -303,12 +334,11 @@ it('pushes a native tool approval and its decision into the Workflow Run attenti
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(stored.run().revision).toBe(attentionRevision);
     expect(snapshotReads()).toBe(beforePushReads);
-    agentState = { requests: { 'exec-native': approval }, completedRequests: {
-      'exec-native': { ...approval, status: 'approved', completedAt: 3 },
-    } }; push();
+    approve(); push();
     await vi.waitFor(() => expect(stored.run()).toMatchObject({ state: 'running', attentionRequired: false, invocationAttentionRequired: false }));
     expect(stored.run().revision).toBe(attentionRevision + 1);
     expect(readPermissionAttention().sessionPermissionPending).not.toBe(true);
+    if (mode === 'timed') expect(readPermissionAttention().observationDeadline).toMatchObject({ kind: 'at' });
     expect(snapshotReads()).toBe(beforePushReads);
     // A question keeps the invocation in attention, while the settled permission stops being actionable.
     agentState = { requests: { 'exec-native': approval, question: { ...approval, kind: 'user_action' } } }; push();

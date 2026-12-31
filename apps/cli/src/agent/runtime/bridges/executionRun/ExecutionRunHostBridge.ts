@@ -3419,7 +3419,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   async restoreWorkflowRunWait(input: Readonly<{
     runId: string; workflowRunId: string; accountId: string; localInputId: string; canSend: () => boolean;
     permissionRequestStore?: ExecutionRunPermissionRequestStore;
-  }>): Promise<((signal?: AbortSignal) => Promise<void>) | undefined> {
+  }>): Promise<((signal?: AbortSignal, onAttention?: (waiting: boolean) => Promise<void>) => Promise<void>) | undefined> {
     await reconcileRetainedExecutionRunRecord(input.runId, {
       nowMs: this.getNowMs(),
       onReconciled: (record, resting) => this.mergeRetainedRun(record, resting),
@@ -3436,7 +3436,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!this.restoredRunWaits.has(input.runId) || run?.originWorkflowRunId !== input.workflowRunId
       || (run.requesterWorkAttributionV1?.accountId ?? run.admittedAccountId ?? this.runtimeAccountId) !== input.accountId
       || !run.inputTurns?.current?.inputIds.includes(input.localInputId)) return;
-    return async signal => { await this.waitForInputTurn(input.runId, input.localInputId, signal); };
+    return async (signal, onAttention) => {
+      await this.waitForInputTurn(input.runId, input.localInputId, signal, onAttention);
+    };
   }
 
   private restoreRetainedRunWait(
@@ -3715,6 +3717,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
+    onAttention?: (waiting: boolean) => Promise<void>,
   ): Promise<ExecutionRunInputTurnWaitResult> {
     if (!this.runs.has(runId)) await this.recoverRetainedRun(runId);
     const readLocalTurn = ():
@@ -3753,11 +3756,21 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (refusedRunId === runId && localId === localInputId) refuse(code);
     };
     const waitForLocalTurn = async () => {
+      let observedAttention: boolean | undefined;
       while (true) {
         const current = readLocalTurn();
         if (current.settled) return current.observation;
         const wait = this.waitForRunStateChange(runId, waitSignal);
         if (readLocalTurn().settled) this.emitPublicStateUpdated(runId);
+        const run = current.active && onAttention ? this.runs.get(runId) : undefined;
+        if (run && onAttention) {
+          const waiting = this.readRunAttention(run, this.controllers.get(runId)) !== undefined;
+          if (waiting !== observedAttention) {
+            observedAttention = waiting;
+            await Promise.all([wait, onAttention(waiting)]);
+            continue;
+          }
+        }
         await wait;
       }
     };

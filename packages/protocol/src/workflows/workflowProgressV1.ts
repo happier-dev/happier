@@ -849,6 +849,11 @@ export const WorkflowAnswerRecordingV1Schema = lazyZodSchema(() => {
 });
 export type WorkflowAnswerRecordingV1 = z.infer<typeof WorkflowAnswerRecordingV1Schema>;
 
+const WorkflowObservationDeadlineV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('at'), expiresAt: z.string().check(z.iso.datetime()) }),
+  z.strictObject({ kind: z.literal('waiting_for_person'), remainingMs: z.number().check(z.int(), z.nonnegative()) }),
+]));
+
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),
   invocationPath: WorkflowInvocationPathV1Schema,
@@ -902,7 +907,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
     session: zMini.optional(WorkflowInvocationRecordIdSchema),
     detached_run: zMini.optional(WorkflowInvocationRecordIdSchema),
   })),
-  observationDeadline: z.optional(z.strictObject({ kind: z.literal('at'), expiresAt: z.string().check(z.iso.datetime()) })),
+  observationDeadline: z.optional(WorkflowObservationDeadlineV1Schema),
   workspace: zMini.optional(WorkflowWorkspaceProgressV1Schema),
   reason: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()),
     failureCause: z.optional(ActionFailureCauseV1Schema),
@@ -1176,7 +1181,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   sharedConversationInvocationRecordId: z.optional(z.strictObject({
     session: zMini.optional(WorkflowInvocationRecordIdSchema), detached_run: zMini.optional(WorkflowInvocationRecordIdSchema),
   })),
-  observationDeadline: z.optional(z.strictObject({ kind: z.literal('at'), expiresAt: z.string().check(z.iso.datetime()) })),
+  observationDeadline: z.optional(WorkflowObservationDeadlineV1Schema),
   input: zMini.optional(StrictJsonValueSchema),
   workspace: zMini.optional(WorkflowWorkspaceProgressV1Schema),
   container: z.optional(WorkflowContainerProgressV1Schema),

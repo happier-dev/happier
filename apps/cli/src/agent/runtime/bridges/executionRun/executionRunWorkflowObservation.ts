@@ -54,6 +54,8 @@ export type ExecutionRunWorkflowObservationSink = Readonly<{
   openInputImages?: (signal: AbortSignal) => Promise<readonly ExecutionRunWorkflowInputImage[]>;
   /** Whether the current claim still needs this exact interrupted input. */
   canResumeInterruptedInput?: () => boolean;
+  /** Observes the exact input's live request state through the existing Run wait. */
+  onInputAttention?: (waiting: boolean) => Promise<void>;
 }>;
 
 export type ExecutionRunWorkflowInputImage = AgentSessionVerifiedImageInput & Readonly<{ id: string }>;

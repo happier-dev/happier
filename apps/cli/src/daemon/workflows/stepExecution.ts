@@ -580,6 +580,7 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   snapshotAtMs?: number;
   deadlineMs?: number;
   timeoutAfterInputMs?: number;
+  workingDeadline?: import('./workflowDeadline').WorkflowObservationClock;
   /** Server-hosted Sessions offer their own reply wake instead of a Machine subscription. */
   observeThroughHomeReplyWait?: boolean;
   /** Physical cancellation custody is independent of original reply publication. */
@@ -593,16 +594,33 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
   onAttentionRequired?: (attention: SessionInputAttention) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<WaitForSessionInputReplyResult> {
+  const { workingDeadline } = params;
+  const signal = workingDeadline
+    ? params.signal ? AbortSignal.any([params.signal, workingDeadline.signal]) : workingDeadline.signal
+    : params.signal;
+  const timedOut = () => !params.signal?.aborted && workingDeadline?.expired();
+  const timeout = { ok: false, code: 'session_reply_timeout' } as const;
+  const signedStart = params.resolvedSessionTarget?.accountEncryptionCurrentness === null;
+  if (signedStart && workingDeadline && params.timeoutAfterInputMs !== undefined) {
+    // The held Home wait can precede the signed input's materialization observation.
+    workingDeadline.arm(Date.now() + params.timeoutAfterInputMs);
+  }
   const observation: SessionInputResultObservationV1 = params.snapshotAtMs !== undefined
     ? { kind: 'snapshot', atMs: params.snapshotAtMs }
+    : workingDeadline ? { kind: 'no_deadline' }
     : params.deadlineMs === undefined
     ? params.timeoutAfterInputMs === undefined ? { kind: 'no_deadline' }
       : { kind: 'after_input', timeoutMs: params.timeoutAfterInputMs }
     : { kind: 'absolute_deadline', deadlineMs: params.deadlineMs };
-  const enrolled = params.resolvedSessionTarget?.accountEncryptionCurrentness === null ? undefined : await openEnrolledStepSession(params);
+  const enrolled = signedStart ? undefined : await openEnrolledStepSession({ ...params, signal }).catch((error: unknown) => {
+    if (timedOut()) return undefined;
+    throw error;
+  });
+  if (timedOut()) return timeout;
   if (enrolled && !enrolled.ok) return { ok: false, code: 'session_not_found' };
   const resolvedSessionTarget = enrolled?.target ?? params.resolvedSessionTarget;
-  return await waitForSessionInputResult({
+  const onInputMaterialized = params.onInputMaterialized;
+  const observed = await waitForSessionInputResult({
     credentials: params.credentials,
     idOrPrefix: params.sessionId,
     localId: params.localId,
@@ -615,9 +633,17 @@ export async function observeWorkflowSessionInputResult(params: Readonly<{
       ...(params.originalInputLocalId !== undefined ? { originalInputLocalId: params.originalInputLocalId } : {}) } : {}),
     ...(params.onResolvedSessionTarget ? { onResolvedSessionTarget: params.onResolvedSessionTarget } : {}),
     ...(params.beforeInputObservation ? { beforeInputObservation: params.beforeInputObservation } : {}),
-    ...(params.onInputMaterialized ? { onInputMaterialized: params.onInputMaterialized } : {}),
+    ...(onInputMaterialized ? { onInputMaterialized: async (acceptedAtMs: number) => {
+      const expiresAt = await onInputMaterialized(acceptedAtMs);
+      // The Workflow's abort signal tracks the live budget across attention changes.
+      return workingDeadline ? undefined : expiresAt;
+    } } : {}),
     ...(params.onObservedWorkflowTurn ? { onObservedWorkflowTurn: params.onObservedWorkflowTurn } : {}),
     ...(params.onAttentionRequired ? { onAttentionRequired: params.onAttentionRequired } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
+    ...(signal ? { signal } : {}),
+  }).catch((error: unknown) => {
+    if (timedOut()) return timeout;
+    throw error;
   });
+  return timedOut() && (!observed.ok || observed.result.kind === 'pending') ? timeout : observed;
 }

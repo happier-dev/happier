@@ -75,7 +75,8 @@ type RecoveredInvocationPublisher = (input: Readonly<{
 export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'unresolved'; code?: string; failureCause?: ActionFailureCauseV1; waitForCompletion?: WaitForWorkflowInvocationRecoveryCompletion;
     setupConsentOutput?: Readonly<{ operation: ActionOperationSnapshotV1 }>; sessionQuotaWait?: SessionRuntimeIssueV1;
-    sessionInputAcceptance?: Readonly<{ acceptedAtMs: number; timeoutMs: number }> }>
+    sessionInputAcceptance?: Readonly<{ acceptedAtMs: number; timeoutMs: number }>;
+    workingDeadline?: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']> }>
   /** `resultHeld`: the approved Action ran and its private result stayed with the person. */
   | (Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; observedSessionInputLocalId?: string; consumedWorkflowImageCount?: number; usage?: WorkflowUsageV1 }>
     & Pick<Extract<WorkflowDetachedExecutionRunObservation, { kind: 'completed' }>, 'refusalNotice'>)
@@ -92,6 +93,7 @@ export type WorkflowInvocationRecoveryObservation = (
 type RecoverySessionInputProgress = Readonly<{
   onQuotaWait?: (issue: SessionRuntimeIssueV1) => Promise<void>;
   onInputMaterialized?: (acceptedAtMs: number) => Promise<number | void>;
+  onWorkingDeadline?: (deadline: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']>) => Promise<void>;
 }>;
 type WaitForWorkflowInvocationRecoveryCompletion = (sessionInput?: RecoverySessionInputProgress)
   => Promise<WorkflowInvocationRecoveryObservation | void>;
@@ -619,9 +621,13 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     const inputAcceptance = observation.kind === 'unresolved' && observation.sessionInputAcceptance
       && currentLifecycle === 'running' && progress.execution?.kind === 'session' && !isTerminalAutomationRunStateV3(params.run.state)
       ? observation.sessionInputAcceptance : undefined;
-    const observationDeadline = inputAcceptance
+    const workingDeadline = observation.kind === 'unresolved' && observation.workingDeadline
+      && progress.observationDeadline && !isTerminalAutomationRunStateV3(params.run.state)
+      && (currentLifecycle === 'running' || currentLifecycle === 'waiting_for_approval' || currentLifecycle === 'needs_attention')
+      ? observation.workingDeadline : undefined;
+    const observationDeadline = workingDeadline ?? (inputAcceptance
       ? resolveWorkflowObservationDeadline(progress.observationDeadline, inputAcceptance.timeoutMs, inputAcceptance.acceptedAtMs)
-      : undefined;
+      : undefined);
     if (inputAcceptance && progress.observationDeadline) {
       return { id: exactIndex.id, expectedLifecycle: currentLifecycle, lifecycle: currentLifecycle,
         expectedContentRevision: exactIndex.contentRevision, observationDeadline: progress.observationDeadline };
@@ -648,7 +654,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       observation,
     }) === 'waiting_for_review';
     const offerRecovery = stoppedWithUncertainEffects && !exactExitSettlesCancel && !isTerminalAutomationRunStateV3(params.run.state);
-    const lifecycle: WorkflowInvocationLifecycleV1 = quotaWait || observationDeadline ? 'running'
+    const lifecycle: WorkflowInvocationLifecycleV1 = workingDeadline ? currentLifecycle : quotaWait || observationDeadline ? 'running'
       : setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review'
       : offerRecovery || observation.kind === 'unresolved' ? 'needs_attention' : observation.kind;
     const nextProgress: WorkflowProgressEnvelopeV1 = {
@@ -838,6 +844,7 @@ async function recoverInvocationCustody(params: Readonly<{
     sessionInput: Readonly<{
       recordQuotaWait: (issue: SessionRuntimeIssueV1) => Promise<ReconciledInvocationTransition | null>;
       recordInputAcceptance: (acceptedAtMs: number) => Promise<ReconciledInvocationTransition | null>;
+      recordWorkingDeadline: (deadline: NonNullable<WorkflowProgressEnvelopeV1['observationDeadline']>) => Promise<ReconciledInvocationTransition | null>;
     }>, kind?: 'report') => void;
   completedObservation?: CompletedRecoveryObservation;
 }> & WorkflowSessionReviewRecoveryContext): Promise<ReconciledInvocationCustody | WorkflowReviewSettlementFailure | null> {
@@ -1035,6 +1042,12 @@ async function recoverInvocationCustody(params: Readonly<{
       const onCompletionPending = params.onCompletionPending && ((wait: WaitForWorkflowInvocationRecoveryCompletion, kind?: 'report') =>
         params.onCompletionPending?.(invocation, wait, {
           recordQuotaWait: issue => commitObservation(invocation, { kind: 'unresolved', sessionQuotaWait: issue }),
+          recordWorkingDeadline: async deadline => {
+            const current = invocation.progress.observationDeadline ? invocation
+              : await readInvocation(invocation.index.id, { fresh: true });
+            if (!current || current.index.attempt !== invocation.index.attempt) return null;
+            return commitObservation(current, { kind: 'unresolved', workingDeadline: deadline });
+          },
           recordInputAcceptance: async acceptedAtMs => {
             const step = (await resolveFrozenLeaf(invocation))?.leaf;
             if (step?.kind !== 'step' || step.timeoutMs === undefined) return null;
@@ -1320,8 +1333,9 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
             onQuotaWait: async issue => { await recordProgress(() => sessionInput.recordQuotaWait(issue)); },
             onInputMaterialized: async acceptedAtMs => {
               const committed = await recordProgress(() => sessionInput.recordInputAcceptance(acceptedAtMs));
-              return committed?.observationDeadline ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
+              return committed?.observationDeadline?.kind === 'at' ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
             },
+            onWorkingDeadline: async deadline => { await recordProgress(() => sessionInput.recordWorkingDeadline(deadline)); },
           });
           // Join any indexed pass already publishing facts, including the pass
           // attaching this wait when the child was terminal before attachment.

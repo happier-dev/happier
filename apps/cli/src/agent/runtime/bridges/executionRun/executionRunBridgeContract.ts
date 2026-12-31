@@ -111,6 +111,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     localInputId: string,
     signal?: AbortSignal,
+    onAttention?: (waiting: boolean) => Promise<void>,
   ): Promise<ExecutionRunInputTurnWaitResult>;
   rebindWorkflowInputPermissionRequestStore(runId: string, params: Readonly<{
     workflowRunId: string;

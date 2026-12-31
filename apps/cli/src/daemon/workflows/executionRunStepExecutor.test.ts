@@ -1504,12 +1504,13 @@ describe('workflow detached Execution Run step executor', () => {
     } finally { release(); await running; }
   });
 
-  it('gives slow preparation the full observation budget after late native acceptance', async () => {
-    vi.useFakeTimers();
+  it.each(['working', 'waiting'] as const)('gives slow preparation the full observation budget after late native acceptance (%s)', async mode => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(1_000);
     try {
       const store = createInMemoryWorkflowCoordinatorStore();
       let sink: ExecutionRunWorkflowObservationSink | null;
+      let observationSink: ExecutionRunWorkflowObservationSink | null;
       let localInputId = '';
       let enteredObservation!: () => void;
       const observing = new Promise<void>((resolve) => { enteredObservation = resolve; });
@@ -1525,6 +1526,7 @@ describe('workflow detached Execution Run step executor', () => {
             return { ok: true, result: { runId: 'native', callId: 'call', sidechainId: 'side' } };
           }
           if (actionId === 'execution.run.get') {
+            observationSink = readExecutionRunWorkflowObservationSink(context?.executionRunWorkflowObservationSink);
             enteredObservation();
             return await new Promise<{ ok: false; errorCode: 'cancelled'; error: string }>((resolve) => {
               const settle = () => resolve({ ok: false, errorCode: 'cancelled', error: 'observation ended' });
@@ -1548,7 +1550,16 @@ describe('workflow detached Execution Run step executor', () => {
       await sink!.commit({ kind: 'input_accepted', runId: 'native', localInputId, acceptedAtMs: 9_000 });
       expect(store.list().find((row) => row.blockId === params.step.id)?.observationDeadline)
         .toEqual({ kind: 'at', expiresAt: new Date(9_500).toISOString() });
-      await vi.advanceTimersByTimeAsync(499);
+      if (mode === 'waiting') {
+        await vi.advanceTimersByTimeAsync(125);
+        await observationSink!?.onInputAttention?.(true);
+        expect(store.list().find((row) => row.blockId === params.step.id)?.observationDeadline)
+          .toEqual({ kind: 'waiting_for_person', remainingMs: 375 });
+        await vi.advanceTimersByTimeAsync(90_000);
+        expect(settled).toBe(false);
+        await observationSink!?.onInputAttention?.(false);
+      }
+      await vi.advanceTimersByTimeAsync(mode === 'waiting' ? 374 : 499);
       expect(settled).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect((await running).state).toBe('interrupted');

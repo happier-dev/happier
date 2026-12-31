@@ -1345,9 +1345,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const admittedRun = await readObservedRun(parsed.runId, sessionId, opts, true, true);
       if (!admittedRun) return executionRunNotFound();
       opts?.signal?.throwIfAborted();
+      const observation = readExecutionRunWorkflowObservationSink(opts?.workflowObservationSink);
       if (parsed.waitForInputId && opts?.permissionRequestStore !== undefined) {
         const store = readPermissionRequestStore(opts.permissionRequestStore);
-        const observation = readExecutionRunWorkflowObservationSink(opts.workflowObservationSink);
         if (!store || !opts.workflowRunId || !await params.manager.rebindWorkflowInputPermissionRequestStore(parsed.runId, {
           workflowRunId: opts.workflowRunId, localInputId: parsed.waitForInputId, store,
           canSend: observation?.canResumeInterruptedInput,
@@ -1355,7 +1355,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       if (parsed.waitForOutput) await params.manager.waitForOutput(parsed.runId, parsed.waitForOutput, opts?.signal);
       const observedInputTurn = parsed.waitForInputId
-        ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal)
+        ? await params.manager.waitForInputTurn(parsed.runId, parsed.waitForInputId, opts?.signal,
+          opts?.permissionRequestStore === undefined ? undefined : observation?.onInputAttention)
         : null;
       if (observedInputTurn && 'unavailable' in observedInputTurn) {
         return { ok: false, errorCode: 'execution_run_input_result_unavailable',

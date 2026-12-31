@@ -22,7 +22,7 @@ import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs
 import { addAbortListener } from 'node:events';
 import { WorkflowDataCreationResultSchema } from '@/deployments/targets/workflowDataCreationResult';
 import { DeploymentDataCreationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
+import { createPausableWorkflowDeadline } from './workflowDeadline';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { workflowWaitDateSettlementReasonV1, classifyWorkflowHoldV1, classifyWorkflowReviewEntryV1, isWorkflowHoldAnsweredV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowLoopItemDisplayLabelV1, readWorkflowWorkspaceReferenceDescriptorV1, WORKFLOW_STEP_PREPARATION_FAILED, WORKFLOW_TEST_EVENT_VALUE_MISSING, WorkflowSkippedReasonV1Schema, type WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -402,9 +402,11 @@ export type WorkflowStepExecutor = (params: Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'detached_run' | 'action' }>;
     setupConsentOutput?: Readonly<{ operation: import('@happier-dev/protocol/actions/operations/v1').ActionOperationSnapshotV1 }>;
     usage?: WorkflowUsageV1;
+    observationDeadline?: WorkflowProgressEnvelopeV1['observationDeadline'];
   }> | Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
     sessionInputAttention: SessionInputAttention;
+    observationDeadline?: WorkflowProgressEnvelopeV1['observationDeadline'];
   }> | Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
     sessionQuotaWait: NonNullable<NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']>;
@@ -4646,28 +4648,14 @@ async function settleRetainedActionObservation(context: ExecutionContext, row: W
 }
 
 function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined) {
-  const deadline = new AbortController();
+  const deadline = createPausableWorkflowDeadline('code_step_timeout');
   const signal = parent ? AbortSignal.any([parent, deadline.signal]) : deadline.signal;
-  let remainingMs = timeoutMs;
-  let startedAt = 0;
-  let cancelTimer: (() => void) | undefined;
   let dispatched = false;
-  const resume = () => {
-    if (!dispatched || cancelTimer || signal.aborted) return;
-    startedAt = performance.now();
-    cancelTimer = armDeadlineTimer(startedAt + remainingMs,
-      () => deadline.abort(new Error('code_step_timeout')), { unref: true, now: () => performance.now() });
-  };
   return {
     signal,
     assertActive: () => deadline.signal.throwIfAborted(),
-    pause: () => {
-      if (!cancelTimer) return;
-      cancelTimer();
-      cancelTimer = undefined;
-      remainingMs -= performance.now() - startedAt;
-    },
-    resume,
+    pause: deadline.pause,
+    resume: () => { if (dispatched && !signal.aborted) deadline.resume(); },
     async run<T>(invoke: () => Promise<T>): Promise<T | undefined> {
       if (signal.aborted) return undefined;
       const ending = Promise.withResolvers<undefined>();
@@ -4675,13 +4663,12 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
       // Parent cancellation still lets the Action return its established cancellation receipt.
       deadline.signal.addEventListener('abort', onDeadline, { once: true });
       dispatched = true;
-      resume();
+      deadline.resume(timeoutMs);
       try {
         return await Promise.race([invoke(), ending.promise]);
       } finally {
         dispatched = false;
-        cancelTimer?.();
-        cancelTimer = undefined;
+        deadline.stop();
         deadline.signal.removeEventListener('abort', onDeadline);
       }
     },
@@ -6544,7 +6531,7 @@ async function executeStepBlock(
           });
         }
         if (executionTarget.kind === 'session') releaseAdmission();
-        return committed.observationDeadline ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
+        return committed.observationDeadline?.kind === 'at' ? Date.parse(committed.observationDeadline.expiresAt) : undefined;
       },
       onExecutionObservation: async (observation) => {
         const currentExecution = durableExecution;
@@ -6565,8 +6552,9 @@ async function executeStepBlock(
           const lifecycle = observation.sessionInputAttention === null ? 'running' : 'waiting_for_approval';
           const sessionPermissionPending = observation.sessionInputAttention === 'permission';
           const permissionChanged = (current.sessionPermissionPending === true) !== sessionPermissionPending;
-          if (current.lifecycle === lifecycle && !permissionChanged) return;
-          await context.deps.store.commitFact({ key, lifecycle, ...(permissionChanged ? { sessionPermissionPending } : {}) });
+          if (current.lifecycle === lifecycle && !permissionChanged && !observation.observationDeadline) return;
+          await context.deps.store.commitFact({ key, lifecycle, ...(permissionChanged ? { sessionPermissionPending } : {}),
+            ...(observation.observationDeadline ? { observationDeadline: observation.observationDeadline } : {}) });
           return;
         }
         if (observation.execution.kind === 'action') {
@@ -6637,6 +6625,7 @@ async function executeStepBlock(
           key,
           lifecycle: 'running',
           execution: mergedExecution,
+          ...(observation.observationDeadline ? { observationDeadline: observation.observationDeadline } : {}),
           ...(observation.usage ? { usage: observation.usage } : {}),
         });
       },

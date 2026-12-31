@@ -3,10 +3,10 @@ import { ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { isExecutionRunRecordAbsent, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-import { openSessionInputWaitDeadline } from '@/session/services/sessionInputWaitDeadline';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { observeWorkflowDetachedExecutionRunInput, resolveWorkflowDetachedExecutionRunInputTurn, stopWorkflowPendingExecutionRunInput } from './stepExecution';
+import { createWorkflowObservationClock } from './workflowDeadline';
 
 export type RestoreWorkflowRunWait = (
   input: Omit<Parameters<ExecutionRunHostBridge['restoreWorkflowRunWait']>[0], 'accountId'>,
@@ -54,7 +54,7 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
   /** The computer the step's own record names. */
   startedOnMachineId?: string;
   workflowRunId?: string;
-  deadlineMs?: number;
+  observationDeadline?: WorkflowProgressEnvelopeV1['observationDeadline'];
   terminalParent: boolean;
   cancellationRequested: boolean;
   observationOnly?: boolean;
@@ -126,7 +126,8 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     if (stopped) return stopped;
   }
   if (observed.kind !== 'pending') return observed;
-  const expired = () => input.deadlineMs !== undefined && (params.now ?? Date.now)() >= input.deadlineMs;
+  let retainedDeadline = input.observationDeadline;
+  const expired = () => retainedDeadline?.kind === 'at' && (params.now ?? Date.now)() >= Date.parse(retainedDeadline.expiresAt);
   const { signal: _signal, ...stopContext } = actionContext;
   const stop = async () => await stopWorkflowPendingExecutionRunInput({
     runId: execution.runId,
@@ -166,11 +167,17 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
     });
     if (wait) return {
       kind: 'unresolved', code: 'execution_run_input_pending',
-      waitForCompletion: async () => {
+      waitForCompletion: async progress => {
         const { signal } = input;
-        const deadline = input.deadlineMs === undefined ? undefined : openSessionInputWaitDeadline(input.deadlineMs, signal);
+        const deadline = retainedDeadline ? createWorkflowObservationClock(retainedDeadline) : undefined;
+        const waitSignal = deadline ? (signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal) : signal;
         try {
-          await wait(deadline?.signal ?? signal);
+          await wait(waitSignal, deadline && (async waiting => {
+            const observationDeadline = deadline.observeAttention(waiting);
+            if (!observationDeadline) return;
+            await progress?.onWorkingDeadline?.(observationDeadline);
+            retainedDeadline = observationDeadline;
+          }));
         } catch (error) {
           if (!signal?.aborted && deadline?.expired()) return await settleTimeout();
           throw error;
@@ -178,7 +185,7 @@ export async function observeWorkflowDetachedRunRecovery(params: Readonly<{
           deadline?.dispose();
         }
         if (expired()) return await settleTimeout();
-        return await observeWorkflowDetachedRunRecovery(params, { ...input, signal });
+        return await observeWorkflowDetachedRunRecovery(params, { ...input, observationDeadline: retainedDeadline, signal });
       },
     };
   }

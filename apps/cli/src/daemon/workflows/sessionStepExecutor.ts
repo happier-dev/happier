@@ -106,6 +106,7 @@ import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussion
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
+import { createWorkflowObservationClock, type WorkflowObservationClock } from './workflowDeadline';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
@@ -918,6 +919,16 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     ...deps.sessionInput,
   };
   const execute = async (params: Parameters<WorkflowStepExecutor>[0], allowed?: Readonly<{ input: unknown }>): Promise<WorkflowStepExecutionResult> => {
+    const clock = params.invocation.observationDeadline || params.step.timeoutMs !== undefined
+      ? createWorkflowObservationClock(params.invocation.observationDeadline) : undefined;
+    try {
+      return await executeWithDeadline(params, clock, allowed);
+    } finally {
+      clock?.dispose();
+    }
+  };
+  const executeWithDeadline = async (params: Parameters<WorkflowStepExecutor>[0], clock: WorkflowObservationClock | undefined,
+    allowed?: Readonly<{ input: unknown }>): Promise<WorkflowStepExecutionResult> => {
     const held = readHeldSessionStepAsk(params);
     if (held) {
       if (!deps.action) return { kind: 'needs_attention', code: 'approval_unavailable' };
@@ -936,17 +947,22 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       const onInputMaterialized = input.onInputMaterialized;
       return sessionInput.observe({
         ...input,
+        ...(clock && input.onAttentionRequired && input.snapshotAtMs === undefined ? { workingDeadline: clock } : {}),
         ...(onAgentTurnStarted ? { onObservedWorkflowTurn: turnId => onAgentTurnStarted(input.sessionId, turnId) } : {}),
         ...(deps.readInputContinuation ? { onResolvedSessionTarget: stopTarget.remember } : {}),
-        ...(onInputMaterialized && deps.readInputContinuation ? { onInputMaterialized: async (acceptedAtMs: number) => {
+        ...(onInputMaterialized && clock ? { onInputMaterialized: async (acceptedAtMs: number) => {
           const acceptedDeadlineMs = await onInputMaterialized(acceptedAtMs);
           inputDeadlineMs ??= acceptedDeadlineMs ?? (params.step.timeoutMs === undefined ? undefined : acceptedAtMs + params.step.timeoutMs);
+          if (inputDeadlineMs !== undefined) clock.arm(inputDeadlineMs);
           return acceptedDeadlineMs;
         } } : {}),
       });
     };
-    const observeAttention = (sessionId: string, localInputId: string) => (sessionInputAttention: SessionInputAttention) =>
-      params.onExecutionObservation?.({ execution: { kind: 'session', sessionId, localInputId }, sessionInputAttention }) ?? Promise.resolve();
+    const observeAttention = (sessionId: string, localInputId: string) => async (sessionInputAttention: SessionInputAttention) => {
+      const observationDeadline = clock?.observeAttention(sessionInputAttention !== null);
+      await params.onExecutionObservation?.({ execution: { kind: 'session', sessionId, localInputId }, sessionInputAttention,
+        ...(observationDeadline ? { observationDeadline } : {}) });
+    };
     const originInput = params.conversationBinding?.kind === 'origin_session'
       || params.execution.conversation?.kind === 'origin_session'
       || (isPreparedWorkflowSessionConversation(params.preparedStep) && params.preparedStep.inputPath === 'origin_session');
@@ -1119,7 +1135,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       const readContinuation = deps.readInputContinuation;
       if (!readContinuation || observingHome) return projectObservedInput(sessionId, localId, initial);
       return followWorkflowSessionInputContinuation<WorkflowStepExecutionResult>({
-        sessionId, localId, initial, signal: params.signal, readDeadlineMs: () => inputDeadlineMs,
+        sessionId, localId, initial, signal: params.signal, readDeadlineMs: () => clock?.readExpiresAt(),
         readContinuation: async request => {
           try {
             return await readContinuation(request);
@@ -1196,6 +1212,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (params.invocation.execution.kind !== 'session') {
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
+      const sessionExecution = params.invocation.execution;
       const resumedOrigin = originInput ? await deps.homeOrigin?.(params.runId, {},
         params.signal?.aborted ? undefined : params.signal) : undefined;
       if (resumedOrigin?.kind === 'refused') return { kind: 'failed', code: resumedOrigin.code };
@@ -1226,9 +1243,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         ...(params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
           : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
-        onInputMaterialized: async (acceptedAtMs) => {
-          if (params.invocation.execution?.kind === 'session') await params.onInputAccepted(params.invocation.execution, acceptedAtMs);
-        },
+        onInputMaterialized: acceptedAtMs => params.onInputAccepted(sessionExecution, acceptedAtMs),
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (!observed.ok && 'withdrawn' in observed && observed.withdrawn) {

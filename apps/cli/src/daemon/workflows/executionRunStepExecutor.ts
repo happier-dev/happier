@@ -55,6 +55,7 @@ import { buildWorkflowActionContext } from './workflowActionContext';
 import { resolveTokenStartContext, type TokenStartHost } from '@/session/actions/tokenStartContext';
 import { projectActionWorkflowSelectionInputV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readWorkflowActionApprovalSettlement, withWorkflowActionFailureRequestId } from './actionApproval';
+import { createWorkflowObservationClock } from './workflowDeadline';
 
 type WorkflowExecutionRunConversation = Readonly<{
   runId: string;
@@ -347,66 +348,20 @@ function projectObservation(
   }
 }
 
-const MAX_SCHEDULABLE_OBSERVATION_DELAY_MS = 2_147_483_647;
-
-type WorkflowObservationDeadline = Readonly<{
-  signal: AbortSignal;
-  expired: () => boolean;
-  arm: (expiresAt: number) => void;
-  dispose: () => void;
-}>;
-
-function createWorkflowObservationDeadline(initialExpiresAt: number | null): WorkflowObservationDeadline {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let expired = false;
-  let expiresAt = initialExpiresAt;
-  let disposed = false;
-  const schedule = () => {
-    if (expiresAt === null || disposed) return;
-    const remainingMs = expiresAt - Date.now();
-    if (remainingMs <= 0) {
-      expired = true;
-      controller.abort(new Error('Workflow observation deadline reached'));
-      return;
-    }
-    // Host timers cannot represent longer waits. Re-arm against the same
-    // persisted absolute deadline instead of narrowing the authored timeout.
-    timer = setTimeout(schedule, Math.min(remainingMs, MAX_SCHEDULABLE_OBSERVATION_DELAY_MS));
-  };
-  schedule();
-  return {
-    signal: controller.signal,
-    expired: () => expired,
-    arm: (acceptedExpiresAt) => {
-      // Rejoin and repeated evidence retain the first absolute deadline.
-      if (expiresAt !== null || disposed) return;
-      expiresAt = acceptedExpiresAt;
-      schedule();
-    },
-    dispose: () => {
-      disposed = true;
-      if (timer !== undefined) clearTimeout(timer);
-    },
-  };
-}
-
 async function observeExactRunInput(params: Readonly<{
   deps: ExecutionRunObservationDeps;
   executionParams: Parameters<WorkflowStepExecutor>[0];
   runId: string;
   localInputId: string;
+  runtimeSelection: WorkflowRetainedRuntimeSelectionV1;
   sessionId: null;
   context: RpcActionExecutorContext;
-  deadline: WorkflowObservationDeadline | null;
+  deadline: ReturnType<typeof createWorkflowObservationClock> | null;
 }>): Promise<WorkflowStepExecutionResult> {
-  const expiresAt = params.executionParams.invocation.observationDeadline?.kind === 'at'
-    ? Date.parse(params.executionParams.invocation.observationDeadline.expiresAt)
-    : null;
   if (params.executionParams.signal?.aborted) {
     return await settleOwnedRunInputAfterAbort(params);
   }
-  if (params.deadline?.expired() || (expiresAt !== null && Date.now() >= expiresAt)) {
+  if (params.deadline?.expired()) {
     return { kind: 'needs_attention', code: 'workflow_step_timeout' };
   }
   const deadline = params.deadline;
@@ -421,7 +376,17 @@ async function observeExactRunInput(params: Readonly<{
       executionRunWorkflowObservationSink: {
         ...observationSink,
         canResumeInterruptedInput: () => !stopsWorkflowOwnedWork(params.executionParams.signal)
-          && !deadline?.expired() && (expiresAt === null || Date.now() < expiresAt),
+          && !deadline?.expired(),
+        ...(deadline ? { onInputAttention: async (waiting: boolean) => {
+          if (params.executionParams.signal?.aborted) return;
+          const observationDeadline = deadline.observeAttention(waiting);
+          if (!observationDeadline) return;
+          await params.executionParams.onExecutionObservation?.({
+            execution: { kind: 'detached_run', runId: params.runId, localInputId: params.localInputId,
+              runtimeSelection: params.runtimeSelection },
+            observationDeadline,
+          });
+        } } : {}),
       },
     } : {}),
   };
@@ -770,10 +735,8 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
   deps: WorkflowDetachedExecutionRunStepExecutorDeps,
 ): WorkflowStepExecutor {
   return async (params) => {
-    const expiresAt = params.invocation.observationDeadline?.kind === 'at'
-      ? Date.parse(params.invocation.observationDeadline.expiresAt) : null;
-    const deadline = expiresAt !== null || params.step.timeoutMs !== undefined
-      ? createWorkflowObservationDeadline(expiresAt) : null;
+    const deadline = params.invocation.observationDeadline || params.step.timeoutMs !== undefined
+      ? createWorkflowObservationClock(params.invocation.observationDeadline) : null;
     const onApprovalHeld = params.onApprovalHeld;
     let approvalOwnsDeadline = false;
     const resume = (invocation: WorkflowProgressEnvelopeV1): Promise<WorkflowStepExecutionResult> =>
@@ -781,11 +744,13 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         ...params,
         invocation,
         onInputAccepted: async (execution, acceptedAtMs) => {
-          if (acceptedAtMs === undefined) await params.onInputAccepted(execution);
-          else await params.onInputAccepted(execution, acceptedAtMs);
+          const acceptedDeadline = acceptedAtMs === undefined
+            ? await params.onInputAccepted(execution)
+            : await params.onInputAccepted(execution, acceptedAtMs);
           if (acceptedAtMs !== undefined && params.step.timeoutMs !== undefined) {
-            deadline?.arm(acceptedAtMs + params.step.timeoutMs);
+            deadline?.arm(acceptedDeadline ?? acceptedAtMs + params.step.timeoutMs);
           }
+          return acceptedDeadline;
         },
       }, deadline, onApprovalHeld && (release => {
         approvalOwnsDeadline = true;
@@ -806,7 +771,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
 
   async function execute(
     params: Parameters<WorkflowStepExecutor>[0],
-    deadline: WorkflowObservationDeadline | null,
+    deadline: ReturnType<typeof createWorkflowObservationClock> | null,
     holdForApproval?: (release: () => void) => void,
   ): Promise<WorkflowStepExecutionResult> {
     const existing = params.invocation.execution;
@@ -842,7 +807,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
           ...(providerResumeIdentity?.success ? { providerResumeIdentity: providerResumeIdentity.data } : {}) };
         await params.onInputAccepted(execution);
         return await observeExactRunInput({ deps, executionParams: params, runId: execution.runId,
-          localInputId: execution.localInputId, sessionId: null, context, deadline });
+          localInputId: execution.localInputId, runtimeSelection: retained.data, sessionId: null, context, deadline });
       }
       if (existing.kind === 'action' && existing.actionId === 'execution.run.start'
         && typeof existing.input.runId === 'string') {
@@ -851,7 +816,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         const execution = { kind: 'detached_run' as const, runId: existing.input.runId,
           localInputId: existing.localInputId, runtimeSelection: retained.data };
         const observed = await observeExactRunInput({ deps, executionParams: params, runId: execution.runId,
-          localInputId: execution.localInputId, sessionId: null,
+          localInputId: execution.localInputId, runtimeSelection: retained.data, sessionId: null,
           context: await actionContextFor(deps, params, { localInputId: execution.localInputId, runtimeSelection: retained.data }), deadline });
         if (observed.kind === 'completed') await params.onInputAccepted(execution);
         return observed;
@@ -861,6 +826,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       }
       return await observeExactRunInput({
         deps, executionParams: params, runId: existing.runId, localInputId: existing.localInputId,
+        runtimeSelection: existing.runtimeSelection ?? {},
         sessionId: null, context: await actionContextFor(deps, params, {
           localInputId: existing.localInputId, runtimeSelection: existing.runtimeSelection ?? {},
         }), deadline,
@@ -927,6 +893,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         executionParams: params,
         runId,
         localInputId,
+        runtimeSelection,
         sessionId: null,
         context,
         deadline,
@@ -1082,6 +1049,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       executionParams: params,
       runId,
       localInputId,
+      runtimeSelection,
       sessionId: null,
       context,
       deadline,
