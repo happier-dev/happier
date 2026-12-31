@@ -700,15 +700,15 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
         expect(fixture.lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
     });
 
-    it('refuses executable New on direct media without replacing its transcript history or opening capture', async () => {
-        const { lifecycle, invoke } = await createHarness(false);
-        const capture = vi.mocked(navigator.mediaDevices.getUserMedia);
-        capture.mockClear();
+    it('starts a new direct-media conversation through the App Action', async () => {
+        const { lifecycle } = await createHarness(false);
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
         try {
-            const result = await invoke('ui.voice_global.new_conversation', { target: { kind: 'global' }, expectedAttempt: null });
-            expect(result).toMatchObject({ status: 'unavailable', code: 'voice_new_conversation_unavailable' });
-            expect(capture).not.toHaveBeenCalled();
-            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(await executor.execute('ui.voice_global.new_conversation', { target: { kind: 'global' }, expectedAttempt: null }, context))
+                .toMatchObject({ ok: true, result: { status: 'completed', voice: { status: 'connected' } } });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
         } finally { await lifecycle.dispose(); }
     });
     it.each(['plain', 'e2ee'] as const)('uses the selected Account for conversation continuity (%s)', async mode => {

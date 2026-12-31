@@ -128,14 +128,15 @@ export function resolveVoiceAdapterSurfaceCapabilities(
 /**
  * Whether the adapter's conversation is an executable Voice conversation that a deliberate New can
  * replace at this target. Exact Agent runtimes consume their binding owner's capability;
- * Local Voice agents own a separate carrier. Direct media has no conversation of its own.
+ * Local Voice agents own a separate carrier. Global direct-media services can start a fresh replay stretch.
  */
 export function canVoiceAdapterStartNewConversation(
   capabilities: VoiceAdapterSurfaceCapabilities | null,
   scope: 'global' | 'session',
 ): boolean {
   if (capabilities?.requiresVoiceAgentFeature === true) return true;
-  return capabilities?.agentRuntime !== undefined && canAgentRealtimeVoiceStartNewConversation(scope);
+  if (capabilities?.agentRuntime) return canAgentRealtimeVoiceStartNewConversation(scope);
+  return capabilities?.allowsGlobalStart === true;
 }
 
 /** Sole fail-closed projection for adapter-owned context delivery semantics. */

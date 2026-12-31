@@ -723,14 +723,18 @@ export function createExternalProtocol(
           const carrierMetadata = carrier ? readSessionOwnerMetadataView(carrier) : null;
           const request = isProviderConfigRecord(prepareInput.request) ? prepareInput.request : {};
           const selection = request.conversationSelection;
-          const isNew = isProviderConfigRecord(selection) && selection.kind === 'new';
+          const conversationSettings = readLocalConversationVoiceSettings(
+            voiceSettingsParse(readVoiceSettingsInput(host.getSettings())),
+          ).agent;
+          const isNew = isProviderConfigRecord(selection)
+            ? selection.kind === 'new'
+            : conversationSettings.rootSessionPolicy === 'new';
           const replay = prepareInput.reason === 'initial' && carrier && carrierAccount && prepareInput.transcriptAttemptId
             ? prepareVoiceConversationReplay({
               providerId, sessionId: carrier.id, sequence: carrier.seq,
               metadata: carrierMetadata,
               scope: carrierAccount.scope, isNew, attemptId: prepareInput.transcriptAttemptId,
-              recentMessagesCount: readLocalConversationVoiceSettings(voiceSettingsParse(readVoiceSettingsInput(host.getSettings())))
-                .agent.replay.recentMessagesCount,
+              recentMessagesCount: conversationSettings.replay.recentMessagesCount,
               maxSeedChars: storage.getState().settings.sessionReplayMaxSeedChars,
               isCurrent: isCarrierCurrent,
               signal: prepareInput.signal,
