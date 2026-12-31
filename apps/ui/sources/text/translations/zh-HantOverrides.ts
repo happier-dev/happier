@@ -9643,6 +9643,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 indicator: ({ count }: { count: number }) => `${count} 則待傳送`,
                 badgeLabel: ({ count }: { count: number }) => (count > 0 ? `待傳送 (+${count})` : '待傳送'),
                 updatesWaiting: ({ count }: { count: number }) => `${count} 則更新等待下一輪`,
+                collecting: ({ count, when }: { count: number; when: string }) => `${count} 則訊息等待中，${when}送達`,
+                deliverNow: '立即送達',
                 deliveryStatus: {
                     blocked: '已封鎖',
                     held: '暫緩',

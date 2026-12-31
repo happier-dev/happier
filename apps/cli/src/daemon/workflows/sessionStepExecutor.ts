@@ -220,6 +220,7 @@ export type WorkflowSessionStartup = (input: Readonly<{
   /** Private original Action admission; retained startup observes its existing decision. */
   actionAdmission?: Readonly<{ input: SessionSpawnNewActionInputV2; context: ActionExecutorContext;
     quietReport?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['quietReport'];
+    sessionMessageCollect?: NonNullable<CliActionDepsParams['sessionSpawnBirthContext']>['sessionMessageCollect'];
     /** Portable definitions retain explicit native authentication as null. */
     connectedServices?: null;
     sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
@@ -733,10 +734,12 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       phase: 'session_spawn_start', timestamp: new Date().toISOString() });
     const created = await deps.sessionStartup!({ creationKey,
       request: { ...creationRequest, ...(discussionReservation ? { discussionParticipantLaunch: discussionReservation.launch } : {}) },
-      authorization: startupAuthorization!, actionAdmission: request.manager && selection.helperQuietReport
-        ? { ...actionAdmission, quietReport: 'status' in selection.helperQuietReport
-          ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport } }
-        : actionAdmission,
+      authorization: startupAuthorization!, actionAdmission: {
+        ...actionAdmission,
+        ...(request.manager && selection.helperQuietReport ? { quietReport: 'status' in selection.helperQuietReport
+          ? selection.helperQuietReport : { status: 'available', ...selection.helperQuietReport } } : {}),
+        sessionMessageCollect: selection.sessionMessageCollect ?? null,
+      },
       ...(deps.runStartupScope ? { runStartupScope: deps.runStartupScope } : {}),
       stepAccountSettingsScope,
       ...(onStartupObservation ? { onObservation: operation => onStartupObservation(operation, deps.serverId) } : {}) })

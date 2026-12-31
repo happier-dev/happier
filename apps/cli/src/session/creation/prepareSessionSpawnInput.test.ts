@@ -20,6 +20,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, EXTERNAL_ACTION_MACHINE_S
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { TeamSummaryV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
+import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams/capabilities';
 import { ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -69,6 +70,54 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   expect(readDefaults).not.toHaveBeenCalled();
   await prepare({ ...input, projectContext: { projectRef: { serverId: 'home', projectKey: 'selected' } } }, context);
   expect(readDefaults).toHaveBeenCalled();
+});
+
+it.each([
+  { start: 'provider', afterMinutes: null, caller: 'cli', hasSnapshot: true, source: 'member', expected: null },
+  { start: 'replay', afterMinutes: 7, caller: 'cli', hasSnapshot: true, source: 'member', expected: 7 },
+  { start: 'replay', afterMinutes: 7, caller: 'own agent', hasSnapshot: true, source: 'member', expected: 7 },
+  { start: 'provider', afterMinutes: undefined, caller: 'cli', hasSnapshot: true, source: 'default', expected: 2 },
+  { start: 'provider', afterMinutes: undefined, caller: 'cli', hasSnapshot: false, source: 'default', expected: 2 },
+  { start: 'replay', afterMinutes: 7, caller: 'another person through the agent', hasSnapshot: true, source: 'default', expected: 2 },
+] as const)('uses the captured Account Collect choice without reading settings for a $start start ($caller, $afterMinutes, snapshot=$hasSnapshot)', async ({
+  start, afterMinutes, caller, hasSnapshot, source, expected,
+}) => {
+  const accountId = 'starting-account';
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+  const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+  const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+  const rawSettings = afterMinutes === undefined ? {} : { [SESSION_MESSAGE_COLLECT_SETTING_ID]: { afterMinutes } };
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: hasSnapshot ? { settings: accountSettingsParse(rawSettings), rawSettings,
+      settingsVersion: 3, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKeyForToken(token) } : null });
+  const get = vi.spyOn(axios, 'get').mockRejectedValue(new Error('retained start must use its captured data'));
+  const request = vi.spyOn(axios, 'request').mockRejectedValue(new Error('retained start must use its captured data'));
+  const post = vi.spyOn(axios, 'post').mockRejectedValue(new Error('retained start must use its captured data'));
+  const prepare = createPrepareSessionSpawnInput({ credentials, token, mode: 'plain', ctx: null,
+    sessionId: '', ...home, savedSecretOperationContext: operation }, home, {
+    spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
+  });
+  const prepared = await prepare({ executionTarget: { serverId: home.serverId, machineId: 'machine' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    directory: { kind: 'path', path: '/repo' }, ...(start === 'provider' ? { configuration: {
+      providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'native-conversation' },
+      mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    } } : { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'source', forkPoint: { type: 'latest' } } }) },
+  caller === 'cli' ? { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }
+    : { surface: 'agent', authority: 'account_automation', defaultSessionId: 'parent-session',
+      actionCaller: { kind: 'session', sessionId: 'parent-session', starterDepth: 0, turnDepth: 0 },
+      actionRequestAttributionV1: {
+        requestRef: 'request',
+        requester: { serverId: home.serverId, accountId: caller === 'own agent' ? accountId : 'another-account' },
+        persona: { serverId: home.serverId, sessionId: 'parent-session' },
+        origin: null,
+      } });
+  expect(prepared.defaults.sessionMessageCollect).toMatchObject({ source, value: { afterMinutes: expected } });
+  expect(get).not.toHaveBeenCalled();
+  expect(request).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -262,13 +311,19 @@ it('selects the requester’s Connected Account for an Agent declared only by th
     .rejects.toMatchObject({ errorCode: 'connected_service_auth_ambiguous', effectAttempted: false });
 });
 
-it('admits ordinary Session creation at both wire boundaries without sending the captured Account snapshot', async () => {
+it.each([
+  { unreadableTeam: false, manager: undefined, rawSettings: {}, source: 'default', afterMinutes: 2 },
+  { unreadableTeam: false, manager: { sessionId: 'lead' }, rawSettings: { sessionMessageCollect: { afterMinutes: null } }, source: 'member', afterMinutes: null },
+  { unreadableTeam: true, manager: { sessionId: 'lead' }, rawSettings: { sessionMessageCollect: { afterMinutes: 7 } }, source: 'team', afterMinutes: null },
+])('carries the receiving Session’s $source collection choice without the Account snapshot (unreadable Team: $unreadableTeam)', async ({ unreadableTeam, manager, rawSettings, source, afterMinutes }) => {
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: 'https://home.test',
-    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 987654321,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse(rawSettings), rawSettings, settingsVersion: 987654321,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
       scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
-  vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+  vi.spyOn(axios, 'request').mockImplementation(async config =>
+    config.url?.endsWith('/v1/teams/get') ? { status: 404, data: { error: 'team_not_found' } }
+      : { status: 200, data: { homeDefaults: null } });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
     sessionId: '', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.test', savedSecretOperationContext: operation,
   }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
@@ -277,17 +332,24 @@ it('admits ordinary Session creation at both wire boundaries without sending the
   const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
   const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: 'machine' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-    directory: { kind: 'path', path: '/repo' } }, context);
+    directory: { kind: 'path', path: '/repo' }, ...(manager ? { manager } : {}),
+    ...(unreadableTeam ? { primaryTeamId: 'unreadable-team' } : {}) }, context);
+  if (unreadableTeam) expect(prepared.defaults.context.readFailures?.team).toMatchObject({ errorCode: 'team_not_found' });
   expect(readSessionCreationAccountSettingsContext(prepared.defaults)?.settingsVersion).toBe(987654321);
 
   SessionSpawnNewActionInputV2Schema.parse(prepared.input);
-  const invocation = projectExternalActionRequesterInvocationV1({
+  const invocationInput = {
     actionId: 'session.spawn_new',
     context: { ...context, sessionCreationDefaults: prepared.defaults },
     account: { accountId: 'requester', serverId: 'home' },
-    target: { kind: 'machine', machineId: 'machine' },
+    target: { kind: 'machine' as const, machineId: 'machine' },
+  };
+  const invocation = projectExternalActionRequesterInvocationV1(invocationInput);
+  expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null,
+    sessionMessageCollect: unreadableTeam
+      ? { status: 'unavailable', source }
+      : { status: 'available', source, value: { afterMinutes } },
   });
-  expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null });
   expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
 });

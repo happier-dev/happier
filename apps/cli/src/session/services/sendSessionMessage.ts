@@ -1997,6 +1997,10 @@ export async function sendSessionMessage(
   } catch {
     return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
   }
+  const sourceRequest = protectedAdmission?.request;
+  const sourceSessionId = sourceRequest?.sourceSession?.sourceSessionId;
+  const fromAnotherSession = sourceSessionId !== undefined && sourceSessionId !== sessionId;
+  const interSessionSteer = fromAnotherSession && params.requestedAction?.kind === 'steer_now';
   const sessionRole = readSessionAccessProjectionRoleV1(sessionTarget.rawSession);
   const agentRequest = readAgentRequestToSharedSession(sessionTarget.rawSession, protectedAdmission?.request);
   if (agentRequest?.replyIntent?.mode === 'return') {
@@ -2022,6 +2026,16 @@ export async function sendSessionMessage(
       structuredInput: params.messageMeta?.[HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1],
     });
   const usesSharedAccountPending = usesAccountPending && sessionRole === 'recipient';
+  const canWaitForCollection = fromAnotherSession && sourceRequest?.v === 1 && executionRunRecipient === undefined
+    && !sourceRequest.replyIntent && !sourceRequest.returnedAnswer && !sourceRequest.followDeliveryV1
+    && !sourceRequest.discussionAddressing && !sourceRequest.sourceSession?.discussionAddressing
+    && params.informationDelivery === undefined && params.executionAuthority !== 'present_user'
+    && !params.recovery && !params.pendingAdmissionMode
+    && (params.requestedAction === undefined || params.requestedAction.kind === 'enqueue'
+      || params.requestedAction.kind === 'steer_if_active')
+    // Account HTTP may carry a mark only when Home sees the signed source Session.
+    && (!usesAccountPending || Boolean(params.resolveAuthorizationHeaders
+      && sourceSessionId === params.callerInputAuthorization?.binding.sessionActionOrigin?.caller.sessionId));
   const requiresMachineAdmission = !usesAccountPending && requiresMachineAdmissionForSessionInput({
     request: protectedAdmission?.request ?? null,
     mode: sessionTarget.mode,
@@ -2113,9 +2127,8 @@ export async function sendSessionMessage(
   const informationDelivery = params.informationDelivery !== undefined;
   // Exact Execution Runs retain their own lifecycle and turn availability.
   const receiverControlled = executionRunRecipient === undefined
-    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined);
-  if (receiverControlled && params.requestedAction?.kind === 'steer_now') {
-    // Receiver-controlled delivery may wait for a new turn. An exact steer cannot.
+    && (informationDelivery || senderSessionId !== undefined || discussionAddressing !== undefined || interSessionSteer);
+  if (receiverControlled && params.requestedAction?.kind === 'steer_now' && !interSessionSteer) {
     return { ok: false, code: 'admission_rejected', admissionResult: {
       status: 'rejected', code: 'session_input_invalid', effectAttempted: false,
       failureCause: { phase: 'session.message.send', errorClass: 'UnknownThrownValue', errorCode: 'unsupported_action',
@@ -2486,6 +2499,7 @@ export async function sendSessionMessage(
       const machineAdmissionRequest = {
         ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient }
           : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}),
+            ...(canWaitForCollection ? { mayWait: true as const } : {}),
             ...(queuedMessageStartsSession ? { resumeWhenAvailable: true } : {}) }),
         sessionId,
         targetMachineId,
@@ -2710,6 +2724,7 @@ export async function sendSessionMessage(
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
+              ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
                 ...(params.followSources ? { followSources: [...params.followSources] } : {}),
@@ -2728,6 +2743,7 @@ export async function sendSessionMessage(
               requestedAction,
               ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
+              ...(canWaitForCollection ? { mayWait: true as const } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
                 ...(params.followSources ? { followSources: [...params.followSources] } : {}),
@@ -2757,7 +2773,7 @@ export async function sendSessionMessage(
     };
     if (admissionRejectionCode !== null) {
       const failureCause = readHttpAdmissionFailureCause(error);
-      if (followOriginal && admissionRejectionCode === 'session_input_muted') return {
+      if ((followOriginal || usesSharedAccountPending && fromAnotherSession) && admissionRejectionCode === 'session_input_muted') return {
         ok: true, sessionId, localId, waited: false, suppressed: true,
         receiverDelivery: { disposition: 'drop', reason: 'muted' },
         admissionResult: { status: 'rejected', code: admissionRejectionCode },

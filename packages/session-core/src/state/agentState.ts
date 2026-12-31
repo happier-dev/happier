@@ -14,6 +14,7 @@ import { SessionAgentStatusV1Schema } from '@happier-dev/protocol/sessions/metad
 const storedToolInput = z.catch(z.any(), undefined);
 
 const AgentStateObjectSchema = z.looseObject({
+    collectUntilMs: z.catch(z.optional(z.number().check(z.int(), z.nonnegative())), undefined),
     nativeCatalogChangesV1: z.optional(SessionNativeCatalogChangesV1Schema),
     workStatus: z.catch(z.nullish(SessionRuntimeWorkStatusV1Schema), null),
     /** Finished helper results that wait for the person's next message after a Stop. */

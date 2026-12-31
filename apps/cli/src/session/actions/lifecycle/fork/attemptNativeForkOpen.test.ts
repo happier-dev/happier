@@ -8,6 +8,10 @@ import { AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema } from '@/agent
 import { awaitTrackedRunnerAgentSessionOpen } from '@/daemon/agentRuntime/runnerAgentSessionOpenAttestation';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
+import { LEVELED_SETTINGS_V1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from './forkCollectHome.testkit';
 
 const mocks = vi.hoisted(() => ({
     fetchSessionTurnsProjection: vi.fn(),
@@ -367,7 +371,10 @@ describe('attemptNativeForkOpen', () => {
         expect(stopSession).not.toHaveBeenCalled();
     });
 
-    it('omits the target for a whole-conversation fork', async () => {
+    it.each([
+        { startingAccount: 'can read Settings', hasAdmittedSettingsCustody: false, expected: startingAccountCollect },
+        { startingAccount: 'has no opened Settings', hasAdmittedSettingsCustody: true, expected: LEVELED_SETTINGS_V1.sessionMessageCollect.defaultValue },
+    ])('opens a whole-conversation fork when the starting Account $startingAccount', async ({ hasAdmittedSettingsCustody, expected }) => {
         const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 'host-child' }));
         const awaitAgentSessionOpen = vi.fn(async () => ({
             status: 'opened' as const,
@@ -383,10 +390,15 @@ describe('attemptNativeForkOpen', () => {
             },
         }));
 
-        await attemptNativeForkOpen({
+        const result = await withStartingAccountHome((credentials) => attemptNativeForkOpen({
             credentials,
+            ...(hasAdmittedSettingsCustody ? { birthContext: {
+                requesterSettings: createInvocationSavedSecretOperationContextV1({
+                    credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true,
+                }),
+            } } : {}),
             parentSessionId: 'host-parent',
-            parentMetadata,
+            parentMetadata: { ...parentMetadata, sessionMessageCollect: sourceAccountCollect },
             directory: '/source',
             forkPoint: { type: 'latest' },
             effectiveCutoffSeqInclusive: 12,
@@ -396,10 +408,13 @@ describe('attemptNativeForkOpen', () => {
             spawnSession,
             stopSession: vi.fn(),
             awaitAgentSessionOpen,
-        });
+        }));
+
+        expect(result).toEqual({ ok: true, childSessionId: 'host-child' });
 
         expect(mocks.fetchSessionTurnsProjection).not.toHaveBeenCalled();
         expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+            sessionMessageCollect: expected,
             nativeForkSource: {
                 sessionId: 'host-parent',
                 providerSessionId: 'provider-parent',

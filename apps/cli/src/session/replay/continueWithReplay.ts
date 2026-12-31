@@ -48,8 +48,11 @@ export type ContinueSessionWithReplayParams = Readonly<{
     replay: ContinueWithReplayReplayParams;
 }>;
 
+type ForkBirthReadContext = import('@/session/creation/readForkSessionBirthSettings').ForkBirthReadContext;
+
 export type ContinueSessionWithReplayDeps = Readonly<{
     credentials?: StoredCredentials;
+    birthContext?: ForkBirthReadContext;
     isCurrent?: () => Promise<boolean>;
     summaryExecution?: Parameters<typeof buildReplaySeededSpawnRecipe>[0]['summaryExecution'];
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
@@ -214,6 +217,7 @@ export async function continueSessionWithReplay(
                 : {}),
             ...(modelSelection ? { modelSelection } : {}),
             sourceContext,
+            replayForkBirth: deps.birthContext ?? {},
             replaySeededCreation: {
                 tag: birth?.sessionCreationTag ?? replaySpawnNonce,
                 flavor: resolvedBackend.replayFlavor,

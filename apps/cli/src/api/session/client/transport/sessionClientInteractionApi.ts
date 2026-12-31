@@ -199,6 +199,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
         }),
         ...(message.localId ? { localId: message.localId } : {}),
         ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
+        ...(typeof message.updatedAt === 'number' ? { pendingClaimUpdatedAt: message.updatedAt } : {}),
     };
     let parsed = UserMessageSchema.safeParse(bodyWithTransportFields);
     if (!parsed.success) {
@@ -212,6 +213,7 @@ function readMaterializedPendingUserMessage(params: Readonly<{
             content: { type: 'text', text: coerced.text },
             ...(message.localId ? { localId: message.localId } : {}),
             ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
+            ...(typeof message.updatedAt === 'number' ? { pendingClaimUpdatedAt: message.updatedAt } : {}),
             meta: (bodyWithTransportFields as Record<string, unknown>).meta,
         });
     }
@@ -735,8 +737,11 @@ export function createSessionClientInteractionApi(
         if (serverIdentityId === undefined) {
             return { didMaterialize: false, result: { type: 'retryable_transport' } };
         }
+        const collectedLocalIds = target ? undefined : opts.collectedSessionMessageLocalIds;
         const retainedContextLocalIds = target ? [] : [...new Set([
-            ...deps.readRetainedContextLocalIds?.() ?? [], ...opts.retainedFollowWakeLocalIds ?? [],
+            ...deps.readRetainedContextLocalIds?.() ?? [],
+            ...opts.retainedFollowWakeLocalIds ?? [],
+            ...collectedLocalIds ?? [],
         ])];
         const quietReportLocalIds = deps.readQuietReportLocalIds?.().filter(localId => retainedContextLocalIds.includes(localId)) ?? [];
         if (retainedContextLocalIds.length > 0
@@ -843,9 +848,17 @@ export function createSessionClientInteractionApi(
                         deliveryStateOptIn: true,
                         deliveryTiming: deliveryTiming ?? 'after_foreground_ready',
                         foregroundState,
+                        ...(!target && opts.collectAfterMinutes !== undefined
+                            ? { collectAfterMinutes: opts.collectAfterMinutes } : {}),
                         ...(togetherTurn ? { togetherWithLocalId: togetherTurn.localId } : {}),
-                        ...(retainedContextLocalIds.length ? { retainedContext: { localIds: retainedContextLocalIds,
-                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}) } } : {}),
+                        ...(retainedContextLocalIds.length ? { retainedContext: {
+                            localIds: retainedContextLocalIds,
+                            ...(quietReportLocalIds.length ? { quietReportLocalIds } : {}),
+                            ...(collectedLocalIds?.length ? {
+                                collectedSessionMessageLocalIds: [...collectedLocalIds],
+                                collectionExpectedLocalId: opts.collectionExpectedLocalId,
+                            } : {}),
+                        } } : {}),
                         ...custody,
                         ...(deliveryTiming === 'after_runtime_idle' && opts.expectedRuntimeActivityRevision !== undefined
                             ? { expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision }
@@ -904,6 +917,12 @@ export function createSessionClientInteractionApi(
                 pendingCount: state.known ? state.pendingCount : undefined,
                 pendingVersion: state.known ? state.pendingVersion : undefined,
             });
+            if (materializeResult.deferredReason === 'collecting_session_messages') {
+                return { didMaterialize: false, result: {
+                    type: 'deferred', reason: materializeResult.deferredReason, collectUntilMs: materializeResult.collectUntilMs,
+                    collectionWaitMs: materializeResult.collectionWaitMs,
+                } };
+            }
             if (materializeResult.deferredReason === 'runtime_activity_unknown') {
                 return { didMaterialize: false, result: { type: 'deferred', reason: 'runtime_activity_unknown' } };
             }
@@ -1102,6 +1121,8 @@ export function createSessionClientInteractionApi(
                     ...materializedUserMessage, sentAgainAfterRefusal: materializedMessage?.sentAgainAfterRefusal,
                     ...(claimedOriginal ? { [claimedPendingInputOriginal]: claimedOriginal } : {}),
                     ...(quietFollowReport ? { [quietClaimedFollowReport]: true as const } : {}),
+                    ...(materializeResult.collectionSuccessorLocalId || opts.collectionExpectedLocalId
+                        ? { pendingSessionMessageCollection: true as const } : {}),
                     ...(togetherTurn && materializedMessage?.providerAction === 'steer'
                         && materializedMessage.requestedAction.kind === 'enqueue'
                         ? { pendingTogetherTurnSignal: togetherTurn.signal } : {}),
@@ -1148,6 +1169,9 @@ export function createSessionClientInteractionApi(
                     localId: message.localId,
                     seq: message.seq,
                     content: message.content ?? null,
+                    ...(materializeResult.collectionSuccessorLocalId
+                        ? { collectionSuccessorLocalId: materializeResult.collectionSuccessorLocalId } : {}),
+                    ...(materializeResult.collectionReleased ? { collectionReleased: true } : {}),
                     ...(typeof message.createdAt === 'number' ? { createdAt: message.createdAt } : {}),
                     ...(typeof message.updatedAt === 'number' ? { updatedAt: message.updatedAt } : {}),
                 },
@@ -1560,6 +1584,9 @@ export function createSessionClientInteractionApi(
             const materializeOpts = {
                 deliveryTiming: opts.deliveryTiming,
                 expectedRuntimeActivityRevision: opts.expectedRuntimeActivityRevision,
+                collectAfterMinutes: opts.collectAfterMinutes,
+                collectedSessionMessageLocalIds: opts.collectedSessionMessageLocalIds,
+                collectionExpectedLocalId: opts.collectionExpectedLocalId,
                 retainedFollowWakeLocalIds: opts.retainedFollowWakeLocalIds,
                 togetherTurn: opts.togetherTurn,
                 onDiagnosticPhase: opts.onDiagnosticPhase,

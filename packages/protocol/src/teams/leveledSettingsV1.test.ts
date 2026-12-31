@@ -3,7 +3,7 @@ import { resolveWorkStartPreferencesV1 } from '../sessions/workStartPreferencesV
 import { projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
 import { loadManagedSessionDefaultsContextV1 } from '../projects/loadManagedSessionDefaultsContextV1.js';
 import { describe, expect, it } from 'vitest';
-import { ManagedDefaultsV1Schema, resolveLeveledSettingV1 } from './managedDefaults.js';
+import { ManagedDefaultsV1Schema, projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1, retainSessionBirthSettingHoldV1, resolveLeveledSettingV1 } from './managedDefaults.js';
 import { ManagedSessionDefaultsV1Schema } from './managedSessionDefaultsV1.js';
 
 const id = 'coordinationHelperQuietReport' as const;
@@ -158,4 +158,42 @@ describe('the choices captured for one job', () => {
     });
   });
 
+});
+
+describe('the receiving Session collection choice', () => {
+  it('starts with Collect Off and retains the Team refusal when Me had picked five minutes', () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' };
+    const { sessionMessageCollect } = resolveSessionBirthSettingsV1({
+      readFailures: { team: failure },
+      memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 5 } } },
+    });
+    expect(sessionMessageCollect).toMatchObject({ status: 'unavailable', source: 'team', failure });
+    expect(projectSessionMessageCollectBirthV1(sessionMessageCollect)).toEqual({ afterMinutes: null });
+    expect(retainSessionBirthSettingHoldV1(undefined, sessionMessageCollect)).toEqual([failure]);
+  });
+
+  it('uses the declared Account default without storing a Me choice', () => {
+    expect(accountSettingsParse({})).toHaveProperty('sessionMessageCollect', { afterMinutes: 2 });
+    expect(projectStoredAccountLeveledSettingsV1({})).toBeUndefined();
+    expect(projectStoredAccountLeveledSettingsV1({ sessionMessageCollect: { afterMinutes: null } }))
+      .toEqual({ sessionMessageCollect: { afterMinutes: null } });
+  });
+
+  it('chooses a saved Off ahead of a Team value and a step value ahead of Me', () => {
+    const id = 'sessionMessageCollect' as const;
+    const memberDefaults = { settings: projectStoredAccountLeveledSettingsV1({ [id]: { afterMinutes: null } }) };
+    const teamDefaults = { team: { settings: { [id]: { afterMinutes: 10 } } }, groups: {} };
+    expect(resolveLeveledSettingV1({ id, teamDefaults })).toMatchObject({
+      status: 'available', source: 'team', value: { afterMinutes: 10 },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, teamDefaults })).toMatchObject({
+      status: 'available', source: 'member', value: { afterMinutes: null },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, teamDefaults,
+      nearer: [{ source: 'step', settings: { [id]: { afterMinutes: 5 } } }] })).toMatchObject({
+      status: 'available', source: 'step', value: { afterMinutes: 5 },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults: { settings: { [id]: { afterMinutes: 0 } } } }))
+      .toMatchObject({ status: 'repair_required', source: 'member' });
+  });
 });

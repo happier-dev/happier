@@ -23,6 +23,7 @@ import { admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2,
 import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readAuthoredSessionModelSelection, readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, nameSharedPoolStartFailureV1, projectWorkflowStepPoolSignInV1, readWorkflowStepAccountsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1, sealWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
@@ -249,6 +250,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     return await preparePlainPressedWorkflowSessionStart(input, admission);
   }
   if (heldWorkflowRun?.runId !== runId) throw new WorkflowSessionCompositionError('credential_scope_denied');
+  const collect = projectSessionMessageCollectBirthV1(input.admission.sessionMessageCollect);
   const enrolled = Boolean(ownScope || pressed);
   const managedId = ownScope?.managedEnrollment?.managedId;
   const { secretReferenceOverlay, ...start } = input.admission.input;
@@ -351,6 +353,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
     if (directory.kind !== 'path' && directory.kind !== 'managed') throw new WorkflowSessionCompositionError('target_unavailable');
     const owner = createSessionOwnerMetadataV1({ metadata: buildScopedSessionBirthMetadata(machineId, {
       ...sessionInput, directory, accountSettings: heldWorkflowRun.birth.launchFacts,
+      sessionMessageCollect: collect,
     }) });
     if (!owner.ok) throw new WorkflowSessionCompositionError('target_unavailable');
     const brought = readWorkflowStepStartContentV1(signIns, typeof acceptedStep === 'object' ? acceptedStep : undefined);

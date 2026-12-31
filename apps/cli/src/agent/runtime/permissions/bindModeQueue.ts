@@ -526,6 +526,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       text: followDelivery ? '' : text,
       ...(teamMessage.kind === 'team' ? { displayText: message.content.text } : {}),
       localId,
+      ...(message.pendingSessionMessageCollection ? { pendingSessionMessageCollection: true as const } : {}),
+      ...(typeof message.pendingClaimUpdatedAt === 'number' ? { pendingClaimUpdatedAt: message.pendingClaimUpdatedAt } : {}),
       ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
       ...(followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
@@ -602,7 +604,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           enqueuePrompt();
           return;
         }
-        opts.queue.pushIsolateAndClear(queuedPrompt, queueMode);
+        if (message.pendingSessionMessageCollection) opts.queue.pushIsolate(queuedPrompt, queueMode);
+        else opts.queue.pushIsolateAndClear(queuedPrompt, queueMode);
       };
       if (pendingProviderAction === 'interrupt_and_send') {
         const interruptActiveTurn = opts.inFlightSteer?.interruptActiveTurn;

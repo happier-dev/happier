@@ -4558,7 +4558,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
 
   const beforeAction = { automationId: 'automation', triggerId: 'before', triggerRevision: 7 };
   it.each([
-    { selection: 'exact Before-Action selection', triggerSelection: [beforeAction], teamPick: undefined },
+    { selection: 'exact Before-Action selection with the requester’s Collect choice', triggerSelection: [beforeAction], teamPick: undefined, collect: true },
     { selection: 'choices of an Agent in its own input', triggerSelection: [beforeAction], teamPick: undefined, agentChoices: true },
     { selection: 'empty Before-Action selection', triggerSelection: [], teamPick: undefined },
     { selection: 'Bot with explicit memory On', triggerSelection: [beforeAction], teamPick: undefined, memoryEnabled: true },
@@ -4598,7 +4598,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     const requesterSettingsCiphertext = sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: nacl.randomBytes,
       writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
       material: { type: 'contentRoot', contentRoot },
-      payload: { memoryUseInNewBots: false, memoryUseInNewSessions: 'ordinaryMemory' in row, actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+      payload: { memoryUseInNewBots: false, memoryUseInNewSessions: 'ordinaryMemory' in row,
+        ...('collect' in row ? { sessionMessageCollect: { afterMinutes: 5 } } : {}),
+        actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
         'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } });
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -4654,6 +4656,9 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
             sessionKeyDigest: computeSessionKeyDigestV1(birth.sessionId, dataKey), workspace: { machineId,
             ...(triggerSelection.length === 0 ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : { path: '/tmp' }) },
             runtime: { sessionConfigOptionOverridesV1: { overrides: { not_an_option_of_this_agent: { value: true } } } } } });
+          if ('collect' in row) {
+            expect(opened.ok && opened.ownerMetadata.runtime?.sessionMessageCollect).toEqual({ afterMinutes: 5 });
+          }
           sealedStart = opened.ok ? { sessionId: birth.sessionId, ownerMetadata: opened.ownerMetadata } : undefined;
         },
         observeEnvelope: async machineEnvelope => {

@@ -2,6 +2,7 @@ import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/c
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
+import { SessionMessageCollectBirthV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { AgentSessionToolPolicyShapeV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { SpawnSessionTerminalSchema } from '@happier-dev/protocol/spawnSession';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -228,6 +229,7 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   manager: z.optional(SessionManagerV1Schema),
   tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
+  sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
@@ -307,6 +309,11 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
   }
   if (request.manager !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
     ctx.issues.push({ code: "custom", path: ['manager'], message: 'The lead relation requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.sessionMessageCollect !== undefined && !freshCreation) {
+    ctx.issues.push({ code: 'custom', path: ['sessionMessageCollect'],
+      message: 'Message collection requires fresh Session creation', input: ctx.value });
     return z.NEVER;
   }
   if (request.tellLeadWhenQuietAfterMs !== undefined && (!freshCreation || !request.manager)) {
@@ -461,6 +468,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'preparedFinalSessionId',
   'manager',
   'tellLeadWhenQuietAfterMs',
+  'sessionMessageCollect',
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',

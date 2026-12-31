@@ -325,6 +325,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
     it.each(cases)('keeps the limits of its start after its own write, and writes none of them, for $name', async guest => {
         // Everybody in the Session reads what this process writes, so its person's Role and notes must not be in it.
         const limits = { allowedTools: ['Read'], unlistedTools: 'deny' as const, workspaceWrites: 'deny' as const,
+            sessionMessageCollect: { afterMinutes: guest.machineAccountMode === 'e2ee' ? null : 8 },
             work: { sessionRolesV1: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'own notes' } } };
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
         const { client, tuplePatches } = createGuestClient({ ...guest, session: () => {

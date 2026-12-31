@@ -15,7 +15,9 @@ import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { prepareAutomationKeptStartGrantV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { AutomationKeptStartClaimV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { readKeptWorkflowSavedSettingsV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -120,9 +122,10 @@ import { readAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver } from './invocationRecoveryObserver';
 import { createWorkflowStepReportPublication } from './workflowStepReports';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
-import { bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
+import { bindKeptStartToCredentials, bindPressedRestrictedStartToCredentials, bindRestrictedStartToCredentials } from './restrictedWorkflowRunClaimPlaintext';
 import { retainWorkflowRequesterCredentials } from './requesterCustody';
 import { runRetainedArmedWorkflow } from './retainedArmedWorkflow';
+import { runInstalledRestrictedWorkflowFirstStart } from './runInstalledRestrictedWorkflowFirstStart';
 import type { WorkflowClaimForCoordination } from './worker';
 import { createRetainedArmedWorkflowFixture } from './retainedArmedWorkflow.testkit';
 import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
@@ -730,7 +733,13 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
-  it.each([{ carry: false }, { carry: true }])('starts a due Workflow with saved private content or its notices (carry: $carry)', async ({ carry }) => {
+  it.each([
+    { carry: false, installed: false, sharedHomeDefaults: false, afterMinutes: 6 },
+    { carry: true, installed: false, sharedHomeDefaults: false, afterMinutes: null },
+    { carry: true, installed: true, sharedHomeDefaults: true, afterMinutes: null },
+    { carry: true, installed: true, sharedHomeDefaults: false, afterMinutes: 7 },
+  ])('starts a due Workflow with saved private content or its notices (carry: $carry, installed: $installed, shared Home defaults: $sharedHomeDefaults)',
+  async ({ carry, installed, sharedHomeDefaults, afterMinutes }) => {
     await withGuestRun('guest', async f => {
       const { installationId } = f.installation;
       const seed = await readOrCreateInstallationXWingSeed(f.installation);
@@ -758,8 +767,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
         } }],
       });
       let currentLibrary = '';
-      const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed, undefined, undefined, {
+      const sessionMessageCollect = { afterMinutes };
+      const { armedWorkflow, accountCurrentness, automationCause, material, contentRoot } = await createRetainedArmedWorkflowFixture(holder, seed, undefined, undefined, {
         directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey,
+        ...(installed ? {} : { settings: { sessionMessageCollect } }),
         readSignIns: async material => ({
           accounts: [], defaultsByAgentTargetKey: {},
           ...(carry ? { startContent: startContentAtSave(currentLibrary) } : {
@@ -776,38 +787,91 @@ describe('prepareHeldWorkflowSessionStart', () => {
         }),
       });
       currentLibrary = '-after-edit';
+      if (automationCause.kind !== 'trigger') throw new Error('Expected the schedule trigger');
       const ended = new AbortController();
-      const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
-        home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
-        claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
-        requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
-          armedWorkflow: { triggerId: holder.triggerId, sealedStart: armedWorkflow } },
-        run: async (claim, credentials) => {
-          const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
-            origin: { kind: 'automation', automationId: holder.automationId, cause: claim.automationCause! } });
-          const coordinate = await installGuestCoordinator(f, credentials, storage, () => ended.abort(), {
-            [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {
-              claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
-                capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
-            } } },
-            [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': {
-              ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
-                update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
-                platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
-            } } },
-          });
-          return await coordinate({ ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal });
-        } }).catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
+      let admittedRunKey: string | undefined;
+      const run = async (claim: WorkflowClaimForCoordination, credentials: StoredCredentials) => {
+        admittedRunKey = credentials.heldWorkflowRun?.birth.runDataKey;
+        const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
+          origin: { kind: 'automation', automationId: holder.automationId, cause: claim.automationCause! } });
+        const coordinate = await installGuestCoordinator(f, credentials, storage, () => ended.abort(), {
+          [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {
+            claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' },
+              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } },
+          } } },
+          [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': {
+            ok: true, checkedAt: 1, data: { installed: true, version: null, latestVersion: null,
+              update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
+              platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] },
+          } } },
+        });
+        return await coordinate({ ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal });
+      };
+      const start = async () => {
+        if (!installed) {
+          return await runRetainedArmedWorkflow({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
+            home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
+            claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
+            requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+              armedWorkflow: { triggerId: holder.triggerId, sealedStart: armedWorkflow } },
+            run });
+        }
+        const { privateSettings } = await readKeptWorkflowSavedSettingsV1(undefined, {
+          readSource: async () => { throw new Error('The kept schedule has no Source'); },
+        }, { sessionMessageCollect });
+        const { templateVersion, armingGrantId } = material.scope;
+        const grant = await prepareAutomationKeptStartGrantV1({
+          mode: 'e2ee', keepStartContent: false, armingGrantId, contentRoot, randomBytes: nodeRandomBytes,
+          computer: { homeId, accountId: holder.accountId, machineId, installationId, installationXWingPublicKey: f.home.installationXWingPk },
+          start: { automationId: holder.automationId, templateVersion, content: material.definition, workflowCopy: material.workflowCopy,
+            signIns: material.signIns, savedWorkSettings: privateSettings },
+          settings: accountSettingsParse({}), runKeyCensus: material.runKeyCensus,
+        });
+        const machineAdmission = { ...f.admission, encryptionMode: accountCurrentness.mode };
+        const keptStart = AutomationKeptStartClaimV1Schema.parse({
+          v: 1, runId, homeId, automationId: holder.automationId, templateVersion, armingGrantId, ...machineAdmission,
+          tokenEpoch: 0, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial,
+          ...(sharedHomeDefaults ? {
+            sharedWorkSettings: { homeDefaults: { settings: { sessionMessageCollect: { afterMinutes: 10 } } } },
+          } : {}),
+        });
+        return await runInstalledRestrictedWorkflowFirstStart({
+          serverId: configuration.activeServerId, homeId, accountId: machineAdmission.custodianAccountId, machineId, installationId,
+          leaseDurationMs: 30_000, loadInstallationXWingSeed: async () => seed.slice(),
+          claimRun: async () => ({ protocol: 'v3', keptStart, accountCurrentness,
+            automation: { id: holder.automationId, name: 'Saved schedule', enabled: true },
+            run: { id: runId, automationId: holder.automationId, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 30_000,
+              attempt: 1, revision: 0, triggerId: automationCause.triggerId, cause: automationCause, executionInputEnvelope: 'sealed-for-the-guest',
+              resultDelivery: { kind: 'none' }, causeWorkDepth: 0, machineAdmission },
+          }),
+          coordinate: (claim, start) => {
+            if (start.kept?.mode !== 'e2ee') throw new Error('Expected the encrypted kept start');
+            return run(claim, bindKeptStartToCredentials(f.guest, runId, 'bob', start.kept));
+          },
+          heartbeatRun: async () => Date.now() + 30_000,
+          failRun: vi.fn(),
+        });
+      };
+      const result = await start().catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
       expect(f.births, JSON.stringify([result, f.order])).toHaveLength(1);
+      const birth = f.births[0]!;
+      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionKey || !admittedRunKey) throw new Error('The guest cannot open the step Session');
+      const owner = openWorkflowStepSessionOwnerFactsV1({ runDataKey: decodeBase64(admittedRunKey), sessionId: birth.preparedFinalSessionId,
+        sessionDataKey: sessionKey, ownerMetadata: birth.ownerMetadata });
+      expect(owner).toMatchObject({ sessionId: birth.preparedFinalSessionId });
+      if (installed) {
+        expect(owner?.runtime?.sessionMessageCollect).toEqual(sessionMessageCollect);
+      } else {
+        expect(owner).not.toHaveProperty('runtime.sessionMessageCollect');
+      }
       if (carry) {
         expect(f.admittedStartValues[0]).toMatchObject({
           prompts: { inheritedBlocks: [savedPrompt] },
           skills: [{ skillId: 'deploy', name: 'deploy' }],
           mcp: { servers: [{ id: 'tool', entry: { name: 'tool' } }] },
         });
-        const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
-          dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
-        if (!sessionKey) throw new Error('The guest cannot open the step Session');
         const grants = f.home.grants.flatMap(lent => lent.operation === 'set' ? lent.grants.map(grant => ({ grant, sessionId: lent.sessionId })) : []);
         const opened = await Promise.all(grants.map(({ grant, sessionId }) => openMachineSessionSecretGrantV1({
           issuer: { homeId, accountId: 'bob' }, grant, sessionId, machineId, installationId, installationXWingSeed: seed,

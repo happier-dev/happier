@@ -11558,6 +11558,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
           badgeLabel: ({ count }: { count: number }) =>
             count > 0 ? `In sospeso (+${count})` : "In sospeso",
           updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 aggiornamento in attesa del prossimo turno' : `${count} aggiornamenti in attesa del prossimo turno`,
+          collecting: ({ count, when }: { count: number; when: string }) => count === 1 ? `1 messaggio in attesa, consegna ${when}` : `${count} messaggi in attesa, consegna ${when}`,
+          deliverNow: 'Consegna ora',
           answerWaitsForComputer: 'L’agente la riceverà quando il suo computer sarà acceso',
           answerNoLongerAwaited: 'Non inviata. L’agente non aspetta più questa risposta.',
           answerWaitsForResume: 'L’agente la riceverà quando la sessione sarà ripresa',

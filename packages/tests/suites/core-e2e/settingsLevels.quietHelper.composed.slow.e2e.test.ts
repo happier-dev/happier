@@ -51,14 +51,15 @@ async function act(execute: Execute, action: ActionId, input: unknown, sessionId
   return success(await execute(action, input, sessionId ? { defaultSessionId: sessionId } : undefined), action);
 }
 
-async function authorChoices(home: ProjectDaemonFixture, account: Account) {
+async function authorChoices(home: ProjectDaemonFixture, account: Account, homeOwner: Account = account) {
   const accountId = readAccountIdFromToken(account.credentials.token);
   if (!accountId) throw new Error('The Team owner Account has no identity');
-  expect((await home.claimHomeOwner(account)).result.status).toBe('claimed');
-  const scope = await account.withPersonActionClient(async execute => {
-    const { id: teamId } = TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
+  expect((await home.claimHomeOwner(homeOwner)).result.status).toBe('claimed');
+  const { id: teamId } = await homeOwner.withPersonActionClient(async execute =>
+    TeamSummaryV1Schema.parse(await act(execute, TEAM_CREATE_ACTION_ID_V1, {
       v: 1, name: 'Quiet helper Team', requestKey: randomUUID(), initialOwnerAccountId: accountId,
-    }));
+    })));
+  const scope = await account.withPersonActionClient(async execute => {
     expect(await act(execute, 'settings.set', {
       anchor, target: { kind: 'team', serverId: home.serverId, teamId }, value: { afterMinutes: 3 },
     })).toMatchObject({ value: { afterMinutes: 3 }, effective: { source: 'team' } });
@@ -402,3 +403,4 @@ it('uses the Team fixed quiet choice at real helper start and restores the membe
     await home.stop();
   }
 });
+

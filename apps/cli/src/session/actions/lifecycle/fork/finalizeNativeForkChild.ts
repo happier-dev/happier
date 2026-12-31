@@ -10,6 +10,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import type { SelectedForkDraft } from '@/session/fork/resolveForkCutoffSeqInclusive';
+import { readForkSessionBirthSettings, type ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 import type { ExactTrackedRunnerStopWitness } from '@/daemon/sessions/stopSession';
@@ -115,6 +116,7 @@ export async function spawnForkResultChild(params: Readonly<{
     forked: ForkResultV1;
     strategy: 'provider_native' | 'acp_fork_latest';
     credentials: ForkLifecycleCredentials;
+    birthContext?: ForkBirthReadContext;
     parentSessionId: string;
     parentMetadata: ForkLifecycleMetadata;
     directory: string;
@@ -158,6 +160,7 @@ export async function spawnForkResultChild(params: Readonly<{
     const directory = params.forked.launch.directory ?? params.directory;
 
     params.signal?.throwIfAborted();
+    const birthSettings = await readForkSessionBirthSettings(params);
     const result = await params.spawnSession({
         directory,
         backendTarget: params.forkBackendResolution.backendTargetV2,
@@ -170,6 +173,7 @@ export async function spawnForkResultChild(params: Readonly<{
         ...launchProfile,
         ...(launchProfile ? { spawnActionContext: { surface: 'rpc' as const } } : {}),
         ...prepareForkSessionBirth(params, { directory, profile: launchProfile, permissionMode: params.inheritedForkOverrides.spawn.permissionMode }),
+        ...birthSettings,
     } satisfies SpawnSessionOptions);
 
     if (isAmbiguousSpawnSessionFailure(result)) {

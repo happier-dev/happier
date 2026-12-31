@@ -299,6 +299,10 @@ export function registerSessionPendingEnqueueHandler(
                 return;
             }
             const result = await enqueuePendingMessageByAuthenticatedMachine({
+                ...(parsed.data.v === 1 ? {
+                    mayWait: parsed.data.mayWait,
+                    collectionAccountId: verifiedInvocation?.principal.accountId ?? userId,
+                } : {}),
                 ...(parsed.data.startedWorkReturn ? { startedWorkReturn: parsed.data.startedWorkReturn } : {}),
                 ...(restrictedQuotaContinuation ? { restrictedQuotaContinuation } : {}),
                 ...(scopedSessionFollowInput ? { scopedSessionFollowInput } : {}),

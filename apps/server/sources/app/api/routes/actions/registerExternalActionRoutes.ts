@@ -2279,7 +2279,7 @@ export function registerExternalActionRoutes(
                     }
                     return sendHomeRead({ ok: true, result: started.result }, envelope.requestId);
                 } catch (error) {
-                    return sendHomeRead(homeCloudFailure(error), envelope.requestId);
+                    return sendHomeRead(parseActionExecuteFailure(error) ?? homeCloudFailure(error), envelope.requestId);
                 }
             }
 

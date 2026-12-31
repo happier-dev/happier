@@ -271,10 +271,13 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             });
             const forkPromise = (async (): Promise<ForkLifecycleResult> => {
                 if (!await isCurrent()) return requesterUnavailable();
+                const childBirth = { credentials, birthContext: {
+                    requesterSettings: requester?.savedSecretOperationContext,
+                } };
                 const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
                 if (firstPrompt) {
                     return await createReplayForkSession({
-                        credentials, parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive,
+                        ...childBirth, parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive,
                         requestId: forkRequestId, spawnNonce: `${spawnNonce}:first-prompt`, forkPointType: 'seq',
                         replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
                         forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
@@ -284,7 +287,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 let surfaceRoute = nativeFork?.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
                 if (nativeFork?.strategy === 'native' && nativeFork.route === 'open') {
                     const nativeForkOpen = await attemptNativeForkOpen({
-                        credentials,
+                        ...childBirth,
                         parentSessionId,
                         parentMetadata,
                         directory,
@@ -324,7 +327,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 if (surfaceRoute) {
                     const surfaceFork = await attemptSurfaceNativeFork({
                         route: surfaceRoute,
-                        credentials,
+                        ...childBirth,
                         parentSessionId,
                         parentMetadata,
                         directory,
@@ -367,7 +370,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 }
 
                 return await createReplayForkSession({
-                    credentials,
+                    ...childBirth,
                     history,
                     parentSessionId,
                     parentMetadata,

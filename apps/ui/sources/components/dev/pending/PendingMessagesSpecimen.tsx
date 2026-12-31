@@ -31,11 +31,12 @@ import type {
  * (a reset Team model connection). `blocked`: a message the Agent couldn't take now. `behindBlocked`: a message that waits behind one whose delivery is unclear. `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
  * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
  * `signInNeeded` / `signInNeededTwice`: the Session needs its account signed in again, with the Session's step under the message; `longBlocked`: a long message folded so its step stays in view.
+ * `collecting`: messages from other Sessions wait two minutes for a resting Session.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
 export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'firstRefused', 'firstUnknown', 'answer', 'approvalResult',
-  'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
+  'collecting', 'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
 const SESSION_ID = 'dev-pending-messages';
@@ -77,6 +78,16 @@ const NOT_SENT: readonly DiscardedPendingMessage[] = [{
   discardedAt: 4,
   discardedReason: 'team_credential_binding_not_current',
 } as DiscardedPendingMessage];
+
+const COLLECTING_FROM = [
+  { id: 'dev-collecting-page', title: 'Page', text: 'On a phone the picture comes first now, then the amount.' },
+  { id: 'dev-collecting-email', title: 'Email', text: 'The letter is right in every mail program but one. I’m on that one now.' },
+  { id: 'dev-collecting-codes', title: 'Codes', text: 'A code has twelve characters, in three groups of four.' },
+] as const;
+const COLLECTING: readonly PendingMessage[] = COLLECTING_FROM.map((from, index) => ({
+  ...queuedMessage(`${from.id}-message`, from.text, 12 + index),
+  rawRecord: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: { v: 1, kind: 'happierSession', sourceSessionId: from.id, via: 'action' } } },
+} as PendingMessage));
 
 const ANSWER_ADMISSION = buildTrustedHostSessionInputAdmissionV1('agent');
 const ANSWER: readonly PendingMessage[] = [{
@@ -160,6 +171,7 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'signInNeededTwice') return SIGN_IN_NEEDED;
   if (scene === 'longBlocked') return LONG_BLOCKED;
   if (scene === 'answer') return ANSWER;
+  if (scene === 'collecting') return COLLECTING;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
   if (scene === 'firstRefused') return firstMessage({ state: 'failed', draftId: null,
     message: t('session.pendingMessages.admissionRejected.targetUnavailable') });
@@ -195,12 +207,15 @@ function useSeededSession(
       metadata: (scene === 'stopped'
         ? writeSessionExplicitStopV1ToMetadata(metadata, { v: 1, cause: 'explicit_stop', requestId: 'dev-stop', requestedAtMs: 1 })
         : metadata) as Session['metadata'],
+      ...(scene === 'collecting' ? { agentState: { collectUntilMs: Date.now() + 120_000 } } : {}),
     });
     const state = storage.getState();
+    const seededSessions = [session, ...(scene === 'collecting' ? COLLECTING_FROM.map((from) => createSessionFixture({ id: from.id, serverId,
+      active: false, metadata: { ...metadata, summary: { text: from.title, updatedAt: 1 } } as Session['metadata'] })) : [])];
     // Never replace an existing local entry, even in a dev specimen.
     if (state.sessions[SESSION_ID]) return;
     storage.setState({
-      sessions: { ...state.sessions, [SESSION_ID]: session },
+      sessions: { ...state.sessions, ...Object.fromEntries(seededSessions.map((entry) => [entry.id, entry])) },
     });
     setSeeded(true);
     return () => {
@@ -208,7 +223,7 @@ function useSeededSession(
       storage.setState((current) => {
         if (current.sessions[SESSION_ID] !== session) return current;
         const sessions = { ...current.sessions };
-        delete sessions[SESSION_ID];
+        for (const entry of seededSessions) if (sessions[entry.id] === entry) delete sessions[entry.id];
         return { sessions };
       });
     };

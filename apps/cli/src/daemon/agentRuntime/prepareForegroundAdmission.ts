@@ -38,6 +38,8 @@ import type { ProviderErrorV1, QualifiedConnectedAccountRef, ArtifactSharingReso
 import type { AgentSessionConnectedAccountSelection } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import { projectSessionMessageCollectBirthV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -257,7 +259,7 @@ function readExactForegroundProfileSnapshot(
 
 export type ForegroundSessionBirthFacts = Pick<PreparedForegroundAgentRuntimeAdmission,
   'startRecipe' | 'startProvenance' | 'initialSessionRolesV1' | 'initialTriggerDrafts' | 'workspaceWrites' | 'teamCredentialBindings'
-  | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection'>;
+  | 'permissionMode' | 'permissionModeUpdatedAt' | 'modelSelection' | 'sessionMessageCollect'>;
 
 export type PrepareForegroundAgentRuntimeAdmissionDependencies = Readonly<{
   commitSessionBirth?: (facts: ForegroundSessionBirthFacts) => Promise<
@@ -945,8 +947,15 @@ export async function prepareForegroundAgentRuntimeAdmission(
           ...(failed.failureCause ? { failureCause: { phase: 'authentication', failureReason: 'unknown', actionCause: failed.failureCause } } : {}) });
       }
     }
-    const start = preparedStart?.complete({ setupConnectedServiceFacts: facts });
+    const collectMemberDefaults = fresh && request.sessionBirth
+      ? { settings: projectStoredAccountLeveledSettingsV1(readAccountSettingsSnapshot()?.rawSettings) }
+      : undefined;
+    const start = preparedStart?.complete({ setupConnectedServiceFacts: facts,
+      ...(collectMemberDefaults ? { member: { memberDefaults: collectMemberDefaults } } : {}),
+    });
     if (start?.ok === false) return refusal({ kind: 'launch_error', code: start.refusal.code, message: 'Preset cannot start a Session' });
+    const collection = collectMemberDefaults ? projectSessionMessageCollectBirthV1(start?.sessionMessageCollect
+      ?? resolveSessionBirthSettingsV1({ memberDefaults: collectMemberDefaults }).sessionMessageCollect) : undefined;
     if (start?.ok) request = { ...request,
       selection: start.fields.modelSelection,
       connectedServices: start.connected.bindings ?? request.connectedServices,
@@ -1240,6 +1249,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       ));
     }
     const birthFacts: ForegroundSessionBirthFacts = {
+      ...(collection ? { sessionMessageCollect: collection } : {}),
       ...(start?.ok ? { startRecipe: { agentTarget: start.fields.agentTarget, profileId: request.profileId ?? null,
         modelSelection: request.selection ?? null, connectedServices: request.connectedServices ?? null,
         requestedPermissionMode: permissionMode ?? null, approvalProfileId: start.fields.approvalProfileId,

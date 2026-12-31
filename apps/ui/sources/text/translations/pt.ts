@@ -11422,6 +11422,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `Pendentes (+${count})` : "Pendentes",
         updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 atualização aguardando o próximo turno' : `${count} atualizações aguardando o próximo turno`,
+        collecting: ({ count, when }: { count: number; when: string }) => count === 1 ? `1 mensagem em espera, entrega ${when}` : `${count} mensagens em espera, entrega ${when}`,
+        deliverNow: 'Entregar agora',
         answerWaitsForComputer: 'O agente recebe-a quando o computador dele estiver ligado',
         answerNoLongerAwaited: 'Não enviada. O agente deixou de esperar por esta resposta.',
         answerWaitsForResume: 'O agente recebe-a quando a sessão for retomada',

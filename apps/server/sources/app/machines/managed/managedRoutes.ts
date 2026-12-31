@@ -1038,7 +1038,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             if (request.body.includeNativeCredentialBindings && request.headers[MANAGED_CREDENTIAL_CLAIM_CENSUS_HEADER_V1] === '1') {
                 return { requestId };
             }
-            const enrollmentInstallation = request.body.includeEnrollmentInstallation ? await (async () => {
+            const enrollment = request.body.includeEnrollmentInstallation ? await (async () => {
                 if (!current.enrolledMachineId) throw new ManagedMachineError('permission_denied');
                 const guest = await tx.machine.findUnique({ where: { id: current.enrolledMachineId }, select: {
                     id: true, accountId: true, kind: true, installationId: true, installationPublicKey: true,
@@ -1050,8 +1050,10 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 const recipient = projectMachineInstallationRecipient(guest);
                 if (!access || !recipient) throw new ManagedMachineError('permission_denied');
                 const { installationXWingPublicKey, installationXWingKeySignature } = recipient;
-                return { machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey,
-                    installationXWingPublicKey, ...(installationXWingKeySignature ? { installationXWingKeySignature } : {}) };
+                return {
+                    machineId: guest.id, installationId: guest.installationId, installationPublicKey: access.installationPublicKey,
+                    installationXWingPublicKey, ...(installationXWingKeySignature ? { installationXWingKeySignature } : {}),
+                };
             })() : undefined;
             const native = request.body.includeNativeCredentialBindings ? await (async () => {
                 if (nativeRoot?.actionId !== 'machines.managed.credentials.install') throw new ManagedMachineError('permission_denied');
@@ -1076,7 +1078,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 } : {}),
                 ...(native?.ok ? { nativeCredentialBindings: native.ownedBindings,
                     nativeCredentialDesiredBindingKeys: native.desiredBindings.map(binding => binding.safeFacet.bindingKey) } : {}),
-                ...(enrollmentInstallation ? { enrollmentInstallation } : {}) });
+                ...(enrollment ? { enrollmentInstallation: enrollment } : {}) });
         });
     }));
     app.post("/v1/machines/managed/controller/current", { preHandler: app.authenticate, schema: { body: ManagedControllerCurrentInputV1Schema } }, async (request, reply) => respond(reply, async () => {

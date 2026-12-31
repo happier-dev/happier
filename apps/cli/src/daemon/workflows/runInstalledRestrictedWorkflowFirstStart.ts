@@ -328,10 +328,11 @@ export async function coordinateInstalledKeptWorkflowClaim(
     if (!opened || opened.mode !== accountCurrentness.mode || opened.material.scope.templateVersion !== templateVersion
       || opened.material.scope.armingGrantId !== armingGrantId) return unavailable;
     const { savedWorkSettings } = opened;
-    const keptWorkSettings = workflow.acceptedEnvelope === undefined && keptStart.sharedWorkSettings && savedWorkSettings ? {
-      ...keptStart.sharedWorkSettings,
-      memberDefaults: savedWorkSettings.member ? { settings: savedWorkSettings.member } : null,
-      personalProjectDefaults: savedWorkSettings.project ? { settings: savedWorkSettings.project } : null,
+    const { sharedWorkSettings } = keptStart;
+    const keptWorkSettings = workflow.acceptedEnvelope === undefined && (savedWorkSettings || sharedWorkSettings) ? {
+      ...sharedWorkSettings,
+      memberDefaults: savedWorkSettings?.member ? { settings: savedWorkSettings.member } : null,
+      personalProjectDefaults: savedWorkSettings?.project ? { settings: savedWorkSettings.project } : null,
     } : undefined;
     const startClaim = keptWorkSettings ? { ...workflow, keptWorkSettings } : workflow;
     if (opened.mode === 'plain') {

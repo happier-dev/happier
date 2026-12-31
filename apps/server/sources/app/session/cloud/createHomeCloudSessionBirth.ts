@@ -1,4 +1,5 @@
 import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import type { SessionSpawnNewHomeActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -26,7 +27,7 @@ export function readHomeCloudLaunchToolPolicy(input: SessionSpawnNewHomeActionIn
 
 export function buildHomeCloudLaunchMetadata(
     input: SessionSpawnNewHomeActionInputV2, descriptor: RuntimeDescriptorV1,
-    providerSessionId?: string, accountSettings?: Readonly<Record<string, unknown>>,
+    providerSessionId?: string, accountSettings?: Readonly<Record<string, unknown>>, sessionMessageCollect?: SessionMessageCollectBirthV1,
 ) {
     const { configuration } = input;
     const requestedPermissionMode = input.permissionMode ?? configuration?.permissionIntent.value ?? undefined;
@@ -40,6 +41,7 @@ export function buildHomeCloudLaunchMetadata(
             runtimeDescriptorV1: descriptor,
             resume: providerSessionId,
             connectedServices: input.connectedServices,
+            sessionMessageCollect,
             initialTitle: input.title,
             permissionMode: requestedPermissionMode,
             permissionModeUpdatedAt: configuration?.permissionIntent.updatedAtMs,
@@ -73,6 +75,7 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
     descriptor: RuntimeDescriptorV1;
     providerSessionId?: string;
     accountSettings?: Readonly<Record<string, unknown>>;
+    sessionMessageCollect?: SessionMessageCollectBirthV1;
     preparedSessionId?: string;
     brokerStart?: Readonly<{ operationId: string; localId: string; expiresAt: number }>;
     birth: Pick<Layout1SessionCreateRequest, 'accountId' | 'tag' | 'storagePolicy' | 'defaultAccountMode'
@@ -80,7 +83,7 @@ export async function createHomeCloudSessionBirth(params: Readonly<{
 }>): Promise<Layout1SessionCreateOutcome> {
     const { input, descriptor, providerSessionId, accountSettings } = params;
     const metadata = {
-        ...buildHomeCloudLaunchMetadata(input, descriptor, providerSessionId, accountSettings),
+        ...buildHomeCloudLaunchMetadata(input, descriptor, providerSessionId, accountSettings, params.sessionMessageCollect),
         ...(params.brokerStart ? {
             cloudBrokerStartOperationId: params.brokerStart.operationId,
             cloudBrokerStartLaunchV1: {

@@ -1,11 +1,11 @@
 type StartLimits = Readonly<Partial<Record<'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox'
-  | 'tellLeadWhenQuietAfterMs' | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;
+  | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect' | 'permissionMode' | 'permissionModeUpdatedAt' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'replaySeedV1', unknown>>>;
 
 /**
  * A runner that holds only the Session key reads the owner's settings once, at its start. Later refreshes carry the shared
  * part, which holds none of them, so what limits the start stays with the runner: its tools, sandbox, approval profile
  * and the whole Role. Tools the start merely allows, and a sandbox switched off, are no limits and are not kept. Its
- * person's permission mode stays too, whatever it is, and the recap of a Session that moved here: nobody else gets it.
+ * person's permission mode and receiving Session's collection interval stay too, as does the recap of a Session that moved here.
  */
 export function keepSessionStartLimits<T extends object>(held: StartLimits | Readonly<Record<string, unknown>> | null,
   refreshed: T & Pick<StartLimits, 'work'>): T {
@@ -17,6 +17,7 @@ export function keepSessionStartLimits<T extends object>(held: StartLimits | Rea
     ...(held?.workspaceWrites === 'deny' ? { workspaceWrites: held.workspaceWrites } : {}),
     ...(held?.nativeSandbox === 'on' ? { nativeSandbox: held.nativeSandbox } : {}),
     ...(held?.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: held.tellLeadWhenQuietAfterMs }),
+    ...(held?.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: held.sessionMessageCollect }),
     ...(held?.permissionMode ? { permissionMode: held.permissionMode, permissionModeUpdatedAt: held.permissionModeUpdatedAt } : {}),
     ...(held?.approvalProfileId !== undefined ? { approvalProfileId: held.approvalProfileId,
       approvalProfileTeamOrGroupDerived: held.approvalProfileTeamOrGroupDerived } : {}),

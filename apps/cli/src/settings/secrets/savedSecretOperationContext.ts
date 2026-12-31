@@ -47,6 +47,8 @@ export type SavedSecretOperationContextV1 = Readonly<{
   /** This installation holds no sign-in of the person's connected accounts. */
   accountMaterialWithheld?: true;
   readSnapshot(): ActiveAccountSettingsSnapshot | null;
+  /** The already-open Account Settings document, if this invocation has one. */
+  readCapturedRawSettings(): ActiveAccountSettingsSnapshot['rawSettings'];
   /** A service effect can demand Settings using the already-admitted Account. */
   prepareSettings?(signal?: AbortSignal): Promise<void>;
   subscribeAccountSettings(listener: () => void, keys: ActiveAccountSettingsKeys): () => void;
@@ -264,6 +266,7 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
     ...(input.settingsWithheld ? { settingsWithheld: true as const } : {}),
     ...(input.accountMaterialWithheld ? { accountMaterialWithheld: true as const } : {}),
     ...(prepareSettings ? { prepareSettings } : {}),
+    readCapturedRawSettings: () => input.settingsWithheld ? undefined : readSnapshot()?.rawSettings,
     readSnapshot: () => {
       if (input.snapshot || snapshot) return readSnapshot();
       throw settingsUnavailable();

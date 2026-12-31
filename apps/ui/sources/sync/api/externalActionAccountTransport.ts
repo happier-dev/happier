@@ -82,6 +82,9 @@ import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/iden
 import { projectConnectedServiceBindingsForChild } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import {
+    projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1, resolveSessionBirthSettingsV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
 import type { WorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { deriveSessionCreationTagV1, resolveSessionSpawnCreationKeyV1, SESSION_CREATION_TAG_V1_PREFIX, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -170,6 +173,7 @@ import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/
 import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, type PreparedWorkspaceSyncRequestV1, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { executeRequesterActionOperationV1, readRequesterOperationRequestV1 } from '@happier-dev/protocol/actions/operations/requesterReadV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { isMachineReportedOfflineV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import type { ManagedMachinePrivateCreationSetupV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -1535,7 +1539,22 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                 }
                 return await settleStartRefusal({ ...failure('broker_signer_unavailable'), effectAttempted: false });
             }
+            const accountMode = await account.resolveAccountMode(signal);
             let plannedStart = params.input;
+            if (!retry && !prerequisite?.priorStart) {
+                const { sessionMessageCollect: _callerChoice, ...freshStart } = plannedStart;
+                plannedStart = freshStart;
+                if (accountMode === 'e2ee') {
+                    const { raw } = await readExternalActionRequesterSettingsSnapshot(account, signal);
+                    // Home layers this Account choice with the governance it owns.
+                    const choice = resolveSessionBirthSettingsV1({
+                        memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(raw) },
+                    }).sessionMessageCollect;
+                    if (choice.status === 'available' && choice.source === 'member') {
+                        plannedStart = { ...plannedStart, sessionMessageCollect: choice.value };
+                    }
+                }
+            }
             if (prerequisite) {
                 if (signer.kind === 'broker' && (!sessionId || params.input.deferInitialInput || prerequisite.authoredInput)) {
                     return { ...failure('invalid_parameters'), effectAttempted: false };
@@ -1544,9 +1563,8 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                     if (prerequisite.authoredInput === 'structured') {
                         return { ...failure('unsupported_operation'), effectAttempted: false };
                     }
-                    const { initialInput: _initialInput, homePictureUploadIds: _pictures, ...empty } = params.input;
+                    const { initialInput: _initialInput, homePictureUploadIds: _pictures, ...empty } = plannedStart;
                     plannedStart = { ...empty, deferInitialInput: true };
-                    input = projectNativeJsonValueForTransport(plannedStart);
                 }
                 // A broker requester or authored triggers already fix the Session address at Home.
                 const takeForSessionId = signer.kind === 'broker' ? sessionId : preparedSessionId;
@@ -1556,7 +1574,7 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                     if (!prerequisite.priorStart) await prerequisite.retain(plannedStart, 'preparing');
                 }
             }
-            if (await account.resolveAccountMode(signal) === 'e2ee') {
+            if (accountMode === 'e2ee') {
                 const refusal = await readHomeCloudDisclosureRefusal({ account, ref, context, signal,
                     brokerCredentialRevision: signer.kind === 'broker' ? signer.credentialRevision : undefined });
                 if (refusal) return await settleStartRefusal(refusal);
@@ -1572,9 +1590,9 @@ export async function executeAccountHomeCloudAction(params: AccountHomeCloudActi
                     pictureSubmission.uploadIds = undefined;
                 };
                 await pictureSubmission.onUploadIdsChanged?.(uploadIds);
-                plannedStart = { ...params.input, homePictureUploadIds: [...uploadIds] };
-                input = projectNativeJsonValueForTransport(plannedStart);
+                plannedStart = { ...plannedStart, homePictureUploadIds: [...uploadIds] };
             }
+            input = projectNativeJsonValueForTransport(plannedStart);
             if (signer.kind === 'broker') {
                 const signed = await signer.sign(input);
                 if (signed.kind === 'unavailable') {
@@ -1789,6 +1807,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const foreignSessionSpawn = custody !== undefined && (custody.sessionStart === 'scoped' || plainRecapMove)
         && binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const encryptedRestrictedSpawn = foreignSessionSpawn && custody.accountMode === 'e2ee';
+    const spawnDefaults = params.invocation?.sessionCreationDefaults;
     if (params.movesSession && (!foreignSessionSpawn || (params.movesSession.dataKey !== null) !== encryptedRestrictedSpawn)) {
         const modeMismatch = foreignGuest && (params.movesSession.dataKey !== null) !== (custody.accountMode === 'e2ee');
         return failure(modeMismatch ? 'account_encryption_mode_mismatch' : 'target_unavailable');
@@ -2037,6 +2056,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? admitSessionSpawnNewTargetedAuthoringInputV2(admitted?.spawnInput ?? projectSessionSpawnHome(SessionSpawnNewMachineActionInputV2Schema.parse(input),
             { serverId: binding.serverIdentityId, machineId: binding.target.machineId })) : null;
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
+    let scopedSessionMessageCollect: SessionMessageCollectBirthV1 | undefined;
+    let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
     let crewBirthMemory: ReturnType<typeof mergeSessionBirthMemoryV1> | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
     let crewStarts: RetainedCrewRunStartsV1 | undefined;
@@ -2139,6 +2160,22 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         restrictedStartValues = recap || crewBirthMemory ? { ...prepared.startValues,
             ...(recap ? { recap } : {}), ...(crewBirthMemory ? { crewLeadMemoryEnabled: crewBirthMemory.memoryEnabled } : {}),
         } : prepared.startValues;
+        const capturedCollect = params.copiesSession ? undefined : spawnDefaults?.sessionMessageCollect;
+        if (!params.movesSession && capturedCollect !== null) {
+            if (capturedCollect === undefined) {
+                requesterRawSettings = (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
+            }
+            const preset = prepared.startValues?.launchProfile;
+            scopedSessionMessageCollect = projectSessionMessageCollectBirthV1(capturedCollect ?? resolveSessionBirthSettingsV1({
+                ...(params.copiesSession ? {} : spawnDefaults?.context),
+                ...(requesterRawSettings && { memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(requesterRawSettings) } }),
+                ...(!params.copiesSession && preset && 'settings' in preset
+                    ? { nearer: [{ source: 'preset', settings: preset.settings }] } : {}),
+            }).sessionMessageCollect);
+            if (!encryptedRestrictedSpawn) {
+                restrictedStartValues = { ...restrictedStartValues, sessionMessageCollect: scopedSessionMessageCollect };
+            }
+        }
         if (encryptedRestrictedSpawn && params.restrictedStartWorkDepth !== undefined) {
             restrictedStartValues = { ...restrictedStartValues, agentStartWorkDepth: params.restrictedStartWorkDepth };
         }
@@ -2162,7 +2199,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         // The Session's key and grants are published on the Machine's accepted receipt, so this start always asks for it.
         const memorySetting = spawnInput.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
         const plainMemoryDefault = !encryptedRestrictedSpawn && !crewBirthMemory && spawnInput.memoryEnabled === undefined
-            ? (await account.readSettings())[memorySetting] : undefined;
+            ? (requesterRawSettings ? settingsParse(requesterRawSettings) : await account.readSettings())[memorySetting] : undefined;
         const published = { observeSessionCommit: true as const,
             ...(!encryptedRestrictedSpawn && crewBirthMemory?.promptStack !== undefined ? { promptStack: crewBirthMemory.promptStack } : {}),
             ...(plainMemoryDefault === undefined ? {} : { memoryEnabled: plainMemoryDefault }),
@@ -2243,7 +2280,6 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         ? resent?.requestKey ?? { type: 'dataKey' as const, machineKey: getRandomBytes(32) } : undefined);
     let selectedProviderConnection: Extract<ReturnType<typeof selectProviderConnectionForActionV1>, { ok: true }>['selectedProviderConnection'] | undefined;
     let requesterSettings: ReturnType<typeof settingsParse> | undefined;
-    let requesterRawSettings: Awaited<ReturnType<typeof readExternalActionRequesterSettingsSnapshot>>['raw'] | undefined;
     const readRequesterGitIdentity = async () => {
         const raw = requesterRawSettings ?? (await readExternalActionRequesterSettingsSnapshot(account, params.signal)).raw;
         return readUiStartGitIdentity(raw);
@@ -2397,8 +2433,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
     if (foreignSessionSpawn && foreignGuest && restrictedStartValues) {
-        requesterSettings ??= await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
-            .then(({ raw }) => settingsParse(raw)).catch(() => undefined);
+        requesterSettings ??= requesterRawSettings ? settingsParse(requesterRawSettings)
+            : await (helperSettingsSnapshot ?? readExternalActionRequesterSettingsSnapshot(account, params.signal))
+                .then(({ raw }) => settingsParse(raw)).catch(() => undefined);
         if (requesterSettings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
             restrictedStartValues = { ...restrictedStartValues, automaticUsageLimitWait: true };
         }
@@ -3033,6 +3070,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     }
                     const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, {
                         ...spawnInput, ...crewBirthMemory, directory: spawnInput.directory, initialSessionRolesV1: params.invocation?.admittedSessionRolesV1,
+                        sessionMessageCollect: scopedSessionMessageCollect,
                         ...(requesterSettings ? { accountSettings: requesterSettings } : {}),
                     }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.

@@ -41,6 +41,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
 import { readSessionBirthHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
+import { projectSessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { isDiscussionSealedParticipantLaunch, isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
@@ -640,6 +641,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
       const startAuthorization = context?.externalActionExecutionAuthorization;
+      const admittedStartValues = startAuthorization ? readAdmittedSessionStartValues(startAuthorization) : undefined;
+      const admittedRestrictedMessageCollect = admittedStartValues?.sessionMessageCollect;
       const startsForAnotherAccount = startAuthorization !== undefined
         && startAuthorization.binding.accountId !== startAuthorization.binding.custodianAccountId;
       const authorizedFirstInputTag = startAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
@@ -1165,6 +1168,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             preparedQuietReport: context.sessionCreationDefaults.quietReport,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
             unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
+          preparedSessionMessageCollect: admittedRestrictedMessageCollect !== undefined ? null
+            : birthContext?.sessionMessageCollect === undefined ? context?.sessionCreationDefaults?.sessionMessageCollect
+              : birthContext.sessionMessageCollect,
           ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
           nativeSandboxAvailable: resolvedAgentTarget.nativeSandboxAvailable, machineIsolation,
           purposeCatalog: defaultsSnapshot?.connectedPurposeCatalog,
@@ -1743,8 +1749,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // The owner allowed this start. This computer makes the Session with its own sign-in. The call itself has no Account
         // keys: what it names was read without them above, or refused.
         const startCredentials = limitedToken && params.installedCredentials ? params.installedCredentials : requesterCredentials;
-        const crewLeadMemoryEnabled = startsForAnotherAccount
-          ? readAdmittedSessionStartValues(startAuthorization)?.crewLeadMemoryEnabled : undefined;
+        const crewLeadMemoryEnabled = startsForAnotherAccount ? admittedStartValues?.crewLeadMemoryEnabled : undefined;
+        const messageCollect = defaults.sessionMessageCollect;
         const created = await createSpawnedSession({
           ...(input.poolWorkerStart ? { poolWorkerStart: input.poolWorkerStart } : {}),
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
@@ -1780,6 +1786,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(manager !== undefined ? { manager: isUnapprovedWorkForAnotherPersonV1(context)
             ? { ...manager, setByAnotherPerson: true } : manager,
             readAdmittedHelperQuietInterval: () => readSessionBirthHelperQuietInterval(defaults.quietReport) } : {}),
+          ...(admittedRestrictedMessageCollect !== undefined
+            ? { readAdmittedSessionMessageCollect: () => admittedRestrictedMessageCollect }
+            : messageCollect !== null ? {
+              readAdmittedSessionMessageCollect: () => projectSessionMessageCollectBirthV1(messageCollect),
+            } : {}),
           ...(selectedPrimaryTeamId !== undefined ? { primaryTeamId: selectedPrimaryTeamId } : {}),
           ...(resolvedTeamCredentialBindings !== undefined
             ? { teamCredentialBindings: resolvedTeamCredentialBindings }

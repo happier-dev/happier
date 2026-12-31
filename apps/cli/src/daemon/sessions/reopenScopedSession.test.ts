@@ -14,15 +14,18 @@ import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-de
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
-import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
+import { keepSessionStartLimits } from '@/api/session/keepSessionStartLimits';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
-import type { SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { buildSessionRunnerRespawnDescriptorV1FromSpawnOptions, type SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
+import { omitLaunchScopedSpawnOptions } from '@/daemon/spawn/omitLaunchScopedSpawnOptions';
+import { readScopedSessionRequester, type ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
@@ -92,31 +95,42 @@ describe('reopening a stopped Session of another person', () => {
     await rm(homeDir, { recursive: true, force: true });
   });
 
+  type BirthWorkSettings = Pick<SpawnSessionOptions, 'sessionMessageCollect' | 'tellLeadWhenQuietAfterMs'>;
+
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
-  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
-    role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
+  async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole, birthSettings }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
+    birthSettings?: BirthWorkSettings; role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
     const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
     const { installationId } = await readOrCreateInstallationIdentity();
     const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId };
     const { readCurrentProcessIdentity } = await import('@/daemon/processIdentity');
+    const start: NonNullable<ScopedSessionRequester['start']> = { v: 1, token: 'signed-start', binding: {
+        actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId,
+        ...(admittedMachineRole ? { admittedMachineRole } : {}),
+        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
+        ...(sealsSignIn ? { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], sealsRequesterSignIn: true as const } : {}),
+        ...(movedAtSeq === undefined ? {} : { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], movesSession: { sessionId, fromMachineId: 'before', fromInstallationId: 'instance-before', atSeq: movedAtSeq } }) } };
+    const birthOptions: SpawnSessionOptions = { directory: '/stored/folder', resume: 'stored-conversation',
+      permissionMode: 'read-only', ...birthSettings, spawnActionContext: { externalActionExecutionAuthorization: start } };
+    const requesterLimits = birthSettings ? readScopedSessionRequester({ token: 'machine-bearer', options: birthOptions })?.limits : undefined;
+    if (birthSettings && !requesterLimits) throw new Error('The guest birth did not retain its requester limits');
+    const respawn = birthSettings ? buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(omitLaunchScopedSpawnOptions(birthOptions))
+      : { version: 1 as const, directory: '/stored/folder', permissionMode: 'read-only' as const, vendorResumeId: 'stored-conversation', ...place };
+    if (!respawn) throw new Error('The guest birth did not produce a respawn descriptor');
     const present = exiting ? [(await readCurrentProcessIdentity())!] : [];
     for (const { pid, processStartTimeMs } of [...[12_351, 12_352].map(pid => ({ pid, processStartTimeMs: 1 })), ...present]) {
       await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs, happySessionId: sessionId,
-        respawn: { version: 1, directory: '/stored/folder', permissionMode: 'read-only', vendorResumeId: 'stored-conversation', ...place },
+        respawn,
         scopedSessionRequester: { homeServerIdentityId: 'home', attribution,
+          limits: requesterLimits,
           sessionKeyDigest: 'c'.repeat(64),
           startValues: { ...(copies ? { recap: { copies: { sessionId: 'source', upToSeqInclusive: 40, sessionKeyDigest: 'd'.repeat(64) } } } : {}), launchProfile: AiLaunchProfileV1Schema.parse({ id: 'preset', name: 'Preset',
             environmentVariables: [{ name: 'NOTE', value: typedPresetValue }] }), ...startValues },
           ...(role ? { role } : {}),
           picks: { secretReferenceOverlay: { v: 1, bindings: { PROJECT_KEY: { ref: 'happier:shared-secret:v1:project-key', revision: 2 } } } },
-          start: { v: 1, token: 'signed-start', binding: {
-            actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-            accountId: 'guest', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine', installationId,
-            ...(admittedMachineRole ? { admittedMachineRole } : {}),
-            requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId: 'machine' },
-            ...(sealsSignIn ? { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], sealsRequesterSignIn: true as const } : {}),
-            ...(movedAtSeq === undefined ? {} : { accountEncryptionMode: 'e2ee' as const, restrictedSessionSpawnCodec: true as const, restrictedSpawnBeforeActionSelection: [], movesSession: { sessionId, fromMachineId: 'before', fromInstallationId: 'instance-before', atSeq: movedAtSeq } }) } } } });
+          start } });
     }
     await removeSessionMarker(legacyPidSessionTrackingKey(12_351));
     expect(await readKeptText()).toContain(typedPresetValue);
@@ -409,6 +423,25 @@ describe('reopening a stopped Session of another person', () => {
     expect(started).toEqual([]);
     await ended(startedFor);
     expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(expected ? [expected] : []);
+  });
+
+  it.each([
+    { label: 'fixed seven minutes', sessionMessageCollect: { afterMinutes: 7, fixedAtBirth: true }, tellLeadWhenQuietAfterMs: 180_000 },
+    { label: 'Off and Quiet Never', sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: null },
+  ] satisfies readonly (Required<BirthWorkSettings> & { label: string })[])('keeps guest birth work settings for the next message after stop ($label)', async ({ label: _label, ...birthSettings }) => {
+    await stopGuestSession({ birthSettings });
+    answer = () => detail({});
+    pending = [waitingRow('next-message', 30)];
+
+    await (await machine()).ended();
+
+    expect(started).toHaveLength(1);
+    const [reopened] = started;
+    expect(reopened.scopedSessionReopen?.waitingMessageId).toBe('next-message');
+    const metadata = keepSessionStartLimits(buildCommittedLaunchMetadata({ options: reopened }), {});
+    expect.soft(readSessionMessageCollectV1(metadata)).toBe(birthSettings.sessionMessageCollect.afterMinutes);
+    expect.soft(metadata).toHaveProperty('sessionMessageCollect', birthSettings.sessionMessageCollect);
+    expect(metadata).toHaveProperty('tellLeadWhenQuietAfterMs', birthSettings.tellLeadWhenQuietAfterMs);
   });
 
   it('reopens for input returned before dispatch when its runner ended', async () => {

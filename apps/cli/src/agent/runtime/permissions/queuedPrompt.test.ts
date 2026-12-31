@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
-import { nativePendingVerifiedPresentWriter } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter } from '@/api/types';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import {
   appendNextTurnContextToQueuedPrompt,
+  canRetainCollectedSessionMessage,
   combinePermissionModeQueuedPrompts,
   isNextTurnContextQueuedPrompt,
   normalizePermissionModeQueuedPromptLocalIds,
@@ -107,6 +110,85 @@ describe('combinePermissionModeQueuedPrompts', () => {
         ...bob, requestRef: 'carol-input', requester: { serverId: 'home', accountId: 'carol' },
       },
     }])).toThrow();
+  });
+
+  const requesterPersona = { serverId: 'home', sessionId: 'bot' } as const;
+  const deriveCause = (requestRef: string, accountId: string, opts: { visitor?: boolean } = {}) =>
+    deriveSessionInputActionRequestAttributionV1({ requestRef, persona: requesterPersona, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: 'sharedEditor',
+        ...(opts.visitor ? { sentByEmbedVisitor: true as const } : {}) } });
+  const queuedPrompt = (localId: string, cause: ReturnType<typeof deriveCause>, followDeliveries?: PermissionModeQueuedPrompt['followDeliveries']) => ({
+    message: { text: localId, localId, ...(cause ? { actionRequestAttributionV1: cause } : {}), ...(followDeliveries ? { followDeliveries } : {}),
+      [claimedPendingInputOriginal]: [{ localId, readOriginal: () => undefined }] },
+    mode: { permissionMode: 'default' as const, ...(cause ? { actionRequestAttributionV1: cause } : {}) },
+  });
+
+  it.each([
+    ['guest then owner', deriveCause('guest', 'guest'), deriveCause('owner', 'owner')],
+    ['owner then guest', deriveCause('owner', 'owner'), deriveCause('guest', 'guest')],
+    ['Embed visitor then owner', deriveCause('visitor', 'owner', { visitor: true }), deriveCause('owner', 'owner')],
+  ] as const)('retention requester boundary refuses %s', (_name, firstCause, nextCause) => {
+    const first = queuedPrompt('first', firstCause);
+    expect(canRetainCollectedSessionMessage(first, queuedPrompt('next', nextCause), [first])).toBe(false);
+  });
+
+  it('retains two messages from the same owner', () => {
+    const cause = deriveCause('owner-1', 'owner');
+    const nextCause = deriveCause('owner-2', 'owner');
+    const first = queuedPrompt('first', cause);
+    expect(canRetainCollectedSessionMessage(first, queuedPrompt('next', nextCause), [first])).toBe(true);
+  });
+
+  it('keeps helper reports with the owner message and a person message after their own agent reports', () => {
+    const owner = deriveCause('owner', 'owner');
+    const report = [{ localInputId: 'report', userMessageSeq: 2, delivery: { delivery: 'next_turn' as const } }];
+    const ownerPrompt = queuedPrompt('owner', owner);
+    const reportPrompt = queuedPrompt('report', undefined, report);
+    expect(canRetainCollectedSessionMessage(reportPrompt, ownerPrompt, [reportPrompt])).toBe(true);
+    expect(canRetainCollectedSessionMessage(ownerPrompt, reportPrompt, [ownerPrompt])).toBe(true);
+  });
+
+  it.each([
+    ['a named guest', deriveCause('guest', 'guest')],
+    ['an Embed visitor', deriveCause('guest', 'owner', { visitor: true })],
+  ] as const)('keeps %s out of the owner turn behind a helper report in the queue a Session uses', async (_name, guestCause) => {
+    const mode = { permissionMode: 'default' as const };
+    const { messageQueue: queue, turnRequester } = createPermissionModeQueueState({
+      session: { onUserMessage() {}, updateMetadata() {}, getMetadataSnapshot: () => ({}),
+        sessionId: 'bot', ownAccountId: 'owner', createdHere: true, getServerIdentityId: () => 'home' } as unknown as Parameters<typeof createPermissionModeQueueState>[0]['session'],
+      agentTargetKey: 'agent.test', initialPermissionMode: 'default',
+    });
+    // The owner's computer delivers a report: its cause names nobody.
+    const reportCause = deriveSessionInputActionRequestAttributionV1({ requestRef: 'report', persona: requesterPersona, messageRole: 'user',
+      origin: null, inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' } });
+    expect(reportCause).toMatchObject({ requester: null });
+    const report = queuedPrompt('report', reportCause, [{ localInputId: 'report', userMessageSeq: 2,
+      delivery: { delivery: 'wake' as const } }] as unknown as PermissionModeQueuedPrompt['followDeliveries']);
+    queue.pushIsolate(queuedPrompt('guest', guestCause).message, mode);
+    queue.pushIsolate({ ...report.message, nobodyTyped: true }, mode);
+    queue.pushIsolate(queuedPrompt('owner', deriveCause('owner', 'owner')).message, mode);
+    // The owner's message was already noted as the last one typed when joining it is refused.
+    turnRequester.observe({ role: 'user', localId: 'owner', content: { type: 'text', text: 'owner' },
+      actionRequestAttributionV1: deriveCause('owner', 'owner'),
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' } });
+    expect(queue.retainCollectionContext(item => item.localId === 'guest', item => item.localId === 'report')).toBe(true);
+    expect(queue.retainCollectionContext(item => item.localId === 'report', item => item.localId === 'owner')).toBe(false);
+    const first = (await queue.waitForMessagesAndGetAsString())!;
+    const second = (await queue.waitForMessagesAndGetAsString())!;
+    expect(first.message.localIds).toEqual(['guest', 'report']);
+    await expect(turnRequester.resolve(first.message)).resolves.toEqual(guestCause);
+    expect(second.message.localIds).toEqual(['owner']);
+  });
+
+  it('carries the exact collected claim timestamp for a report returned to Home', () => {
+    const combined = appendNextTurnContextToQueuedPrompt(
+      { text: 'open', localId: 'open' },
+      [],
+      [{ text: '', localId: 'report', pendingClaimUpdatedAt: 42, followDeliveries: [{
+        localInputId: 'report', userMessageSeq: null, delivery: { delivery: 'next_turn' as const },
+      }] }],
+    );
+    expect(combined.collectedSessionMessages).toEqual([{ kind: 'follow', localId: 'report', userMessageSeq: null, claimUpdatedAt: 42 }]);
   });
 
   it('joins prompt texts and keeps the first localId', () => {

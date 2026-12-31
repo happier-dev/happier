@@ -1,5 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from '@/session/actions/lifecycle/fork/forkCollectHome.testkit';
 
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
@@ -84,7 +85,7 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'token', encryption: null },
-      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex' }, agentState: null });
+      accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex', sessionMessageCollect: sourceAccountCollect }, agentState: null });
     mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
       ...createSessionNotificationContextFixture('parent-session'), encryptionMode: 'plain',
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
@@ -144,23 +145,24 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     expect(JSON.parse(child!.metadata).forkV1).toMatchObject({ parentCutoffSeqInclusive: 7 });
   });
 
-  it('creates the child through the canonical creator with the resolved replay recipe', async () => {
+  it('creates the child with the replay recipe and the starting Account choice', async () => {
     const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({
       type: 'success',
       sessionId: 'replay-child',
     } as const));
 
-    const result = await continueSessionWithReplay(
+    const result = await withStartingAccountHome((credentials) => continueSessionWithReplay(
       {
         directory: '/tmp/project',
         backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
         replay: { previousSessionId: 'parent-session', strategy: 'recent_messages' },
       },
-      { spawnSession },
-    );
+      { spawnSession, credentials },
+    ));
 
     expect(result).toEqual({ type: 'success', sessionId: 'replay-child' });
     const creationMetadata = mocks.getOrCreateSessionByTag.mock.calls[0]?.[0]?.metadata as Record<string, unknown>;
+    expect(creationMetadata.sessionMessageCollect).toEqual(startingAccountCollect);
     expect(creationMetadata.forkV1).toMatchObject({
       v: 1,
       parentSessionId: 'parent-session',

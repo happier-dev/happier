@@ -47,11 +47,14 @@ export type ScopedSessionRequester = Readonly<{
   startConnectedAccounts?: readonly NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>[number]['credential'][];
   automaticConnectedServices?: readonly string[];
   picks?: Pick<SpawnSessionOptions, 'secretReferenceOverlay' | 'teamCredentialBindings'>;
-  /** What limits the start; null where it sets no limit. The Session's own settings are sealed for its person. */
-  limits?: Readonly<{ [Limit in SessionStartLimit]: NonNullable<SpawnSessionOptions[Limit]> | null }>;
+  /** The requester's retained start limits and birth settings. */
+  limits?: SessionStartLimits;
 }>;
 
-type SessionStartLimit = 'allowedTools' | 'unlistedTools' | 'nativeSandbox' | 'workspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived';
+type SessionStartLimits = Readonly<{
+  [Limit in 'allowedTools' | 'unlistedTools' | 'nativeSandbox' | 'workspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived']:
+    NonNullable<SpawnSessionOptions[Limit]> | null;
+} & Pick<SpawnSessionOptions, 'sessionMessageCollect' | 'tellLeadWhenQuietAfterMs'>>;
 
 /** The kept Home-signed start decides which later loans this guest Session can accept. */
 export function canPickScopedSessionConnectedAccount(requester: ScopedSessionRequester | undefined): boolean {
@@ -75,7 +78,7 @@ export function readScopedConnectedAccountChoices(connectedServices: Parameters<
 type ScopedLaunchInput = Readonly<{
   token: string;
   options: Pick<SpawnSessionOptions, 'spawnActionContext' | 'scopedSessionReopen' | 'secretReferenceOverlay' | 'teamCredentialBindings'
-    | 'connectedServices' | 'initialSessionRolesV1' | SessionStartLimit>;
+    | 'connectedServices' | 'initialSessionRolesV1' | keyof SessionStartLimits>;
 }>;
 
 /** The signed start this launch runs on, when it is one for this installation. */
@@ -108,7 +111,8 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
   const startConnectedAccounts = guestWorkKey && connected.success
     ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connected.data })?.map(({ credential }) => credential)
     : undefined;
-  const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId, approvalProfileTeamOrGroupDerived } = options;
+  const { secretReferenceOverlay, teamCredentialBindings, allowedTools, unlistedTools, nativeSandbox, approvalProfileId,
+    approvalProfileTeamOrGroupDerived, sessionMessageCollect, tellLeadWhenQuietAfterMs } = options;
   // A Role that may not write stays that way.
   const workspaceWrites = readSessionWorkspaceWritesV1({ workspaceWrites: options.workspaceWrites,
     ...(options.initialSessionRolesV1 ? { work: { sessionRolesV1: options.initialSessionRolesV1 } } : {}) });
@@ -122,7 +126,9 @@ export function readScopedSessionRequester(input: ScopedLaunchInput): ScopedSess
         ...(teamCredentialBindings ? { teamCredentialBindings } : {}) } } : {}) } : {}),
     limits: { allowedTools: allowedTools ?? null, unlistedTools: unlistedTools ?? null, nativeSandbox: nativeSandbox ?? null,
       workspaceWrites: workspaceWrites ?? null, approvalProfileId: approvalProfileId ?? null,
-      approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? null } };
+      approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? null,
+      ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
+      ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }) } };
 }
 
 /**

@@ -593,6 +593,8 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
    * so consumers (CLI backends) can make timestamped precedence decisions (e.g. permissions).
    */
   createdAt: z.optional(z.number()),
+  /** Home's exact claim timestamp, retained only for returning a collected report. */
+  pendingClaimUpdatedAt: z.optional(z.number()),
   localId: z.optional(z.nullish(z.string())),
   localKey: z.optional(z.string()), // Mobile messages include this
   meta: z.optional(MessageMetaSchema)
@@ -611,6 +613,9 @@ export type ClaimedPendingInputOriginal = Readonly<{
 export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentWriter & Readonly<{
   [claimedPendingInputOriginal]?: ClaimedPendingInputOriginal;
   [quietClaimedFollowReport]?: true;
+  /** Home released this original as part of a prospective collection. */
+  pendingSessionMessageCollection?: true;
+  pendingClaimUpdatedAt?: number;
   pendingTogetherTurnSignal?: AbortSignal;
 }>;
 
@@ -689,7 +694,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>
   & Pick<NonNullable<SessionOwnerMetadataV1['workspace']>, 'branch' | 'projectId' | 'workspaceId'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'replaySeedV1' | 'moveRecapV1'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'agentRuntimeCapabilitiesV1' | 'agentRuntimeFacetsV1' | 'mcpCapabilityNoticeV1' | 'cloudStopAcceptedTurnId' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'>
   & Pick<NonNullable<SessionOwnerMetadataV1['history']>, 'forkV1'>
   & Pick<SessionSharedMetadataV1, 'projectSourceId'>
   & Pick<SessionOwnerCompatibilityViewV1, 'actionConfirmationsV1' | 'agentPresentation'> & {
@@ -877,6 +882,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
 export type InFlightSteerUnavailableReason = 'backend_unsupported' | 'unsafe_window' | 'turn_settling' | 'user_terminal_draft';
 
 export type AgentState = {
+  /** Home's collection deadline for waiting Pending messages, in epoch milliseconds. */
+  collectUntilMs?: number
   workStatus?: import('@happier-dev/protocol/sessions/awareness/projectionV1').SessionRuntimeWorkStatusV1 | null
   heldContextCount?: number
   /** What the Agent says about its work, where its computer has no key to the person's private part. */

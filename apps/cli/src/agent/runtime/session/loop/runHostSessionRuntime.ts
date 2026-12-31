@@ -1,4 +1,5 @@
 import { classifyWorkerUpdateEventV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { runCleanupSteps } from '@/agent/runtime/cleanupBackendRunResources';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isSessionAccountWithheld, WITHHELD_SESSION_CREDENTIALS } from '@/agent/runtime/lifecycle/withheldSessionAccount';
@@ -2596,6 +2597,7 @@ async function runHostedSessionRuntime(
     return {
       updates: follow?.updates ?? [],
       ...(follow?.representedFollowLocalInputIds ? { representedFollowLocalInputIds: follow.representedFollowLocalInputIds } : {}),
+      ...(follow?.collectedFollowPromptEntries ? { collectedFollowPromptEntries: follow.collectedFollowPromptEntries } : {}),
       ...(follow?.withdrawnFollowLocalInputIds ? { withdrawnFollowLocalInputIds: follow.withdrawnFollowLocalInputIds } : {}),
       workerUpdates,
       ...(resumingReports ? { orderHeldReportsByFinish: true as const, userTextPlacement: 'beforeContext' as const } : {}),
@@ -3131,6 +3133,7 @@ async function runHostedSessionRuntime(
     pendingQueueDeliveryTiming,
     resolvePendingQueueDeliveryTiming: readPendingQueueDeliveryTiming,
     refreshBeforeQueuedBatch: false,
+    resolveSessionMessageCollectMinutes: () => readSessionMessageCollectV1(currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata),
     waitForContextOnlyInputChange: async (signal) => {
       const controller = new AbortController();
       const abort = () => controller.abort(signal.reason);

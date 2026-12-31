@@ -2692,7 +2692,7 @@ describe("pendingMessageService (shared sessions)", () => {
             select: { authorAccountId: true, inputAdmissionReceipt: true },
         })).resolves.toEqual({
             authorAccountId: null,
-            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", admittedTarget: {
+            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", collectionAccountId: owner.id, admittedTarget: {
                 homeId: await getOrCreateServerIdentityId(), accountId: owner.id,
                 sessionId: session.id, machineId: targetMachineId, installationId: `install-${targetMachineId}`,
             } },
@@ -2810,7 +2810,7 @@ describe("pendingMessageService (shared sessions)", () => {
             .toMatchObject({ deliveryState: 'blocked', deliveryFailure: { code } });
     });
 
-    it('returns a Run claim for preparation and leaves a later claim and withdrawal to their owners', async () => {
+    it.each(['foreground', 'run'] as const)('returns a %s claim for preparation and leaves a later claim and withdrawal to their owners', async recipient => {
         const owner = await createAccount('run-preparation-owner');
         const session = await createSession(owner.id);
         const publisherAuthority = await createCurrentPendingPublisher({
@@ -2820,9 +2820,11 @@ describe("pendingMessageService (shared sessions)", () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
             operationProtocolCapabilitiesRevision: 2,
         } });
-        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: 'run-a' };
+        const target = { actorUserId: owner.id, sessionId: session.id, targetExecutionRunId: recipient === 'run' ? 'run-a' : null };
         const localId = 'preparing';
-        const claim = () => materializeNextPendingMessage({ ...target, publisherAuthority, expectedSidechainId: 'sidechain-a' });
+        const claim = () => materializeNextPendingMessage({ ...target, publisherAuthority,
+            ...(recipient === 'run' ? { expectedSidechainId: 'sidechain-a' } : {}),
+        });
         const withdraw = () => deletePendingMessage({ ...target, localId, withdraw: true });
         await expect(enqueuePendingMessage({
             ...target, localId, targetMachineId: publisherAuthority.machineId, content: { t: 'encrypted', c: 'attachment-input' },
@@ -2834,6 +2836,11 @@ describe("pendingMessageService (shared sessions)", () => {
             ...target, localId, publisherAuthority, reason: 'preparation_pending', claimUpdatedAt: updatedAt.getTime(),
         });
         expect(await withdraw()).toMatchObject({ ok: true, outcome: 'delivery_unknown' });
+        if (recipient === 'foreground') {
+            expect(await blockPendingDelivery({ ...target, localId, reason: 'preparation_pending',
+                claimUpdatedAt: first.message.updatedAt.getTime(),
+            })).toMatchObject({ ok: false });
+        }
         expect(await returnClaim(first.message.updatedAt)).toMatchObject({ ok: true, didUpdate: true });
         const second = await claim();
         if (!second.ok || !second.didMaterialize) throw new Error('Expected the message to be claimed again');
@@ -5473,7 +5480,7 @@ describe("pendingMessageService (shared sessions)", () => {
             where: { sessionId_localId: { sessionId: session.id, localId: acceptedLocalId } },
             select: { inputAdmissionReceipt: true, requestEqualityEvidenceV1: true },
         })).resolves.toEqual({
-            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", admittedTarget: {
+            inputAdmissionReceipt: { v: 1, issuer: "authenticatedMachine", collectionAccountId: owner.id, admittedTarget: {
                 homeId: await getOrCreateServerIdentityId(), accountId: owner.id,
                 sessionId: session.id, machineId: publisher.machineId, installationId: `install-${publisher.machineId}`,
             } },

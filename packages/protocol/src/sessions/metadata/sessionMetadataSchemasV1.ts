@@ -1,5 +1,6 @@
 import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { readLeveledSettingChoiceV1, SESSION_MESSAGE_COLLECT_SETTING_ID, SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
@@ -100,7 +101,7 @@ import {
 } from '../external/linkedSessionMetadata.js';
 import { NativeExternalTranscriptSourceSchema, readRuntimeDescriptorV1 } from './runtimeDescriptorV1.js';
 import { SessionDirectoryV1Schema } from './sessionDirectoryV1.js';
-import { SessionBotPausedAtV1Schema, SessionBotV1Schema, readSessionBotV1 } from '../identity/sessionBotV1.js';
+import { SessionBotPausedAtV1Schema, SessionBotV1Schema, readSessionBotV1, readSessionBotSettingsV1 } from '../identity/sessionBotV1.js';
 import { SessionBotFaceV1Schema, readSessionBotFaceV1 } from '../identity/sessionBotFaceV1.js';
 import { SessionVoicePreferenceV1Schema } from '../instructions/sessionVoicePreferenceV1Schema.js';
 import { SessionPromptStackV1Schema, SessionDisabledInheritedEntryIdsV1Schema, migrateRetainedSessionWorkContextV1, migrateRetainedSessionMetadataContextV1 } from '../context/sessionContextV1.js';
@@ -1133,6 +1134,7 @@ const SessionOwnerRuntimeV1Schema = lazyZodSchema(() => z.strictObject({
   ...AgentSessionToolPolicyShapeV1,
   sideChatUiRouteV1: z.optional(SideChatCurrentUiRouteV1Schema),
   tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
+  sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
   workspaceWrites: z.optional(z.enum(['allow', 'deny'])),
@@ -1681,6 +1683,16 @@ function readRecord(value: unknown): UnknownRecord | null {
     : null;
 }
 
+/** Reads the receiving Session's birth choice from its private metadata or the flattened runtime view. */
+export function readSessionMessageCollectV1(metadata: unknown): number | null {
+  const record = readRecord(metadata);
+  const choice = record?.sessionMessageCollect ?? readRecord(record?.runtime)?.sessionMessageCollect;
+  const birth = SessionMessageCollectBirthV1Schema.safeParse(choice).data;
+  if (birth?.fixedAtBirth) return birth.afterMinutes;
+  const bot = readLeveledSettingChoiceV1(readSessionBotSettingsV1(metadata), SESSION_MESSAGE_COLLECT_SETTING_ID);
+  return bot?.ok ? bot.value.afterMinutes : birth?.afterMinutes ?? null;
+}
+
 const PREDECESSOR_PROVIDER_ALIAS_METADATA_KEYS = [
   'acpHistoryImportV1',
   'acpSessionModesV1',
@@ -2206,6 +2218,7 @@ const RUNTIME_OWNER_KEYS = [
   'nativeAgentEnvironmentV1',
   'sideChatUiRouteV1',
   'tellLeadWhenQuietAfterMs',
+  'sessionMessageCollect',
   'approvalProfileId',
   'approvalProfileTeamOrGroupDerived',
   'allowedTools',

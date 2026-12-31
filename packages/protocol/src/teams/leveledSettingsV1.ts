@@ -20,14 +20,29 @@ export const COORDINATOR_KEEP_VALUES = ['list_pin', 'none'] as const;
 export const COORDINATOR_KEEP_DEFAULT_VALUES = ['suggest', ...COORDINATOR_KEEP_VALUES] as const;
 
 export const HELPER_QUIET_REPORT_SETTING_ID = 'coordinationHelperQuietReport';
+export const SESSION_MESSAGE_COLLECT_SETTING_ID = 'sessionMessageCollect';
+
+const SESSION_WORK_SETTING_TARGETS = ['home', 'project', 'team', 'group'] as const;
+const leveledIntervalMinutesSchema = z.strictObject({ afterMinutes: z.nullable(z.number().check(z.int(), z.positive())) });
+export const SessionMessageCollectV1Schema = leveledIntervalMinutesSchema;
+export type SessionMessageCollectV1 = z.infer<typeof SessionMessageCollectV1Schema>;
+
+/** The birth may bind the choice over later private Bot edits. Stored setting choices use the base schema. */
+export const SessionMessageCollectBirthV1Schema = z.strictObject({
+  ...SessionMessageCollectV1Schema.shape,
+  fixedAtBirth: z.optional(z.literal(true)),
+});
+export type SessionMessageCollectBirthV1 = z.infer<typeof SessionMessageCollectBirthV1Schema>;
 
 /** Work settings that may also stand outside a person's own preferences. The id is the Account setting's key,
  * and Account settings take their schema and default from here. */
 export const LEVELED_SETTINGS_V1 = {
   automaticFixRounds: leveledSetting(z.strictObject({ maxRounds: z.nullable(z.int().check(z.positive())) }),
     Object.freeze({ maxRounds: 3 }), 'job'),
-  [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(z.strictObject({ afterMinutes: z.nullable(z.int().check(z.positive())) }),
-    Object.freeze({ afterMinutes: 10 }), 'agent', ['home', 'project', 'team', 'group']),
+  [HELPER_QUIET_REPORT_SETTING_ID]: leveledSetting(leveledIntervalMinutesSchema,
+    Object.freeze({ afterMinutes: 10 }), 'agent', SESSION_WORK_SETTING_TARGETS),
+  [SESSION_MESSAGE_COLLECT_SETTING_ID]: leveledSetting(SessionMessageCollectV1Schema,
+    Object.freeze({ afterMinutes: 2 }), 'agent', SESSION_WORK_SETTING_TARGETS),
   coordinationBigWork: leveledSetting(z.enum(['start_right_away', 'show_plan_first']),
     'start_right_away', 'job', ['home', 'project', 'team', 'group']),
   coordinationSaveAsTasks: leveledSetting(z.enum(['when_it_helps', 'always', 'only_when_i_ask']),
@@ -50,10 +65,11 @@ export function isLeveledSettingIdV1(id: string): id is LeveledSettingIdV1 {
 export const LEVELED_SETTING_IDS_V1 = Object.freeze(Object.keys(LEVELED_SETTINGS_V1).filter(isLeveledSettingIdV1));
 
 /** Member choices come from the stored document, before preference defaults are filled. */
-export function projectStoredAccountLeveledSettingsV1(raw: Readonly<Record<string, unknown>> | undefined):
-  LeveledSettingChoicesV1 | undefined {
+export function projectStoredAccountLeveledSettingsV1(
+  raw: Readonly<Record<string, unknown>> | undefined, ids: readonly LeveledSettingIdV1[] = LEVELED_SETTING_IDS_V1,
+): LeveledSettingChoicesV1 | undefined {
   if (!raw) return undefined;
-  const entries = LEVELED_SETTING_IDS_V1.flatMap(id => {
+  const entries = ids.flatMap(id => {
     if (!Object.hasOwn(raw, id)) return [];
     const stored = StrictJsonValueSchema.safeParse(raw[id]);
     return [[id, stored.success ? stored.data : null] as const];

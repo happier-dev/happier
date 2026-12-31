@@ -18,7 +18,7 @@ import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/co
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { buildManagedSessionDefaultsContext, resolveLeveledSettingV1, resolveManagedSessionDefaults, retainSessionBirthSettingHoldV1, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveSessionBirthSettingsV1, resolveManagedSessionDefaults, retainSessionBirthSettingHoldV1, type ManagedSessionDefaultsContext, type ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { loadManagedSessionDefaultsContextV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { tryNormalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -154,6 +154,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   organizationPolicy: OrganizationPolicyLoadResult;
   capturedContext?: ManagedSessionDefaultsContext;
   preparedQuietReport?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['quietReport'];
+  preparedSessionMessageCollect?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['sessionMessageCollect'];
   unavailableDefaults?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['unavailableDefaults'];
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
@@ -373,13 +374,17 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     && approvalProfile.source === 'explicit'
     && typeof approvalProfile.value === 'string'
     && approvalProfile.value === params.startContext.approvalProfileId;
-  const quietReport = params.preparedQuietReport
-    ?? resolveLeveledSettingV1({ ...completedContext, id: 'coordinationHelperQuietReport' });
-  const unavailableDefaults = retainSessionBirthSettingHoldV1(captured.unavailableDefaults, quietReport);
+  const birthSettings = resolveSessionBirthSettingsV1(completedContext, {
+    quietReport: params.preparedQuietReport,
+    sessionMessageCollect: params.preparedSessionMessageCollect,
+  });
+  const unavailableDefaults = retainSessionBirthSettingHoldV1(
+    captured.unavailableDefaults, birthSettings.quietReport, birthSettings.sessionMessageCollect,
+  );
   return {
     resolveIsolation: () => resolveSessionSpawnIsolation(input, params.openedMachineMetadata, params.startContext, params.admittedWorkflowPlacement),
     placement: resolved.placement,
-    quietReport,
+    ...birthSettings,
     ...(connectedServicesDefaultWarning ? { connectedServicesDefaultWarning } : {}),
     ...(unavailableDefaults ? { unavailableDefaults } : {}),
     primaryTeamId: capturedContext.primaryTeamId,

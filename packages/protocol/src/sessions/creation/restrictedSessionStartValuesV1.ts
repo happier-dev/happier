@@ -5,6 +5,7 @@ import { createSharedPoolRunSignInRefusalV1, packWorkflowStartContentV1, resolve
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { projectSessionApprovalProfilePolicyV1, SessionApprovalProfilePolicyV1Schema, type ApprovalProfileV1, type SessionApprovalProfilePolicyV1 } from '../../actions/approvalProfileActionRowV1.js';
+import { SessionMessageCollectBirthV1Schema } from '../../teams/leveledSettingsV1.js';
 import type { ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import type { SessionSentSecretsV1 } from '../metadata/sessionMetadataSchemasV1.js';
 import { parseSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -259,6 +260,7 @@ const RestrictedSessionStartValuesObjectV1Schema = lazyZodSchema(() => z.strictO
   sessionHelperAdmissionV1: z.optional(SessionHelperAdmissionV1Schema),
   defaultsByAgentTargetKey: z.optional(SessionHelperConnectedAccountDefaultsV1Schema),
   providerDefaultModelSelectionsByAgentTargetKeyV1: z.optional(ProviderDefaultModelSelectionsByAgentTargetKeyV1Schema),
+  sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),

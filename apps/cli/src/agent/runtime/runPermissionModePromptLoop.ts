@@ -21,7 +21,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
-import { nativePendingVerifiedPresentWriter, type Metadata, type PermissionMode } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type Metadata, type PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -138,10 +138,8 @@ export type PromptLoopPermissionHandler = Readonly<
   }
 >;
 
-type QueuedPermissionModeMessage = {
-  message: PermissionModeQueuedPrompt;
-  mode: PermissionModeQueuedPromptMode;
-  hash: string;
+type QueuedPermissionModeMessage = Pick<MessageBatch<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
+  'message' | 'mode' | 'hash' | 'returnCollectedInputs'> & {
   abortSignal: AbortSignal;
   userEchoPublished?: true;
   preparationFailureCount?: number;
@@ -1036,6 +1034,7 @@ export async function runPermissionModePromptLoop(opts: {
         shouldContinue: async () => (await (opts.beforePendingMaterialize?.() ?? true)) !== false,
         logPrefix: `[${opts.providerName}]`,
         reason: 'permission-mode-eager-start',
+        beforeFirstPrompt: true,
         ...(opts.pendingQueueDeliveryTiming === 'after_runtime_idle' ? { deliveryTiming: 'after_runtime_idle' } : {}),
       });
       const pendingDrainFailureMessage = readEagerPendingDrainFailureMessage(pendingDrainResult);
@@ -1130,7 +1129,7 @@ export async function runPermissionModePromptLoop(opts: {
         continue;
       }
       if (!next) continue;
-      message = { message: next.message, mode: next.mode, hash: next.hash, abortSignal: opts.getAbortSignal() };
+      message = { ...next, abortSignal: opts.getAbortSignal() };
     }
     if (!message) continue;
     const inputAbortSignal = message.abortSignal;
@@ -1890,26 +1889,51 @@ export async function runPermissionModePromptLoop(opts: {
           ? message.message.actionRequestAttributionV1
           : await opts.turnRequester.resolve(message.message, inputAbortSignal);
         const hostContextOnly = message.message.hostContextOnly;
+        const followDeliveries = message.message.followDeliveries ?? [];
+        const openerFollowDelivery = localId === null ? undefined
+          : followDeliveries.find(follow => follow.localInputId === localId);
+        const collectedFollows = followDeliveries.some(follow => follow.collectedSessionMessage);
+        const prepareContext = async (deliveries: typeof followDeliveries) => await prepareHostContext?.({
+          signal: inputAbortSignal,
+          requiredPrompt: requiredProviderContextForBudget,
+          ...(localId ? { localId } : {}),
+          ...(deliveries.length ? { followDeliveries: deliveries } : {}),
+          ...(hostContextOnly?.kind === 'worker_update' ? {
+            contextOnlyWorkerUpdate: hostContextOnly.update,
+            ...(localId ? { contextOnlyWorkerLocalId: localId } : {}),
+          } : {}),
+        }) ?? null;
+        const withdrawnFollowLocalInputIds = new Set<string>();
+        const recheckFollowContext = async (prepared: HostPreparedContext | null) => {
+          const admitted = !prepared?.recheckAdmission || await prepared.recheckAdmission(inputAbortSignal);
+          for (const id of prepared?.withdrawnFollowLocalInputIds ?? []) withdrawnFollowLocalInputIds.add(id);
+          return admitted ? prepared : null;
+        };
         // Required workflow text is already FIN-materialized, not optional context.
-        let preparedHostContext: HostPreparedContext | null = hostContextOnly?.kind === 'session_follow'
-          ? hostContextOnly.prepared
-          : hostContextOnly?.kind === 'workflow_step' || providerNativeCommand
-          || !localId
-          ? null
-          : await prepareHostContext?.({
-              signal: inputAbortSignal,
-              requiredPrompt: requiredProviderContextForBudget,
-              localId,
-              ...(message.message.followDeliveries?.length ? { followDeliveries: message.message.followDeliveries } : {}),
-              ...(hostContextOnly?.kind === 'worker_update' ? {
-                contextOnlyWorkerUpdate: hostContextOnly.update,
-                ...(localId ? { contextOnlyWorkerLocalId: localId } : {}),
-              } : {}),
-            }) ?? null;
-        const preparedFollowContext = preparedHostContext;
-        if (!hostContextOnly && preparedHostContext?.recheckAdmission
-          && !await preparedHostContext.recheckAdmission(inputAbortSignal)) preparedHostContext = null;
-        const withdrawnFollowLocalInputIds = preparedFollowContext?.withdrawnFollowLocalInputIds;
+        let preparedHostContext: HostPreparedContext | null = null;
+        if (hostContextOnly?.kind === 'session_follow') {
+          preparedHostContext = hostContextOnly.prepared;
+        } else if (hostContextOnly?.kind !== 'workflow_step' && !providerNativeCommand && localId) {
+          if (hostContextOnly) {
+            preparedHostContext = await prepareContext(followDeliveries);
+          } else if (!collectedFollows) {
+            preparedHostContext = await recheckFollowContext(await prepareContext(followDeliveries));
+          } else {
+            try {
+              preparedHostContext = await recheckFollowContext(await prepareContext(followDeliveries));
+            } catch (error) {
+              logger.debug('[Session Follow] Could not prepare collected reports', { error });
+            }
+            const retryDeliveries = followDeliveries.some(follow => !follow.collectedSessionMessage)
+              ? followDeliveries.filter(follow => !follow.collectedSessionMessage)
+              : openerFollowDelivery ? [openerFollowDelivery] : [];
+            const openerNeedsRetry = openerFollowDelivery !== undefined
+              && !preparedHostContext?.representedFollowLocalInputIds?.includes(openerFollowDelivery.localInputId);
+            if ((!preparedHostContext || openerNeedsRetry) && !inputAbortSignal.aborted && retryDeliveries.length) {
+              preparedHostContext = await recheckFollowContext(await prepareContext(retryDeliveries));
+            }
+          }
+        }
         const withdrawFollowInput = async (localId: string) => {
           if (!await opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: inputAbortSignal })) {
             throw new PreTurnPromptFailure({ code: 'session_follow_withdrawal_unavailable',
@@ -1918,12 +1942,13 @@ export async function runPermissionModePromptLoop(opts: {
           }
         };
         for (const follow of message.message.followDeliveries ?? []) {
-          if (!withdrawnFollowLocalInputIds?.includes(follow.localInputId) || follow.localInputId === localId) continue;
+          if (follow.collectedSessionMessage || !withdrawnFollowLocalInputIds.has(follow.localInputId)
+            || follow.localInputId === localId) continue;
           await withdrawFollowInput(follow.localInputId);
           opts.messageQueue.discardMatching(prompt => prompt.localId === follow.localInputId
             && Boolean(prompt.followDeliveries?.some(item => item.localInputId === follow.localInputId)));
         }
-        if (localId && withdrawnFollowLocalInputIds?.includes(localId)) {
+        if (localId && withdrawnFollowLocalInputIds.has(localId)) {
           await withdrawFollowInput(localId);
           inputWithdrawnBeforeTurn = true;
           return;
@@ -1995,11 +2020,45 @@ export async function runPermissionModePromptLoop(opts: {
         }
         const representedFollowDeliveries = message.message.followDeliveries?.filter(follow =>
           preparedHostContext?.representedFollowLocalInputIds?.includes(follow.localInputId)) ?? [];
+        const collectedMessages = message.message.collectedSessionMessages ?? [];
+        const unrepresentedFollow = collectedMessages.filter(item => item.kind === 'follow'
+          && !preparedHostContext?.representedFollowLocalInputIds?.includes(item.localId));
+        const omittedFollowIds = new Set(unrepresentedFollow.map(item => item.localId));
+        const keepForNextTurn = new Set<string>();
+        for (const item of unrepresentedFollow) {
+          try {
+            if (withdrawnFollowLocalInputIds.has(item.localId)) {
+              await withdrawFollowInput(item.localId);
+              continue;
+            }
+            if (typeof item.claimUpdatedAt === 'number') {
+              await opts.session.returnInputForPreparation(item.localId, item.claimUpdatedAt, inputAbortSignal);
+              continue;
+            }
+            if (await opts.session.reconcileSessionInputForProviderDispatch({ localId: item.localId,
+              signal: inputAbortSignal }) === 'withdrawn') continue;
+          } catch (error) {
+            logger.debug('[Session Follow] Could not reconcile an omitted collected report', { error });
+          }
+          keepForNextTurn.add(item.localId);
+        }
+        message.returnCollectedInputs?.(prompt => prompt.localId !== null && keepForNextTurn.has(prompt.localId));
+        // Settlement and replay custody for omitted reports belong to their next turn.
+        if (omittedFollowIds.size) {
+          const omittedSeqs = new Set(unrepresentedFollow.map(item => item.userMessageSeq));
+          message.message = { ...message.message, localIds: localIds.filter(id => !omittedFollowIds.has(id)),
+            userMessageSeqs: userMessageSeqs.filter(seq => !omittedSeqs.has(seq)),
+            [claimedPendingInputOriginal]: message.message[claimedPendingInputOriginal]
+              ?.filter(original => !omittedFollowIds.has(original.localId)) };
+        }
         const representedPendingInputs = [
+          ...collectedMessages.flatMap(item => item.kind === 'message'
+            ? [{ localId: item.localId, userMessageSeq: item.userMessageSeq }] : []),
           ...(providerNativeCommand ? [] : message.message.fileReviewNoteContext ?? []).flatMap(note => note.localId
             ? [{ localId: note.localId, userMessageSeq: note.userMessageSeq }] : []),
           ...representedFollowDeliveries.map(follow => ({ localId: follow.localInputId, userMessageSeq: follow.userMessageSeq,
-            ...(follow.delivery.delivery === 'wake' && !follow.quietFollowReport ? { settleAfterPrimary: true as const } : {}) })),
+            ...(follow.delivery.delivery === 'wake' && !follow.quietFollowReport && !follow.collectedSessionMessage
+              ? { settleAfterPrimary: true as const } : {}) })),
           ...(message.message.returnedAnswerContext ?? []).flatMap(answer => answer.localId
             ? [{ localId: answer.localId, userMessageSeq: answer.userMessageSeq }] : []),
         ].filter(input => input.localId !== localId);
@@ -2008,6 +2067,7 @@ export async function runPermissionModePromptLoop(opts: {
           ...(preparedHostContext && !providerNativeCommand
             ? { sessionFollowUpdates: preparedHostContext.updates, workerUpdates: preparedHostContext.workerUpdates,
               ...(preparedHostContext.orderHeldReportsByFinish ? { orderHeldReportsByFinish: preparedHostContext.orderHeldReportsByFinish } : {}),
+              collectedFollowPromptEntries: preparedHostContext.collectedFollowPromptEntries,
               ...(preparedHostContext.userTextPlacement ? { userTextPlacement: preparedHostContext.userTextPlacement } : {}) }
             : {}),
           ...(contextOnlyWorkerUpdate && !providerNativeCommand ? { workerUpdates: [contextOnlyWorkerUpdate, ...(preparedHostContext?.workerUpdates ?? [])] } : {}),
@@ -2017,6 +2077,12 @@ export async function runPermissionModePromptLoop(opts: {
         }, providerNativeCommand ? undefined : preparedHostContext?.prepareLiveWorkPrompt);
 
         const resolvedStructuredInput = preparedDispatch.structuredInput;
+        // Pending owns a result for each original. Native admits only the turn's opener.
+        const nativeLocalIds = collectedMessages.length && localId !== null ? [localId] : localIds;
+        const nativeUserMessageSeqs = collectedMessages.length
+          ? message.message.userMessageSeq == null ? [] : [message.message.userMessageSeq]
+          : userMessageSeqs;
+        const nativeUserMessageSeq = collectedMessages.length ? message.message.userMessageSeq ?? null : userMessageSeq;
         const promptDeliveryMeta = {
           ...(message.message.workStartPlanModeUpdatedAt !== undefined
             ? { workStartPlanModeUpdatedAt: message.message.workStartPlanModeUpdatedAt } : {}),
@@ -2027,9 +2093,9 @@ export async function runPermissionModePromptLoop(opts: {
             ? { requestLocalId: hostContextOnly.requestLocalId } : {}),
           ...(message.message.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.message.sealedGitIdentityV1 } : {}),
           ...(localId === null ? {} : { localId }),
-          ...(localIds.length === 0 ? {} : { localIds }),
-          ...(userMessageSeq === null ? {} : { userMessageSeq }),
-          ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
+          ...(nativeLocalIds.length === 0 ? {} : { localIds: nativeLocalIds }),
+          ...(nativeUserMessageSeq === null ? {} : { userMessageSeq: nativeUserMessageSeq }),
+          ...(nativeUserMessageSeqs.length === 0 ? {} : { userMessageSeqs: nativeUserMessageSeqs }),
           ...(resolvedStructuredInput
             ? { structuredInput: resolvedStructuredInput }
             : {}),
@@ -2115,7 +2181,7 @@ export async function runPermissionModePromptLoop(opts: {
         const markProviderSend = (): void => {
           // A transport failure after this point can have a provider effect.
           opts.session.markPendingProviderInputDispatched([
-            ...localIds, ...representedPendingInputs.map(input => input.localId),
+            ...localIds.filter(id => !omittedFollowIds.has(id)), ...representedPendingInputs.map(input => input.localId),
           ]);
           releaseUndispatchedReplaySeed = null;
           for (const follow of representedFollowDeliveries) {

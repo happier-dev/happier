@@ -434,8 +434,8 @@ export type WorkflowStepPreparer = (params: Readonly<{
   invocationRecordId?: string;
   recoveryPreviousExecution?: WorkflowProgressEnvelopeV1['execution'];
   recoveryPreviousWorkspace?: WorkflowWorkspaceDescriptorV1;
-  /** The accepted leaf's selection: authored choices plus the quiet report it was admitted with. */
-  execution: WorkflowStepExecutionSelection & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'helperQuietReport'>;
+  /** The accepted leaf's selection includes the admitted Session birth settings. */
+  execution: WorkflowStepExecutionSelection & Pick<WorkflowAcceptedStepExecutionSelectionV1, 'helperQuietReport' | 'sessionMessageCollect'>;
   participant?: WorkflowMaterializedLeafV1['participant'];
   executionTarget: WorkflowRunExecutionTargetV1;
   producerBinding: WorkflowProducerBinding;

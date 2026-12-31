@@ -458,14 +458,14 @@ export const WorkflowRetainedRuntimeSelectionV1Schema = lazyZodSchema(() => {
   const unsupported = Object.fromEntries(
     WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS.map(field => [field, true]),
   ) as Record<(typeof WORKFLOW_DETACHED_RUN_UNSUPPORTED_SELECTION_FIELD_IDS)[number], true>;
-  return z.omit(WorkflowAcceptedStepExecutionSelectionV1Schema, { ...unsupported, conversation: true, workspace: true });
+  return z.omit(WorkflowAcceptedStepExecutionSelectionV1Schema, { ...unsupported, conversation: true, workspace: true, sessionMessageCollect: true });
 });
 export type WorkflowRetainedRuntimeSelectionV1 = z.infer<typeof WorkflowRetainedRuntimeSelectionV1Schema>;
 
 export function projectWorkflowRetainedRuntimeSelectionV1(
   selection: WorkflowAcceptedStepExecutionSelectionV1,
 ): WorkflowRetainedRuntimeSelectionV1 {
-  const { conversation: _conversation, workspace: _workspace, ...runtimeSelection } = selection;
+  const { conversation: _conversation, workspace: _workspace, sessionMessageCollect: _sessionMessageCollect, ...runtimeSelection } = selection;
   return WorkflowRetainedRuntimeSelectionV1Schema.parse(runtimeSelection);
 }
 

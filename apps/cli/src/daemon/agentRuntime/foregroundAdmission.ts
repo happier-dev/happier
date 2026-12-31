@@ -53,6 +53,7 @@ export type PreparedForegroundAgentRuntimeAdmission = Readonly<{
   initialSessionRolesV1?: import('@happier-dev/protocol/prompts/roles/sessionRolesSnapshot').SessionRolesV1;
   initialTriggerDrafts?: readonly SessionInitialTriggerV1[];
   workspaceWrites?: 'deny';
+  sessionMessageCollect?: import('@happier-dev/protocol/teams/leveledSettingsV1').SessionMessageCollectBirthV1;
   /** Team slot bindings admitted for the daemon’s Session birth. */
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   reservedEnvironmentVariableNames: readonly string[];

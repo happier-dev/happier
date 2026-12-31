@@ -10,6 +10,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { openSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { SessionCreationKeyV1Schema, SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { openManagedControllerActionCodecV1, openSessionRequesterBootstrapRpcRequestV1, readProvenSessionRequesterRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -110,14 +111,18 @@ afterEach(() => {
 });
 
 it.each([
-    { source: 'binding', target: 'host', explicit: undefined, expected: undefined },
-    { source: 'selection', target: 'host', explicit: undefined, expected: undefined },
-    { source: 'selection', target: 'guest', explicit: undefined, expected: 'off' },
-    { source: 'selection', target: 'guest', explicit: 'on', expected: 'on' },
-] as const)('commits the browser Bot Team model and Codex sandbox ($source/$target/$explicit)', async ({ source, target, explicit, expected }) => {
+    { source: 'binding', target: 'host', explicit: undefined, expected: undefined, collect: null },
+    { source: 'selection', target: 'host', explicit: undefined, expected: undefined, collect: undefined },
+    { source: 'selection', target: 'guest', explicit: undefined, expected: 'off', collect: 7, unreadableTeam: true },
+    { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: undefined },
+    { source: 'selection', target: 'guest', explicit: 'on', expected: 'on', collect: 3, fixedTeam: true },
+] as const)('commits the browser Bot Team model and Codex sandbox ($source/$target/$explicit)', async ({ source, target, explicit, expected, collect, ...options }) => {
     const serverId = await addHomeWithoutRoleOverrides({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
         serverIdentityId: 'srv_birth', accountId: 'recipient', currentAccount: true, accountEncryptionMode: 'plain' });
     answerBirthMachineRead(serverId, target === 'guest' ? { environment: 'managed-guest', provisionerId: 'happier.machine.lima/lima' } : undefined);
+    homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
+        t: 'plain', v: collect === undefined ? {} : { sessionMessageCollect: { afterMinutes: collect } },
+    } } });
     const team = { teamId: 'team', resourceId: 'team-provider', expectedResourceRevision: 0, deliveryMode: 'brokered' };
     const model = { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-bot-model' };
     const selection = { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...team, ...model } };
@@ -151,12 +156,28 @@ it.each([
         const { createUiPreparedSessionBirthV1 } = await import('./preparedSessionBirth');
         const result = await createUiPreparedSessionBirthV1(account, {
             ...input, creationKey, admittedInput: input, actionCaller: { kind: 'host' },
+            ...('unreadableTeam' in options || 'fixedTeam' in options ? { context: {
+                surface: 'ui' as const, authority: 'present_user' as const,
+                sessionCreationDefaults: { authoredChoices: {}, context: buildManagedSessionDefaultsContext({
+                    context: 'fixedTeam' in options ? {
+                        primaryTeamId: 'team',
+                        teamDefaults: { team: { fixedSettings: { sessionMessageCollect: { afterMinutes: 3 } } }, groups: {} },
+                    } : {
+                        readFailures: { team: { ok: false, effectAttempted: false, errorCode: 'team_not_found', error: 'Team unavailable' } },
+                    },
+                    memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 7 } } },
+                }) },
+            } } : {}),
             sessionCreationTag: SessionCreationTagV1Schema.parse(`create:v1:${'a'.repeat(43)}`),
         }, { beforeLaunch: async () => {}, hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } });
         expect(result).toMatchObject({ type: 'success', sessionId: 'browser-bot', initialInput: { status: 'accepted' } });
         expect(birthRequest).toHaveProperty('teamCredentialBindings', [binding]);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.system.sessionCreationCorrespondenceV1.recipe.modelSelection', selection);
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.modelSelectionIntentV2', selection);
+        const afterMinutes = 'unreadableTeam' in options ? null : collect === undefined ? 2 : collect;
+        expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.sessionMessageCollect', {
+            afterMinutes, ...('fixedTeam' in options ? { fixedAtBirth: true } : {}),
+        });
         expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.acpConfigOptionOverridesV1.overrides.reasoning_effort.value', 'minimal');
         if (expected) {
             expect(birthRequest).toHaveProperty('ownerMetadata.v.runtime.nativeSandbox', expected);

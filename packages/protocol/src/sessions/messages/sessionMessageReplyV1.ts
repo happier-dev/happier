@@ -298,13 +298,22 @@ export const SessionMessageReplyMutationResultV1Schema = lazyZodSchema(() => z.u
 ]));
 export type SessionMessageReplyMutationResultV1 = z.infer<typeof SessionMessageReplyMutationResultV1Schema>;
 
+const SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1 = 'reply-v1:';
+const SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1 = 'answer-v1:';
+
+/** Reply publications can be recognized by Home even when the body is encrypted. */
+export function isSessionMessageReplyPublicationLocalIdV1(localId: string): boolean {
+  return localId.startsWith(SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1)
+    || localId.startsWith(SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1);
+}
+
 /** Lost delivery acknowledgements rejoin this same original input, without another receipt. */
 export function deriveSessionMessageReplyReturnLocalIdV1(params: Readonly<{
   sessionId: string; localId: string; acceptedTurnId?: string;
 }>): string {
   const identity = JSON.stringify(['happier.session-input-reply.v1', SessionIdSchema.parse(params.sessionId),
     PendingLocalIdSchema.parse(params.localId), params.acceptedTurnId === undefined ? null : TurnIdSchema.parse(params.acceptedTurnId)]);
-  return PendingLocalIdSchema.parse(`reply-v1:${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
+  return PendingLocalIdSchema.parse(`${SESSION_REPLY_RETURN_LOCAL_ID_PREFIX_V1}${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
 }
 
 /** Explicit publication retries retain their own committed row in the original receiver. */
@@ -313,5 +322,5 @@ export function deriveSessionMessageReplyAnswerLocalIdV1(params: Readonly<{
 }>): string {
   const identity = JSON.stringify(['happier.session-input-explicit-answer.v1', SessionIdSchema.parse(params.sessionId),
     PendingLocalIdSchema.parse(params.localId), TurnIdSchema.parse(params.acceptedTurnId)]);
-  return PendingLocalIdSchema.parse(`answer-v1:${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
+  return PendingLocalIdSchema.parse(`${SESSION_EXPLICIT_ANSWER_LOCAL_ID_PREFIX_V1}${encodeBase64(sha256(new TextEncoder().encode(identity)), 'base64url')}`);
 }

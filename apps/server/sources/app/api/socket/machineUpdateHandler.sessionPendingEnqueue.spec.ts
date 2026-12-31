@@ -2,7 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import tweetnacl from 'tweetnacl';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1, SessionPendingEnqueueByMachineRequestV1Schema, SessionPendingEnqueueByMachineResponseV1Schema, encodePlainMachineStoredContent, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
+
+import {
+    buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { deriveSessionFollowOriginalOccurrenceKeyV1, deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import {
@@ -15,8 +20,11 @@ import { readSessionInputRequest, withSessionInputRequestV1 } from '@happier-dev
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { listPendingMessages } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
-import { projectSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { projectSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt } from '@/app/session/messages/sessionInputAdmission';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createFakeSocket, getSocketHandler } from '../testkit/socketHarness';
 import { machineUpdateHandler } from './machineUpdateHandler';
@@ -43,22 +51,30 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         await harness?.close();
     });
 
-    async function fixture() {
-        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const source = await db.machine.create({ data: {
-            id: randomUUID(), accountId: account.id, installationId: randomUUID(),
-            metadata: encodePlainMachineStoredContent({ host: 'source' }),
-            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
-            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } },
-            operationProtocolCapabilitiesRevision: 1,
+    async function fixture(mode: 'plain' | 'e2ee' = 'plain') {
+        const ownerKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : undefined;
+        const account = await db.account.create({ data: {
+            encryptionMode: mode, ...(ownerKeys ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}),
         } });
-        const target = await db.machine.create({ data: {
+        const createMachine = (host: string) => db.machine.create({ data: {
             id: randomUUID(), accountId: account.id, installationId: randomUUID(),
-            metadata: encodePlainMachineStoredContent({ host: 'target' }),
-            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            metadata: ownerKeys ? 'b3BhcXVl' : encodePlainMachineStoredContent({ host }),
+            dataEncryptionKey: ownerKeys ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                purpose: 'machine', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+            })) : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            ...(host === 'source' ? {
+                operationProtocolCapabilities: {
+                    sessionInputAdmission: { protocolVersions: [1] },
+                    sessionMessageReply: { protocolVersions: [1] },
+                },
+                operationProtocolCapabilitiesRevision: 1,
+            } : {}),
         } });
+        const source = await createMachine('source');
+        const target = await createMachine('target');
         const session = await db.session.create({ data: {
-            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+            accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: mode,
             active: true, lastActiveAt: new Date(1), publisherGeneration: 1n,
         } });
         await db.accessKey.create({ data: {
@@ -106,6 +122,121 @@ describe('machine Session Pending enqueue through real admission owners', () => 
         await expect(invoke(f, request(f.session.id, f.source.id, localId))).resolves.toEqual({ status: 'accepted', localId });
         await expect(db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: f.session.id, localId } } }))
             .resolves.toMatchObject({ sessionId: f.session.id, localId, content: { t: 'plain' } });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps the %s collection mark and verified Account private to Home', async (mode) => {
+        const f = await fixture(mode);
+        const payload = request(f.session.id, f.source.id);
+        const sourceSessionId = 'c222222222222222222222222';
+        const content = mode === 'e2ee' ? { t: 'encrypted', c: 'aGVsbG8=' } : {
+            t: 'plain',
+            v: { role: 'user', content: { type: 'text', text: 'hello' }, meta: {
+                [SESSION_INPUT_REQUEST_META_KEY]: { v: 1, producer: 'sessionAction',
+                    sourceSession: { sourceSessionId, sourceTurnId: 'source-turn', via: 'action' }, permission: {} },
+            } },
+        };
+        await expect(invoke(f, { ...payload, content, mayWait: true })).resolves.toEqual({
+            status: 'accepted', localId: payload.localId,
+        });
+        const stored = await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: f.session.id, localId: payload.localId } },
+        });
+        const receipt = readStoredSessionInputAdmissionReceipt(stored.inputAdmissionReceipt);
+        expect(receipt).toMatchObject({ issuer: 'authenticatedMachine', mayWait: true, collectionAccountId: f.account.id });
+        const oldReceipt = { v: 1, issuer: 'authenticatedMachine', admittedTarget: receipt?.admittedTarget };
+        expect(projectSessionInputAdmissionReceipt(stored.inputAdmissionReceipt)).toEqual({ inputAdmissionReceipt: oldReceipt });
+        expect(projectSessionInputAdmissionReceipt(stored.inputAdmissionReceipt, { nativeAdmission: true }))
+            .toEqual({ inputAdmissionReceipt: oldReceipt });
+    });
+
+    it('ignores a forged collection mark on a question and rejects a body-supplied Account', async () => {
+        const f = await fixture('e2ee');
+        const payload = request(f.session.id, f.source.id);
+        const question = { ...payload, content: { t: 'encrypted', c: 'cXVlc3Rpb24=' }, reply: { mode: 'wait' }, mayWait: true };
+        await expect(invoke(f, { ...question, collectionAccountId: 'other-account' }))
+            .resolves.toEqual({ status: 'rejected', code: 'session_input_invalid' });
+        await expect(invoke(f, question)).resolves.toEqual({ status: 'accepted', localId: payload.localId });
+        const stored = await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: f.session.id, localId: payload.localId } },
+        });
+        expect(readStoredSessionInputAdmissionReceipt(stored.inputAdmissionReceipt))
+            .toMatchObject({ collectionAccountId: f.account.id });
+        expect(readStoredSessionInputAdmissionReceipt(stored.inputAdmissionReceipt)).not.toHaveProperty('mayWait');
+    });
+
+    it('stores the signed Session caller Account across sharing and ignores the same mark on bearer input', async () => {
+        const f = await fixture();
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sourceMachine = await db.machine.create({ data: {
+            id: randomUUID(), accountId: guest.id, installationId: randomUUID(),
+            metadata: encodePlainMachineStoredContent({ host: 'guest' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const source = await db.session.create({ data: {
+            accountId: guest.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        } });
+        await db.sessionGrant.create({
+            data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.account.id,
+                accountId: guest.id, accessLevel: 'edit', canApprovePermissions: false },
+        });
+
+        await withAuthenticatedTestApp(app => {
+            app.addHook('preHandler', async request => {
+                if (request.headers['x-test-signed-session'] !== '1') return;
+                // The network fixture supplies the facts stamped by external Action verification.
+                request.externalActionExecutionAuthorized = true;
+                request.externalActionInputConstraints = { models: null, permissionModes: null };
+                request.externalActionExecutionAuthorizationBinding = {
+                    accountId: guest.id,
+                    sessionActionOrigin: { caller: { sessionId: source.id } },
+                    sessionActionSource: { machineId: sourceMachine.id, installationId: sourceMachine.installationId },
+                } as never;
+            });
+            sessionPendingRoutes(app);
+        }, async app => {
+            const content = { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                text: 'shared message', admission: buildTrustedHostSessionInputAdmissionV1('agent'),
+            }) };
+            const enqueue = (localId: string, mode: 'terminal' | 'account', signed: boolean, mayWait?: true) => app.inject({
+                method: 'POST', url: `/v2/sessions/${f.session.id}/pending`,
+                headers: { 'x-test-user-id': guest.id, 'x-test-auth-token-kind': mode,
+                    'x-happier-account-stored-content-protocol': '4', ...(signed ? { 'x-test-signed-session': '1' } : {}) },
+                payload: { localId, content, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+                    ...(mayWait ? { mayWait } : {}), usageTimingV1: null },
+            });
+            for (const [mode, signed] of [['terminal', true], ['terminal', false], ['account', false]] as const) {
+                const localId = randomUUID();
+                const response = await enqueue(localId, mode, signed, true);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ didWrite: true, pending: { localId } });
+                expect(response.body).not.toContain('mayWait');
+                expect(response.body).not.toContain('collectionAccountId');
+                const stored = await db.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId: f.session.id, localId } },
+                });
+                const receipt = readStoredSessionInputAdmissionReceipt(stored.inputAdmissionReceipt);
+                expect(receipt).toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: guest.id,
+                    sessionRelationship: 'sharedEditor' });
+                if (signed) expect(receipt).toMatchObject({ mayWait: true, collectionAccountId: guest.id });
+                else {
+                    expect(receipt).not.toHaveProperty('mayWait');
+                    expect(receipt).not.toHaveProperty('collectionAccountId');
+                }
+            }
+
+            // Steer now between Sessions is an ordinary enqueue without a waiting mark.
+            const urgent = await enqueue(randomUUID(), 'terminal', true);
+            expect(urgent.statusCode, urgent.body).toBe(200);
+            expect(urgent.json()).toMatchObject({ didWrite: true });
+            await db.session.update({ where: { id: f.session.id },
+                data: { deliveryMutes: JSON.stringify([{ kind: 'sender_session', sessionId: source.id }]) } });
+            const mutedLocalId = randomUUID();
+            const muted = await enqueue(mutedLocalId, 'terminal', true);
+            expect(muted.statusCode, muted.body).toBe(400);
+            expect(muted.json()).toMatchObject({ code: 'session_input_muted' });
+            await expect(db.sessionPendingMessage.count({ where: { sessionId: f.session.id, localId: mutedLocalId } }))
+                .resolves.toBe(0);
+        });
     });
 
     it('refuses an execution Run return without a Run recipient', async () => {

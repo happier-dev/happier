@@ -637,6 +637,12 @@ can still start. It keeps the failed source with its creation defaults and sends
 no quiet report. A Workflow's accepted start keeps that outcome on replay.
 A readable company lock still applies. An attached Run refuses the affected choice.
 
+A fork or replay uses the starting person's own Collect setting, even when a
+Team fixed a value. If that person has no saved choice, the interval is two
+minutes. A change to a Bot's Collect setting applies from its next new start on
+another person's computer. A Session moved to another person's computer does
+not collect messages.
+
 An approval-profile default references a readable `approval-profile.v1` Artifact;
 sharing the profile uses its existing Artifact grants. The committed 0.3 development
 applier supports tightening the member's own approvals (Off > Ask first > Allowed)

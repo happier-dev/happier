@@ -1260,7 +1260,8 @@ describe("Machine preset relational owner", () => {
             const visible = await read();
             expect(visible.statusCode, visible.body).toBe(200);
             expect(visible.json().enrollmentInstallation).toEqual({ machineId: guest.id, ...recipient });
-            expect((await read(false)).json()).not.toHaveProperty('enrollmentInstallation');
+            const withoutEnrollment = await read(false);
+            expect(withoutEnrollment.json()).not.toHaveProperty('enrollmentInstallation');
             const inspected = await read(true, true);
             expect(inspected.statusCode, inspected.body).toBe(200);
             expect(inspected.json()).toMatchObject({ requestId: row.admittedActionRequestId,

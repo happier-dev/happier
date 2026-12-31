@@ -10,12 +10,14 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/auto
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveArmedWorkflowRunKeySeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
 /** What a person's device leaves on somebody else's computer for one schedule, and the Run that is due there. */
 export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWorkflowHolderV1, installationXWingSeed: Uint8Array,
   signIns?: RetainedArmedWorkflowV1['signIns'], session?: RetainedArmedWorkflowV1['session'],
   start: Readonly<{ agentTarget?: AgentExecutionTargetV1; directory?: string; accountXWingPublicKey?: Uint8Array;
     capabilitySelection?: SessionCapabilitySelectionV1;
+    settings?: WorkflowStepExecutionSelection['settings'];
     roleId?: string; roles?: RetainedArmedWorkflowV1['roles'];
     readSignIns?: (material: RetainedArmedWorkflowV1) => Promise<RetainedArmedWorkflowV1['signIns']> }> = {}) {
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
@@ -29,7 +31,10 @@ export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWo
       : start.roleId ? { roleId: start.roleId }
         : { agentTarget: start.agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ id: 'step', kind: 'step', input: [], document: { text: 'private words', references: [], attachments: [] }, result: { kind: 'text' },
-        ...(start.capabilitySelection ? { execution: { capabilitySelection: start.capabilitySelection } } : {}) }] },
+        ...(start.capabilitySelection || start.settings ? { execution: {
+          ...(start.capabilitySelection ? { capabilitySelection: start.capabilitySelection } : {}),
+          ...(start.settings ? { settings: start.settings } : {}),
+        } } : {}) }] },
       workspace: { directory: session ? process.cwd() : start.directory ?? '/workspace' }, executionTarget: { kind: 'session' } },
     workflowCopy: { children: {} }, ...(signIns ? { signIns } : {}), ...(session ? { session } : {}),
     ...(start.roles ? { roles: start.roles } : {}),

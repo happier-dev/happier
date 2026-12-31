@@ -25,6 +25,7 @@ import type { ReturnedFollowAnswers } from './returnedFollowAnswers';
 export type SessionFollowQueuedDelivery = Readonly<{
   delivery: SessionFollowInputV1;
   quietFollowReport?: boolean;
+  collectedSessionMessage?: true;
   localInputId: string;
   userMessageSeq: number | null;
   /** Public-safe route reasons projected from the validated Pending admission receipt. */
@@ -109,8 +110,16 @@ export function shouldWakeForSessionFollowWorkerUpdate(
     : { kind } }).session.wake;
 }
 
+type CollectedFollowPromptEntry = Readonly<{
+  localInputId: string;
+  update?: SessionFollowUpdateEnvelopeV1;
+  workerUpdate?: WorkerUpdatePromptInputV1;
+}>;
+
 export type SessionFollowPreparedContext = Readonly<{
   representedFollowLocalInputIds?: readonly string[];
+  /** Exact fragments also present in the aggregate arrays, for FIFO prompt composition. */
+  collectedFollowPromptEntries?: readonly CollectedFollowPromptEntry[];
   withdrawnFollowLocalInputIds?: readonly string[];
   updates: readonly SessionFollowUpdateEnvelopeV1[];
   workerUpdates?: readonly WorkerUpdatePromptInputV1[];
@@ -759,13 +768,26 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     for (const observation of candidateObservations) {
       if (!('kind' in observation) || !('sourceMessage' in observation.delivery.original)
         || !matchesQueuedFollowDelivery(observation)
-        || completeOriginals.has(observation.localInputId)) continue;
+        || completeOriginals.has(observation.localInputId)
+        || withdrawnFollowLocalInputIdSet.has(observation.localInputId)) continue;
       const seq = observation.delivery.original.sourceMessage.seq;
       firstUnrepresentedBySource.set(observation.sourceSessionId,
         Math.min(seq, firstUnrepresentedBySource.get(observation.sourceSessionId) ?? seq));
     }
+    const collectedById = new Map<string, boolean>();
+    const omittedCollectedSources = new Set<string>();
+    for (const queued of followDeliveries) {
+      const original = queued.delivery.original;
+      if (!queued.collectedSessionMessage || !('sourceSessionId' in original)
+        || withdrawnFollowLocalInputIdSet.has(queued.localInputId)) continue;
+      const represented = completeOriginals.has(queued.localInputId) && !omittedCollectedSources.has(original.sourceSessionId);
+      collectedById.set(queued.localInputId, represented);
+      if (!represented) omittedCollectedSources.add(original.sourceSessionId);
+    }
     const prefixPrepared = followPrepared.filter(({ observation }) => {
-      if (!('kind' in observation) || !('sourceMessage' in observation.delivery.original)) return true;
+      if (!('kind' in observation)) return true;
+      if (collectedById.get(observation.localInputId) === false) return false;
+      if (!('sourceMessage' in observation.delivery.original)) return true;
       const gap = firstUnrepresentedBySource.get(observation.sourceSessionId);
       return gap === undefined || observation.delivery.original.sourceMessage.seq <= gap;
     });
@@ -802,6 +824,18 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       }
     }
 
+    const collectedInputIds = new Set(representedDeliveries.flatMap(delivery =>
+      delivery.collectedSessionMessage ? [delivery.localInputId] : []));
+    // Collected fragments are told apart from the aggregate by identity, so both use this one report.
+    const promptWorkers = new Map(prefixPrepared.flatMap(entry => entry.workerUpdate
+      ? [[entry, withWorkerPromptMetadata(entry.workerUpdate, entry.update, entry.finishedAtMs)] as const] : []));
+    const collectedFollowPromptEntries = collectedInputIds.size ? prefixPrepared.flatMap(entry => {
+      if (!('kind' in entry.observation) || !collectedInputIds.has(entry.observation.localInputId)) return [];
+      const workerUpdate = promptWorkers.get(entry);
+      return [{ localInputId: entry.observation.localInputId,
+        ...(entry.renderFollow ? { update: entry.update } : {}),
+        ...(workerUpdate ? { workerUpdate } : {}) }];
+    }) : [];
     const wakeCandidates = prepared.flatMap(({ observation, update }) => 'kind' in observation ? [] : [{
           sourceSessionId: observation.sourceSessionId,
           ...(observation.relation === 'rule' ? { relation: observation.relation,
@@ -825,11 +859,11 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       withdrawnFollowLocalInputIds,
       ...(representedDeliveries.length ? { representedFollowLocalInputIds: representedDeliveries.map(delivery => delivery.localInputId) } : {}),
       updates: prefixPrepared.filter(entry => entry.renderFollow).map(({ update }) => update),
+      ...(collectedFollowPromptEntries.length ? { collectedFollowPromptEntries } : {}),
       ...(prepared.some(entry => entry.workerUpdate) ? {
         workerUpdates: [
           ...renderedWorkers.map(({ workerUpdate, update, finishedAtMs }) => withWorkerPromptMetadata(workerUpdate, update, finishedAtMs)),
-          ...prefixPrepared.flatMap(({ workerUpdate, update, finishedAtMs }) => workerUpdate
-            ? [withWorkerPromptMetadata(workerUpdate, update, finishedAtMs)] : []),
+          ...promptWorkers.values(),
         ],
       } : {}),
       ...((deliveryIntent === 'wake' && workerPrepared.length) || prefixPrepared.some(entry => entry.workerUpdate && 'kind' in entry.observation) ? {
@@ -1039,41 +1073,60 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       remainingBytes -= cost;
       return true;
     };
-    const admitted = queued.filter(entry => {
+    const admitted: typeof queued = [];
+    const omittedCollectedSources = new Set<string>();
+    for (const entry of queued) {
+      const original = entry.delivery.original;
+      if (!('source' in original)) continue;
+      const { source } = original;
+      const sourceKey = JSON.stringify(source.kind === 'workflow_run' ? [source.kind, source.runId]
+        : 'sessionId' in source ? [source.kind, source.sessionId, source.runId] : [source.kind, source.machineId, source.runId]);
+      if (deliveredDirectly.has(entry.localInputId) && !withdrawnFollowLocalInputIds.includes(entry.localInputId)) {
+        withdrawnFollowLocalInputIds.push(entry.localInputId);
+      }
+      if (withdrawnFollowLocalInputIds.includes(entry.localInputId) || omittedCollectedSources.has(sourceKey)) continue;
       const observation = observedRuns.get(entry.localInputId);
-      if (!observation || observation.disposition === 'withdrawn' || !selectsRunIntake(observation.effectiveDelivery)
-        || !sameStrictJsonValue(observation.delivery, entry.delivery)) return false;
-      if (deliveredDirectly.has(entry.localInputId)) {
-        if (!withdrawnFollowLocalInputIds.includes(entry.localInputId)) withdrawnFollowLocalInputIds.push(entry.localInputId);
-        return false;
-      }
-      if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) {
+      const represent = () => {
+        if (!observation || observation.disposition === 'withdrawn' || !selectsRunIntake(observation.effectiveDelivery)
+          || !sameStrictJsonValue(observation.delivery, entry.delivery)) return false;
         const notice = renderRunFollowNotice(entry.delivery);
-        return !notice || chargeFollowContext(`${notice}\n`);
-      }
-      const update = observation.workerUpdate;
-      // A terminal notice cannot consume its original before the typed outcome
-      // reaches the provider. Missing material and budget omissions stay pending.
-      if (!update) return false;
-      const localId = deriveExecutionRunWorkerUpdateLocalId(entry.delivery.original.terminalEventId);
-      const preparedReport = options.preparedExecutionRunReports?.get(localId);
-      const notice = renderRunFollowNotice(entry.delivery);
-      if (!chargeFollowContext(preparedReport ? `${notice}\n`
-        : `${renderWorkerUpdatePromptBlockV1(update)}\n\n${notice}\n`)) return false;
-      observedOutcomesByInput.set(entry.localInputId, update);
-      runWorkerReports.push({
-        event: { localId, update: preparedReport?.update ?? update, followInputLocalId: entry.localInputId,
-          ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) },
-        finishedAtMs: preparedReport?.finishedAtMs,
-      });
-      return true;
-    });
+        if (!('terminalEventId' in original && 'sessionId' in source)) {
+          return !notice || chargeFollowContext(`${notice}\n`);
+        }
+        const update = observation.workerUpdate;
+        // A terminal notice consumes its original only when the typed outcome reaches the provider.
+        if (!update) return false;
+        const localId = deriveExecutionRunWorkerUpdateLocalId(original.terminalEventId);
+        const preparedReport = options.preparedExecutionRunReports?.get(localId);
+        const framing = `${preparedReport ? '' : '\n\n'}${notice}\n`;
+        const fitted = preparedReport?.update ?? fitWorkerUpdateWithinHostContextAllowance(update,
+          Math.max(0, remainingBytes - measureSessionFollowUtf8Bytes(framing)));
+        if (!fitted || !chargeFollowContext(preparedReport ? framing : `${renderWorkerUpdatePromptBlockV1(fitted)}${framing}`)) {
+          return false;
+        }
+        observedOutcomesByInput.set(entry.localInputId, update);
+        runWorkerReports.push({
+          event: { localId, update: fitted, followInputLocalId: entry.localInputId,
+            ...(entry.followMatches ? { followMatches: entry.followMatches } : {}) },
+          finishedAtMs: preparedReport?.finishedAtMs,
+        });
+        return true;
+      };
+      if (represent()) admitted.push(entry);
+      else if (entry.collectedSessionMessage) omittedCollectedSources.add(sourceKey);
+    }
     if (!admitted.length && !withdrawnFollowLocalInputIds.length) return sessions;
+    const runCollectedIds = new Set(admitted.flatMap(entry => entry.collectedSessionMessage ? [entry.localInputId] : []));
+    const runPromptReports = runWorkerReports.map(({ event, finishedAtMs }) => ({ localInputId: event.followInputLocalId,
+      workerUpdate: finishedAtMs === undefined ? event.update : { ...event.update, finishedAtMs } }));
+    const collectedFollowPromptEntries = [...sessions?.collectedFollowPromptEntries ?? [],
+      ...runPromptReports.flatMap(({ localInputId, workerUpdate }) => localInputId && runCollectedIds.has(localInputId)
+        ? [{ localInputId, workerUpdate }] : [])];
     return {
       updates: sessions?.updates ?? [],
+      ...(collectedFollowPromptEntries.length ? { collectedFollowPromptEntries } : {}),
       ...(sessions?.workerUpdates || runWorkerReports.length ? {
-        workerUpdates: [...sessions?.workerUpdates ?? [], ...runWorkerReports.map(({ event, finishedAtMs }) =>
-          finishedAtMs === undefined ? event.update : { ...event.update, finishedAtMs })],
+        workerUpdates: [...sessions?.workerUpdates ?? [], ...runPromptReports.map(({ workerUpdate }) => workerUpdate)],
       } : {}),
       ...(sessions?.workerUpdateEvents || runWorkerReports.length ? {
         workerUpdateEvents: [...sessions?.workerUpdateEvents ?? [], ...runWorkerReports.map(({ event }) => event)],

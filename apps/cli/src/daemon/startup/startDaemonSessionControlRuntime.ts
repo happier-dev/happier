@@ -8128,6 +8128,7 @@ export async function startDaemonSessionControlRuntime(
                 modelSelection,
                 approvalProfileId: admittedRecipe?.approvalProfileId,
                 initialSessionRolesV1: facts.initialSessionRolesV1,
+                ...(facts.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: facts.sessionMessageCollect }),
                 workspaceWrites: facts.workspaceWrites,
                 connectedServices: admittedRecipe ? admittedRecipe.connectedServices : request.connectedServices,
                 transcriptStorage: admittedRecipe?.transcriptStorage ?? undefined,

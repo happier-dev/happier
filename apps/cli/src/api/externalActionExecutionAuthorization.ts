@@ -194,6 +194,8 @@ import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/ac
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1, resolveSessionBirthSettingsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { type SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { formatOfflineActionMachineMessage } from '@/api/machine/formatOfflineActionMachineMessage';
 import { listCurrentAccountMachines, readCurrentAccountMachineHostFactsFromPublication, type CurrentAccountMachineInventoryItem } from '@/api/machine/resolveCurrentAccountMachineTarget';
 import { readMachineSessionStartProvenanceProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
@@ -2470,6 +2472,7 @@ async function prepareOriginalAccountAction(
   const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: Extract<Awaited<ReturnType<typeof import('@/session/creation/restrictedSessionStart').prepareRestrictedSessionStart>>, { ok: true }> | undefined;
   let requesterMemoryDefault: boolean | undefined;
+  let sessionMessageCollect: SessionMessageCollectBirthV1 | undefined;
   // A Pool goes to the other Machine as the account it uses now; without a pick, the person's default for the Agent goes.
   let startConnectedServices = sessionInput?.success ? sessionInput.data.connectedServices : undefined;
   if (restrictedSpawn && sessionInput?.success) {
@@ -2497,8 +2500,27 @@ async function prepareOriginalAccountAction(
         restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, agentStartWorkDepth } };
       }
       const readsMemoryDefault = !crewBirthMemory && sessionInput.data.memoryEnabled === undefined;
+      const collectDefaults = input.copiesSession ? undefined : sessionCreationDefaults;
+      const capturedCollect = collectDefaults?.sessionMessageCollect;
+      const snapshot = readsMemoryDefault || foreign || capturedCollect === undefined
+        ? await prepared.readRequesterAccountSettingsSnapshot() : undefined;
+      if (capturedCollect !== null) {
+        const preset = prepared.startValues?.launchProfile;
+        const chosen = capturedCollect ?? resolveSessionBirthSettingsV1({
+          ...collectDefaults?.context,
+          memberDefaults: snapshot?.rawSettings === undefined ? collectDefaults?.context.memberDefaults : {
+            settings: projectStoredAccountLeveledSettingsV1(snapshot.rawSettings),
+          },
+          ...(!input.copiesSession && preset && 'settings' in preset
+            ? { nearer: [{ source: 'preset', settings: preset.settings }] } : {}),
+        }).sessionMessageCollect;
+        sessionMessageCollect = projectSessionMessageCollectBirthV1(chosen);
+        if (!encryptedRestrictedSpawn) {
+          restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, sessionMessageCollect } };
+        }
+      }
       if (readsMemoryDefault || foreign) {
-        const settings = await prepared.readRequesterAccountSettings();
+        const settings = snapshot?.settings;
         if (readsMemoryDefault) {
           const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
           requesterMemoryDefault = settings?.[memorySetting];
@@ -3466,6 +3488,7 @@ async function prepareOriginalAccountAction(
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, ...crewBirthMemory,
             ...(restrictedStart?.modelSelection ? { modelSelection: restrictedStart.modelSelection } : {}), directory: sessionSpawnAdmission.directory,
             initialSessionRolesV1: input.invocation?.admittedSessionRolesV1,
+            ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
             ...(requesterMemoryDefault === undefined ? {} : { memoryEnabled: requesterMemoryDefault }) }),
             // The person's own devices read here which accounts to lend again.
             ...(startConnectedServices ? { connectedServices: startConnectedServices } : {}),
@@ -5194,7 +5217,9 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
   const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
   const root = params.authorization.binding;
   const reviewedParent = readHostReviewedParentV1(params.context);
-  let invocation = params.context ? readExternalActionRequesterInvocation(params.context) : params.invocation;
+  let invocation = params.context
+    ? readExternalActionRequesterInvocation(params.context)
+    : params.invocation;
   if (root.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && invocation?.sessionCreationDefaults) {
     const { sessionCreationDefaults, ...origin } = invocation;
     // The controller already consumed the bound placement. Carry the requester's
@@ -5374,7 +5399,9 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
 }
 
 /** Signed Session/Workflow origins retain their own provenance instead of becoming host callers. */
-export function readExternalActionRequesterInvocation(context: ActionExecutorContext): ExternalActionRequesterInvocationV1 | undefined {
+export function readExternalActionRequesterInvocation(
+  context: ActionExecutorContext,
+): ExternalActionRequesterInvocationV1 | undefined {
   return projectExternalActionRequesterInvocationContextV1({ ...context,
     actionCaller: context.actionCaller ?? { kind: 'host' } }) ?? undefined;
 }

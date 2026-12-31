@@ -1,7 +1,26 @@
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID, type LeveledSettingIdV1 } from '../teams/leveledSettingsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-export const HELPER_QUIET_REPORT_SETTING_ANCHOR = 'coordination.helperQuietReport';
+function leveledSettingDeclaration<Anchor extends string, Id extends LeveledSettingIdV1>(anchor: Anchor, id: Id) {
+  return { anchor, id, targetKinds: LEVELED_SETTINGS_V1[id].settingsTargets } as const;
+}
+
+export const HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 =
+  leveledSettingDeclaration('coordination.helperQuietReport', HELPER_QUIET_REPORT_SETTING_ID);
+export const SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 =
+  leveledSettingDeclaration('coordination.sessionMessageCollect', SESSION_MESSAGE_COLLECT_SETTING_ID);
+export const HELPER_QUIET_REPORT_SETTING_ANCHOR = HELPER_QUIET_REPORT_SETTING_DECLARATION_V1.anchor;
+
+const leveledSettingDeclarations = [
+  HELPER_QUIET_REPORT_SETTING_DECLARATION_V1,
+  SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1,
+] as const;
+export type LeveledSettingDeclarationV1 = typeof leveledSettingDeclarations[number];
+
+export function readLeveledSettingDeclarationV1(anchor: string): LeveledSettingDeclarationV1 | undefined {
+  return leveledSettingDeclarations.find(setting => setting.anchor === anchor);
+}
 
 export const AnchorSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 export const SettingKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));

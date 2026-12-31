@@ -3,6 +3,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
+import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from './forkCollectHome.testkit';
 
 import type { ForkBackendResolution, ForkSpawnSession } from './forkLifecycleTypes';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -535,14 +536,14 @@ describe('createReplayForkSession', () => {
     expect(spawnSession).not.toHaveBeenCalled();
   });
 
-  it('uses the caller spawn nonce as the replay child tag', async () => {
+  it('uses the caller spawn nonce and forwards the starting Account choice', async () => {
     const spawnSession = vi.fn<ForkSpawnSession>()
       .mockResolvedValue({ type: 'success', sessionId: 'child-session' });
 
-    const result = await createReplayForkSession({
-      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+    const result = await withStartingAccountHome((credentials) => createReplayForkSession({
+      credentials,
       parentSessionId: 'parent-session',
-      parentMetadata: {},
+      parentMetadata: { sessionMessageCollect: sourceAccountCollect },
       directory: '/tmp/parent-worktree',
       effectiveCutoffSeqInclusive: 3,
       spawnNonce: 'fork:stable-nonce',
@@ -557,12 +558,13 @@ describe('createReplayForkSession', () => {
       },
       forkSurface: null,
       spawnSession,
-    });
+    }));
 
     expect(result).toEqual({ ok: true, childSessionId: 'child-session' });
     expect(getOrCreateSessionByTagMock).toHaveBeenCalledWith(expect.objectContaining({
       tag: 'fork:stable-nonce',
     }));
+    expect(getOrCreateSessionByTagMock.mock.calls[0]?.[0].metadata.sessionMessageCollect).toEqual(startingAccountCollect);
     expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
       spawnNonce: 'fork:stable-nonce',
     }));

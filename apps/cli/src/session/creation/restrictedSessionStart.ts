@@ -117,7 +117,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     },
   });
   return prepared.ok ? { ...prepared, readRequesterRoles, requesterAgentReads,
-    readRequesterAccountSettings: async () => (await readOperation()).readSnapshot()?.settings } : prepared;
+    readRequesterAccountSettingsSnapshot: async () => (await readOperation()).readSnapshot() } : prepared;
 }
 
 

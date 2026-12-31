@@ -37,6 +37,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { retireSessionConsumptionAfterAccessChange } from '@/app/api/socket/sessionConsumption';
 import { eventRouter } from '@/app/events/eventRouter';
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
+import { readAdmittedHomeCloudOwnerMetadata } from './homeCloudOwnerMetadata';
 
 import { createHomeCloudTranscriptPort } from './homeCloudTranscriptPort';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
@@ -81,9 +82,11 @@ it.each([
         { accountMode: 'e2ee', guestMode: null },
     ] as const).map(modes => ({ ...providers[0], ...modes, retry: 'models' as const, replaceKey: false })),
     { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true },
+    { ...providers[0], accountMode: 'e2ee' as const, retry: null, replaceKey: false, deferred: true, homeDefaultsUnavailable: true },
+    { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, deferred: true, memberDefaultsUnavailable: true },
     { ...providers[0], accountMode: 'plain' as const, retry: null, replaceKey: false, triggered: true },
-].map(provider => ({ guestMode: null, deferred: false, triggered: false, ending: null, ...provider })))(
-    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered, ending: $ending)', async provider => {
+].map(provider => ({ guestMode: null, deferred: false, triggered: false, ending: null, homeDefaultsUnavailable: false, memberDefaultsUnavailable: false, ...provider })))(
+    'starts $agent on Home ($accountMode, retry: $retry, replaced key: $replaceKey, guest: $guestMode, deferred: $deferred, Task with triggers: $triggered, ending: $ending, unavailable Home defaults: $homeDefaultsUnavailable, unavailable member defaults: $memberDefaultsUnavailable)', async provider => {
     const homeOrigin = 'https://cloud-home.example.test';
     const home = await createLightSqliteHarness({ initAuth: true, initEncrypt: true, initFiles: provider.deferred, tempDirPrefix: 'home-cloud-saved-key-', env: {
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
@@ -295,6 +298,9 @@ it.each([
         const contentKey = resolveAccountContentSecretKey({ type: 'legacy', secret });
         const { id: accountId } = await db.account.create({ data: {
             encryptionMode: provider.accountMode,
+            ...(provider.accountMode === 'plain' ? { settings: JSON.stringify({
+                t: 'plain', v: { sessionMessageCollect: { afterMinutes: 7 } },
+            }) } : {}),
             ...(provider.accountMode === 'e2ee' ? createSignedAccountContentBinding(
                 nacl.box.keyPair.fromSecretKey(contentKey).publicKey, nacl.sign.keyPair.fromSeed(secret)) : {}),
         } });
@@ -482,12 +488,27 @@ it.each([
                 expect(requests).toEqual([]);
                 return;
             }
-            const started = await start();
+            if (provider.memberDefaultsUnavailable) {
+                await db.account.update({ where: { id: accountId }, data: { settings: '' } });
+            }
+            const homeRead = provider.homeDefaultsUnavailable
+                ? vi.spyOn(db.homeGovernancePolicy, 'findUnique').mockRejectedValueOnce(new Error('Home defaults read failed'))
+                : undefined;
+            const started = await start().finally(() => homeRead?.mockRestore());
             expect(JSON.stringify(started).includes(key)).toBe(false);
             expect(started, JSON.stringify({ code: started.ok ? undefined : started.errorCode, refusals }))
                 .toMatchObject({ ok: true, result: { sessionId: expect.any(String) } });
             if (!started.ok) throw new Error(started.errorCode);
             const { sessionId } = started.result as { sessionId: string };
+            const retained = await readAdmittedHomeCloudOwnerMetadata({ sessionId, ownerAccountId: accountId });
+            const defaultsUnavailable = provider.homeDefaultsUnavailable || provider.memberDefaultsUnavailable;
+            expect(retained.ownerEnvelope.v.runtime).toHaveProperty('sessionMessageCollect', {
+                afterMinutes: defaultsUnavailable ? null : provider.accountMode === 'plain' ? 7 : 2,
+            });
+            if (defaultsUnavailable) {
+                expect(started.result).toMatchObject({ initialInput: { status: 'notRequested' } });
+                return;
+            }
             if (provider.deferred) {
                 expect(sessionId).not.toMatch(/^cloud-start-/);
                 expect(started.result).toMatchObject({ initialInput: { status: 'notRequested' } });

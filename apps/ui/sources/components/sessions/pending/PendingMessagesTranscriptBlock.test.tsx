@@ -1430,6 +1430,51 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.headerToggle')).toBeNull();
     });
 
+    describe('messages collected for a resting Session', () => {
+        const waiting = (collectUntilMs: number | undefined) => ({ active: true, presence: 'online', thinking: false,
+            agentState: collectUntilMs === undefined ? {} : { collectUntilMs } });
+        async function renderQueue(ids: readonly string[]) {
+            const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+            return renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+                sessionId: 's1', pendingMessages: ids.map((id, index) => queuedMessage(id, index + 1)), discardedMessages: [] }));
+        }
+        const line = (screen: Awaited<ReturnType<typeof renderQueue>>) => screen.findByTestId('pendingMessages.headerLabel')?.props.children;
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('says how many wait and when they go in, minute by minute, until the time is over', async () => {
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            sessionValue = waiting(Date.now() + 120_000);
+            const screen = await renderQueue(['p1', 'p2', 'p3']);
+            expect(line(screen)).toBe('3 messages waiting, delivered in 2 minutes');
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line(screen)).toBe('3 messages waiting, delivered in 1 minute');
+            // Past the deadline it promises nothing any more: today's counted head stands until the Agent takes them.
+            await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+            expect(line(screen)).toBe(`${t('session.pendingMessages.title')} (3)`);
+            expect(screen.findByTestId('pendingMessages.deliverNow')).toBeNull();
+        });
+
+        it('says it for one message too, which has no counted head otherwise', async () => {
+            sessionValue = waiting(Date.now() + 120_000);
+            expect(line(await renderQueue(['p1']))).toBe('1 message waiting, delivered in 2 minutes');
+        });
+
+        it('delivers them now through the first waiting message', async () => {
+            sessionValue = waiting(Date.now() + 120_000);
+            const screen = await renderQueue(['p1', 'p2']);
+            await screen.pressByTestIdAsync('pendingMessages.deliverNow');
+            await expectSendNowAction({ localId: 'p1', deliveryIntent: 'interrupt_and_send' });
+            expect(pendingWrites).toHaveLength(1);
+        });
+
+        it('leaves the queue as it is when the Session has no time for it', async () => {
+            sessionValue = waiting(undefined);
+            const screen = await renderQueue(['p1', 'p2']);
+            expect(line(screen)).toBe(`${t('session.pendingMessages.title')} (2)`);
+            expect(screen.findByTestId('pendingMessages.deliverNow')).toBeNull();
+        });
+    });
+
     it('lets a lone queued row say it is queued without a counted head over it (design ruling 2026-11-25)', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

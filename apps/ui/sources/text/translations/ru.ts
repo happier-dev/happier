@@ -11873,6 +11873,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
           badgeLabel: ({ count }: { count: number }) =>
             count > 0 ? `Ожидает (+${count})` : "Ожидает",
           updatesWaiting: ({ count }: { count: number }) => count % 10 === 1 && count % 100 !== 11 ? `${count} обновление ждёт следующего хода` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} обновления ждут следующего хода` : `${count} обновлений ждут следующего хода`,
+          collecting: ({ count, when }: { count: number; when: string }) => count % 10 === 1 && count % 100 !== 11 ? `${count} сообщение ждёт, доставка ${when}` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} сообщения ждут, доставка ${when}` : `${count} сообщений ждут, доставка ${when}`,
+          deliverNow: 'Доставить сейчас',
           answerWaitsForComputer: 'Агент получит ответ, когда его компьютер включится',
           answerNoLongerAwaited: 'Не отправлено. Агент перестал ждать этот ответ.',
           answerWaitsForResume: 'Агент получит ответ, когда сеанс будет возобновлён',

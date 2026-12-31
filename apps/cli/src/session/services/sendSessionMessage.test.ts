@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { encryptSessionPayload, openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 
@@ -99,6 +100,65 @@ describe('sendSessionMessage', () => {
         } else {
             expect(admitOnMachine).toHaveBeenCalledExactlyOnceWith(pendingInput, expect.anything());
         }
+    });
+
+    it.each([
+        { name: 'collectable Pending plain input uses the ordinary Action intent', mode: 'plain', kind: 'steer_if_active', waits: true, resting: false },
+        { name: 'collectable Pending E2EE input uses the ordinary Action intent', mode: 'e2ee', kind: 'enqueue', waits: true, resting: false },
+        { name: 'Steer now from another Session starts a resting Session without waiting', mode: 'plain', kind: 'steer_now', waits: false, resting: true },
+        { name: 'collectable Pending never waits on Send now', mode: 'plain', kind: 'send_now', waits: false, resting: false },
+    ] as const)('$name', async ({ mode, kind, waits, resting }) => {
+        const { createSessionRecordFixture, createAccountEncryptionCurrentnessRequestFixture,
+            createEncryptedSessionContentFixture } = await import('@/testkit/backends/sessionFixtures');
+        const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+        const { SessionPendingEnqueueByMachineRequestV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1');
+        const { sendSessionMessage } = await import('./sendSessionMessage');
+        const sessionId = 'c111111111111111111111111';
+        const sourceSessionId = 'c222222222222222222222222';
+        const serverUrl = 'https://collectable-pending.test';
+        const machineKey = new Uint8Array(32).fill(1);
+        const credentials = { token: 'token', encryption: mode === 'e2ee'
+            ? { type: 'dataKey' as const, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey } : null };
+        const session = createSessionRecordFixture({
+            id: sessionId, active: !resting, share: null, latestTurnStatus: 'completed',
+            ...(mode === 'e2ee' ? createEncryptedSessionContentFixture({ sessionId, machineKey,
+                contentRoot: machineKey, keyMadeByAccount: false, metadata: { path: '/repo', machineId: 'machine-session' } })
+                : { encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }),
+                    ownerMetadata: { t: 'plain', v: { v: 1, workspace: { path: '/repo', machineId: 'machine-session' } } } }),
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (String(url).endsWith('/v1/account/encryption/currentness')) {
+                return createAccountEncryptionCurrentnessRequestFixture(credentials)();
+            }
+            if (String(url).endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
+            if (String(url) === `${serverUrl}/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+            throw new Error(`Unexpected Home read: ${String(url)}`);
+        });
+        const localId = 'collectable-pending-input';
+        const admitOnMachine = vi.fn(async (request: unknown) => {
+            SessionPendingEnqueueByMachineRequestV1Schema.parse(request);
+            return { status: 'accepted' as const, localId };
+        });
+        const result = await runWithServerHttpBaseUrl(serverUrl, () => sendSessionMessage({
+            credentials, idOrPrefix: sessionId, message: 'Session input', localId, wait: false, timeoutMs: 10_000,
+            ...(resting ? { targetRunsHere: { stoppedByPerson: false } } : {}),
+            requestedAction: { v: 1, kind }, executionAuthority: 'account_automation',
+            inputAdmission: {
+                request: { v: 1, producer: 'sessionAction',
+                    sourceSession: { sourceSessionId, sourceTurnId: 'source-turn', via: 'action' }, permission: {} },
+                provenance: { v: 1, kind: 'happierSession', sourceSessionId, via: 'action' },
+            },
+            machineAdmissionTransport: admitOnMachine,
+        }));
+        expect(result).toMatchObject({ ok: true, localId });
+        const request = admitOnMachine.mock.calls[0]?.[0];
+        expect(request).toMatchObject({
+            requestedAction: { v: 1, kind: 'enqueue' },
+            content: { t: mode === 'e2ee' ? 'encrypted' : 'plain' },
+            ...(resting ? { resumeWhenAvailable: true } : {}),
+        });
+        if (waits) expect(request).toHaveProperty('mayWait', true);
+        else expect(request).not.toHaveProperty('mayWait');
     });
 
     it('admits causal Session input without an optional caller through its source Machine', async () => {

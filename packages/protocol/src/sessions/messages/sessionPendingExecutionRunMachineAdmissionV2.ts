@@ -160,22 +160,27 @@ export const SessionPendingExecutionRunAcceptedResponseV2Schema = lazyZodSchema(
 }));
 export type SessionPendingExecutionRunAcceptedResponseV2 = z.infer<typeof SessionPendingExecutionRunAcceptedResponseV2Schema>;
 
+const pendingBlockRecipient = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  z.strictObject({ kind: z.literal('foreground') }),
+]));
+
 /** The current publisher supplies registry evidence; the existing Pending lifecycle owns the transition. */
 export const SessionPendingExecutionRunBlockRequestV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
   sessionId: asProtocolZod(SessionIdSchema),
-  recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  recipient: pendingBlockRecipient,
   localId: PendingLocalIdSchema,
   reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal('preparation_pending')]),
   claimUpdatedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
 }).check(z.refine(request => request.reason === 'preparation_pending'
   ? request.claimUpdatedAt !== undefined && request.runtimeIssueV1 === undefined
-  : request.claimUpdatedAt === undefined)));
+  : request.recipient.kind === 'execution_run' && request.claimUpdatedAt === undefined)));
 export type SessionPendingExecutionRunBlockRequestV2 = z.infer<typeof SessionPendingExecutionRunBlockRequestV2Schema>;
 export const SessionPendingExecutionRunBlockResponseV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
-  recipient: ParticipantExecutionRunRecipientRoutingIdentityV1Schema,
+  recipient: pendingBlockRecipient,
   localId: PendingLocalIdSchema,
   result: z.union([
     z.strictObject({ ok: z.literal(true), didUpdate: z.boolean(), ...pendingCounts }),

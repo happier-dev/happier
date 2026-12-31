@@ -31,7 +31,11 @@ import { readMachineIsolationSnapshotFromMetadataV1 } from '@happier-dev/protoco
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { mergeSessionTeamCredentialBindingIntents, readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
-import { resolveManagedAgentSandbox } from '@happier-dev/protocol/teams/managedDefaults';
+import {
+    buildManagedSessionDefaultsContext, projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1,
+    resolveManagedAgentSandbox, resolveSessionBirthSettingsV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
+import { settingsParse } from '@/sync/domains/settings/settings';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
@@ -488,8 +492,16 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
         ...(input.checkoutCreationDraft ? { checkoutCreationDraft: input.checkoutCreationDraft } : {}),
         ...(input.sideChatUiRouteV1 ? { sideChatUiRouteV1: input.sideChatUiRouteV1 } : {}),
     } });
-    const accountSettings = await account.readSettings();
+    const defaults = args.context?.sessionCreationDefaults;
+    const rawSettings = !defaults ? (await account.readRawSettingsSnapshot()).raw : undefined;
+    const accountSettings = rawSettings ? settingsParse(rawSettings) : await account.readSettings();
     account.assertCurrent();
+    const collect = defaults?.sessionMessageCollect !== null
+        ? projectSessionMessageCollectBirthV1(defaults?.sessionMessageCollect ?? resolveSessionBirthSettingsV1(
+            defaults?.context ?? buildManagedSessionDefaultsContext({
+                memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(rawSettings) },
+            })).sessionMessageCollect)
+        : undefined;
     const metadata = buildCommittedLaunchMetadata({ options: {
         machineId: input.executionTarget.machineId, sessionCreationCorrespondence: correspondence, manager: input.manager,
         identity: input.identity, memoryEnabled: input.memoryEnabled, approvalProfileId: input.approvalProfileId,
@@ -499,7 +511,7 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             ? buildSessionConfigOptionOverridesFromServerStart(input.configuration) ?? undefined : undefined,
         capabilitySelection: input.capabilitySelection, allowedTools: input.allowedTools,
         unlistedTools: input.unlistedTools, workspaceWrites: args.context?.workspaceWrites, nativeSandbox,
-        authoringOrigin: input.authoringOrigin, teamCredentialBindings,
+        authoringOrigin: input.authoringOrigin, teamCredentialBindings, sessionMessageCollect: collect,
     }, ...(input.directory.kind === 'path' ? { directory: input.directory.path } : {}),
         agentModeId: input.agentModeId, accountSettings,
         materializationIdentity: generateConnectedServiceMaterializationIdentityV1({ randomBytes }) });

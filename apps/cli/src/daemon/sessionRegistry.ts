@@ -24,6 +24,7 @@ import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/s
 import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RetainedRestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
+import { SessionMessageCollectBirthV1Schema } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
@@ -113,7 +114,8 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
     teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
   })),
-  // What limits the start: its person's own settings don't open on this Machine. Null sets no limit; a missing value counts as the stricter one.
+  // The requester's start limits stay with the Session because its Account settings don't open here.
+  // Birth settings keep their chosen values, including explicit Off and Never.
   limits: z.optional(z.strictObject({
     allowedTools: z._default(z.nullable(z.readonly(z.array(z.string()))), []),
     unlistedTools: z._default(z.nullable(z.enum(['ask', 'deny'])), 'deny'),
@@ -121,6 +123,8 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
     workspaceWrites: z._default(z.nullable(z.enum(['allow', 'deny'])), 'deny'),
     approvalProfileId: z._default(z.nullable(ApprovalProfileIdV1Schema), READ_ONLY_APPROVAL_PROFILE_ID),
     approvalProfileTeamOrGroupDerived: z._default(z.nullable(z.boolean()), true),
+    sessionMessageCollect: z.optional(SessionMessageCollectBirthV1Schema),
+    tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   })),
 }));
 

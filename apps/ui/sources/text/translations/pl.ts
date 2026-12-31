@@ -11162,6 +11162,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `Oczekujące (+${count})` : "Oczekujące",
         updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 aktualizacja czeka na następną turę' : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} aktualizacje czekają na następną turę` : `${count} aktualizacji czeka na następną turę`,
+        collecting: ({ count, when }: { count: number; when: string }) => count === 1 ? `1 wiadomość czeka, dostarczenie ${when}` : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? `${count} wiadomości czekają, dostarczenie ${when}` : `${count} wiadomości czeka, dostarczenie ${when}`,
+        deliverNow: 'Dostarcz teraz',
         answerWaitsForComputer: 'Agent otrzyma ją, gdy jego komputer się włączy',
         answerNoLongerAwaited: 'Nie wysłano. Agent przestał czekać na tę odpowiedź.',
         answerWaitsForResume: 'Agent otrzyma ją, gdy sesja zostanie wznowiona',

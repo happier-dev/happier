@@ -112,6 +112,9 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { usePendingCollectMinutes } from './usePendingCollectMinutes';
+import { formatRelativeTimeOrAbsolute } from '@/utils/time/formatShortRelativeTime';
 import { getModelImageInputFailureLabelKey } from './sessionInputFailureLabel';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
@@ -492,7 +495,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const notifyLayoutMutation = useTranscriptRowLayoutMutation();
     // Local materialization can unfold notices, and a stated reason can wrap, without a new queue item/signature.
     // Reuse the row shell's content-change owner to release its reservation before the new natural layout lands.
-    const localFoldKey = JSON.stringify([pendingPresentation.foldKey,
+    // Messages from other Sessions wait together for a resting Session until its Home's deadline.
+    const collectUntilMs = !props.recipient && ownsQueueNotice && typeof session?.agentState?.collectUntilMs === 'number'
+        ? session.agentState.collectUntilMs : null;
+    const collectMinutes = usePendingCollectMinutes(collectUntilMs);
+    const waitingRows = pendingPresentation.rows.filter(row => visiblePendingMessageIds.has(row.message.id)
+        && (row.visualState.kind === 'queued' || row.visualState.kind === 'delivering'));
+    const collectingLabel = collectUntilMs !== null && collectMinutes !== null && waitingRows.length > 0
+        ? t('session.pendingMessages.collecting', { count: waitingRows.length,
+            when: formatRelativeTimeOrAbsolute(collectUntilMs, collectMinutes, 'minute') })
+        : null;
+    const localFoldKey = JSON.stringify([pendingPresentation.foldKey, collectingLabel !== null,
         pendingPresentation.shownRows.filter(row => row.statesBlockedReason).map(row => row.message.id)]);
     const previousLocalFoldKey = React.useRef(localFoldKey);
     React.useLayoutEffect(() => {
@@ -1746,16 +1759,17 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     // The section counts what it holds: the queue may continue in another section further down.
     const retainedFailureOnly = displayedDiscarded.length > 0 && displayedDiscarded.every(isRetainedSendFailure);
     const retainedTitle = retainedFailureOnly ? t('session.pendingMessages.discarded.failedTitle') : t('session.pendingMessages.discarded.title');
-    const headerLabel = visiblePendingMessageIds.size > 0
+    const headerLabel = collectingLabel ?? (visiblePendingMessageIds.size > 0
         ? `${t('session.pendingMessages.title')} (${visiblePendingMessageIds.size})`
-        : retainedTitle;
+        : retainedTitle);
     // A lone queued row right under the head already says it is queued: the counted head would say it twice
     // (design ruling 2026-11-25). The inset keeps its height, so the block and its size estimate do not change.
-    const headStatedByRow = visiblePendingMessageIds.size === 1 && discardedCount === 0
+    const headStatedByRow = collectingLabel === null && visiblePendingMessageIds.size === 1 && discardedCount === 0
         && !canExpandPendingQueue && !showNonSteerableNotice;
     const clampedViewportHeightPx = effectiveScrollContentHeightPx > 0
         ? Math.max(1, Math.min(effectiveScrollContentHeightPx, maxHeight))
         : undefined;
+    const firstWaiting = waitingRows[0];
 
     return (
         <View testID="pendingMessages.block" style={styles.messageContainer} renderToHardwareTextureAndroid={true}>
@@ -1763,7 +1777,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                 <View style={styles.userMessageContainer}>
                     <View style={constrainedRowStyle}>
                         {/* The header sits in the queue's top inset, so the send crossover keeps its geometry. */}
-                        <View style={styles.queueTopInset}>
+                        <View style={collectingLabel === null ? styles.queueTopInset : styles.collectingLine}>
                             {headStatedByRow ? null : <TranscriptSeparatorRow
                                 iconName="clock"
                                 title={headerLabel}
@@ -1779,6 +1793,25 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 rightAccessory={canExpandPendingQueue ? (
                                     <Icon name={isQueueExpanded ? 'caret-down' : 'caret-up'} size={14} color={theme.colors.text.secondary} />
                                 ) : null}
+                                // The first message takes the others along: the Home hands them over together.
+                                action={collectingLabel !== null && firstWaiting && canManageQueue ? (
+                                    <RoundButton
+                                        testID="pendingMessages.deliverNow"
+                                        size="small"
+                                        display="secondary"
+                                        title={t('session.pendingMessages.deliverNow')}
+                                        loading={materializingLocalIds.has(getPendingMaterializingKey(firstWaiting.message))}
+                                        disabled={firstWaiting.visualState.kind !== 'queued'}
+                                        onPress={() => { void handleSendNow(firstWaiting.message); }}
+                                    />
+                                ) : null}
+                                rules={collectingLabel !== null && phone ? 'none' : 'default'}
+                                titleContent={collectingLabel === null ? undefined : (
+                                    <Text testID="pendingMessages.headerLabel" numberOfLines={2}
+                                        style={[styles.collectingLabel, { color: theme.colors.text.secondary }]}>
+                                        {collectingLabel}
+                                    </Text>
+                                )}
                                 padding="none"
                                 chipChrome="minimal"
                             />}
@@ -2093,6 +2126,15 @@ const styles = StyleSheet.create((theme) => ({
     queueTopInset: {
         height: PENDING_QUEUE_TOP_INSET_PX,
         justifyContent: 'center',
+    },
+    // The same line with a button in it: 6 above, and with the scroll box's own top padding 16 below.
+    collectingLine: {
+        marginTop: 6,
+        marginBottom: 16 - PENDING_QUEUE_SCROLL_PADDING_TOP_PX,
+    },
+    collectingLabel: {
+        ...Typography.variant('meta'),
+        ...(Platform.OS === 'web' ? { textWrap: 'balance' as const } : null),
     },
     // The run takes the scroll box's top padding above it and leaves the row gap to the message it waits for
     // (machine-pick-1204 group G: previous reply → run 22, run → message 8).

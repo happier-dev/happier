@@ -265,12 +265,29 @@ beforeEach(async () => {
 });
 afterEach(async () => { account?.dispose(); account = null; vi.useRealTimers(); await homes.reset(); });
 
-it('uploads a draft picture only after the encrypted Account has allowed a plain Home Start', async () => {
+it('uploads a draft picture after encrypted Account consent', async () => {
     const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
     const { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1');
     const { SHARED_SAVED_SECRET_ACTION_PATHS_V1 } = await import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1');
     const { executeAccountHomeCloudAction } = await import('./externalActionAccountTransport');
-    const captured = await captureEncryptedActionHome(new Uint8Array(32).fill(41));
+    const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+    const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const secret = new Uint8Array(32).fill(41);
+    const captured = await captureEncryptedActionHome(secret, 1);
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        serverIdentity: { serverIdentityId: binding.serverIdentityId },
+    } });
+    homes.answer(serverId, 'GET /v1/features', { body: features });
+    homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
+    deleteServerFeaturesSnapshot({ serverId });
+    homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 7, content: {
+        t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+            kind: 'account_settings', randomBytes: getRandomBytes,
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+            material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+            payload: { sessionMessageCollect: { afterMinutes: null } },
+        }),
+    } } });
     const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cursor-profile' };
     const creationKey = SessionCreationKeyV1Schema.parse('picture-start');
     const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1]);
@@ -279,6 +296,7 @@ it('uploads a draft picture only after the encrypted Account has allowed a plain
     const consentPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1[SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
     const startPath = '/v1/actions/' + SESSION_SPAWN_NEW_ACTION_ID_V1;
     let allowed = false;
+    let receivedStartInput: unknown;
     homes.answer(serverId, consentPath, { select: input => {
         expect(input).toMatchObject({ purpose: 'cloud_session', ref });
         return { body: { resources: [], ...(allowed ? { cloudSelection: 'ready' } : {}) } };
@@ -291,6 +309,7 @@ it('uploads a draft picture only after the encrypted Account has allowed a plain
     homes.answer(serverId, startPath, { select: body => {
         const { requestId, input } = ExternalActionRequestEnvelopeV1Schema.parse(body);
         expect(input).toMatchObject({ creationKey, homePictureUploadIds: [uploadId] });
+        receivedStartInput = input;
         return { body: { v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, execution: { ok: true, result: {
             type: 'success', disposition: 'created', sessionId: 'new-cursor-session',
             executionTarget: { kind: 'home', homeId: binding.serverIdentityId }, organizationPlacement: { sectionId: null, tagIds: [] },
@@ -317,6 +336,7 @@ it('uploads a draft picture only after the encrypted Account has allowed a plain
     allowed = true;
     await expect(start()).resolves.toMatchObject({ ok: true, result: { initialInput: { status: 'accepted' } } });
     expect(startRequests()).toEqual([consentPath, consentPath, picturePath, startPath]);
+    expect(receivedStartInput).toHaveProperty('sessionMessageCollect', { afterMinutes: null });
 });
 
 const encryptedHomeUrl = 'https://encrypted-action.test';
@@ -1591,6 +1611,17 @@ describe('captured Account Action response decoding', () => {
         const actionPath = `/v1/actions/${actionId}`;
         let accessClass: 'restricted' | 'full' = 'restricted';
         const noticeWrites: unknown[] = [];
+        let scopedCollect: unknown;
+        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        deleteServerFeaturesSnapshot({ serverId });
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: binding.serverIdentityId },
+        } });
+        homes.answer(serverId, 'GET /v1/features', { body: features });
+        homes.answer(serverId, 'GET /v1/features/authenticated', { body: features });
+        homes.answer(serverId, 'GET /v2/account/settings', { body: { version: 7, content: {
+            t: 'plain', v: { sessionMessageCollect: { afterMinutes: 7 } },
+        } } });
         retirePresentationNotice();
         onTestFinished(() => retirePresentationNotice());
         homes.answer(serverId, 'POST /v1/kv', { select: body => {
@@ -1622,7 +1653,11 @@ describe('captured Account Action response decoding', () => {
                 purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
                 installationXWing: installationXWingFixture(installation.secretKey) });
             const moved = executionAuthorization?.binding.movesSession;
-            if (moved) expect(envelope).not.toHaveProperty('startValues.recap');
+            if (envelope.requestId === 'restricted-spawn') scopedCollect = (envelope.v === 1 ? envelope.startValues : undefined)?.sessionMessageCollect;
+            if (moved) {
+                expect(envelope).not.toHaveProperty('startValues.recap');
+                expect(envelope).not.toHaveProperty('startValues.sessionMessageCollect');
+            }
             if (executionAuthorization?.binding.restrictedTarget) expect(opened).toBeNull();
             else expect(opened).toMatchObject({ token: createOtherComputerSignInTokenForTests(account!.accountId, machineId) });
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: executionAuthorization?.binding.restrictedTarget
@@ -1648,6 +1683,7 @@ describe('captured Account Action response decoding', () => {
         });
 
         await expect(run('restricted-spawn')).resolves.toMatchObject({ ok: true, result: { sessionId: 'restricted-session' } });
+        expect(scopedCollect).toEqual({ afterMinutes: 7 });
         expect(noticeWrites).toEqual([]);
         expect(readPresentationNotice()).toBeNull();
 
@@ -6307,8 +6343,13 @@ describe('captured Account Action response decoding', () => {
             surface: 'ui', authority: 'present_user', ...(captureDefaults ? { sessionCreationDefaults } : {}),
         });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { sessionId: 'created-session' } });
-        // The admitted capture also carries the Session's multi-provider pool decision (c6e036f6292): none here.
-        if (captureDefaults) expect(receivedCapture).toEqual({ ...sessionCreationDefaults, multiProviderPool: null });
+        if (captureDefaults) expect(receivedCapture).toEqual({
+            ...sessionCreationDefaults,
+            multiProviderPool: null,
+            sessionMessageCollect: {
+                status: 'available', value: { afterMinutes: 2 }, source: 'default', lock: null, groupConflict: false,
+            },
+        });
         else expect(receivedCapture).toMatchObject({ authoredChoices: {
             executionTarget: input.executionTarget, agentTarget: input.agentTarget,
         } });

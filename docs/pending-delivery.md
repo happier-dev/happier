@@ -114,6 +114,31 @@ record can't tell a slow Action from an App that was closed. Two Apps that send 
 same answer leave one message, also in an encrypted Session, where the Home cannot
 compare the two copies.
 
+## Collecting messages between Sessions (0.3 development)
+
+Home keeps eligible input in the existing Pending queue until the receiving
+Session's collection deadline, counted from the first saved message. The runner
+reads the receiving Session's saved choice on each drain. Off and an unavailable
+choice use ordinary delivery. Session computers mark eligible peer input on
+admission. The mark and the verified sender Account stay in Home's private
+admission data. Follow waits are decided from admitted Follow events and worker
+state. Send now on the first waiting message releases the collection.
+
+Home offers one original per claim and names the exact successor when it can
+join the same turn under the same admitted Account, target and input constraints.
+A person's or urgent message with different admitted rights opens first, and
+the waiting collection follows. The runner applies each original's permission
+ceiling and returns an incompatible successor to Pending before dispatch. A
+withdrawn report is omitted, and reports that exceed the remaining context
+allowance keep their worker order in a later turn. The Session's own background
+results can open a turn while peer messages wait.
+
+The runner arms one timer using the remaining duration from Home and publishes
+its absolute deadline in `agentState.collectUntilMs` until the wait releases.
+An edit that turns Collect Off clears the deadline on the next drain. Steer now
+between Sessions goes through ordinary Session admission immediately and honours
+the receiver's mutes.
+
 ## Native Agent answers during a disconnect (0.3 development)
 
 When a compatible Home cannot reach the Session publisher, it can accept a
@@ -1607,7 +1632,7 @@ managed, it can ask for the start of a Session that Happier itself stopped; see
 - For confirmed stopped or suspended managed compute with queued input and no submitted native effect, **Process when online** remains available even when the retained authorization still says waiting. A Start Ask can lose its live invocation across restart and settle stale without a remaining invocation to report activation failure. Explicit rearming replaces the accepted origin through the same Pending Action; canonical managed-role admission and the existing Action review still decide power. Inactive held rows use this recovery rather than **Send now**; native progress, lost storage and uncertain delivery retain their existing presentations.
 - The server transaction that mutates Pending rows is the only writer of the current activation authorization. The current main-conversation Pending wire accepts `resumeWhenAvailable` (`true` or `false`; enqueue on Homes before V5 takes only `true`) as a mutation command, applies it atomically to the existing Session authorization, and never persists it as a second row-level desired state. Execution-run-targeted input cannot author this Session activation command.
 - Explicit `steer_now` requests authorize runtime activation like `send_now`, unless the mutation sets `resumeWhenAvailable: false`. Inactive and offline composer submission preserves that explicit choice and its non-interrupting delivery action. Ordinary `enqueue` and conditional `steer_if_active` requests need an explicit resume authorization. Existing admission, managed-wake policy, and person-Stop holds still apply.
-- Receiver-controlled Session input, including causal Session Actions, rejects explicit `steer_now` before creating a Pending row. The typed cause is `steering_unavailable`. Ordinary sends continue through the receiver's delivery policy.
+- A causal Session Action addressed to another Session uses ordinary receiver-controlled admission for `steer_now`. It bypasses collection, can wake the resting Session, and follows the receiver's delivery policy. Exact Run steering and other receiver-controlled inputs continue to return `steering_unavailable` where explicit steering is unsupported.
 - A person can restart a person-stopped Session through Resume or explicit Send, including an exact host-confirmed plugin Send. In 0.3 development, an Agent acting for the Session owner can use `session.pending.sendNow` with `deliveryIntent: deliver_and_resume` and the exact queued `localId`. The Action follows its existing approval policy. The message stays held while approval is pending. Approving replays delivery of the exact queued message. The daemon compares the row's original queue time with the current Stop and preserves a later Stop as `held_by_person`. The original Pending row retains its identity and content.
 - A person's **Deliver and resume** on a blocked message first sets it to `send_now` with `resumeWhenAvailable: false` through `session.pending.action.set`, which takes the block off, and then resumes the Session. If the first step fails, the App says so and starts nothing.
 - UI recovery and Agent/MCP/CLI callers share `session.pending.action.set` (`session pending action set` in the CLI). It updates the exact `sessionId`/`localId` through that existing PATCH owner, preserving `requestedAction` when explicitly rearming with `resumeWhenAvailable: true`. The Action uses the ordinary approval policy; unattended managed wake uses canonical managed-role admission and its existing policy Ask. Reset holds retain their separate witnessed reset-start Action.

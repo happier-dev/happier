@@ -240,6 +240,23 @@ export async function readSessionFinishedTurnsInTx(
     return finished;
 }
 
+function isWorkingManagedSession(projected: ReturnType<typeof projectReportOperational>): boolean {
+    return !projected.stalled && (projected.runtime.working || projected.runtime.backgroundActive);
+}
+
+/** Live work across the lead's current manager relations, using the same lifecycle as Follow. */
+export async function readManagedSessionWorkInTx(tx: Tx, managerSessionId: string, nowMs: number): Promise<Map<string, boolean>> {
+    const edges = await tx.sessionFollowEdge.findMany({
+        where: { relation: 'manager', destinationSessionId: managerSessionId },
+        select: { sourceSession: { select: REPORT_SESSION_SELECT } },
+    });
+    const workers = new Map<string, boolean>();
+    for (const { sourceSession } of edges) {
+        if (sourceSession) workers.set(sourceSession.id, isWorkingManagedSession(projectReportOperational(sourceSession, nowMs)));
+    }
+    return workers;
+}
+
 function projectFinishedTurn(
     session: FinishedTurnRow,
     workers: readonly FinishedTurnWorker[],
@@ -253,7 +270,7 @@ function projectFinishedTurn(
         if (recovering && worker.active && worker.runtimeActivityScheduledWake !== null
             && !SessionRuntimeScheduledWakeSchema.safeParse(worker.runtimeActivityScheduledWake).data?.outcome) return true;
         const projected = projectReportOperational(worker, nowMs);
-        if (!projected.stalled && (projected.runtime.working || projected.runtime.backgroundActive)) return true;
+        if (isWorkingManagedSession(projected)) return true;
         if (session.active && worker.originKind === 'session'
             && isSessionAwarenessTurnFinishedV1(projected.lifecycle.latestTurnStatus, projected.operational)
             && (edge.deliveredTurnId !== worker.latestTurnId || edge.deliveredTurnStatus !== 'completed')) {

@@ -1,4 +1,10 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    projectSessionMessageCollectBirthV1, projectStoredAccountLeveledSettingsV1,
+    resolveSessionBirthSettingsV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
+import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { isModelRefGrantedV1, isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { readAccountSettingValueForBackendTarget } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -12,6 +18,7 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import { hasSessionInputContentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAuthoringV1';
 import type { SessionSpawnNewHomeActionSuccessV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import { readHomeGovernancePolicy } from '@/app/home/governance/governancePolicy';
 import { retireUnboundHomeSessionInputPictures } from '@/app/session/inputPictures/homeSessionInputPictures';
 import { projectPendingInputAdmissionResult } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
@@ -81,6 +88,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         || !retained.ownerEnvelope.v.runtime?.cloudBrokerStartOperationId)) {
         throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
     }
+    const sessionMessageCollect = existing ? undefined : await resolveFreshSessionCollect();
     const scope = { kind: 'creation' as const, creationKey: identity.creationKey };
     if (!input.deferInitialInput) {
         await retireUnboundHomeSessionInputPictures({
@@ -114,7 +122,7 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
             preparedSessionId: brokerProof?.requester.sessionId ?? undefined,
             brokerStart: brokerProof && { operationId: brokerProof.operationId, expiresAt: brokerProof.expiresAt,
                 localId: buildSessionSpawnInitialInputLocalIdV1(identity) },
-            accountSettings: params.accountSettings ?? undefined,
+            accountSettings: params.accountSettings ?? undefined, sessionMessageCollect,
             birth: {
                 ...encryptionPolicy,
                 accountId: requester.accountId, tag: identity.sessionCreationTag, accountEncryptionMode: params.accountEncryptionMode,
@@ -137,6 +145,29 @@ export async function commitAdmittedHomeCloudStart(params: Readonly<{
         return { kind: 'created', birth, initialInput, prepared } as const;
     } finally {
         if (!retainPrepared) await prepared?.agent.dispose().catch(reportCleanupFailure);
+    }
+
+    async function resolveFreshSessionCollect() {
+        const defaultsUnavailable = {
+            ok: false, errorCode: 'defaults_unavailable', error: 'defaults_unavailable', effectAttempted: false,
+        } as const;
+        const home = await readHomeGovernancePolicy().then(
+            policy => ({ defaults: policy.sessionDefaults, failure: undefined }),
+            (error: unknown) => ({ defaults: undefined, failure: parseActionExecuteFailure(error) ?? defaultsUnavailable }),
+        );
+        const { accountEncryptionMode, accountSettings } = params;
+        const settings = accountEncryptionMode === 'plain'
+            ? projectStoredAccountLeveledSettingsV1(accountSettings ?? undefined)
+            : input.sessionMessageCollect && { [SESSION_MESSAGE_COLLECT_SETTING_ID]: input.sessionMessageCollect };
+        const choice = resolveSessionBirthSettingsV1({
+            homeDefaults: home.defaults,
+            memberDefaults: { settings },
+            readFailures: {
+                home: home.failure,
+                member: accountEncryptionMode === 'plain' && accountSettings === null ? defaultsUnavailable : undefined,
+            },
+        }).sessionMessageCollect;
+        return projectSessionMessageCollectBirthV1(choice);
     }
 
     async function prepareNewSession() {

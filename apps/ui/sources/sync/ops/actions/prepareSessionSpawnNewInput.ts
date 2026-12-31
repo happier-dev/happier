@@ -2,7 +2,8 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { readSessionSpawnConfigurationSource } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadManagedSessionDefaultsContextV1, readWorkspaceProjectLocalCheckoutV1, type ManagedSessionDefaultsContextLoaderV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults, retainSessionBirthSettingHoldV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { projectStoredAccountLeveledSettingsV1, SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -25,6 +26,8 @@ type PreparationPorts = Readonly<{
     createLoader(context: ActionExecutorContext): ManagedSessionDefaultsContextLoaderV1;
     readSettings(): Promise<Settings>;
     readRawSettings?: () => Promise<Readonly<Record<string, unknown>>>;
+    /** Raw Account settings already opened during Action admission. */
+    capturedRawSettings?: Readonly<Record<string, unknown>>;
     readDefaultSubagentsCrewId?: () => Settings['defaultSubagentsCrewId'];
     /** A Project's name as this device lists it. */
     readProjectTitle?: (project: QualifiedProjectKeyV1) => string | null;
@@ -56,7 +59,14 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ports.readSettings(), ports.readRawSettings?.(),
         ]);
         const loader = retained || (captured && !request.fixCheckout) ? undefined : ports.createLoader(context);
-        const loaded = captured ?? (!loader ? { context: buildManagedSessionDefaultsContext({}), unavailableDefaults: undefined }
+        const loaded = captured ?? (!loader ? {
+            context: buildManagedSessionDefaultsContext({
+                memberDefaults: { settings: projectStoredAccountLeveledSettingsV1(
+                    ports.capturedRawSettings, [SESSION_MESSAGE_COLLECT_SETTING_ID],
+                ) },
+            }),
+            unavailableDefaults: undefined,
+        }
             : await loadManagedSessionDefaultsContextV1({ ...request.projectContext, primaryTeamId: request.primaryTeamId,
                 sharedTeamIds: [...new Set(request.initialAccess?.grants.flatMap(({ subject }) =>
                     subject.kind === 'account' ? [] : [subject.teamId]))],
@@ -112,6 +122,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             : captureSessionSpawnMultiProviderPoolV1(input, settings ?? (!retained ? ports.readMultiProviderPoolSettings?.() : null));
         if (multiProviderPool === undefined) return unavailable('multi_provider_pool_unavailable');
         const defaults = { context: defaultsContext, authoredChoices, multiProviderPool,
+            ...(captured?.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: captured.sessionMessageCollect }),
             ...(loaded.unavailableDefaults ? { unavailableDefaults: loaded.unavailableDefaults } : {}),
             ...(managedPresetAcquisition ? { managedPresetAcquisition } : {}),
             ...(managedPresetControllerAccess ? { managedPresetControllerAccess } : {}) };
@@ -155,6 +166,7 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             } : {}),
             ...(modelSelection ? { modelSelection } : {}),
             setupConnectedServiceFacts,
+            admittedSessionMessageCollect: captured?.sessionMessageCollect,
             selectedTarget: target, accountTarget: target,
             member: { memberDefaults: defaultsContext.memberDefaults, memberApprovalProfileSource: defaultsContext.memberApprovalProfileSource },
         });
@@ -179,6 +191,10 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...(connectedServices ? { connectedServices } : {}),
         });
         context.onSessionCreationPrepared?.({ agentTarget: exact.agentTarget, executionTarget: exact.executionTarget });
-        return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { ...defaults, startProvenance: selection.provenance } };
+        const unavailableDefaults = retainSessionBirthSettingHoldV1(defaults.unavailableDefaults, selection.sessionMessageCollect);
+        return { input: projectSessionSpawnNewActionInputV2(exact), defaults: { ...defaults,
+            ...(unavailableDefaults ? { unavailableDefaults } : {}),
+            sessionMessageCollect: selection.sessionMessageCollect,
+            startProvenance: selection.provenance } };
     };
 }

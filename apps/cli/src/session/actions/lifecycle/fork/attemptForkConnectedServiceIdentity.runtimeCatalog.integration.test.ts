@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { sourceAccountCollect, startingAccountCollect, withStartingAccountHome } from './forkCollectHome.testkit';
 
 import type {
   ForkBackendResolution,
@@ -181,7 +182,7 @@ describe('fork connected-service child materialization identity', () => {
     mocks.materializeConfiguredAcpEnvironment.mockReturnValue({ env: {}, secretValues: [] });
   });
 
-  it('adds a fresh child identity to provider-native fork spawn options and metadata', async () => {
+  it('uses a fresh identity and the starting Account choice for a provider-native child', async () => {
     const fork = vi.fn().mockResolvedValue({
       providerSessionId: OPAQUE_FORKED_PROVIDER_SESSION_ID,
       launch: {},
@@ -191,9 +192,9 @@ describe('fork connected-service child materialization identity', () => {
 
     const input = {
       route: 'surface' as const,
-      credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
       parentSessionId: 'parent-session',
       parentMetadata: {
+        sessionMessageCollect: sourceAccountCollect,
         connectedServiceMaterializationIdentityV1: PARENT_MATERIALIZATION_IDENTITY,
       },
       directory: '/tmp/project',
@@ -206,11 +207,12 @@ describe('fork connected-service child materialization identity', () => {
       spawnSession,
       stopSession: vi.fn(),
     };
-    const result = await attemptSurfaceNativeFork(input);
+    const result = await withStartingAccountHome((credentials) => attemptSurfaceNativeFork({ ...input, credentials }));
 
     const spawnIdentity = spawnSession.mock.calls[0]?.[0].connectedServiceMaterializationIdentityV1;
     const updatedMetadata = readUpdatedMetadata();
     expect(result).toEqual({ ok: true, childSessionId: 'child-native' });
+    expect(spawnSession.mock.calls[0]?.[0].sessionMessageCollect).toEqual(startingAccountCollect);
     expect(fork).toHaveBeenCalledWith({
       parentSessionId: 'parent-session',
       parentMetadata: {},

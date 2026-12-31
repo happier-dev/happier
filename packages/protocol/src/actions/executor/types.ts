@@ -1370,6 +1370,8 @@ export type ActionExecutorContext = Readonly<{
     context: import('../../teams/managedDefaults.js').ManagedSessionDefaultsContext;
     quietReport?: import('../../teams/managedDefaults.js').LeveledSettingDecisionV1<
       import('../../teams/leveledSettingsV1.js').LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
+    /** Null records a start previously admitted without a Collect decision. */
+    sessionMessageCollect?: import('../../teams/managedDefaults.js').SessionMessageCollectDecisionV1 | null;
     defaultPermissionMode?: SessionSpawnNewInputV2['permissionMode'];
     startProvenance?: import('../../sessions/creation/sessionStartProvenanceV1.js').SessionStartProvenanceV1;
     multiProviderPool?: import('../../connect/multiProviderPoolV1.js').MultiProviderPoolV1 | null;

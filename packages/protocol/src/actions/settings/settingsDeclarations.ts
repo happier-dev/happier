@@ -1,7 +1,10 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationOperationInputV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
-export * from './leveledSettingsDeclarationAction.js';
-export { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
+import {
+  executeLeveledHomeSetting, executeLeveledProjectSetting,
+  type LeveledSettingActionParams, type LeveledSettingRevision, type LeveledSettingTarget,
+} from './leveledSettingsDeclarationAction.js';
+import { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';
@@ -15,6 +18,20 @@ import type { SettingNumberDisplayV1 } from './settingNumberDisplay.js';
 import { lazyActionSpecArray, memoizeActionSpecValue } from '../lazyActionSpecValue.js';
 import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readAppDestinationKeyboardCommandId, readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from './keyboardCommandMetadata.js';
+
+export * from './leveledSettingsDeclarationAction.js';
+export { readLeveledSettingDeclarationV1 } from '../settingsDeclarationGetInputV1.js';
+
+export function executeLeveledSettingAtTarget(params: LeveledSettingActionParams & Readonly<{
+  target: LeveledSettingTarget;
+  expectedRevision?: LeveledSettingRevision;
+}>) {
+  const { target } = params;
+  if (target.kind === 'project') return executeLeveledProjectSetting({ ...params, target });
+  const expectedRevision = typeof params.expectedRevision === 'number' ? params.expectedRevision : undefined;
+  if (target.kind === 'home') return executeLeveledHomeSetting({ ...params, expectedRevision });
+  return executeLeveledTeamSettingDeclaration({ ...params, target, expectedRevision });
+}
 
 export type PortableSettingStorageV1 = Readonly<{
   scope: 'account' | 'local' | 'home' | 'team' | 'project';

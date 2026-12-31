@@ -7396,6 +7396,24 @@ export class ApiSessionClient extends EventEmitter {
         this.blockedPendingProviderInputLocalIds.delete(localId);
     }
 
+    /** Return the exact foreground claim without a native effect. */
+    async returnInputForPreparation(localId: string, claimUpdatedAt: number, signal: AbortSignal): Promise<boolean> {
+        if (this.closed || this.providerInputClosing || !this.hasPendingProviderInput(localId)
+            || this.executionRunPendingCustody.has(localId) || this.dispatchedPendingProviderInputLocalIds.has(localId)
+            || this.terminalPendingSettlementLocalIds.has(localId)) return false;
+        const result = await blockPendingExecutionRunDelivery({
+            socket: this.socket, sessionId: this.sessionId, recipient: { kind: 'foreground' },
+            localId, claimUpdatedAt, reason: 'preparation_pending',
+            signal: AbortSignal.any([signal, this.socketAckAbortController.signal]),
+        });
+        this.deletePendingProviderInputLocalState(localId);
+        if (result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
+            this.emit('metadata-updated');
+        }
+        this.emit('pending-provider-input-retired', localId);
+        return true;
+    }
+
     /** Cancel an obsolete, claimed input through the Home before any native effect. */
     async withdrawSessionInputBeforeProviderDispatch(input: Readonly<{ localId: string; signal?: AbortSignal }>): Promise<boolean> {
         const localId = readPendingLocalId(input.localId);
@@ -7506,7 +7524,12 @@ export class ApiSessionClient extends EventEmitter {
      * only when its statuses have yet to be reconciled at the observed Pending version.
      */
     async reconcilePendingProviderInputCustodyBeforeMaterialization(
-        opts?: Readonly<{ beforeClaim?: boolean; pushedPendingVersion?: number; retainedFollowWakeLocalIds?: readonly string[] }>,
+        opts?: Readonly<{
+            beforeClaim?: boolean;
+            pushedPendingVersion?: number;
+            retainedFollowWakeLocalIds?: readonly string[];
+            collectedSessionMessageLocalIds?: readonly string[];
+        }>,
     ): Promise<boolean> {
         if (this.closed) return false;
         // Rejoin witnessed acceptance before interpreting a Pending snapshot.
@@ -7527,7 +7550,10 @@ export class ApiSessionClient extends EventEmitter {
         }
         if (localIds.length === 0) return true;
         const purpose = opts?.beforeClaim === true ? 'claim' : 'reconcile';
-        if (purpose === 'claim' && !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose)) return true;
+        const retainedLocalIds = opts?.collectedSessionMessageLocalIds
+            ? [...opts.retainedFollowWakeLocalIds ?? [], ...opts.collectedSessionMessageLocalIds]
+            : opts?.retainedFollowWakeLocalIds;
+        if (purpose === 'claim' && !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose)) return true;
         // A live baseline and monotonic Pending pushes stay current during a tuple refresh.
         let observedPendingVersion = opts?.pushedPendingVersion;
         if (opts?.beforeClaim && this.isSnapshotCurrentOnThisConnection()) {
@@ -7539,7 +7565,7 @@ export class ApiSessionClient extends EventEmitter {
         const currentAt = this.pendingCustodyStatusesCurrentAt;
         if (observedPendingVersion !== undefined && currentAt !== null && observedPendingVersion <= currentAt.pendingVersion
             && localIds.every(localId => currentAt.localIds.has(localId))) {
-            return !this.hasUnsettledPendingProviderInputCustody(undefined, purpose);
+            return !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose);
         }
 
         try {
@@ -7560,7 +7586,7 @@ export class ApiSessionClient extends EventEmitter {
             });
         }
 
-        return !this.hasUnsettledPendingProviderInputCustody(opts?.retainedFollowWakeLocalIds, purpose);
+        return !this.hasUnsettledPendingProviderInputCustody(retainedLocalIds, purpose);
     }
 
     /**
@@ -7639,11 +7665,11 @@ export class ApiSessionClient extends EventEmitter {
      * the provider queues steers natively and the server claim rule decides whether another may follow.
      */
     private hasUnsettledPendingProviderInputCustody(
-        retainedFollowWakeLocalIds?: readonly string[],
+        retainedLocalIds?: readonly string[],
         purpose: 'claim' | 'reconcile' | 'live_work' = 'live_work',
     ): boolean {
         const retainedContextLocalIds = new Set([
-            ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedFollowWakeLocalIds ?? [],
+            ...this.providerInputConsumer?.readRetainedContextLocalIds?.() ?? [], ...retainedLocalIds ?? [],
         ]);
         return [...this.materializationRuntime.pendingQueueMaterializedLocalIds]
             .some((localId) => (

@@ -604,6 +604,39 @@ describe('managed continuation through the ordinary public Action transport', ()
         }
     });
 
+    it('carries the collection choice to the managed guest', async () => {
+        const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
+        const target = { kind: 'machine' as const, machineId: 'guest' };
+        const decision = { status: 'available', value: { afterMinutes: null }, source: 'member', lock: null, groupConflict: false } as const;
+        const received: ReturnType<typeof openManagedCreationActionCodecV1>[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (url.endsWith('/controller/context')) return {
+                status: 200,
+                data: { requestId: 'creation',
+                    enrollmentInstallation: { machineId: 'guest', ...installationRecipientAnswerFixture(keyPair, 'guest-installation') } },
+            };
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...parent, binding: {
+                ...parent.binding, custodianAccountId: 'account', actionId: 'session.spawn_new', machineId: target.machineId,
+                installationId: 'guest-installation', target,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                managedContinuation: { ...continuation, controller: { machineId: 'controller', installationId: 'installation' },
+                    acquireRequestEnvelopeDigest: parent.binding.requestEnvelopeDigest },
+            } });
+            received.push(openManagedCreationActionCodecV1({ authorization, envelope, machineId: target.machineId,
+                installationId: 'guest-installation', serverIdentityId: 'srv_home',
+                installationXWing: installationXWingFixture(keyPair.secretKey), includeInvocation: true }));
+            return { status: 409, data: { code: 'action_not_admitted', requestId: 'creation' } };
+        });
+        await dispatchManagedSessionStart({ input, continuation, authorization: parent,
+            invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
+                sessionCreationDefaults: { context: {}, authoredChoices: {}, sessionMessageCollect: decision } },
+            installationId: 'installation', privateKey: keyPair.secretKey, serverHttpBaseUrl: 'https://home.example' });
+        expect(received[0]?.invocation?.sessionCreationDefaults).toEqual({
+            context: {}, authoredChoices: {}, sessionMessageCollect: decision,
+        });
+    });
+
     it('uses an installation-sealed fresh child codec rather than requester or controller Account material', async () => {
         const parent = { ...root, binding: { ...root.binding, custodianAccountId: 'company', accountEncryptionMode: 'plain' as const } };
         let delivered: unknown;

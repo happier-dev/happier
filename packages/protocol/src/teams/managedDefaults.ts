@@ -12,7 +12,8 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV
 import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '../projects/projectSessionDefaultsV1.js';
 import type { MachineIsolationPolicyV1, MachineIsolationV1 } from '../machines/machineIsolationV1.js';
 import type { SessionPlacementSelectionV1, SessionSpawnPresetPlacementV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
-import { LEVELED_SETTINGS_V1, LeveledSettingChoicesV1Schema, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID,
+  LeveledSettingChoicesV1Schema, type SessionMessageCollectV1, type SessionMessageCollectBirthV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1, type LeveledSettingIdV1,
   type LeveledSettingValueV1 } from './leveledSettingsV1.js';
 import { ManagedConnectedServiceDefaultV1Schema, ManagedSessionDefaultsV1Schema,
   type ManagedConnectedServiceDefaultV1, type ManagedSessionDefaultsV1, type ManagedSessionPlacementV1,
@@ -151,12 +152,11 @@ function leveledSettingDecisionBasisV1() {
   };
 }
 
-export const AvailableHelperQuietReportV1Schema = lazyZodSchema(() => z.strictObject({
-  ...leveledSettingDecisionBasisV1(),
-  value: LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema,
-}));
+function availableLeveledSettingV1Schema<Value extends z.ZodMiniType>(value: Value) {
+  return z.strictObject({ ...leveledSettingDecisionBasisV1(), value });
+}
 
-function unappliedHelperQuietReportArmsV1() {
+function unappliedLeveledSettingArmsV1() {
   const basis = leveledSettingDecisionBasisV1();
   return [
     z.strictObject({ ...basis, status: z.literal('repair_required') }),
@@ -164,16 +164,56 @@ function unappliedHelperQuietReportArmsV1() {
   ] as const;
 }
 
-/** The prepared quiet choice crosses the existing private Session-start boundary. */
-export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.extend(AvailableHelperQuietReportV1Schema, { status: z.literal('available') }),
-  ...unappliedHelperQuietReportArmsV1(),
+function privateLeveledSettingDecisionV1Schema<Value extends z.ZodMiniType>(
+  available: ReturnType<typeof availableLeveledSettingV1Schema<Value>>,
+) {
+  return z.discriminatedUnion('status', [
+    z.extend(available, { status: z.literal('available') }),
+    ...unappliedLeveledSettingArmsV1(),
+  ]);
+}
+
+const AvailableHelperQuietReportV1Schema = lazyZodSchema(() =>
+  availableLeveledSettingV1Schema(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema));
+const AvailableSessionMessageCollectV1Schema = lazyZodSchema(() =>
+  availableLeveledSettingV1Schema(LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID].schema));
+
+export const HelperQuietReportDecisionV1Schema = lazyZodSchema(() =>
+  privateLeveledSettingDecisionV1Schema(AvailableHelperQuietReportV1Schema));
+export const SessionMessageCollectDecisionV1Schema = lazyZodSchema(() =>
+  privateLeveledSettingDecisionV1Schema(AvailableSessionMessageCollectV1Schema));
+
+/** The accepted Workflow keeps each choice or the typed reason it could not be applied. */
+export const AcceptedHelperQuietReportV1Schema = lazyZodSchema(() => z.union([
+  AvailableHelperQuietReportV1Schema, ...unappliedLeveledSettingArmsV1(),
+]));
+export const AcceptedSessionMessageCollectV1Schema = lazyZodSchema(() => z.union([
+  z.extend(AvailableSessionMessageCollectV1Schema, { status: z.literal('available') }),
+  ...unappliedLeveledSettingArmsV1(),
 ]));
 
-/** The accepted Workflow keeps a chosen interval or the typed reason it could not be applied. */
-export const AcceptedHelperQuietReportV1Schema = lazyZodSchema(() => z.union([
-  AvailableHelperQuietReportV1Schema, ...unappliedHelperQuietReportArmsV1(),
-]));
+export type SessionMessageCollectDecisionV1 = LeveledSettingDecisionV1<SessionMessageCollectV1>;
+
+type SessionBirthSettingDecisions = Readonly<{
+  quietReport: LeveledSettingDecisionV1<LeveledSettingValueV1<typeof HELPER_QUIET_REPORT_SETTING_ID>>;
+  sessionMessageCollect: SessionMessageCollectDecisionV1;
+}>;
+
+type SessionBirthSettingAdmission = Omit<SessionBirthSettingDecisions, 'sessionMessageCollect'> & Readonly<{
+  sessionMessageCollect: SessionMessageCollectDecisionV1 | null;
+}>;
+
+export function projectSessionMessageCollectBirthV1(decision: SessionMessageCollectDecisionV1): SessionMessageCollectBirthV1;
+export function projectSessionMessageCollectBirthV1(
+  decision: SessionMessageCollectDecisionV1 | null | undefined,
+): SessionMessageCollectBirthV1 | undefined;
+export function projectSessionMessageCollectBirthV1(
+  decision: SessionMessageCollectDecisionV1 | null | undefined,
+): SessionMessageCollectBirthV1 | undefined {
+  if (!decision) return undefined;
+  if (decision.status !== 'available') return { afterMinutes: null };
+  return decision.lock ? { ...decision.value, fixedAtBirth: true } : decision.value;
+}
 
 export function readSessionBirthSettingHoldV1(decision: LeveledSettingDecisionV1<unknown>): ActionExecuteFailure | undefined {
   if (decision.status === 'unavailable') return decision.failure;
@@ -186,11 +226,15 @@ export function readSessionBirthSettingHoldV1(decision: LeveledSettingDecisionV1
 
 export function retainSessionBirthSettingHoldV1(
   failures: readonly ActionExecuteFailure[] | undefined,
-  decision: LeveledSettingDecisionV1<unknown>,
+  ...decisions: readonly (LeveledSettingDecisionV1<unknown> | null | undefined)[]
 ): readonly ActionExecuteFailure[] | undefined {
-  const failure = readSessionBirthSettingHoldV1(decision);
-  return failure && !failures?.some(existing => sameStrictJsonValue(existing, failure))
-    ? [...failures ?? [], failure] : failures;
+  for (const decision of decisions) {
+    const failure = decision && readSessionBirthSettingHoldV1(decision);
+    if (failure && !failures?.some(existing => sameStrictJsonValue(existing, failure))) {
+      failures = [...failures ?? [], failure];
+    }
+  }
+  return failures;
 }
 
 export type ManagedDefaultDecision<T> = Readonly<{
@@ -357,10 +401,11 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
       accountTargetKey?: string;
       member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
-      /** A kept claim supplies only the work settings; placement and routing keep their own context. */
-      quietReportDefaults?: ManagedSessionDefaultsContext;
+      /** Work settings opened by the host from a kept schedule. */
+      birthSettingsDefaults?: ManagedSessionDefaultsContext;
       /** A Workflow has already settled this choice at Run admission. */
-      admittedQuietReport?: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
+      admittedQuietReport?: SessionBirthSettingDecisions['quietReport'];
+      admittedSessionMessageCollect?: SessionBirthSettingAdmission['sessionMessageCollect'];
     }>) => {
       const targetKey = projection.agentTarget.value ? projection.targetKey : completion.accountTargetKey ?? projection.targetKey;
       const earlier = projection.layers.filter(layer => !nearerSourcesV1.some(source => source === layer.source));
@@ -375,13 +420,16 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
           ? { ...layer, defaults: completion.member.memberDefaults ?? null } : layer),
       ];
       const context = { ...input, ...completion.member };
+      const admitted = { quietReport: completion.admittedQuietReport, sessionMessageCollect: completion.admittedSessionMessageCollect };
+      const birthSettings = completion.birthSettingsDefaults
+        ? resolveSessionBirthSettingsV1({
+          ...completion.birthSettingsDefaults,
+          nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })),
+        }, admitted)
+        : decideSessionBirthSettingsV1(context, layers, admitted);
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
-      }, placement),
-        quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
-          ? resolveLeveledSettingV1({ ...completion.quietReportDefaults, id: 'coordinationHelperQuietReport',
-            nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
-          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport')) };
+      }, placement), ...birthSettings };
     },
   };
 }
@@ -477,30 +525,48 @@ function decideLeveledSettingV1<Id extends LeveledSettingIdV1, Placement extends
     : { status: 'repair_required', source, lock, groupConflict };
 }
 
-type ResolveLeveledSettingInputV1 = ManagedSessionDefaultsContext & Readonly<{
+type LeveledSettingResolutionInput = ManagedSessionDefaultsContext & Readonly<{
   nearer?: readonly LeveledSettingNearerLayerV1[];
   inheritBelowProjectScope?: 'personal-project' | 'project';
 }>;
 
-function projectLeveledSettingLayersV1(input: ResolveLeveledSettingInputV1, id: LeveledSettingIdV1) {
-  const scope = LEVELED_SETTINGS_V1[id].scope;
+function projectLeveledSettingLayersV1(input: LeveledSettingResolutionInput, scope: 'job' | 'agent') {
   const nearerChoices = Object.fromEntries(input.nearer?.flatMap(({ source, settings, agentLocal }) =>
     agentLocal && scope === 'job' ? [] : [[source, { settings }]]) ?? []);
   return projectManagedSessionDefaultsLayers({ ...input, agentTargetKey: '', nearerChoices }).layers;
 }
 
 /** Which value of one work setting counts, including the result if the edited Project clears its choice. */
-export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ResolveLeveledSettingInputV1 & Readonly<{
-  id: Id;
-}>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id);
+export function resolveLeveledSettingV1<Id extends LeveledSettingIdV1>(input: LeveledSettingResolutionInput & Readonly<{ id: Id }>)
+  : LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope), input.id);
+}
+
+function decideSessionBirthSettingsV1<Placement extends ManagedSessionRequestPlacementV1>(
+  input: ManagedSessionDefaultsContext,
+  layers: readonly ManagedSessionDefaultsLayerV1<Placement>[],
+  admitted?: Partial<SessionBirthSettingAdmission>,
+): SessionBirthSettingAdmission {
+  return {
+    quietReport: admitted?.quietReport ?? decideLeveledSettingV1(input, layers, HELPER_QUIET_REPORT_SETTING_ID),
+    sessionMessageCollect: admitted?.sessionMessageCollect === undefined
+      ? decideLeveledSettingV1(input, layers, SESSION_MESSAGE_COLLECT_SETTING_ID)
+      : admitted.sessionMessageCollect,
+  };
+}
+
+/** A launch without routed Session setup can use the same agent-setting layers. */
+export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted: Partial<SessionBirthSettingAdmission>): SessionBirthSettingAdmission;
+export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput): SessionBirthSettingDecisions;
+export function resolveSessionBirthSettingsV1(input: LeveledSettingResolutionInput, admitted?: Partial<SessionBirthSettingAdmission>) {
+  return decideSessionBirthSettingsV1(input, projectLeveledSettingLayersV1(input, 'agent'), admitted);
 }
 
 /** An optional proposal uses the best readable choice without waiting for shared settings. */
-export function resolveAdvisoryLeveledSettingV1<Id extends LeveledSettingIdV1>(input: ResolveLeveledSettingInputV1 & Readonly<{
+export function resolveAdvisoryLeveledSettingV1<Id extends LeveledSettingIdV1>(input: LeveledSettingResolutionInput & Readonly<{
   id: Id;
 }>): LeveledSettingDecisionV1<LeveledSettingValueV1<Id>> {
-  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, input.id), input.id, true);
+  return decideLeveledSettingV1(input, projectLeveledSettingLayersV1(input, LEVELED_SETTINGS_V1[input.id].scope), input.id, true);
 }
 
 /** The editor's clear result: the same resolver, with its edited project layer

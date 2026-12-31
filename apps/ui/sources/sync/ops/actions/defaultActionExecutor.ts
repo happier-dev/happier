@@ -1528,6 +1528,7 @@ function deferActionPort<T>(create: () => T): () => T {
           defaults.startProvenance, readMachineSessionStartProvenanceProtocolVersionV1(machine?.operationProtocolCapabilities),
         );
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
+          // This projection stays on-device until the transport reads the exact receiving Machine.
           context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' },
             ...(defaults && startProvenance !== defaults.startProvenance
               ? { sessionCreationDefaults: { ...defaults, startProvenance } } : {}),
@@ -5119,6 +5120,7 @@ function deferActionPort<T>(create: () => T): () => T {
       createLoader: context => createUiManagedSessionDefaultsContextLoader(accountContext, homeDomainAction, context),
       readSettings: async () => readAccountSettingsSnapshot(),
       readRawSettings: async () => (captured?.rawSettingsBaseline ?? await accountContext.readRawSettingsSnapshot()).raw,
+      capturedRawSettings: captured?.rawSettingsBaseline?.raw,
       readMultiProviderPoolSettings: readAccountSettingsSnapshot,
       readDefaultSubagentsCrewId: () => readAccountSettingsSnapshot().defaultSubagentsCrewId,
       readProjectTitle: project => readProjectTitle(readCurrentProjectAccountRows(storage.getState()), project),

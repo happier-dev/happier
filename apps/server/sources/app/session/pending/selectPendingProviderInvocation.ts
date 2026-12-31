@@ -141,7 +141,7 @@ export function holdsPendingQueuePosition(row: PendingInvocationCandidate): bool
         && !isAutonomousCheckInHold(row);
 }
 
-function orderedPendingCandidates(rows: readonly PendingInvocationCandidate[]): PendingInvocationCandidate[] {
+export function orderedPendingCandidates<T extends PendingInvocationCandidate>(rows: readonly T[]): T[] {
     // A final Team refusal stays visible for the original input without fencing fresh input after regrant.
     return rows.filter(row => !isPendingTerminalTeamRefusal(row.deliveryState, row.deliveryBlockedReason)).sort(compareRows);
 }

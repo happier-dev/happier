@@ -33,7 +33,8 @@ import { settleCommittedSessionLaunchFailure } from './settleCommittedSessionLau
 import os from 'node:os';
 import { pickSessionCreateOriginFields } from '@/session/shared/sessionCreateOrigin';
 import { applyInitialSessionCreationFactsToMetadata, buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
-import { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import { resolveAvailableAccountSettingsSnapshot } from '@/settings/accountSettings/resolveAvailableAccountSettings';
+import { readForkSessionBirthSettings, type ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 
 import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
@@ -42,6 +43,7 @@ import {
   SpawnDaemonSessionRequestSchema,
   type SpawnDaemonSessionRequest,
 } from '@/rpc/handlers/spawnSessionOptionsContract';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -198,6 +200,7 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
   manager?: import('@happier-dev/protocol').SessionManagerV1;
   /** Projects the Action owner's choice only when the creation is fresh. */
   readAdmittedHelperQuietInterval?: () => number | null;
+  readAdmittedSessionMessageCollect?: () => SessionMessageCollectBirthV1;
   /** Canonical Action host's resolved snapshot; never accepted from raw public Action input. */
   initialSessionRolesV1?: import('@happier-dev/protocol').SessionRolesV1;
   primaryTeamId?: string | null;
@@ -256,6 +259,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
    * birth owner; other ordinary authoring lets runner bootstrap create the row.
    */
   replaySeededCreation?: ReplaySeededSessionCreationV1;
+  /** A local replay fork or continuation owns this fresh choice at row creation. */
+  replayForkBirth?: ForkBirthReadContext;
   /** The fork's lazy history lease, for a Replay source written before a recovery-key replacement; never the child. */
   history?: ResourceDataKeyHistory;
   /**
@@ -691,6 +696,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
     preparedFinalSessionId: _creationOwnedFinalSessionId,
     manager: _creationOwnedManager,
     tellLeadWhenQuietAfterMs: _creationOwnedQuietInterval,
+    sessionMessageCollect: _creationOwnedMessageCollect,
     initialSessionRolesV1: _creationOwnedRoles,
     identity: _creationOwnedIdentity,
     memoryEnabled: _creationOwnedMemoryEnabled,
@@ -752,7 +758,7 @@ async function dispatchCommittedSpawn(args: Readonly<{
  * `seededCreation.tag`; this owner never invents or rewrites one.
  */
 async function createSeededSpawnedSession(args: Readonly<{
-  params: CreateSpawnedSessionParams;
+  params: CreateSpawnedSessionParams & Pick<SpawnSessionOptions, 'sessionMessageCollect'>;
   seededCreation: SeededSessionCreationV1;
   spawnRequestInput: Readonly<Record<string, unknown>>;
   dispatchSpawnRequest: (request: SpawnDaemonSessionRequest) => Promise<unknown>;
@@ -790,13 +796,16 @@ async function createSeededSpawnedSession(args: Readonly<{
       { tag },
     );
   }
-  const [accountEncryptionCurrentness, accountSettings] = await Promise.all([
+  const forkBirthAccount = {
+    credentials: params.credentials, signal: params.signal, birthContext: params.replayForkBirth,
+  };
+  const settingsRead = params.accountSettings !== undefined
+    ? Promise.resolve({ settings: params.accountSettings, rawSettings: params.accountSettings })
+    : resolveAvailableAccountSettingsSnapshot({ credentials: params.credentials, publication: 'invocation', signal: params.signal });
+  const [accountEncryptionCurrentness, accountSettings, forkBirthSettings] = await Promise.all([
     readKnownSessionAccountEncryptionCurrentness(params, undefined, { forWrite: true }),
-    params.accountSettings !== undefined
-      ? Promise.resolve(params.accountSettings)
-      : resolveAvailableAccountSettings({
-          credentials: params.credentials, publication: 'invocation', signal: params.signal,
-        }),
+    settingsRead,
+    params.replayForkBirth ? readForkSessionBirthSettings(forkBirthAccount, () => settingsRead) : undefined,
   ]);
   let connectedServiceChildLaunch = params.connectedServiceChildLaunch
     ?? createConnectedServiceChildLaunchContext({
@@ -841,7 +850,7 @@ async function createSeededSpawnedSession(args: Readonly<{
               .filter(([key]) => key !== 'promptStack' && key !== 'disabledInheritedEntryIds')),
             ...(params.initialSessionRolesV1 ? { sessionRolesV1: SessionRolesV1Schema.parse(params.initialSessionRolesV1) } : {}),
           } } : {}),
-        }, { ...params, accountSettings: accountSettings ?? undefined,
+        }, { ...params, ...forkBirthSettings, accountSettings: accountSettings?.settings,
           initialToolCalls: params.sessionCreationCorrespondence?.recipe.initialToolCalls }),
         agentState: null,
         ...(params.initialAccess !== undefined ? { initialAccess: params.initialAccess } : {}),
@@ -1552,6 +1561,7 @@ async function createSpawnedSessionInTransportScope(
   const existingCreation = await rejoinExistingCreation();
   if (existingCreation) return existingCreation;
   const tellLeadWhenQuietAfterMs = params.resumeOnly === true ? undefined : params.readAdmittedHelperQuietInterval?.();
+  const sessionMessageCollect = params.resumeOnly === true ? undefined : params.readAdmittedSessionMessageCollect?.();
   if (params.resumeOnly !== true && params.prepareSessionIsolation) applyIsolation(await params.prepareSessionIsolation());
   // Rejoined and nonce-resumed Sessions retain their birth context. Only a
   // genuinely fresh worker captures its lead's current memory attachments.
@@ -1594,6 +1604,7 @@ async function createSpawnedSessionInTransportScope(
       : params.admittedCrewLeadMemoryEnabled === undefined ? {}
       : { memoryEnabled: params.admittedCrewLeadMemoryEnabled }),
     ...(tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs }),
+    ...(sessionMessageCollect === undefined ? {} : { sessionMessageCollect }),
   };
   const hasSessionToolPolicy = params.allowedTools !== undefined || params.unlistedTools !== undefined
     || params.workspaceWrites !== undefined;

@@ -16,6 +16,7 @@ export function omitLaunchScopedSpawnOptions(options: SpawnSessionOptions): Spaw
         initialAccess: _initialAccess,
         manager: _manager,
         tellLeadWhenQuietAfterMs: _tellLeadWhenQuietAfterMs,
+        sessionMessageCollect: _sessionMessageCollect,
         initialSessionRolesV1: _initialSessionRolesV1,
         startProvenance: _startProvenance,
         authoringOrigin: _authoringOrigin,

@@ -6,57 +6,65 @@ import { ProjectOrganizationUpdateOutputV1Schema } from '../../projects/projectO
 import { ProjectSourcesUpdateOutputV1Schema } from '../../projects/sources/projectSourceV1.js';
 import type { ProjectSessionDefaultsLeafV1 } from '../../projects/projectSessionDefaultsStorageV1.js';
 import { PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 } from '../actionIds.js';
-import { HELPER_QUIET_REPORT_SETTING_ANCHOR, type SettingsDeclarationTargetV1 } from '../settingsDeclarationGetInputV1.js';
+import type { LeveledSettingDeclarationV1, SettingsDeclarationTargetV1 } from '../settingsDeclarationGetInputV1.js';
 import type { ActionExecutorContext } from '../executor/types.js';
 import type { SettingsOwnerActionExecuteV1 } from './settingsOwnerActions.js';
 import { sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
+import { LEVELED_SETTINGS_V1, projectStoredAccountLeveledSettingsV1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingsV1.js';
 import { resolveLeveledSettingV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 
 export { HELPER_QUIET_REPORT_SETTING_ANCHOR } from '../settingsDeclarationGetInputV1.js';
 export { HELPER_QUIET_REPORT_SETTING_ID } from '../../teams/leveledSettingsV1.js';
-const helperQuietReportSettingTargets = LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].settingsTargets;
-type SettingRevision = number | 'absent';
-type QuietReportTarget = Extract<SettingsDeclarationTargetV1, { kind: typeof helperQuietReportSettingTargets[number] }>;
+export type LeveledSettingRevision = number | 'absent';
+export type LeveledSettingTarget = Extract<SettingsDeclarationTargetV1, { kind: LeveledSettingDeclarationV1['targetKinds'][number] }>;
 
-function isQuietReportTarget(target: SettingsDeclarationTargetV1): target is QuietReportTarget {
-  return helperQuietReportSettingTargets.some(kind => kind === target.kind);
+export type LeveledSettingActionParams = Readonly<{
+  setting: LeveledSettingDeclarationV1;
+  execute: SettingsOwnerActionExecuteV1;
+  context: ActionExecutorContext;
+  actionId: 'settings.get' | 'settings.set' | 'settings.reset';
+  memberSettings?: LeveledSettingChoicesV1;
+  value?: JsonValue;
+}>;
+
+function isLeveledSettingTarget(setting: LeveledSettingDeclarationV1, target: SettingsDeclarationTargetV1): target is LeveledSettingTarget {
+  return setting.targetKinds.some(kind => kind === target.kind);
 }
 
-export function prepareQuietReportSettingIntent(input: Readonly<{
+export function prepareLeveledSettingIntent(setting: LeveledSettingDeclarationV1, input: Readonly<{
   key?: string;
   target?: SettingsDeclarationTargetV1;
   value?: JsonValue;
   expected?: unknown;
   reversal?: unknown;
   expectedSettingsVersion?: number;
-  expectedRevision?: SettingRevision;
+  expectedRevision?: LeveledSettingRevision;
 }>) {
   const { target, expectedSettingsVersion, expectedRevision } = input;
   const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
   if (input.key !== undefined) return refuse('setting_key_unsupported');
-  if (target && !isQuietReportTarget(target)) return refuse('setting_target_mismatch');
+  if (target && !isLeveledSettingTarget(setting, target)) return refuse('setting_target_mismatch');
   if (input.expected !== undefined || input.reversal !== undefined
     || (expectedSettingsVersion !== undefined && (target || expectedRevision !== undefined && expectedSettingsVersion !== expectedRevision))
     || (expectedRevision === 'absent' && target?.kind !== 'project')) {
     return refuse('setting_conditional_mutation_unsupported');
   }
-  const choice = input.value === undefined ? undefined : LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema.safeParse(input.value);
+  const choice = input.value === undefined ? undefined : LEVELED_SETTINGS_V1[setting.id].schema.safeParse(input.value);
   if (choice && !choice.success) return refuse('invalid_setting_value');
   return { ok: true as const, target, value: choice?.data, expectedRevision: expectedRevision ?? expectedSettingsVersion };
 }
 
-export function resolveQuietReport(context: ManagedSessionDefaultsContext) {
-  const effective = resolveLeveledSettingV1({ ...context, id: HELPER_QUIET_REPORT_SETTING_ID });
+export function resolveLeveledSettingActionValue(setting: LeveledSettingDeclarationV1, context: ManagedSessionDefaultsContext) {
+  const effective = resolveLeveledSettingV1({ ...context, id: setting.id });
   return 'failure' in effective ? { ...effective, failure: ActionExecuteFailureSchema.parse(effective.failure) } : effective;
 }
 
-export function readQuietReportAccountChoice(raw: Readonly<Record<string, unknown>>) {
+export function readLeveledAccountSettingChoices(raw: Readonly<Record<string, unknown>>) {
   return projectStoredAccountLeveledSettingsV1(projectStoredAccountSettingsV1(raw));
 }
 
-export function changeQuietReportChoice(choices: LeveledSettingChoicesV1 | undefined, value: JsonValue | undefined) {
-  const id = HELPER_QUIET_REPORT_SETTING_ID;
+export function changeLeveledSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined, value: JsonValue | undefined) {
+  const { id } = setting;
   if (value === undefined ? !choices || !Object.hasOwn(choices, id) : choices && sameStrictJsonValue(choices[id], value)) return choices;
   const next = { ...choices };
   if (value === undefined) delete next[id];
@@ -64,15 +72,23 @@ export function changeQuietReportChoice(choices: LeveledSettingChoicesV1 | undef
   return next;
 }
 
-export function describeQuietReportChoice(choices: LeveledSettingChoicesV1 | undefined, revision: Readonly<{ settingsVersion?: number; revision?: SettingRevision }>,
-  context: ManagedSessionDefaultsContext) {
-  const choice = readLeveledSettingChoiceV1(choices, HELPER_QUIET_REPORT_SETTING_ID);
-  return { anchor: HELPER_QUIET_REPORT_SETTING_ANCHOR, ...revision, effective: resolveQuietReport(context),
+export function describeLeveledSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined,
+  revision: Readonly<{ settingsVersion?: number; revision?: LeveledSettingRevision }>, context: ManagedSessionDefaultsContext) {
+  const choice = readLeveledSettingChoiceV1(choices, setting.id);
+  return { anchor: setting.anchor, ...revision, effective: resolveLeveledSettingActionValue(setting, context),
     ...(choice === undefined ? { unset: true as const }
       : !choice.ok ? { unreadable: true as const } : { value: choice.value }) };
 }
 
-export async function readQuietReportHomeContext(
+export async function describeLeveledAccountSettingChoice(setting: LeveledSettingDeclarationV1, choices: LeveledSettingChoicesV1 | undefined,
+  settingsVersion: number, readHomeContext: () => Promise<ManagedSessionDefaultsContext>, home?: ManagedSessionDefaultsContext) {
+  return describeLeveledSettingChoice(setting, choices, { settingsVersion }, {
+    ...(home ?? (choices && Object.hasOwn(choices, setting.id) ? {} : await readHomeContext())),
+    memberDefaults: { settings: choices },
+  });
+}
+
+export async function readLeveledSettingHomeContext(
   execute: SettingsOwnerActionExecuteV1 | undefined, context: ActionExecutorContext,
 ): Promise<ManagedSessionDefaultsContext> {
   if (!execute) return {};
@@ -81,17 +97,10 @@ export async function readQuietReportHomeContext(
   return { homeDefaults: HomeSessionDefaultsProjectionV1Schema.parse(result.result).homeDefaults };
 }
 
-export async function executeQuietReportHomeSetting(params: Readonly<{
-  execute: SettingsOwnerActionExecuteV1;
-  context: ActionExecutorContext;
-  actionId: 'settings.get' | 'settings.set' | 'settings.reset';
-  memberSettings?: LeveledSettingChoicesV1;
-  value?: JsonValue;
-  expectedRevision?: number;
-}>) {
-  const { actionId, execute, context, memberSettings, value, expectedRevision } = params;
+export async function executeLeveledHomeSetting(params: LeveledSettingActionParams & Readonly<{ expectedRevision?: number }>) {
+  const { setting, actionId, execute, context, memberSettings, value, expectedRevision } = params;
   const describe = (homeDefaults: ManagedSessionDefaultsContext['homeDefaults'], revision?: number) =>
-    describeQuietReportChoice(homeDefaults?.settings, revision === undefined ? {} : { revision }, {
+    describeLeveledSettingChoice(setting, homeDefaults?.settings, revision === undefined ? {} : { revision }, {
       homeDefaults, memberDefaults: { settings: memberSettings },
     });
   if (actionId === 'settings.get') {
@@ -104,7 +113,7 @@ export async function executeQuietReportHomeSetting(params: Readonly<{
   if (!read.ok) return read;
   const { policy } = HomeGovernanceProjectionV1Schema.parse(read.result);
   const current = policy.sessionDefaults?.settings;
-  const settings = changeQuietReportChoice(current, value);
+  const settings = changeLeveledSettingChoice(setting, current, value);
   if (settings === current && (expectedRevision === undefined || expectedRevision === policy.revision)) {
     return describe(policy.sessionDefaults, policy.revision);
   }
@@ -119,16 +128,11 @@ export async function executeQuietReportHomeSetting(params: Readonly<{
   return describe(saved.sessionDefaults, saved.revision);
 }
 
-export async function executeQuietReportProjectSetting(params: Readonly<{
-  execute: SettingsOwnerActionExecuteV1;
-  context: ActionExecutorContext;
-  actionId: 'settings.get' | 'settings.set' | 'settings.reset';
-  target: Extract<SettingsDeclarationTargetV1, { kind: 'project' }>;
-  memberSettings?: LeveledSettingChoicesV1;
-  value?: JsonValue;
-  expectedRevision?: SettingRevision;
+export async function executeLeveledProjectSetting(params: LeveledSettingActionParams & Readonly<{
+  target: Extract<LeveledSettingTarget, { kind: 'project' }>;
+  expectedRevision?: LeveledSettingRevision;
 }>) {
-  const { actionId, execute, context, target, memberSettings, value, expectedRevision } = params;
+  const { setting, actionId, execute, context, target, memberSettings, value, expectedRevision } = params;
   if (!target.scope || target.scope === 'shared' && !target.sourceId) {
     return { ok: false as const, errorCode: 'setting_target_mismatch', error: 'setting_target_mismatch' };
   }
@@ -147,9 +151,9 @@ export async function executeQuietReportProjectSetting(params: Readonly<{
     const defaults = current?.defaults;
     const effectiveContext = { ...snapshot.context, memberDefaults: { ...snapshot.context.memberDefaults, settings: memberSettings },
       ...(scope === 'personal-project' ? { personalProjectDefaults: defaults } : { projectDefaults: defaults }) };
-    if (failure) return { anchor: HELPER_QUIET_REPORT_SETTING_ANCHOR, unreadable: true as const,
-      effective: resolveQuietReport(effectiveContext) };
-    return describeQuietReportChoice(defaults?.settings, { revision: current?.revision ?? 'absent' }, effectiveContext);
+    if (failure) return { anchor: setting.anchor, unreadable: true as const,
+      effective: resolveLeveledSettingActionValue(setting, effectiveContext) };
+    return describeLeveledSettingChoice(setting, defaults?.settings, { revision: current?.revision ?? 'absent' }, effectiveContext);
   };
   if (actionId === 'settings.get') return describe(row);
   if (failure) return failure;
@@ -168,7 +172,7 @@ export async function executeQuietReportProjectSetting(params: Readonly<{
   }
 
   const current = row?.defaults?.settings;
-  const settings = changeQuietReportChoice(current, value);
+  const settings = changeLeveledSettingChoice(setting, current, value);
   const observedRevision = row?.revision ?? 'absent';
   if (settings === current && (expectedRevision === undefined || expectedRevision === observedRevision)
       && (scope === 'personal-project' || snapshot.canManageSource)) return describe(row);

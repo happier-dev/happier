@@ -13,9 +13,15 @@ import nacl from 'tweetnacl';
 import {
   AccountSettingsSchema,
   decodeBase64,
+  encodeBase64,
+  SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1,
+  SessionPendingEnqueueByMachineResponseV1Schema,
+  type SessionPendingEnqueueByMachineRequestV1,
   encodePlainMachineStoredContent,
   MACHINE_PLAIN_DATA_KEY_MARKER,
+  sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -30,6 +36,7 @@ import {
   type LightSqliteHarness,
 } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { inTx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
@@ -37,9 +44,17 @@ import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
+import { setSessionManager } from '@/app/session/follow/sessionManagerService';
 import { materializeNextPendingMessage } from '@/app/session/pending/materializeNextPendingMessage';
+import { resolveAcceptedPendingDelivery, updatePendingRequestedAction } from '@/app/session/pending/pendingMessageService';
+import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import {
   createAuthenticatedFakeSocket,
@@ -61,6 +76,9 @@ import { machinesRoutes } from '../machines/machinesRoutes';
 import { sessionRoutes } from '../session/sessionRoutes';
 import { sessionPendingRoutes } from '../session/pendingRoutes';
 import { ApiMachineClient } from '../../../../../../cli/src/api/apiMachine';
+import { buildAcpAgentMessageEnvelope } from '../../../../../../cli/src/api/session/acpMessageEnvelope';
+import { resolveAcpSessionMessageRole } from '../../../../../../cli/src/api/session/messageRole';
+import { encryptWithDataKey } from '../../../../../../cli/src/api/encryption';
 import { RpcHandlerManager } from '../../../../../../cli/src/api/rpc/RpcHandlerManager';
 import { registerMachineSessionRpcHandlers } from '../../../../../../cli/src/api/machine/rpcHandlers.sessions';
 import type { RpcRequest } from '../../../../../../cli/src/api/rpc/types';
@@ -100,6 +118,8 @@ describe('Agent Session message to a Session on another Machine', () => {
       env: {
         AUTH_REQUIRED_LOGIN_PROVIDERS: '',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+        HAPPIER_SQL_TELEMETRY: '1',
+        HAPPIER_SQL_TELEMETRY_FINGERPRINTS: '1',
         HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: '1',
       },
     });
@@ -108,9 +128,10 @@ describe('Agent Session message to a Session on another Machine', () => {
     await harness?.close();
   });
 
-  async function journey() {
+  async function journey(mode: 'plain' | 'e2ee' = 'plain') {
+    const accountKeys = mode === 'e2ee' ? nacl.box.keyPair() : null;
     const account = await db.account.create({
-      data: { publicKey: null, encryptionMode: 'plain' },
+      data: { publicKey: null, encryptionMode: mode, ...(accountKeys ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) },
     });
     const otherAccount = await db.account.create({
       data: { publicKey: null, encryptionMode: 'plain' },
@@ -123,29 +144,38 @@ describe('Agent Session message to a Session on another Machine', () => {
       authority: 'account_automation',
     });
     const credentials = { token, encryption: null };
+    const sessionKey = accountKeys ? nacl.randomBytes(32) : null;
+    const encryptedAccountContent = (accountId: string) => accountId === account.id ? accountKeys : null;
     const createMachine = async (accountId: string, host: string) => {
       const keys = nacl.sign.keyPair();
+      const ownerKeys = encryptedAccountContent(accountId);
+      const machineKey = ownerKeys ? nacl.randomBytes(32) : null;
+      const metadata = {
+        host,
+        platform: 'linux',
+        happyCliVersion: 'test',
+        homeDir: `/home/${host}`,
+        happyHomeDir: `/home/${host}/.happier`,
+      } as const;
       const machine = await db.machine.create({
         data: {
           id: crypto.randomUUID(),
           accountId,
           active: true,
           lastActiveAt: new Date(),
-          metadata: encodePlainMachineStoredContent({
-            host,
-            platform: 'linux',
-            happyCliVersion: 'test',
-            homeDir: `/home/${host}`,
-            happyHomeDir: `/home/${host}/.happier`,
-          }),
+          metadata: machineKey ? encodeBase64(encryptWithDataKey(metadata, machineKey)) : encodePlainMachineStoredContent(metadata),
           metadataVersion: 1,
           daemonStateVersion: 0,
-          dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+          dataEncryptionKey: ownerKeys && machineKey
+            ? new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
+              recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }))
+            : decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
           installationId: crypto.randomUUID(),
           installationPublicKey: new Uint8Array(keys.publicKey),
           operationProtocolCapabilities: {
             sessionInputAdmission: { protocolVersions: [1, 2] },
             requesterExecutionIsolation: { protocolVersions: [1] },
+            sessionMessageReply: { protocolVersions: [1] },
           },
           operationProtocolCapabilitiesRevision: 1,
         },
@@ -155,12 +185,16 @@ describe('Agent Session message to a Session on another Machine', () => {
     const createSession = async (
       owner: string,
       machine: Awaited<ReturnType<typeof createMachine>>,
+      encryptionKey: Uint8Array | null = null,
     ) => {
+      const ownerKeys = encryptedAccountContent(owner);
+      const encryptionMode = encryptionKey ? 'e2ee' : 'plain';
       const fields = buildSessionMetadataEnvelopeCreateFields({
-        writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
-        credentials,
-        accountEncryptionMode: 'plain',
-        storedContentMode: 'plain',
+        writePolicy: admitAccountWritePolicy({ mode: encryptionMode, accountScopedWriteV2At: null }),
+        credentials: ownerKeys && encryptionKey ? { token, encryption: { type: 'dataKey', publicKey: ownerKeys.publicKey,
+          machineKey: ownerKeys.secretKey } } : credentials,
+        accountEncryptionMode: encryptionMode,
+        ...(encryptionKey ? { storedContentMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey' } : { storedContentMode: 'plain' }),
         metadata: createTestMetadata({ machineId: machine.id }),
         agentState: null,
       });
@@ -170,13 +204,25 @@ describe('Agent Session message to a Session on another Machine', () => {
           tag: crypto.randomUUID(),
           active: true,
           lastActiveAt: new Date(),
-          encryptionMode: 'plain',
+          encryptionMode,
           metadataLayoutVersion: fields.metadataLayoutVersion,
           metadata: fields.sharedMetadata.ciphertext,
           ownerMetadata: JSON.stringify(fields.ownerMetadata),
           agentState: fields.agentState,
         },
       });
+      if (ownerKeys && encryptionKey) {
+        await db.sessionDataKeyEnvelope.create({
+          data: {
+            sessionId: session.id,
+            recipientAccountId: owner,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+              purpose: 'session', suite: 'legacy', dataKey: encryptionKey, recipientPublicKey: ownerKeys.publicKey,
+              randomBytes: nacl.randomBytes,
+            })),
+          },
+        });
+      }
       await db.accessKey.create({
         data: {
           accountId: owner,
@@ -202,8 +248,8 @@ describe('Agent Session message to a Session on another Machine', () => {
     const m1 = await createMachine(account.id, 'm1');
     const m2 = await createMachine(account.id, 'm2');
     const foreignMachine = await createMachine(otherAccount.id, 'foreign');
-    const s1 = await createSession(account.id, m1);
-    const s2 = await createSession(account.id, m2);
+    const s1 = await createSession(account.id, m1, accountKeys ? nacl.randomBytes(32) : null);
+    const s2 = await createSession(account.id, m2, sessionKey);
     const foreign = await createSession(otherAccount.id, foreignMachine);
     const hosts = new Map([
       [s1.id, m1.id],
@@ -219,6 +265,21 @@ describe('Agent Session message to a Session on another Machine', () => {
     enableErrorHandlers(app);
     app.decorate('resolveCurrentSessionMachine', resolveCurrentSessionMachine);
     enableAuthentication(app);
+    app.addHook('preHandler', async request => {
+      const sessionId = request.headers['x-test-verified-session-origin'];
+      const origin = sessionId === s1.id ? { session: s1, machine: m1 }
+        : sessionId === foreign.id ? { session: foreign, machine: foreignMachine } : undefined;
+      if (!origin) return;
+      // Substitute the verified proof supplied at the network boundary. The
+      // Account, Session, sharing grant, pending admission and claim are real.
+      request.externalActionExecutionAuthorized = true;
+      request.externalActionInputConstraints = { models: null, permissionModes: null };
+      request.externalActionExecutionAuthorizationBinding = {
+        accountId: origin.session.accountId,
+        sessionActionOrigin: { caller: { sessionId: origin.session.id } },
+        sessionActionSource: { machineId: origin.machine.id, installationId: origin.machine.installationId },
+      } as never;
+    });
     registerExternalActionRoutes(app, {
       dispatch: async () => ({
         kind: 'placement_error',
@@ -262,24 +323,42 @@ describe('Agent Session message to a Session on another Machine', () => {
     });
     const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
 
-    // m1's installed Machine socket: the production client signs, Home's handler verifies and admits.
-    const socket = createAuthenticatedFakeSocket({
-      nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
-      data: {
-        clientType: 'machine-scoped',
-        machineId: m1.id,
-        authAuthority: 'account_automation',
-        [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: m1.installationId,
-      },
-    });
-    qualifyCurrentAccountStoredContentSocket(socket);
-    machineUpdateHandler(account.id, socket as unknown as Socket, {
-      operationSocketBatchLimits: {
-        ok: true,
-        limits: { maxItems: 200, maxSerializedBytes: 524_288 },
-      },
-      resolveCurrentSessionMachine,
-    });
+    // Each installed Machine uses the production admission handler for its own socket.
+    const createMachineAdmissionSocket = (machine: typeof m1) => {
+      const connection = createAuthenticatedFakeSocket({
+        nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+        data: {
+          clientType: 'machine-scoped',
+          machineId: machine.id,
+          authAuthority: 'account_automation',
+          [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: machine.installationId,
+        },
+      });
+      qualifyCurrentAccountStoredContentSocket(connection);
+      machineUpdateHandler(account.id, connection as unknown as Socket, {
+        operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+        resolveCurrentSessionMachine,
+      });
+      return connection;
+    };
+    const socket = createMachineAdmissionSocket(m1);
+    const reverseSocket = createMachineAdmissionSocket(m2);
+    async function enqueueCollectionMachineInput(
+      content: SessionPendingEnqueueByMachineRequestV1['content'],
+      options?: { reverse?: true; localId?: string; reply?: SessionPendingEnqueueByMachineRequestV1['reply'] },
+    ) {
+      const receiving = options?.reverse ? { session: s1, machine: m1 } : { session: s2, machine: m2 };
+      const localId = options?.localId ?? `plugin-input-v1:${crypto.randomUUID()}`;
+      let response: unknown;
+      await getSocketHandler(options?.reverse ? reverseSocket : socket, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)({
+        v: 1, sessionId: receiving.session.id, targetMachineId: receiving.machine.id, localId,
+        content, usageTimingV1: null, requestedAction: { v: 1, kind: 'enqueue' },
+        mayWait: true, ...(options?.reply ? { reply: options.reply } : {}),
+      }, (value: unknown) => { response = value; });
+      const result = SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+      expect(result, JSON.stringify(result)).toMatchObject({ status: 'accepted' });
+      return localId;
+    }
     const admissions: unknown[] = [];
     const machineClient = new ApiMachineClient(token, {
       id: m1.id,
@@ -458,6 +537,49 @@ describe('Agent Session message to a Session on another Machine', () => {
       s1,
       s2,
       foreign,
+      app,
+      enqueueCollectionMachineInput,
+      async enqueueEncryptedCollectionOriginal(options?: { reply?: SessionPendingEnqueueByMachineRequestV1['reply'] }) {
+        if (!sessionKey) throw new Error('A ciphertext original needs the receiving Session data key');
+        const host = buildTrustedHostSessionInputAdmissionV1('agent');
+        const reply = options?.reply;
+        const original = reply ? buildProtectedSessionInputTextRecordV1({
+          text: 'Can you check this?', admission: { ...host, request: { ...host.request,
+            replyIntent: { mode: reply.mode }, ...(reply.sourceSession ? { sourceSession: reply.sourceSession } : {}) } },
+        }) : { role: 'user', content: { type: 'text', text: 'Encrypted peer report' } };
+        const content = { t: 'encrypted', c: encodeBase64(encryptWithDataKey(original, sessionKey)) };
+        await enqueueCollectionMachineInput(content, options);
+        return content;
+      },
+      async enqueueCollectionHttpInput(source: typeof s1 | null, text: string, options?: {
+        admission?: Parameters<typeof buildProtectedSessionInputTextRecordV1>[0]['admission'];
+        reply?: SessionPendingEnqueueByMachineRequestV1['reply'];
+      }) {
+        const callerToken = await auth.createToken(source?.accountId ?? account.id, undefined, {
+          signIn: { none: 'readiness' },
+          ...(source ? { kind: 'terminal', authority: 'account_automation' } : { kind: 'account', authority: 'present_user' }),
+        });
+        const localId = crypto.randomUUID();
+        const admission = options?.admission ?? (source ? buildTrustedHostSessionInputAdmissionV1('agent') : undefined);
+        const response = await app.inject({
+          method: 'POST', url: `/v2/sessions/${s2.id}/pending`,
+          headers: { authorization: `Bearer ${callerToken}`, 'x-happier-account-stored-content-protocol': '4',
+            ...(source ? { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation', 'x-test-verified-session-origin': source.id } : {}) },
+          payload: { localId, messageRole: 'user', usageTimingV1: null, targetMachineId: m2.id,
+            requestedAction: { v: 1, kind: 'enqueue' },
+            ...(source ? { mayWait: true } : {}),
+            ...(options?.reply ? { reply: options.reply } : {}),
+            content: { t: 'plain', v: admission ? buildProtectedSessionInputTextRecordV1({ text, admission })
+              : { role: 'user', content: { type: 'text', text } } } },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ didWrite: true });
+        if (source) {
+          const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: s2.id, localId } } });
+          expect(original.inputAdmissionReceipt).toMatchObject({ mayWait: true, collectionAccountId: source.accountId });
+        }
+        return localId;
+      },
       // The signing Machine replays its last admitted root at another receiver.
       replayAdmissionAt: (sessionId: string, targetMachineId: string) => {
         if (!lastAdmission) throw new Error('No admission was sent');
@@ -673,6 +795,604 @@ describe('Agent Session message to a Session on another Machine', () => {
       },
     };
   }
+
+  async function registerCollectionPublisher(f: Awaited<ReturnType<typeof journey>>, source = false) {
+    const presence = createSessionPublisherPresence();
+    const binding = { accountId: f.account.id, machineId: source ? f.m1.id : f.m2.id, sessionId: source ? f.s1.id : f.s2.id };
+    const socket = createAuthenticatedFakeSocket({
+      nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+    });
+    qualifyCurrentAccountStoredContentSocket(socket);
+    const publisher = await presence.registerPublisher({
+      socket,
+      binding,
+      completeActivitySnapshot: { state: 'idle', activeCount: 0 },
+    });
+    if (publisher.status !== 'registered') throw new Error('The receiver publisher did not register');
+    const connection = { connectionType: 'session-scoped' as const, socket, userId: f.account.id,
+      sessionId: binding.sessionId, machineId: binding.machineId } as unknown as Parameters<typeof sessionUpdateHandler>[2];
+    sessionUpdateHandler(f.account.id, socket as unknown as Socket, connection, { presence, binding });
+    return { actorUserId: f.account.id, sessionId: binding.sessionId,
+      publisherAuthority: { ...binding, committedFence: publisher.committedFence },
+      async claimThroughSocket(options: Readonly<Record<string, unknown>>) {
+        let response: unknown;
+        await getSocketHandler(socket, 'pending-materialize-next')({
+          sid: binding.sessionId, ...options,
+        }, (value: unknown) => { response = value; });
+        return response;
+      },
+    };
+  }
+
+  async function grantSharedCollectionAccess(f: Awaited<ReturnType<typeof journey>>) {
+    await db.sessionGrant.create({
+      data: { principalKind: 'account', sessionId: f.s2.id, createdByAccountId: f.account.id,
+        accountId: f.foreign.accountId, accessLevel: 'edit', canApprovePermissions: true },
+    });
+  }
+
+  it.each(['plain', 'e2ee'] as const)('keeps two %s peer originals queued across publisher restart until the first saved deadline', async (mode) => {
+    const f = await journey(mode);
+    try {
+      const expectedContent = mode === 'e2ee' ? await f.enqueueEncryptedCollectionOriginal() : { t: 'plain' };
+      if (mode === 'plain') {
+        const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'Ordinary peer report' });
+        expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      }
+      const [original] = await f.pending(f.s2.id);
+      if (!original) throw new Error('Missing admission');
+      expect(original.content).toMatchObject(expectedContent);
+      const stored = await f.pending(f.s2.id);
+      const collectUntilMs = original.createdAt.getTime() + 120_000;
+      const claimOptions = { collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      const receiver = await registerCollectionPublisher(f);
+      const before = await db.session.findUniqueOrThrow({ where: { id: f.s2.id },
+        select: { pendingCount: true, pendingBlockedCount: true, pendingVersion: true } });
+      const now = vi.spyOn(Date, 'now').mockReturnValue(collectUntilMs - 90_000);
+      const { result: waiting, summary } = await captureSqlTelemetry(() =>
+        materializeNextPendingMessage({ ...receiver, ...claimOptions }));
+      expect(waiting, JSON.stringify({
+        receipt: original.inputAdmissionReceipt, admissions: f.admissions,
+        featureDiscovery: f.requests.find(request => request.path === '/v1/features'),
+      })).toMatchObject({ ok: true, didMaterialize: false, ...before,
+        deferredReason: 'collecting_session_messages', collectUntilMs, collectionWaitMs: 90_000 });
+      expect(summary?.txCount).toBe(1);
+      const pendingReads = summary?.sqlFingerprints?.filter(statement => statement.verb === 'SELECT'
+        && statement.table === 'SessionPendingMessage');
+      expect(pendingReads?.reduce((count, statement) => count + statement.count, 0), JSON.stringify(summary)).toBe(1);
+      expect(summary?.sqlFingerprints?.filter(statement => statement.verb === 'UPDATE'
+        || statement.verb === 'INSERT' || statement.verb === 'DELETE')).toEqual([]);
+      expect(await f.pending(f.s2.id)).toEqual(stored);
+
+      now.mockRestore();
+      if (mode === 'e2ee') await f.enqueueEncryptedCollectionOriginal();
+      else expect(await f.call('session.message.send', { sessionId: f.s2.id, message: 'Second peer report' })).toMatchObject({
+        ok: true, result: { status: 'accepted' },
+      });
+      const [, second] = await f.pending(f.s2.id);
+      if (!second?.localId) throw new Error('Missing second original before restart');
+      const restarted = await registerCollectionPublisher(f);
+      const resumedClock = vi.spyOn(Date, 'now').mockReturnValue(collectUntilMs - 1);
+      expect(await restarted.claimThroughSocket(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages', collectUntilMs, collectionWaitMs: 1,
+      });
+      resumedClock.mockReturnValue(collectUntilMs);
+      const ack = await restarted.claimThroughSocket(claimOptions);
+      expect(ack).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: original.localId, content: expectedContent },
+        collectionSuccessorLocalId: second.localId,
+      });
+      if (!original.localId) throw new Error('Missing first original');
+      expect(await restarted.claimThroughSocket({ ...claimOptions, collectAfterMinutes: 0, retainedContext: {
+        localIds: [original.localId], collectedSessionMessageLocalIds: [original.localId], collectionExpectedLocalId: second.localId,
+      } })).toMatchObject({ ok: true, didMaterialize: true, message: { localId: second.localId } });
+      expect(JSON.stringify(ack)).not.toContain('mayWait');
+      expect(JSON.stringify(ack)).not.toContain('collectionAccountId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it.each([2, 20])('uses one Pending row and one ordered claim per original across %i peer arrivals', async originalCount => {
+    const f = await journey();
+    try {
+      const queuedIds: string[] = [];
+      for (let index = 0; index < originalCount; index += 1) {
+        const { result: localId, summary } = await captureSqlTelemetry(() =>
+          f.enqueueCollectionHttpInput(f.s1, `Peer report ${index + 1}`));
+        const inserts = summary?.sqlFingerprints?.filter(statement => statement.table === 'SessionPendingMessage'
+          && statement.verb === 'INSERT');
+        expect(inserts?.reduce((count, statement) => count + statement.count, 0), JSON.stringify(summary)).toBe(1);
+        queuedIds.push(localId);
+      }
+      const [oldest] = await f.pending(f.s2.id);
+      if (!oldest) throw new Error('Missing saved originals');
+      const collectUntilMs = oldest.createdAt.getTime() + 120_000;
+      const receiver = await registerCollectionPublisher(f);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(collectUntilMs - 1);
+      const claimOptions = { collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      const { result: waiting, summary } = await captureSqlTelemetry(() =>
+        materializeNextPendingMessage({ ...receiver, ...claimOptions }));
+      expect(waiting).toMatchObject({ ok: true, didMaterialize: false, collectUntilMs,
+        deferredReason: 'collecting_session_messages' });
+      const reads = summary?.sqlFingerprints?.filter(statement => statement.table === 'SessionPendingMessage'
+        && statement.verb === 'SELECT');
+      expect(reads?.reduce((count, statement) => count + statement.count, 0), JSON.stringify(summary)).toBe(1);
+      expect(summary?.sqlFingerprints?.filter(statement => statement.verb === 'UPDATE'
+        || statement.verb === 'INSERT' || statement.verb === 'DELETE')).toEqual([]);
+
+      clock.mockReturnValue(collectUntilMs);
+      const retained: string[] = [];
+      for (const [index, localId] of queuedIds.entries()) {
+        const claim = await receiver.claimThroughSocket(index === 0 ? claimOptions : { ...claimOptions, collectAfterMinutes: 0,
+          retainedContext: { localIds: retained, collectedSessionMessageLocalIds: retained, collectionExpectedLocalId: localId },
+        });
+        expect(claim).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        const nextId = queuedIds[index + 1];
+        if (nextId) expect(claim).toMatchObject({ collectionSuccessorLocalId: nextId });
+        else expect(claim).not.toHaveProperty('collectionSuccessorLocalId');
+        retained.push(localId);
+      }
+      for (const localId of retained) {
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId })).toMatchObject({ ok: true, didResolve: true });
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId })).toMatchObject({ ok: true, didResolve: false });
+      }
+      expect(await receiver.claimThroughSocket({ ...claimOptions, collectAfterMinutes: 0 })).toMatchObject({
+        ok: true, didMaterialize: false,
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('keeps a marked peer input from reopening an untimed account quota wait', async () => {
+    const f = await journey();
+    try {
+      const sessionId = f.s2.id;
+      const occurredAt = Date.now() - 1;
+      await db.session.update({ where: { id: sessionId }, data: { lastRuntimeIssue: JSON.stringify({
+        v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt,
+        agentId: 'claude',
+        usageLimit: {
+          v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+          connectedService: { serviceId: 'happier.agent.claude/anthropic', profileId: 'selected-profile', groupId: null },
+        },
+      }) } });
+      await db.sessionUsageLimitWait.create({ data: {
+        sessionId, accountId: f.account.id, armed: true, intentRevision: 1, dueAtMs: null,
+      } });
+
+      const sent = await f.call('session.message.send', { sessionId, message: 'A peer update during quota wait' });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const [original] = await f.pending(sessionId);
+      if (!original) throw new Error('Missing admission');
+      expect(original.createdAt.getTime()).toBeGreaterThan(occurredAt);
+      expect(original.inputAdmissionReceipt).toMatchObject({ mayWait: true, collectionAccountId: f.account.id });
+      expect(original.inputAdmissionReceipt).not.toHaveProperty('verifiedPresentUser');
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+
+      expect(await receiver.claimThroughSocket(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset',
+      });
+      vi.spyOn(Date, 'now').mockReturnValue(original.createdAt.getTime() + 120_000);
+      expect(await receiver.claimThroughSocket(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset',
+      });
+      expect(await f.pending(sessionId)).toEqual([original]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('releases the queue with its existing Send now and pins the same-rights next original', async () => {
+    const f = await journey();
+    try {
+      for (const message of ['First report', 'Second report']) {
+        await f.enqueueCollectionHttpInput(f.s1, message);
+      }
+      await grantSharedCollectionAccess(f);
+      await f.enqueueCollectionHttpInput(f.foreign, 'Another Account');
+      const [first, second, another] = await f.pending(f.s2.id);
+      if (!first?.localId || !second?.localId || !another?.localId) throw new Error('Missing original admissions');
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      expect(await updatePendingRequestedAction({ actorUserId: receiver.actorUserId, sessionId: receiver.sessionId,
+        localId: first.localId, requestedAction: { v: 1, kind: 'send_now' },
+        authentication: { authority: 'present_user', env: process.env, authenticationEvidence: undefined },
+      })).toMatchObject({ ok: true });
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: first.localId }, collectionSuccessorLocalId: second.localId,
+      });
+      const retained = { localIds: [first.localId], collectedSessionMessageLocalIds: [first.localId] };
+      const continueCollection = { ...claimOptions, collectAfterMinutes: 0,
+        retainedContext: { ...retained, collectionExpectedLocalId: second.localId } };
+      // The exact advertised original may cease to be next before its claim.
+      await db.sessionPendingMessage.update({ where: { id: another.id }, data: { position: second.position - 1 } });
+      expect(await materializeNextPendingMessage(continueCollection)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor',
+      });
+      // Knowledge of the other local ID cannot turn it into admitted context with the first Account.
+      expect(await materializeNextPendingMessage({ ...continueCollection,
+        retainedContext: { ...retained, collectionExpectedLocalId: another.localId } })).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'waiting_for_predecessor',
+      });
+      await db.sessionPendingMessage.update({ where: { id: another.id }, data: { position: another.position } });
+      const joined = await materializeNextPendingMessage(continueCollection);
+      expect(joined).toMatchObject({ ok: true, didMaterialize: true, message: { localId: second.localId } });
+      expect(joined).not.toHaveProperty('collectionSuccessorLocalId');
+      for (const localId of [first.localId, second.localId]) {
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId })).toMatchObject({ ok: true, didResolve: true });
+      }
+      expect(await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0 })).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: another.localId },
+      });
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('opens first for a person whose rights differ from the waiting agent and releases the ordered collection next', async () => {
+    const f = await journey();
+    try {
+      await grantSharedCollectionAccess(f);
+      await f.enqueueCollectionHttpInput(f.foreign, 'First foreign report');
+      await f.enqueueCollectionHttpInput(f.foreign, 'Second foreign report');
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      await f.enqueueCollectionHttpInput(null, 'Person message');
+      const [first, second, person] = await f.pending(f.s2.id);
+      if (!first?.localId || !second?.localId || !person?.localId) throw new Error('Missing original admissions');
+      const claimed = await materializeNextPendingMessage(claimOptions);
+      expect(claimed).toMatchObject({ ok: true, didMaterialize: true, collectionReleased: true,
+        message: { localId: person.localId } });
+      expect(claimed).not.toHaveProperty('collectionSuccessorLocalId');
+      const secondPersonLocalId = await f.enqueueCollectionHttpInput(null, 'Second person message during the open turn');
+      expect(await resolveAcceptedPendingDelivery({ ...receiver, localId: person.localId }))
+        .toMatchObject({ ok: true, didResolve: true });
+      const continueCollection = { ...claimOptions, collectAfterMinutes: 0 };
+      expect(await materializeNextPendingMessage(continueCollection))
+        .toMatchObject({ ok: true, didMaterialize: true, collectionSuccessorLocalId: second.localId,
+          message: { localId: first.localId } });
+      const joined = await materializeNextPendingMessage({ ...continueCollection, retainedContext: {
+        localIds: [first.localId], collectedSessionMessageLocalIds: [first.localId], collectionExpectedLocalId: second.localId,
+      } });
+      expect(joined).toMatchObject({ ok: true, didMaterialize: true, message: { localId: second.localId } });
+      expect(joined).not.toHaveProperty('collectionSuccessorLocalId');
+      for (const localId of [first.localId, second.localId]) {
+        expect(await resolveAcceptedPendingDelivery({ ...receiver, localId })).toMatchObject({ ok: true, didResolve: true });
+      }
+      expect(await materializeNextPendingMessage(claimOptions))
+        .toMatchObject({ ok: true, didMaterialize: true, message: { localId: secondPersonLocalId } });
+    } finally { await f.close(); }
+  });
+
+  it('releases an expired collection into consecutive turns for two different Accounts', async () => {
+    const f = await journey();
+    try {
+      await grantSharedCollectionAccess(f);
+      await f.enqueueCollectionHttpInput(f.s1, 'First Account');
+      await f.enqueueCollectionHttpInput(f.foreign, 'Second Account');
+      const [first, second] = await f.pending(f.s2.id);
+      if (!first?.localId || !second?.localId) throw new Error('Missing original admissions');
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      vi.spyOn(Date, 'now').mockReturnValue(first.createdAt.getTime() + 120_000);
+      const released = await materializeNextPendingMessage(claimOptions);
+      expect(released).toMatchObject({ ok: true, didMaterialize: true, collectionReleased: true,
+        message: { localId: first.localId } });
+      expect(released).not.toHaveProperty('collectionSuccessorLocalId');
+      expect(await resolveAcceptedPendingDelivery({ ...receiver, localId: first.localId })).toMatchObject({
+        ok: true, didResolve: true,
+      });
+      const tail = await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0 });
+      expect(tail).toMatchObject({ ok: true, didMaterialize: true, message: { localId: second.localId } });
+      expect(tail).not.toHaveProperty('collectionReleased');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('releases waiting originals when a peer says Steer now and leaves the urgent original as opener', async () => {
+    const f = await journey();
+    try {
+      expect(await f.call('session.message.send', { sessionId: f.s2.id, message: 'A report' })).toMatchObject({
+        ok: true, result: { status: 'accepted' },
+      });
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      const sent = await f.call('session.message.send', { sessionId: f.s2.id, message: 'Stop building that',
+        requestedAction: { v: 1, kind: 'steer_now' } });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      const [ordinary, urgent] = await f.pending(f.s2.id);
+      if (!ordinary?.localId || !urgent?.localId) throw new Error('Missing queued originals');
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: urgent.localId,
+        message: { localId: ordinary.localId, providerAction: 'send' },
+      });
+      const claimedUrgent = await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0,
+        retainedContext: { localIds: [ordinary.localId], collectedSessionMessageLocalIds: [ordinary.localId],
+          collectionExpectedLocalId: urgent.localId } });
+      expect(claimedUrgent).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: urgent.localId, providerAction: 'send' },
+      });
+      expect(claimedUrgent).not.toHaveProperty('collectionSuccessorLocalId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('releases a held peer message when a person writes', async () => {
+    const f = await journey();
+    try {
+      await f.enqueueCollectionHttpInput(f.s1, 'Peer report');
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      await f.enqueueCollectionHttpInput(null, 'Person message');
+      const [ordinary, urgent] = await f.pending(f.s2.id);
+      if (!ordinary?.localId || !urgent?.localId) throw new Error('Missing queued originals');
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: urgent.localId,
+        message: { localId: ordinary.localId },
+      });
+      const claimedUrgent = await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0,
+        retainedContext: { localIds: [ordinary.localId], collectedSessionMessageLocalIds: [ordinary.localId],
+          collectionExpectedLocalId: urgent.localId } });
+      expect(claimedUrgent).toMatchObject({ ok: true, didMaterialize: true, message: { localId: urgent.localId } });
+      expect(claimedUrgent).not.toHaveProperty('collectionSuccessorLocalId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it.each(['wait', 'return'] as const)('releases an encrypted collection for a question whose reply mode is %s', async mode => {
+    const f = await journey('e2ee');
+    try {
+      await f.enqueueEncryptedCollectionOriginal();
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      const now = BigInt(Date.now());
+      const sourceTurnId = 'asking-turn';
+      await db.sessionTurn.create({ data: { sessionId: f.s1.id, turnId: sourceTurnId, status: 'in_progress',
+        startedAt: now, updatedAt: now } });
+      await f.enqueueEncryptedCollectionOriginal({ reply: { mode,
+        sourceSession: { sourceSessionId: f.s1.id, sourceTurnId, via: 'action' } } });
+      const [ordinary, question] = await f.pending(f.s2.id);
+      if (!ordinary?.localId || !question?.localId) throw new Error('Missing queued original or question');
+      expect(question.inputAdmissionReceipt).not.toHaveProperty('mayWait');
+      expect(question.replyProgress).toMatchObject({ mode, disposition: 'observing' });
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: question.localId,
+        message: { localId: ordinary.localId },
+      });
+      const claimedQuestion = await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0,
+        retainedContext: { localIds: [ordinary.localId], collectedSessionMessageLocalIds: [ordinary.localId],
+          collectionExpectedLocalId: question.localId } });
+      expect(claimedQuestion).toMatchObject({ ok: true, didMaterialize: true, message: { localId: question.localId } });
+      expect(claimedQuestion).not.toHaveProperty('collectionSuccessorLocalId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it.each(['session return', 'Tell me when'] as const)('releases waiting messages with an answer from %s', async origin => {
+    const f = await journey();
+    try {
+      const mode = 'return';
+      const sourceSession = { sourceSessionId: f.s1.id, sourceTurnId: 'asking-turn', via: 'action' } as const;
+      const start = BigInt(Date.now());
+      const humanOrigin = { sessionId: f.s1.id };
+      let questionLocalId: string;
+      if (origin === 'session return') {
+        await db.sessionTurn.create({ data: { sessionId: f.s1.id, turnId: sourceSession.sourceTurnId,
+          initiator: 'host', status: 'completed', startedAt: start, updatedAt: start, terminalAt: start } });
+        const host = buildTrustedHostSessionInputAdmissionV1('agent');
+        questionLocalId = await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+          text: 'Which day is the shop closed?',
+          admission: { ...host, request: { ...host.request, sourceSession, replyIntent: { mode } } },
+        }) }, { reply: { mode, sourceSession } });
+      } else {
+        const host = buildTrustedHostSessionInputAdmissionV1('cli');
+        questionLocalId = await f.enqueueCollectionHttpInput(null, 'Which day is the shop closed?', {
+          reply: { mode, humanOrigin },
+          admission: { ...host, request: { ...host.request, replyIntent: { mode, humanOrigin } } },
+        });
+      }
+      const claimOptions = { deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      const answering = await registerCollectionPublisher(f);
+      expect(await materializeNextPendingMessage({ ...answering, ...claimOptions })).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: questionLocalId },
+      });
+      const acceptedTurnId = 'answering-turn';
+      await db.sessionTurn.create({ data: { sessionId: f.s2.id, turnId: acceptedTurnId,
+        status: 'in_progress', startedAt: start, updatedAt: start } });
+      const claimed = await resolveAcceptedPendingDelivery({ ...answering, localId: questionLocalId,
+        acceptedTurn: { kind: 'newTurn', turnId: acceptedTurnId } });
+      expect(claimed).toMatchObject({ ok: true, didResolve: true });
+      const input = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+        sessionId: f.s2.id, localId: questionLocalId,
+      } } });
+      await inTx(async tx => {
+        const { seq } = await tx.session.update({ where: { id: f.s2.id }, data: { seq: { increment: 1 } }, select: { seq: true } });
+        await tx.sessionMessage.create({ data: { sessionId: f.s2.id, seq, messageRole: 'agent',
+          content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Sunday' } } } } });
+        const transcriptAnchorsJson = JSON.stringify({ userMessageSeqs: [input.seq], startUserMessageSeq: input.seq,
+          endSeqInclusive: seq, finalAssistantMessageSeq: seq });
+        const turn = await tx.sessionTurn.update({ where: { sessionId_turnId: { sessionId: f.s2.id, turnId: acceptedTurnId } },
+          data: { status: 'completed', terminalAt: start, transcriptAnchorsJson } });
+        await projectSessionInputRepliesFromTurnInTx(tx, turn);
+      });
+      expect(await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id }, select: { replyProgress: true } }))
+        .toMatchObject({ replyProgress: { disposition: 'return_pending', outcome: { kind: 'answer' } } });
+
+      const host = buildTrustedHostSessionInputAdmissionV1('agent');
+      const ordinary = await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+        text: 'The map is ready', admission: { ...host, request: { ...host.request,
+          sourceSession: { sourceSessionId: f.s2.id, sourceTurnId: acceptedTurnId, via: 'action' },
+        } },
+      }) }, { reverse: true });
+      const receiving = await registerCollectionPublisher(f, true);
+      const collecting = { ...receiving, ...claimOptions, collectAfterMinutes: 2 } as const;
+      expect(await materializeNextPendingMessage(collecting)).toMatchObject({
+        ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+      });
+      const returnedLocalId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: f.s2.id, localId: questionLocalId, acceptedTurnId });
+      await f.enqueueCollectionMachineInput({ t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+        text: 'Sunday', admission: { ...host, request: { ...host.request, returnedAnswer: {
+          requestSessionId: f.s2.id, requestLocalId: questionLocalId, senderSessionId: f.s2.id, outcome: 'answer', delivery: 'wake',
+        } } },
+      }) }, { localId: returnedLocalId, reverse: true });
+      const returned = await db.sessionPendingMessage.findUniqueOrThrow({ where: {
+        sessionId_localId: { sessionId: f.s1.id, localId: returnedLocalId },
+      } });
+      expect(returned.inputAdmissionReceipt).not.toHaveProperty('mayWait');
+      expect(await materializeNextPendingMessage(collecting)).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: returnedLocalId, message: { localId: ordinary },
+      });
+      const claimedAnswer = await materializeNextPendingMessage({ ...collecting, collectAfterMinutes: 0,
+        retainedContext: { localIds: [ordinary], collectedSessionMessageLocalIds: [ordinary], collectionExpectedLocalId: returnedLocalId } });
+      expect(claimedAnswer).toMatchObject({ ok: true, didMaterialize: true, message: { localId: returnedLocalId } });
+      expect(claimedAnswer).not.toHaveProperty('collectionSuccessorLocalId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it.each(['completed', 'failed', 'quiet', 'needs input'] as const)('collects an admitted Follow report and releases a %s helper at the correct boundary', async status => {
+    const f = await journey();
+    try {
+      const now = BigInt(Date.now());
+      const another = await f.createSession(f.m1);
+      const authentication = createPresentUserSessionAccessAuthentication();
+      for (const helper of [f.s1, another]) {
+        await db.session.update({ where: { id: helper.id }, data: { originKind: 'session', originSessionId: f.s2.id } });
+        expect(await setSessionManager({ accountId: f.account.id, sessionId: helper.id, managerSessionId: f.s2.id,
+          expectedManagerSessionId: null, authentication })).toMatchObject({ ok: true });
+      }
+      const manager = await db.sessionFollowEdge.findUniqueOrThrow({ where: { managerSourceSessionId: f.s1.id } });
+      await db.session.update({ where: { id: another.id }, data: { active: true, latestTurnId: 'ongoing-turn',
+        latestTurnStatus: 'in_progress', runtimeActivityState: 'active', runtimeActivityActiveCount: 1,
+        runtimeActivityObservedAt: now, runtimeActivityRevision: 1n } });
+      const sourceTurn = { id: 'terminal-turn', status: status === 'failed' ? 'failed' : 'completed' } as const;
+      await db.sessionTurn.create({ data: { sessionId: f.s1.id, turnId: sourceTurn.id, status: sourceTurn.status,
+        startedAt: now, updatedAt: now, terminalAt: now,
+        transcriptAnchorsJson: JSON.stringify({ userMessageSeqs: [1], startUserMessageSeq: 1, endSeqInclusive: 1 }) } });
+      await db.session.update({ where: { id: f.s1.id }, data: { seq: 2, latestTurnId: sourceTurn.id,
+        latestTurnStatus: sourceTurn.status, latestTurnStatusObservedAt: now,
+        runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityObservedAt: now,
+        runtimeActivityRevision: 1n } });
+      await db.sessionMessage.create({ data: { sessionId: f.s1.id, localId: 'helper-start', seq: 1, messageRole: 'user',
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start working' } } },
+        acceptedTurnId: sourceTurn.id, acceptedTurnKind: 'newTurn', turnStartWitnessId: sourceTurn.id,
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: f.account.id, sessionRelationship: 'owner' } } });
+      const reportLocalId = 'progress-report';
+      await db.sessionMessage.create({ data: { sessionId: f.s1.id, localId: reportLocalId, seq: 2, messageRole: 'agent',
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Progress' } } } } });
+      const host = buildTrustedHostSessionInputAdmissionV1('agent');
+      const token = await auth.createToken(f.account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+      const sendFollow = async (followDeliveryV1: ReturnType<typeof SessionFollowInputV1Schema.parse>) => {
+        const localId = deriveSessionFollowInputLocalIdV1({ destinationSessionId: f.s2.id, original: followDeliveryV1.original });
+        const admitted = await f.app.inject({ method: 'POST', url: `/v2/sessions/${f.s2.id}/pending`,
+          headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' },
+          payload: { localId, targetMachineId: f.m2.id,
+            followDeliveryV1, followRelations: [{ relation: 'manager', attachedAt: manager.attachedAt.getTime() }],
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Helper noticed' },
+              meta: withSessionInputRequestV1({ [SESSION_MESSAGE_PROVENANCE_META_KEY]: host.provenance },
+                { ...host.request, followDeliveryV1 }) } } } });
+        expect(admitted.statusCode, admitted.body).toBe(200);
+        const stored = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.s2.id, localId } } });
+        expect(stored.inputAdmissionReceipt).toMatchObject({ followDeliveryV1 });
+        return { localId, createdAt: stored.createdAt };
+      };
+      const report = await sendFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake',
+        original: { sourceSessionId: f.s1.id, sourceMessage: { localId: reportLocalId, seq: 2 } }, event: { kind: 'update_posted' } }));
+      const receiver = await registerCollectionPublisher(f);
+      const claimOptions = { ...receiver, collectAfterMinutes: 2, deliveryState: 'provider',
+        deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' } as const;
+      const waiting = { ok: true, didMaterialize: false, deferredReason: 'collecting_session_messages',
+        collectUntilMs: report.createdAt.getTime() + 120_000 };
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject(waiting);
+
+      let following;
+      if (status === 'quiet') {
+        const quietLocalId = 'helper-quiet';
+        const body = { type: 'helper-quiet-v1', summary: 'Helper is quiet', quietV1: { elapsedMs: 300_000 } } as const;
+        await db.sessionMessage.create({ data: { sessionId: f.s1.id, localId: quietLocalId, seq: 3,
+          messageRole: resolveAcpSessionMessageRole(body),
+          content: { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: 'happier', body }) } } });
+        await db.session.update({ where: { id: f.s1.id }, data: { seq: 3 } });
+        following = { original: { sourceSessionId: f.s1.id, sourceMessage: { localId: quietLocalId, seq: 3 } },
+          event: { kind: 'helper_quiet' } };
+      } else if (status === 'needs input') {
+        const request = { requestId: 'question', createdAt: Number(now),
+          currentHandler: { kind: 'session', sessionId: f.s2.id } };
+        await db.session.update({ where: { id: f.s1.id }, data: { agentStateVersion: 1,
+          pendingUserActionRequestCount: 1, agentState: JSON.stringify({ requests: { question: { createdAt: request.createdAt } } }) } });
+        following = { original: { sourceSessionId: f.s1.id, sourceRequests: { agentStateVersion: 1, requests: [request] } },
+          requestEvents: [{ requestId: request.requestId, event: { kind: 'needs_you', type: 'decision', handling: 'manager' } }] };
+      } else {
+        following = { original: { sourceSessionId: f.s1.id, sourceTurn },
+          event: { kind: status === 'completed' ? 'finished' : 'failed_or_stopped' } };
+      }
+      const terminal = await sendFollow(SessionFollowInputV1Schema.parse({ v: 1, delivery: 'wake', ...following }));
+      if (status === 'completed') {
+        expect(await materializeNextPendingMessage(claimOptions)).toMatchObject(waiting);
+        await db.session.update({ where: { id: another.id }, data: { latestTurnStatus: 'completed',
+          runtimeActivityState: 'idle', runtimeActivityActiveCount: 0, runtimeActivityRevision: 2n } });
+      }
+      expect(await materializeNextPendingMessage(claimOptions)).toMatchObject({
+        ok: true, didMaterialize: true, collectionSuccessorLocalId: terminal.localId, message: { localId: report.localId },
+      });
+      const claimedTerminal = await materializeNextPendingMessage({ ...claimOptions, collectAfterMinutes: 0,
+        retainedContext: { localIds: [report.localId], collectedSessionMessageLocalIds: [report.localId],
+          collectionExpectedLocalId: terminal.localId } });
+      expect(claimedTerminal).toMatchObject({ ok: true, didMaterialize: true, message: { localId: terminal.localId } });
+      expect(claimedTerminal).not.toHaveProperty('collectionSuccessorLocalId');
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('claims a marked original immediately when collection is Off', async () => {
+    const f = await journey();
+    try {
+      expect(await f.call('session.message.send', { sessionId: f.s2.id, message: 'Ordinary peer report' })).toMatchObject({
+        ok: true, result: { status: 'accepted' },
+      });
+      const [first] = await f.pending(f.s2.id);
+      const receiver = await registerCollectionPublisher(f);
+      expect(await materializeNextPendingMessage({ ...receiver, collectAfterMinutes: null,
+        deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' })).toMatchObject({
+        ok: true, didMaterialize: true, message: { localId: first?.localId },
+      });
+    } finally {
+      await f.close();
+    }
+  });
 
   it('delivers an expression-only message and refuses out-of-reach and other-Account receivers', async () => {
     const f = await journey();

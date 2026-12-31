@@ -102,16 +102,18 @@ describe('accepted Workflow selection bindings', () => {
   it.each([
     { locked: true, routingReader: false }, { locked: false, routingReader: false },
     { locked: true, routingReader: true }, { locked: false, routingReader: true },
-  ])('uses the kept quiet report choices (Team lock $locked, routing reader $routingReader)', async ({ locked, routingReader }) => {
+  ])('uses saved choices for kept Session birth settings (Team lock $locked, routing reader $routingReader)', async ({ locked, routingReader }) => {
     const readRouting = vi.fn(async () => ({
-      memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 22 } } },
+      memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 22 }, sessionMessageCollect: { afterMinutes: 5 } } },
     }));
     const accepted = await materialize({
       sessionContentPlacement: 'restricted',
-      keptQuietReportDefaults: {
-        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } },
-        ...(locked ? { teamName: 'Engineering',
-          teamDefaults: { team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 } } }, groups: {} } } : {}),
+      keptBirthSettingsDefaults: {
+        memberDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: null }, sessionMessageCollect: { afterMinutes: null } } },
+        homeDefaults: { settings: { sessionMessageCollect: { afterMinutes: 10 } } },
+        ...(locked ? { teamName: 'Engineering', teamDefaults: { team: { fixedSettings: {
+          coordinationHelperQuietReport: { afterMinutes: 9 }, sessionMessageCollect: { afterMinutes: 1 },
+        } }, groups: {} } } : {}),
       },
       effects: { resolveTargetAvailability: available,
         ...(routingReader ? { readScheduledRoleManagedDefaults: readRouting } : {}),
@@ -120,7 +122,74 @@ describe('accepted Workflow selection bindings', () => {
     expect(readRouting).toHaveBeenCalledTimes(routingReader ? 1 : 0);
     expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
       helperQuietReport: { source: locked ? 'team' : 'member', value: { afterMinutes: locked ? 9 : null } },
+      sessionMessageCollect: { status: 'available', source: locked ? 'team' : 'member', value: { afterMinutes: locked ? 1 : null } },
     } }] } });
+  });
+
+  it('freezes message collection for fresh Workflow Sessions and leaves detached Runs without an inbox', async () => {
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+      { ...definition.blocks[0], execution: { settings: { sessionMessageCollect: { afterMinutes: null } } } },
+      { ...definition.blocks[0], id: 'check', execution: {
+        executionTarget: { kind: 'detached_run' },
+        settings: { sessionMessageCollect: { afterMinutes: 5 } },
+      } },
+    ] });
+    const accepted = await materialize({
+      definition: authored,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } },
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const sessionMessageCollect = { status: 'available', source: 'step', value: { afterMinutes: null }, lock: null, groupConflict: false };
+    const acceptedSnapshot = WorkflowAcceptedSnapshotV1Schema.parse(accepted.snapshot);
+    const [session, detached] = acceptedSnapshot.materializedLeaves;
+    expect(session).toMatchObject({ blockId: 'work', executionTarget: { kind: 'session' },
+      selection: { sessionMessageCollect } });
+    expect(detached).toMatchObject({ blockId: 'check', executionTarget: { kind: 'detached_run' } });
+    expect(detached?.selection).not.toHaveProperty('sessionMessageCollect');
+    const effects = { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+      policyDefaults: { locked: true, organization: 'New policy',
+        values: { settings: { sessionMessageCollect: { afterMinutes: 1 } } } },
+    }) };
+    const replay = await materialize({ replay: { snapshot: acceptedSnapshot }, definition: authored, effects });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { sessionMessageCollect } }, {}] } });
+    if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+    expect(replay.snapshot.materializedLeaves[1]?.selection).not.toHaveProperty('sessionMessageCollect');
+
+  });
+
+  it('omits collection for a kept schedule without saved work settings', async () => {
+    const accepted = await materialize({
+      deferQuietReport: true,
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 9 } } },
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).not.toHaveProperty('sessionMessageCollect');
+  });
+
+  it.each([false, true])('freezes the Collect Team hold unless a Company lock counts (%s)', async company => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Access denied' };
+    const effects = { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+      readFailures: { team: failure },
+      memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 5 } } },
+      ...(company ? { policyDefaults: { locked: true, organization: 'Company',
+        values: { settings: { sessionMessageCollect: { afterMinutes: 7 } } } } } : {}),
+    }) };
+    const accepted = await materialize({ holdsOnlyRunKey: true, effects });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const snapshot = WorkflowAcceptedSnapshotV1Schema.parse(accepted.snapshot);
+    const collect = snapshot.materializedLeaves[0]?.selection.sessionMessageCollect;
+    expect(collect).toEqual(company
+      ? { status: 'available', source: 'policy', lock: { organization: 'Company' }, groupConflict: false, value: { afterMinutes: 7 } }
+      : { status: 'unavailable', source: 'team', lock: null, groupConflict: false, failure });
+    const replay = await materialize({ holdsOnlyRunKey: true, replay: { snapshot }, effects: {
+      resolveTargetAvailability: available,
+      readScheduledRoleManagedDefaults: async () => ({ memberDefaults: { settings: { sessionMessageCollect: { afterMinutes: 11 } } } }),
+    } });
+    expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { sessionMessageCollect: collect } }] } });
   });
 
   it('admits each folder in its own worktree and a read-only detached checker using the selected model', async () => {

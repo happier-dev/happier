@@ -17,6 +17,7 @@ import { createPromptCompositionScope, type PromptCompositionScope } from '@/age
 import { logger } from '@/ui/logger';
 import { projectNativeAgentSessionHostServiceError } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { renderRunFollowNotice } from '@/agent/runtime/session/follow/sessionFollowNotice';
+import type { SessionFollowPreparedContext } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import { claimedPendingInputOriginal } from '@/api/types';
 import { normalizePermissionModeQueuedPromptLocalIds, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
 import { SessionInputDispatchAdmissionError } from '@/api/session/sessionInputDispatchAdmissionError';
@@ -230,10 +231,18 @@ export type SessionInputProviderPromptInput = Readonly<{
 
 /** The actual required frame, shared by replay fitting and final provider dispatch. */
 export function renderSessionInputProviderPrompt(input: SessionInputProviderPromptInput,
-  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates' | 'orderHeldReportsByFinish' | 'userTextPlacement'> & {
+  optionalContext: Pick<Parameters<typeof renderSessionInputContextPromptV1>[0], 'sessionFollowUpdates' | 'workerUpdates' | 'orderHeldReportsByFinish' | 'userTextPlacement'>
+    & Pick<SessionFollowPreparedContext, 'collectedFollowPromptEntries'> & {
     runFollowDeliveries?: PermissionModeQueuedPrompt['followDeliveries'];
   } = {}): string {
   const context = input.resolvedContext;
+  const collectedFollowEntries = optionalContext.collectedFollowPromptEntries ?? [];
+  const collectedInputIds = input.prompt.collectedSessionMessages
+    ? new Set(input.prompt.collectedSessionMessages.map(message => message.localId)) : undefined;
+  const collectedFollowUpdates = collectedFollowEntries.length
+    ? new Set(collectedFollowEntries.map(entry => entry.update)) : undefined;
+  const collectedWorkerUpdates = collectedFollowEntries.length
+    ? new Set(collectedFollowEntries.map(entry => entry.workerUpdate)) : undefined;
   const rendered = renderSessionInputContextPromptV1({
     ...(input.providerNativeCommand ? {} : {
       provenanceBlock: input.prompt.inputContextBlock,
@@ -243,6 +252,12 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     ...context.promptContext,
     ...(input.prompt.forgeEvidence ? { forgeEvidence: input.prompt.forgeEvidence } : {}),
     ...optionalContext,
+    sessionFollowUpdates: collectedFollowUpdates
+      ? optionalContext.sessionFollowUpdates?.filter(update => !collectedFollowUpdates.has(update))
+      : optionalContext.sessionFollowUpdates,
+    workerUpdates: collectedWorkerUpdates
+      ? optionalContext.workerUpdates?.filter(update => !collectedWorkerUpdates.has(update))
+      : optionalContext.workerUpdates,
     returnedAnswers: [...input.prompt.returnedAnswerContext ?? [],
       ...(input.prompt.returnedAnswer ? [{ reply: input.prompt.returnedAnswer,
         text: projectSessionInputReferencesV1({ text: input.transformedUserText, references: context.promptContext.references }).text }] : [])],
@@ -251,13 +266,31 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
     ...(input.providerNativeCommand ? { userTextPlacement: 'beforeContext' as const }
       : input.prompt.discussionAddressing ? { userTextPlacement: 'alreadyRendered' as const } : {}),
   });
-  const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).map(({ delivery }) => renderRunFollowNotice(delivery)).filter(Boolean);
+  const runFollowNotices = (optionalContext.runFollowDeliveries ?? []).flatMap(({ localInputId, delivery }) =>
+    collectedInputIds?.has(localInputId) ? [] : [renderRunFollowNotice(delivery)]);
   // Keep primary slash/native command grammar untouched in queue custody.
   // Informational review facts join only the final actual provider input.
   const reviewNoteText = input.providerNativeCommand ? ''
     : (input.prompt.fileReviewNoteContext ?? []).map(({ note }) =>
       `<happier_review_note>${JSON.stringify({ text: formatFileReviewNoteV1(note, 'agent') })
         .replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')}</happier_review_note>`).join('\n\n');
+  const collectedSessionMessages = (input.prompt.collectedSessionMessages ?? []).map(message => {
+    if (message.kind === 'message') return renderSessionInputContextPromptV1({
+      provenanceBlock: message.inputContextBlock,
+      inputProvenance: message.inputProvenance,
+      transformedUserText: message.text,
+      inertHappierText: input.inertHappierText,
+    });
+    const fragments = collectedFollowEntries.filter(entry => entry.localInputId === message.localId);
+    const followText = renderSessionInputContextPromptV1({
+      sessionFollowUpdates: fragments.flatMap(entry => entry.update ? [entry.update] : []),
+      workerUpdates: fragments.flatMap(entry => entry.workerUpdate ? [entry.workerUpdate] : []),
+      transformedUserText: '',
+      inertHappierText: input.inertHappierText,
+    });
+    const runNotice = optionalContext.runFollowDeliveries?.find(delivery => delivery.localInputId === message.localId);
+    return [followText, runNotice ? renderRunFollowNotice(runNotice.delivery) : ''].filter(Boolean).join('\n');
+  }).filter(Boolean).join('\n\n');
   const skillInstructions = context.indexedSkillInstructions?.length
     ? ['The user selected these Happier skill instructions for this request.', ...context.indexedSkillInstructions].join('\n\n')
     : '';
@@ -278,7 +311,7 @@ export function renderSessionInputProviderPrompt(input: SessionInputProviderProm
       ...(preferences?.fixedBigWork ? ['Big work is fixed.'] : []),
       ...(preferences?.fixedSaveAsTasks ? ['Save as tasks is fixed.'] : []),
     ].filter(Boolean).join(' ');
-  return [[rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText, workStart]
+  return [[collectedSessionMessages, rendered, input.inertHappierText?.(skillInstructions) ?? skillInstructions, reviewNoteText, workStart]
     .filter(Boolean).join('\n\n'), ...runFollowNotices].filter(Boolean).join('\n');
 }
 

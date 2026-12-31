@@ -1060,6 +1060,14 @@ export const SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1 = {
 /** HTTP enqueue marker that suppresses attribution without changing admission. */
 export const SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1 = { automatedInput: z.optional(z.literal(true)) } as const;
 
+/** An ordinary Session input may wait in Pending until its Home opens a turn. */
+export const SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1 = { mayWait: z.optional(z.literal(true)) } as const;
+
+const SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1 = {
+  ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
+  collectionAccountId: z.optional(SessionInputAccountIdSchema),
+};
+
 /** Explicit quiet delivery intent, never inferred from display metadata. */
 export const SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 = {
   nextTurnNote: z.optional(NextTurnFileReviewNoteV1Schema),
@@ -1090,6 +1098,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     eventKind: z.optional(z.literal('reaction')),
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
+    ...SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1,
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),
     actorAccountId: SessionInputAccountIdSchema,
     sessionRelationship: z.enum(['owner', 'sharedEditor', 'sharedAdmin']),
@@ -1106,6 +1115,7 @@ export const SessionInputAdmissionReceiptV1Schema = lazyZodSchema(() => z.discri
     issuer: z.literal('authenticatedMachine'),
     ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
     ...SESSION_FOLLOW_INPUT_RECEIPT_FIELDS_V1,
+    ...SESSION_PENDING_COLLECTION_RECEIPT_FIELDS_V1,
     discussionAddressing: z.optional(DiscussionAddressingV1Schema),
     startedWorkReturn: z.optional(SessionInputStartedWorkReturnV1Schema),
     callerInputConstraints: zMini.optional(CallerInputConstraintsV1Schema),

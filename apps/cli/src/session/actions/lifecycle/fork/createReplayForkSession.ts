@@ -27,12 +27,14 @@ import type {
 } from './forkLifecycleTypes';
 import type { SessionLifecycleMachineDeps } from '../sessionLifecycleTypes';
 import { isForkRequestCancellation } from './forkCancellation';
+import type { ForkBirthReadContext } from '@/session/creation/readForkSessionBirthSettings';
 import { prepareForkSessionBirth } from './prepareForkSessionBirth';
 
 type ReplaySummaryRunner = NonNullable<Parameters<typeof resolveReplaySeedDraft>[0]['summaryRunner']>;
 
 export async function createReplayForkSession(params: Readonly<{
     credentials: ForkLifecycleCredentials;
+    birthContext?: ForkBirthReadContext;
     parentSessionId: string;
     parentMetadata: ForkLifecycleMetadata;
     directory: string;
@@ -182,6 +184,7 @@ export async function createReplayForkSession(params: Readonly<{
                     ? { type: 'latest' }
                     : { type: 'seq', upToSeqInclusive: params.effectiveCutoffSeqInclusive },
             },
+            replayForkBirth: params.birthContext ?? {},
             replaySeededCreation: {
                 tag: forkBirth?.sessionCreationTag ?? params.spawnNonce,
                 flavor: params.forkBackendResolution.replayFlavor,

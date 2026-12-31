@@ -4,8 +4,10 @@ import {
   addSessionShareRecipientsV1,
   createSessionOwnerMetadataV1,
   projectSessionOwnerCompatibilityViewV1,
+  projectSessionMetadataRetentionSourceV1,
   projectSessionSharedMetadataV1,
   projectSessionObservedControlsV1,
+  readSessionMessageCollectV1,
   readSessionModesMetadata,
   removeSessionShareAccountV1,
   SessionOwnerModeCatalogV1Schema,
@@ -68,6 +70,31 @@ describe('Project Source metadata', () => {
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) throw new Error('Expected plain JSON object');
     const normalized = normalizeSessionMetadataForRead(decoded as Record<string, unknown>);
     expect(normalized).toEqual({ v: 1, projectSourceId });
+  });
+});
+
+describe('Session message collection metadata', () => {
+  it('keeps the birth choice private even when a shared metadata writer retains unknown fields', () => {
+    const raw = { v: 1, sessionMessageCollect: { afterMinutes: 5 }, futureSharedFact: true };
+    expect(projectSessionMetadataRetentionSourceV1('shared', raw)).toEqual({ v: 1, futureSharedFact: true });
+    expect(readSessionMessageCollectV1({ v: 1, runtime: { tellLeadWhenQuietAfterMs: 120_000 } })).toBeNull();
+  });
+
+  it('lets a current Bot choice override birth except when birth fixed the interval', () => {
+    const work = { bot: { kind: 'bot' }, settings: { sessionMessageCollect: { afterMinutes: 8 } } };
+    expect(readSessionMessageCollectV1({ v: 1, work })).toBe(8);
+    expect(readSessionMessageCollectV1({ v: 1, work, runtime: { sessionMessageCollect: { afterMinutes: 3 } } })).toBe(8);
+    expect(readSessionMessageCollectV1({ v: 1, work, runtime: {
+      sessionMessageCollect: { afterMinutes: 3, fixedAtBirth: true },
+    } })).toBe(3);
+  });
+
+  it.each([0, -1, 1.5])('refuses a collection interval of %s minutes on write', afterMinutes => {
+    const metadata = { sessionMessageCollect: { afterMinutes } };
+    expect(createSessionOwnerMetadataV1({ metadata })).toMatchObject({
+      ok: false, unsupportedFields: ['runtime.sessionMessageCollect.afterMinutes'],
+    });
+    expect(readSessionMessageCollectV1(metadata)).toBeNull();
   });
 });
 

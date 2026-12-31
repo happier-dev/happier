@@ -2438,6 +2438,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
     coordinationSaveAsTasks: accountPreference(LEVELED_SETTINGS_V1.coordinationSaveAsTasks.schema, LEVELED_SETTINGS_V1.coordinationSaveAsTasks.defaultValue, 'when work is saved as Tasks'),
     coordinationAutonomousCheckIn: accountPreference(LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.schema, LEVELED_SETTINGS_V1.coordinationAutonomousCheckIn.defaultValue, 'autonomous exchange check-in'),
     coordinationHelperQuietReport: accountPreference(LEVELED_SETTINGS_V1.coordinationHelperQuietReport.schema, LEVELED_SETTINGS_V1.coordinationHelperQuietReport.defaultValue, 'report about a quiet helper'),
+    sessionMessageCollect: accountPreference(LEVELED_SETTINGS_V1.sessionMessageCollect.schema, LEVELED_SETTINGS_V1.sessionMessageCollect.defaultValue, 'receiving session message collection'),
     coordinationCoordinatorRoleId: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorRoleId.defaultValue, 'new coordinator role'),
     coordinationCoordinatorKeep: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorKeep.defaultValue, 'new coordinator placement'),
     coordinationCoordinatorSuggestProjectRule: accountPreference(LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.schema, LEVELED_SETTINGS_V1.coordinationCoordinatorSuggestProjectRule.defaultValue, 'new coordinator project rule suggestion'),

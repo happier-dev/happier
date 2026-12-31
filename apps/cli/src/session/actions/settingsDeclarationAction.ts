@@ -1,6 +1,6 @@
 import {
-  changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
-  executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
+  changeLeveledSettingChoice, describeLeveledAccountSettingChoice, executeLeveledSettingAtTarget, prepareLeveledSettingIntent,
+  readLeveledAccountSettingChoices, readLeveledSettingDeclarationV1, readLeveledSettingHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { getSettingsDeclarationCatalogV1, readSettingsCatalogDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationCatalog';
@@ -282,8 +282,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
     const declaration = readSettingsCatalogDeclarationV1(declarations, parsed.anchor);
     if (!declaration) return refuse('setting_not_found');
-    if (parsed.anchor === HELPER_QUIET_REPORT_SETTING_ANCHOR && actionId !== 'settings.invoke') {
-      const intent = prepareQuietReportSettingIntent(parsed);
+    const setting = readLeveledSettingDeclarationV1(parsed.anchor);
+    if (setting && actionId !== 'settings.invoke') {
+      const intent = prepareLeveledSettingIntent(setting, parsed);
       if (!intent.ok) return intent;
       const { target, value, expectedRevision } = intent;
       if (target && target.serverId !== context.serverIdentityId
@@ -304,27 +305,17 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       if (target) {
         const current = await custody.reader.readSettings(context.signal, true);
         if (!current.raw) return refuse('account_settings_content_unavailable');
-        const memberSettings = readQuietReportAccountChoice(current.raw);
-        if (target.kind === 'home') {
-          return executeQuietReportHomeSetting({ execute, context, actionId, value, memberSettings,
-            expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
-        }
-        if (target.kind === 'project') {
-          return executeQuietReportProjectSetting({ execute, context, actionId, target, value, expectedRevision, memberSettings });
-        }
-        return executeLeveledTeamSettingDeclaration({ execute, context, actionId, target, value, memberSettings,
-          expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+        const memberSettings = readLeveledAccountSettingChoices(current.raw);
+        return executeLeveledSettingAtTarget({ setting, execute, context, actionId, target, value, memberSettings, expectedRevision });
       }
-      const readHomeContext = () => readQuietReportHomeContext(execute, context);
-      const describe = async (choices: ReturnType<typeof readQuietReportAccountChoice>, version: number,
-        home?: Awaited<ReturnType<typeof readHomeContext>>) => describeQuietReportChoice(choices, { settingsVersion: version }, {
-          ...(home ?? (choices && Object.hasOwn(choices, HELPER_QUIET_REPORT_SETTING_ID) ? {} : await readHomeContext())),
-          memberDefaults: { settings: choices },
-        });
+      const readHomeContext = () => readLeveledSettingHomeContext(execute, context);
+      const describe = (choices: ReturnType<typeof readLeveledAccountSettingChoices>, version: number,
+        home?: Awaited<ReturnType<typeof readHomeContext>>) =>
+        describeLeveledAccountSettingChoice(setting, choices, version, readHomeContext, home);
       if (actionId === 'settings.get') {
         const current = await custody.reader.readSettings(context.signal, true);
         if (!current.raw || current.version === undefined) return refuse('account_settings_content_unavailable');
-        return describe(readQuietReportAccountChoice(current.raw), current.version);
+        return describe(readLeveledAccountSettingChoices(current.raw), current.version);
       }
       if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
       if (refusalOnly) return null;
@@ -333,10 +324,10 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
           throw new RejectedSettingMutation('credential_scope_retired');
         }
-        const current = readQuietReportAccountChoice(raw);
-        if (changeQuietReportChoice(current, value) === current) return null;
+        const current = readLeveledAccountSettingChoices(raw);
+        if (changeLeveledSettingChoice(setting, current, value) === current) return null;
         return AccountSettingMutationV1Schema.parse({ operations: [{
-          key: HELPER_QUIET_REPORT_SETTING_ID, ...(value === undefined ? { op: 'reset' } : { op: 'set', value }),
+          key: setting.id, ...(value === undefined ? { op: 'reset' } : { op: 'set', value }),
         }] });
       };
       try {
@@ -350,7 +341,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         if (written.status !== 'applied' && written.status !== 'unchanged' && written.status !== 'satisfied') {
           return { ...refuse(written.status === 'unavailable' && written.reason || `account_settings_${written.status}`), details: written };
         }
-        return describe(value === undefined ? undefined : { [HELPER_QUIET_REPORT_SETTING_ID]: value }, written.version, home);
+        return describe(value === undefined ? undefined : { [setting.id]: value }, written.version, home);
       } catch (error) {
         if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
         throw error;

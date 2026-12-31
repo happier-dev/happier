@@ -436,7 +436,7 @@ export function clearAcpConfigOptionIntentSessionMetadata<TMetadata extends Sess
 
 
 type SessionBirthMetadataFieldsV1 = Pick<SessionOwnerMetadataV1, 'work'>
-  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'>
+  & Pick<NonNullable<SessionOwnerMetadataV1['runtime']>, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'>
   & Pick<NonNullable<SessionOwnerMetadataV1['system']>, 'attestedContext'>;
 
 export type CommittedLaunchMetadataOptionsV1 = Readonly<{
@@ -444,6 +444,7 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   manager?: SessionManagerV1;
   tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs'];
   directoryKind?: 'path' | 'managed';
+  sessionMessageCollect?: SessionBirthMetadataFieldsV1['sessionMessageCollect'];
   profileId?: string | null;
   sessionCreationCorrespondence?: SessionCreationCorrespondenceV1;
   placementOrigin?: MachinePoolSelectionOriginV1;
@@ -481,14 +482,15 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         /** The manager this Session starts under. Its start instructions name it, so no later message repeats it. */
         manager?: SessionManagerV1; tellLeadWhenQuietAfterMs?: SessionBirthMetadataFieldsV1['tellLeadWhenQuietAfterMs']; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls; initialTitle?: string;
+        sessionMessageCollect?: SessionBirthMetadataFieldsV1['sessionMessageCollect'];
         accountSettings?: Readonly<Record<string, unknown>> }>,
-): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
-    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
+): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
+    & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'tellLeadWhenQuietAfterMs' | 'sessionMessageCollect'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
     const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot, skipMemoryUpkeep: _inheritedUpkeepChoice,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
         unlistedTools: _inheritedUnlistedTools, workspaceWrites: _inheritedWorkspaceWrites,
         nativeSandbox: _inheritedNativeSandbox, lastNotifiedManagerSessionId: _inheritedManager,
-        tellLeadWhenQuietAfterMs: _inheritedQuietInterval,
+        tellLeadWhenQuietAfterMs: _inheritedQuietInterval, sessionMessageCollect: _inheritedCollectionInterval,
         attestedContext: _inheritedAttestation, work, ...base } = facts.initialTitle
         ? applyDisplayTitleSessionMetadata(metadata, { title: facts.initialTitle, staleBehavior: 'bump-if-value-changed' }) : metadata;
     // Leaving out the upkeep is a choice for the start alone; the Session doesn't keep it.
@@ -507,6 +509,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         ...identity,
         ...(facts.manager === undefined ? {} : { lastNotifiedManagerSessionId: facts.manager.sessionId }),
         ...(facts.tellLeadWhenQuietAfterMs === undefined ? {} : { tellLeadWhenQuietAfterMs: facts.tellLeadWhenQuietAfterMs }),
+        ...(facts.sessionMessageCollect === undefined ? {} : { sessionMessageCollect: facts.sessionMessageCollect }),
         ...(approvalProfileId === undefined ? {} : { approvalProfileId,
             approvalProfileTeamOrGroupDerived: approvalProfileTeamOrGroupDerived ?? false }),
         ...(facts.attestedContext === undefined ? {} : { attestedContext: SessionAttestedContextV1Schema.parse(facts.attestedContext) }),

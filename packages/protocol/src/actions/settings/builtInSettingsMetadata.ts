@@ -17,8 +17,11 @@ import { MCP_SERVER_TOOLS_SET_ACTION_ID_V1 } from '../../mcp/servers/serverActio
 import { McpToolLoadingV1Schema } from '../../mcp/servers/settingsV1.js';
 import { getUiFeatureDefinition } from './featurePreferenceMutations.js';
 import { MACHINE_TERMINAL_HOSTS, machineDirectConnectionStorage } from './accountSettingBindings.js';
-import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from '../settingsDeclarationGetInputV1.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+import {
+  HELPER_QUIET_REPORT_SETTING_DECLARATION_V1 as quietSetting,
+  SESSION_MESSAGE_COLLECT_SETTING_DECLARATION_V1 as collectSetting,
+} from '../settingsDeclarationGetInputV1.js';
+import { LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
 import { INTEGRATIONS_SERVER_CONFIG } from '../../serverConfig/entries/integrationsEntries.js';
 
 const revenueCatSettingsGroup = INTEGRATIONS_SERVER_CONFIG.REVENUECAT_SECRET_KEY.group;
@@ -1228,11 +1231,16 @@ export const BUILT_IN_SETTINGS_METADATA_V1 = lazyActionSpecArray(() => ([
   {"anchor":"providers.custom","pageId":"providers","sectionId":"providers.connections","titleKey":"settingsProvidersCollection.customEndpoint","title":"Custom endpoint","descriptionKey":"settingsProviders.customFooter","description":"Connect a company gateway or another compatible model endpoint.","sectionTitleKey":"settingsProviders.configuredTitle","targetKinds":[],"sensitive":false},
   {"anchor":"providers.local","pageId":"providers","sectionId":"providers.local","titleKey":"settingsProviders.local.title","title":"On this machine","descriptionKey":"settingsProviders.local.footer","description":"Services found on this machine. Where models run depends on the service.","keywordKeys":["settingsSearchKeywords.providers"],"featureId":"providers.localDiscovery","sectionTitleKey":"settingsProviders.local.title","targetKinds":[],"sensitive":false},
   {"anchor":"delegation.approvalReviewerEnabled","pageId":"subAgent","sectionId":"subAgent.approvalReviewer","titleKey":"roles.delegation.approvalReviewer","title":"Approval reviewer","descriptionKey":"roles.delegation.approvalReviewerDescription","description":"Review low-risk requests automatically, once only. Sensitive actions still need you. Applies in Default and Accept edits modes.","sectionTitleKey":"roles.delegation.approvalReviewer","storage":{"scope":"account","key":"approvalReviewerEnabled","access":"read_write"},"targetKinds":[],"permissionChanging":true,"sensitive":false},
-  { anchor: HELPER_QUIET_REPORT_SETTING_ANCHOR, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+  { anchor: quietSetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
     titleKey: 'leveledSettings.quiet.title', title: 'Tell the lead if a helper goes quiet',
     descriptionKey: 'leveledSettings.quiet.description', description: 'The helper keeps working. The lead hears it once each time.',
-    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].settingsTargets,
-    storage: { scope: 'account', key: HELPER_QUIET_REPORT_SETTING_ID, access: 'read_write' } },
+    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: quietSetting.targetKinds,
+    storage: { scope: 'account', key: quietSetting.id, access: 'read_write' } },
+  { anchor: collectSetting.anchor, pageId: 'coordination', sectionId: 'coordination.whileAgentsWork',
+    titleKey: 'leveledSettings.collect.title', title: 'Collect messages from other sessions',
+    descriptionKey: 'leveledSettings.collect.description', description: 'The agent wakes once for all. What people write never waits.',
+    sectionTitleKey: 'leveledSettings.whileAgentsWork', sensitive: false, targetKinds: collectSetting.targetKinds,
+    storage: { scope: 'account', key: collectSetting.id, access: 'read_write' } },
   { anchor: 'coordination.bigWork', pageId: 'coordination', sectionId: 'coordination.howWorkStarts',
     titleKey: 'leveledSettings.bigWork.title', title: 'Big work',
     descriptionKey: 'leveledSettings.bigWork.description', description: 'What happens when a request needs several agents.',

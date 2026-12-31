@@ -16,6 +16,7 @@ import {
   combinePermissionModeQueuedPrompts,
   appendNextTurnContextToQueuedPrompt,
   isNextTurnContextQueuedPrompt,
+  canRetainCollectedSessionMessage,
   type PermissionModeQueuedPromptMode,
   type PermissionModeQueuedPrompt,
 } from '@/agent/runtime/permissions/queuedPrompt';
@@ -59,6 +60,9 @@ export function createPermissionModeQueueState(opts: {
   turnRequester: TurnRequester;
 } {
   const resolveQueueKey = opts.resolvePermissionModeQueueKey;
+  const isStandaloneCommand = (text: string): boolean =>
+    opts.inFlightSteer?.isProviderNativeCommand?.(text) === true
+    || opts.inFlightSteer?.isLocallyAnsweredCommand?.(text) === true;
   const messageQueue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
     (mode) =>
       hashObject({
@@ -79,6 +83,9 @@ export function createPermissionModeQueueState(opts: {
       batcher: (messages) => combinePermissionModeQueuedPrompts(messages),
       isContextOnly: isNextTurnContextQueuedPrompt,
       withContext: appendNextTurnContextToQueuedPrompt,
+      canRetainCollectionContext: (current, next, chain) => canRetainCollectedSessionMessage(current, next, chain)
+        && !isStandaloneCommand(current.message.text) && !isStandaloneCommand(next.message.text),
+      preserveOnClear: prompt => prompt.pendingSessionMessageCollection === true,
     },
   );
 

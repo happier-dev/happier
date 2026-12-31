@@ -3677,7 +3677,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           readDefinition: ref => effects?.readWorkflowDefinition?.(ref, claim.signal) ?? Promise.resolve(null),
           matchesChangedPaths: matchesWorkflowChangedPaths,
         }) : undefined;
-        const keptQuietReportDefaults = claim.keptWorkSettings && {
+        const keptBirthSettingsDefaults = claim.keptWorkSettings && {
           ...claim.keptWorkSettings,
           policyDefaults: (await import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1'))
             .getOrganizationPolicySessionDefaults((await import('@/configuration')).configuration.organizationPolicy),
@@ -3688,7 +3688,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           effects,
           ...(restricted ? {
             sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const,
-            ...(keptQuietReportDefaults ? { keptQuietReportDefaults } : { deferQuietReport: true as const }),
+            ...(keptBirthSettingsDefaults ? { keptBirthSettingsDefaults } : { deferQuietReport: true as const }),
           } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           automationSettings: storedDefinition.data.settings,

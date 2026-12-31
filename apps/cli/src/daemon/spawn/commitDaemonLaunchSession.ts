@@ -693,6 +693,7 @@ export function withoutFreshSessionCreationFields(options: SpawnSessionOptions):
     promptStack: _initialPromptStack,
     manager: _manager,
     tellLeadWhenQuietAfterMs: _tellLeadWhenQuietAfterMs,
+    sessionMessageCollect: _sessionMessageCollect,
     initialSessionRolesV1: _initialSessionRolesV1,
     multiProviderPoolLaunchAdmission: _multiProviderPoolLaunchAdmission,
     originKind: _originKind,

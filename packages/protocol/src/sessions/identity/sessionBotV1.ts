@@ -4,7 +4,7 @@ import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
-import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1, SESSION_MESSAGE_COLLECT_SETTING_ID } from '../../teams/leveledSettingsV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { SessionBotFaceV1AuthoringSchema } from './sessionBotFaceV1.js';
 export * from './sessionBotFaceV1.js';
@@ -43,9 +43,10 @@ export function readSessionBotSettingsV1(metadata: unknown): LeveledSettingChoic
   return settings.success ? settings.data : undefined;
 }
 
-const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.strictObject({
-  [HELPER_QUIET_REPORT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema),
-}));
+const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ [HELPER_QUIET_REPORT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema) }),
+  z.strictObject({ [SESSION_MESSAGE_COLLECT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[SESSION_MESSAGE_COLLECT_SETTING_ID].schema) }),
+]));
 export type SessionBotSettingsWriteV1 = Readonly<{
   settings: z.infer<typeof SessionBotSettingsChangeV1Schema>;
 }>;
@@ -56,9 +57,10 @@ export function writeSessionBotSettingsV1<T extends Readonly<Record<string, unkn
 ): T {
   const currentWork = readRecord(metadata.work);
   const settings = { ...readRecord(currentWork.settings) };
-  const quiet = write.settings[HELPER_QUIET_REPORT_SETTING_ID];
-  if (quiet === null) delete settings[HELPER_QUIET_REPORT_SETTING_ID];
-  else settings[HELPER_QUIET_REPORT_SETTING_ID] = quiet;
+  for (const [id, value] of Object.entries(write.settings)) {
+    if (value === null) delete settings[id];
+    else settings[id] = value;
+  }
   const { settings: _previousSettings, ...work } = currentWork;
   return { ...metadata, work: { ...work, ...(Object.keys(settings).length ? { settings } : {}) } };
 }

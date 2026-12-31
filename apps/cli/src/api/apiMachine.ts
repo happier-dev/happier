@@ -2319,7 +2319,6 @@ export class ApiMachineClient {
             createSessionSyncPendingInputServerContractController({
                 get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                 token: this.token,
-                readHomeFeaturesSnapshot: this.lifecycleDependencies.getServerFeaturesSnapshot,
             });
         const rpcTransportConfig = this.machine.encryptionMode === 'plain'
             ? { encryptionMode: 'plain' as const }

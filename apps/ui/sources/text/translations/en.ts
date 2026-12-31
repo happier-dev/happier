@@ -12075,6 +12075,8 @@ const enSession = {
     badgeLabel: ({ count }: { count: number }) =>
       count > 0 ? `Queued (+${count})` : 'Queued',
     updatesWaiting: ({ count }: { count: number }) => count === 1 ? '1 update waiting for the next turn' : `${count} updates waiting for the next turn`,
+    collecting: ({ count, when }: { count: number; when: string }) => count === 1 ? `1 message waiting, delivered ${when}` : `${count} messages waiting, delivered ${when}`,
+    deliverNow: 'Deliver now',
     answerWaitsForComputer: 'The agent gets this once its computer is on',
     answerNoLongerAwaited: 'Not sent. The agent stopped waiting for this answer.',
     answerWaitsForResume: 'The agent gets this once the Session is resumed',

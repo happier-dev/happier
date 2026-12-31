@@ -438,6 +438,19 @@ same development build to save and open those templates.
 
 Released 0.2 has neither format.
 
+## Receiving Session message collection (unreleased 0.3)
+
+The receiving Session keeps its start-time `sessionMessageCollect` choice in
+owner runtime metadata. The choice carries a positive whole number of minutes
+or an explicit Off value. A Bot's current choice takes precedence over its birth
+choice, except when the choice was fixed at birth by Team or installation policy.
+Older records without a birth choice or a Bot choice use immediate delivery.
+
+Use matching 0.3 development builds for the Session-start carriers. An
+unreadable governing choice leaves collection Off at birth and retains its
+typed source. Workflow replay uses the accepted decision, including a held
+choice, when one is present in the snapshot.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and

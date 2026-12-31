@@ -11012,6 +11012,8 @@ export const zhHans: TranslationStructure = {
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `待发送 (+${count})` : "待发送",
         updatesWaiting: ({ count }: { count: number }) => `${count} 条更新等待下一轮`,
+        collecting: ({ count, when }: { count: number; when: string }) => `${count} 条消息等待中，${when}送达`,
+        deliverNow: '立即送达',
         answerWaitsForComputer: '智能体的电脑开机后就会收到',
         answerNoLongerAwaited: '未发送。智能体已不再等待这个回答。',
         answerWaitsForResume: '会话恢复后智能体就会收到',

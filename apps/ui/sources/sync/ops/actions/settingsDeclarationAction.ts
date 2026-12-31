@@ -1,6 +1,6 @@
 import {
-  changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
-  executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
+  changeLeveledSettingChoice, describeLeveledAccountSettingChoice, executeLeveledSettingAtTarget, prepareLeveledSettingIntent,
+  readLeveledAccountSettingChoices, readLeveledSettingDeclarationV1, readLeveledSettingHomeContext,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { z } from 'zod/mini';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, readActionAudiencePolicy,
@@ -328,8 +328,9 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-        if (parsed.anchor === HELPER_QUIET_REPORT_SETTING_ANCHOR && actionId !== 'settings.invoke') {
-            const intent = prepareQuietReportSettingIntent(parsed);
+        const setting = readLeveledSettingDeclarationV1(parsed.anchor);
+        if (setting && actionId !== 'settings.invoke') {
+            const intent = prepareLeveledSettingIntent(setting, parsed);
             if (!intent.ok) return intent;
             const { target, value, expectedRevision } = intent;
             if (!currentOwner() || target && !owner.accountScope) return refuse('setting_not_bound');
@@ -342,27 +343,17 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (!execute || !owner.readAccountSettingsSnapshot) return refuse('setting_not_bound');
                 const current = await owner.readAccountSettingsSnapshot();
                 if (!currentOwner()) return refuse('setting_not_bound');
-                const memberSettings = readQuietReportAccountChoice(current.raw);
-                if (target.kind === 'home') {
-                    return executeQuietReportHomeSetting({ execute, context: context ?? {}, actionId, value, memberSettings,
-                        expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
-                }
-                if (target.kind === 'project') {
-                    return executeQuietReportProjectSetting({ execute, context: context ?? {}, actionId, target, value, expectedRevision, memberSettings });
-                }
-                return executeLeveledTeamSettingDeclaration({ execute, context: context ?? {}, actionId, target, value, memberSettings,
-                    expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+                const memberSettings = readLeveledAccountSettingChoices(current.raw);
+                return executeLeveledSettingAtTarget({ setting, execute, context: context ?? {}, actionId, target, value, memberSettings, expectedRevision });
             }
-            const readHomeContext = () => readQuietReportHomeContext(execute, context ?? {});
-            const describe = async (choices: ReturnType<typeof readQuietReportAccountChoice>, version: number,
-                home?: Awaited<ReturnType<typeof readHomeContext>>) => describeQuietReportChoice(choices, { settingsVersion: version }, {
-                ...(home ?? (choices && Object.hasOwn(choices, HELPER_QUIET_REPORT_SETTING_ID) ? {} : await readHomeContext())),
-                memberDefaults: { settings: choices },
-            });
+            const readHomeContext = () => readLeveledSettingHomeContext(execute, context ?? {});
+            const describe = (choices: ReturnType<typeof readLeveledAccountSettingChoices>, version: number,
+                home?: Awaited<ReturnType<typeof readHomeContext>>) =>
+                describeLeveledAccountSettingChoice(setting, choices, version, readHomeContext, home);
             if (actionId === 'settings.get') {
                 if (!owner.readAccountSettingsSnapshot) return refuse('setting_conditional_mutation_unsupported');
                 const current = await owner.readAccountSettingsSnapshot();
-                return currentOwner() ? describe(readQuietReportAccountChoice(current.raw), current.version) : refuse('setting_not_bound');
+                return currentOwner() ? describe(readLeveledAccountSettingChoices(current.raw), current.version) : refuse('setting_not_bound');
             }
             const expectedSettingsVersion = typeof expectedRevision === 'number' ? expectedRevision : undefined;
             try {
@@ -370,11 +361,11 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 const written = await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
                     if (!currentOwner()) throw new RejectedSettingMutation();
-                    const current = readQuietReportAccountChoice(raw);
-                    if (changeQuietReportChoice(current, value) === current) return { ...raw };
+                    const current = readLeveledAccountSettingChoices(raw);
+                    if (changeLeveledSettingChoice(setting, current, value) === current) return { ...raw };
                     const next = { ...raw };
-                    if (value === undefined) delete next[HELPER_QUIET_REPORT_SETTING_ID];
-                    else next[HELPER_QUIET_REPORT_SETTING_ID] = value;
+                    if (value === undefined) delete next[setting.id];
+                    else next[setting.id] = value;
                     return next;
                 }, { observeOutcome: true, signal: context?.signal,
                     ...(expectedSettingsVersion === undefined ? {} : { expectedSettingsVersion, rebaseOnConflict: false }) });
@@ -382,7 +373,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 if (written.status === 'invalid') return refuse('account_settings_mutation_invalid');
                 if (written.status === 'conflict') return refuse('account_settings_mutation_conflict');
                 if (written.status === 'outcomeUnknown') return refuse('account_settings_mutation_outcome_unknown');
-                return describe(value === undefined ? undefined : { [HELPER_QUIET_REPORT_SETTING_ID]: value }, written.settingsVersion, home);
+                return describe(value === undefined ? undefined : { [setting.id]: value }, written.settingsVersion, home);
             } catch (error) {
                 if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
                 throw error;

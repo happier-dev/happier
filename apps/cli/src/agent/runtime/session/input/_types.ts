@@ -21,12 +21,7 @@ export type SessionInputLiveWork = Readonly<{
   needsHandover?: true;
 }>;
 
-export type MessageBatch<Mode, Message> = {
-  message: Message;
-  mode: Mode;
-  isolate: boolean;
-  hash: string;
-};
+export type { MessageQueueBatch as MessageBatch } from '@/agent/runtime/modeMessageQueue';
 
 export type PendingMaterializationReconcileWhenEmpty = 'force' | 'throttled' | 'skip';
 
@@ -35,6 +30,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
   getMetadataSnapshot?: () => unknown;
   getPendingMessageEditHoldIds?: () => readonly string[] | null;
   getAgentStateSnapshot?: () => AgentState | null;
+  publishCollectionDeadline?: (collectUntilMs: number | undefined) => void;
   readSubagentLiveWork?: () => Readonly<{ state: 'active' | 'settled' | 'unknown'; activeCount: number }>;
   subscribeSubagentLiveWork?: (listener: () => void) => () => void;
   readNativeRuntimeActivitySnapshot?: () => HostRuntimeActivitySnapshot;
@@ -44,6 +40,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
     abortSignal?: AbortSignal,
   ) => Promise<boolean>;
   materializeNextPendingMessageSafely?: (opts?: MaterializeNextPendingOptions) => Promise<MaterializeNextPendingResult>;
+  returnInputForPreparation?: (localId: string, claimUpdatedAt: number, signal: AbortSignal) => Promise<boolean>;
   /** Compatibility-only surface; the session-input owner never invokes it. */
   popPendingMessage?: () => Promise<boolean>;
   shouldAttemptPendingMaterialization?: () => boolean | Promise<boolean>;
@@ -52,7 +49,7 @@ export type SessionProviderInputConsumerSession = Readonly<{
   /** Synchronous observed Pending state at the context-only dispatch ordering point. */
   hasPendingProviderInput?: () => boolean;
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
-  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[] }>) => Promise<boolean>;
+  reconcilePendingProviderInputCustodyBeforeMaterialization?: (opts?: Readonly<{ beforeClaim?: boolean; retainedFollowWakeLocalIds?: readonly string[]; collectedSessionMessageLocalIds?: readonly string[] }>) => Promise<boolean>;
   reconcilePendingQueueState?: (opts: { force: boolean }) => unknown | Promise<unknown>;
   getCurrentPendingQueueStateForLiveWork?: () => PendingQueueState | undefined;
   readPendingQueueStateForLiveWork?: () => Promise<PendingQueueState>;
@@ -74,6 +71,7 @@ export type DrainPendingStoppedReason =
 
 export type DrainPendingOptions = Readonly<{
   reason?: string;
+  beforeFirstPrompt?: true;
   abortSignal?: AbortSignal;
   togetherWithLocalId?: string;
   shouldContinue?: () => boolean | Promise<boolean>;

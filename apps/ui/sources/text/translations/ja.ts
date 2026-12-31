@@ -11638,6 +11638,8 @@ localTailscale: {
         badgeLabel: ({ count }: { count: number }) =>
           count > 0 ? `保留中 (+${count})` : "保留中",
         updatesWaiting: ({ count }: { count: number }) => `次のターンを待つ更新 ${count} 件`,
+        collecting: ({ count, when }: { count: number; when: string }) => `${count} 件のメッセージが待機中、${when}に届けます`,
+        deliverNow: '今すぐ届ける',
         answerWaitsForComputer: 'エージェントのコンピューターが起動すると届きます',
         answerNoLongerAwaited: '未送信です。エージェントはこの回答を待つのをやめました。',
         answerWaitsForResume: 'セッションが再開されるとエージェントに届きます',

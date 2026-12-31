@@ -20,4 +20,8 @@ describe('settings discovery', () => {
     const declared = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === `coordination.${id}`);
     expect(declared?.storage?.allowedValues).toEqual(allowedValues);
   });
+  it('offers the Collect setting at every shared work setting target', () => {
+    const collect = BUILT_IN_SETTINGS_DECLARATIONS_V1.find(setting => setting.anchor === 'coordination.sessionMessageCollect');
+    expect(collect?.targetKinds).toEqual(['home', 'project', 'team', 'group']);
+  });
 });

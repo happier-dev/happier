@@ -1,5 +1,6 @@
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchSettings } from '../../connect/multiProviderPoolV1.js';
 import { MachinePoolWorkerStartV1Schema } from '../../machines/pools/v1.js';
+import { SessionMessageCollectV1Schema } from '../../teams/leveledSettingsV1.js';
 import { VoiceConversationBirthV1Schema } from '../../voice/voiceConversationBirthV1.js';
 import { readAgentSessionCloudLaunchV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
@@ -344,6 +345,8 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     initialInput: z.optional(z.strictObject(SessionSpawnNewInitialInputV1Schema.shape)),
     /** A signed-in person's composer holds its first turn until a post-create prerequisite settles. */
     deferInitialInput: z.optional(z.literal(true)),
+    /** The encrypted Account's saved personal choice, opened by the App for this Home birth. */
+    sessionMessageCollect: z.optional(SessionMessageCollectV1Schema),
     permissionMode,
     allowedTools,
     unlistedTools,
@@ -371,7 +374,7 @@ export const SessionSpawnNewHomeActionInputV2Schema = lazyZodSchema(() => {
     } else {
       refineCloudSessionFirstInput(input.brokerRetryOf ? input.initialInput : applyFirstMessageTitle(input).initialInput, context, true);
     }
-    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement)) {
+    if (input.brokerRetryOf && (input.creationKey || input.initialTriggers || input.organizationPlacement || input.sessionMessageCollect)) {
       context.addIssue({ code: 'custom', ...actionInputRefinementMessage('A Start retry addresses an existing Session', ['brokerRetryOf']) });
     }
     if (input.homePictureUploadIds && !input.creationKey && !input.brokerRetryOf) {

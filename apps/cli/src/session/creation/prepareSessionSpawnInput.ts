@@ -8,6 +8,7 @@ import { createActionExecuteFailureError, parseActionExecuteFailure } from '@hap
 import { loadManagedSessionDefaultsContextV1, readWorkspaceProjectLocalCheckoutV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SESSION_MESSAGE_COLLECT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { buildManagedSessionDefaultsContext, projectLeveledSettingsContextV1, projectStoredAccountLeveledSettingsV1, retainSessionBirthSettingHoldV1 } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -77,6 +78,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
   return async (rawInput, context, requestedDocuments, openProjectStart, openDefaultRoster) => {
     const request = SessionSpawnNewMachineActionInputV2Schema.parse(rawInput);
     const admittedQuietReport = params.sessionSpawnBirthContext?.quietReport;
+    const admittedSessionMessageCollect = params.sessionSpawnBirthContext?.sessionMessageCollect;
     if (context.sessionCreationDefaults) {
       if (request.fixCheckout) throw createActionExecuteFailureError({ ok: false, effectAttempted: false,
         errorCode: 'session_checkout_choice_unavailable', error: 'session_checkout_choice_unavailable' });
@@ -86,11 +88,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       if (!agentTarget) return unavailable('agent_contribution_unavailable');
       const capturedPool = context.sessionCreationDefaults.multiProviderPool;
       const preservePoolAuthoring = capturedPool === undefined ? couldUseMultiProviderPoolOnSessionSpawnV2(request) : capturedPool !== null;
-      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport
+      const defaults: CliSessionCreationDefaults = preservePoolAuthoring || admittedQuietReport || admittedSessionMessageCollect !== undefined
         ? { ...context.sessionCreationDefaults,
           ...(preservePoolAuthoring ? { [sessionCreationPoolAuthoring]: request } : {}),
-          ...(admittedQuietReport ? { quietReport: admittedQuietReport,
-            unavailableDefaults: retainSessionBirthSettingHoldV1(context.sessionCreationDefaults.unavailableDefaults, admittedQuietReport) } : {}),
+          ...(admittedQuietReport ? { quietReport: admittedQuietReport } : {}),
+          ...(admittedSessionMessageCollect !== undefined ? { sessionMessageCollect: admittedSessionMessageCollect } : {}),
+          unavailableDefaults: retainSessionBirthSettingHoldV1(
+            context.sessionCreationDefaults.unavailableDefaults, admittedQuietReport, admittedSessionMessageCollect,
+          ),
         }
         : context.sessionCreationDefaults;
       return { input: projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2({ ...request, agentTarget })), defaults };
@@ -299,7 +304,13 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const readOwnSettings = () => readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.readAccountSettings?.(context.signal);
     const rawOwnSettings = (retained && !takesLeadSetup) || memberSnapshot ? undefined
       : snapshot?.rawSettings ?? (requesterMatchesTurn ? await readOwnSettings() ?? undefined : undefined);
-    const ownWorkSettings = projectStoredAccountLeveledSettingsV1(rawOwnSettings);
+    // Retained configuration skips defaults reads. A new Session still takes its
+    // own Collect preference from the starting Account's opened Settings.
+    const ownWorkSettings = memberSnapshot ? undefined : retained && !takesLeadSetup
+      ? projectStoredAccountLeveledSettingsV1(
+          requesterMatchesTurn ? custody.operation?.readCapturedRawSettings() : undefined, [SESSION_MESSAGE_COLLECT_SETTING_ID],
+        )
+      : projectStoredAccountLeveledSettingsV1(rawOwnSettings);
     const savedProjectCheckout = input.fixCheckout && input.directory?.kind === 'path'
       ? await readWorkspaceProjectLocalCheckoutV1({ ...executionTarget, checkoutRootPath: input.directory.path }, defaultsLoader)
       : undefined;
@@ -330,7 +341,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
-    const completion = { ...checkoutFacts, admittedQuietReport, member: {
+    const completion = { ...checkoutFacts, admittedQuietReport, admittedSessionMessageCollect, member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
     }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
     let decision = selected.complete({ ...completion, setupConnectedServiceFacts });
@@ -342,7 +353,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         teamCredentialBindings: input.teamCredentialBindings })) {
       const own = await readUnchosenSessionStartAccounts(accountRead);
       const started = own && prepareSessionSpawnStartV1(input, { ...startFacts, documents: withSessionStartOwnAccountsV1(documents, own.choices) });
-      if (own && started?.ok) decision = started.complete({ ...completion, setupConnectedServiceFacts: own.facts });
+      if (own && started?.ok) decision = started.complete({ ...completion, setupConnectedServiceFacts: own.facts,
+        admittedQuietReport: decision.quietReport, admittedSessionMessageCollect: decision.sessionMessageCollect });
     }
     if (!decision.ok) throw createActionExecuteFailureError({ ok: false, errorCode: decision.refusal.code,
       error: decision.refusal.code, details: decision.refusal, effectAttempted: false });
@@ -366,9 +378,10 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       ...(connectedServices ? { connectedServices } : {}),
     });
     const unavailableDefaults = retainSessionBirthSettingHoldV1(memberDefaultsUnavailable
-      ? [...captured.unavailableDefaults ?? [], memberDefaultsUnavailable] : captured.unavailableDefaults, decision.quietReport);
+      ? [...captured.unavailableDefaults ?? [], memberDefaultsUnavailable] : captured.unavailableDefaults,
+      decision.quietReport, decision.sessionMessageCollect);
     const defaults = { context: completeContext, multiProviderPool, startProvenance: decision.provenance,
-      quietReport: decision.quietReport,
+      quietReport: decision.quietReport, sessionMessageCollect: decision.sessionMessageCollect,
       ...(decision.fields.permissionMode ? { defaultPermissionMode: decision.fields.permissionMode } : {}),
       ...(memberSnapshot ? { [sessionCreationAccountSettingsContext]: memberSnapshot } : {}),
       ...(documents?.preset ? { [sessionCreationLaunchPreset]: documents.preset } : {}),

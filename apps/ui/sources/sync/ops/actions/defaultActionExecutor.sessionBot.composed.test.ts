@@ -4,7 +4,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionMessageCollectV1, createPlainSessionOwnerMetadataEnvelopeV1, SessionMetadataOwnerPatchV1Schema, SessionMetadataTuplePatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { openSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -99,7 +99,7 @@ it('keeps a concurrent role and pause when saving a private Bot choice', async (
     const neighbouringSettings = { 'plugin.future.setting': { enabled: true } };
     const concurrentRole = { overrides: {}, sessionRoles: {}, notes: 'Concurrent role edit' };
     let row = createPlainSessionCurrentProjectionRecordFixture({
-        id: sessionId, metadata: { path: '/repo', host: 'host', bot }, metadataVersion: 4,
+        id: sessionId, metadata: { path: '/repo', host: 'host', bot, sessionMessageCollect: { afterMinutes: 5 } }, metadataVersion: 4,
     });
     const path = `/v2/sessions/${sessionId}`;
     for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET ${path}${suffix}`, {
@@ -148,6 +148,12 @@ it('keeps a concurrent role and pause when saving a private Bot choice', async (
         settings: neighbouringSettings, sessionRolesV1: concurrentRole,
     } } });
     expect(row.ownerMetadata).not.toHaveProperty('v.work.settings.coordinationHelperQuietReport');
+    for (const [choice, effective] of [[{ afterMinutes: 11 }, 11], [{ afterMinutes: null }, null], [null, 5]] as const) {
+        expect(await executor.execute('session.bot.set', {
+            ...target, settings: { sessionMessageCollect: choice },
+        }, context)).toMatchObject({ ok: true });
+        expect(row.ownerMetadata?.t === 'plain' ? readSessionMessageCollectV1(row.ownerMetadata.v) : undefined).toBe(effective);
+    }
     expect(row.botPausedAt).toBe(1234);
 });
 

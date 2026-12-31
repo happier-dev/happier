@@ -14,6 +14,7 @@ import {
   SessionInputRecoveryV1Schema,
   SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
+  SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
   SessionInputStartedWorkReturnV1Schema,
   SessionInputWorkflowRunReturnV1Schema,
@@ -78,6 +79,7 @@ export function refineSessionPendingMachineEqualityEvidenceV1(
 
 export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionPendingEnqueueByMachineFieldsV1,
+  ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
   recovery: z.optional(SessionInputRecoveryV1Schema),
   /** Asks for the Session's start, as in the person's own Pending request; absent, the requested action decides. */
   resumeWhenAvailable: z.optional(z.boolean()),

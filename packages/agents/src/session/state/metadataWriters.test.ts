@@ -5,7 +5,7 @@ import { resolvePermissionIntentFromSessionMetadata } from './metadataReaders.js
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionConfigurationV1';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { snapshotSessionRolesAtSpawnV1, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
-import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, parseSessionOwnerMetadataEnvelopeV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1, readSessionMessageCollectV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
 describe('metadataWriters', () => {
   it('reads only the applicable Account preference for Session birth memory', () => {
@@ -100,6 +100,38 @@ describe('metadataWriters', () => {
     const kept = metadataWriters.applyInitialSessionCreationFactsToMetadata(identity, { identity });
     expect(kept).toHaveProperty('createdAsBot', true);
     expect(kept).not.toHaveProperty('skipMemoryUpkeep');
+  });
+
+  it('records the receiving Session collection interval without a manager and preserves explicit Off at the next start', () => {
+    const options = { sessionMessageCollect: { afterMinutes: 7 }, tellLeadWhenQuietAfterMs: 180_000 };
+    const metadata = metadataWriters.buildCommittedLaunchMetadata({ options });
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: {
+      sessionMessageCollect: { afterMinutes: 7 }, tellLeadWhenQuietAfterMs: 180_000,
+    } } });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+    const shared = projectSessionSharedMetadataV1({ metadata });
+    expect(shared).not.toHaveProperty('sessionMessageCollect');
+    const reopened = projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: owner.ownerMetadata });
+    expect(readSessionMessageCollectV1(reopened)).toBe(7);
+
+    const facts = { sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: 60_000 };
+    const off = metadataWriters.applyInitialSessionCreationFactsToMetadata(reopened, facts);
+    expect(off).toMatchObject({ sessionMessageCollect: { afterMinutes: null }, tellLeadWhenQuietAfterMs: 60_000 });
+    expect(readSessionMessageCollectV1(off)).toBeNull();
+    const freshWithoutChoice = metadataWriters.applyInitialSessionCreationFactsToMetadata(reopened, {});
+    expect(freshWithoutChoice).not.toHaveProperty('sessionMessageCollect');
+    expect(readSessionMessageCollectV1(freshWithoutChoice)).toBeNull();
+  });
+
+  it('reopens the collection interval in the requester owner record of a Session on another person’s Machine', () => {
+    const start = { directory: { kind: 'path' as const, path: '/work/shared' }, sessionMessageCollect: { afterMinutes: 4 } };
+    const metadata = metadataWriters.buildScopedSessionBirthMetadata('machine-shared', start);
+    const owner = createSessionOwnerMetadataV1({ metadata });
+    if (!owner.ok) throw new Error('Invalid birth metadata');
+    const envelope = parseSessionOwnerMetadataEnvelopeV1(JSON.stringify({ t: 'plain', v: owner.ownerMetadata }));
+    if (envelope?.t !== 'plain') throw new Error('Requester owner record did not open');
+    expect(readSessionMessageCollectV1(envelope.v)).toBe(4);
   });
 
   it('writes the birth preference into private metadata using the mutable view binding', () => {

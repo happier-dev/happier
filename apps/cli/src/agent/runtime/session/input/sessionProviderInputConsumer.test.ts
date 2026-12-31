@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
-import type { Metadata, UserMessage } from '@/api/types';
+import { claimedPendingInputOriginal, type Metadata, type UserMessage } from '@/api/types';
 import type { MaterializeNextPendingOptions, RuntimeActivitySnapshotTail } from '@/api/session/sessionClientPort';
+import { renderSessionInputProviderPrompt } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
-import { combinePermissionModeQueuedPrompts } from '@/agent/runtime/permissions/queuedPrompt';
+import { combinePermissionModeQueuedPrompts, normalizePermissionModeQueuedPromptLocalIds } from '@/agent/runtime/permissions/queuedPrompt';
 import type {
   PermissionModeQueuedPrompt,
   PermissionModeQueuedPromptMode,
@@ -13,6 +16,10 @@ import type {
 import { createDeferred } from '@/testkit/async/deferred';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
+import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { writeSessionPendingQueueHoldV1ToMetadata } from '@happier-dev/protocol';
 import {
   createSessionProviderInputConsumer,
@@ -44,6 +51,344 @@ describe('createSessionProviderInputConsumer', () => {
     consumer.notifyInputReadinessChanged();
     await expect(held).resolves.toEqual({ status: 'dispatched', value: 'sent' });
     expect(dispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it('wakes once at the Home collection deadline without polling or postponing it on arrival', async () => {
+    vi.useFakeTimers();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const controller = new AbortController();
+    const queue = new MessageQueue2<{ id: string }, string>(() => 'hash');
+    const collectUntilMs = Date.now() + 120_000;
+    const publishCollectionDeadline = vi.fn();
+    const metadataWakes: Array<(updated: boolean) => void> = [];
+    const materialize = vi.fn(async (_options?: MaterializeNextPendingOptions) => {
+      const collectionWaitMs = collectUntilMs - Date.now();
+      if (collectionWaitMs > 0) {
+        return { type: 'deferred' as const, reason: 'collecting_session_messages' as const, collectUntilMs, collectionWaitMs };
+      }
+      queue.pushImmediate('the collected input', { id: 'mode' });
+      return { type: 'materialized' as const, localId: 'collected', seq: 1, content: null };
+    });
+    const readPendingQueueState = vi.fn();
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      resolveSessionMessageCollectMinutes: () => 2,
+      session: {
+        materializeNextPendingMessageSafely: materialize,
+        publishCollectionDeadline,
+        hasPendingProviderInput: () => true,
+        readPendingQueueStateForLiveWork: readPendingQueueState,
+        waitForMetadataUpdate: signal => new Promise<boolean>(resolve => {
+          const finish = (updated: boolean) => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve(updated);
+          };
+          const onAbort = () => finish(false);
+          metadataWakes.push(finish);
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }),
+      },
+    });
+    const input = consumer.waitForNextInput({ abortSignal: controller.signal });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(materialize).toHaveBeenCalledTimes(1);
+      expect(materialize).toHaveBeenLastCalledWith(expect.objectContaining({ collectAfterMinutes: 2 }));
+      expect(timers.mock.calls.flatMap(([, delay]) => delay === 120_000 || delay === 60_000 ? [delay] : [])).toEqual([120_000]);
+      expect(publishCollectionDeadline.mock.calls).toEqual([[collectUntilMs]]);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(materialize).toHaveBeenCalledTimes(1);
+      expect(metadataWakes).toHaveLength(1);
+      metadataWakes.shift()?.(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(materialize).toHaveBeenCalledTimes(2);
+      expect(timers.mock.calls.flatMap(([, delay]) => delay === 120_000 || delay === 60_000 ? [delay] : [])).toEqual([120_000]);
+      expect(publishCollectionDeadline.mock.calls).toEqual([[collectUntilMs]]);
+
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(materialize).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(materialize).toHaveBeenCalledTimes(3);
+      await expect(input).resolves.toMatchObject({ message: 'the collected input' });
+      expect(publishCollectionDeadline.mock.calls).toEqual([[collectUntilMs], [undefined]]);
+      expect(readPendingQueueState).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await input.catch(() => undefined);
+      timers.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('lets automatic work finish while peer inputs are collecting', async () => {
+    const abort = new AbortController();
+    const mode = { id: 'foreground' };
+    const batch = { message: 'own Run finished', mode, isolate: true, hash: 'run' };
+    const queue = new MessageQueue2<typeof mode, string>(() => 'mode');
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      resolveSessionMessageCollectMinutes: () => 2,
+      takeContextOnlyInput: async () => batch,
+      session: {
+        hasPendingProviderInput: () => true,
+        waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+        materializeNextPendingMessageSafely: async () => ({
+          type: 'deferred', reason: 'collecting_session_messages',
+          collectUntilMs: Date.now() + 120_000, collectionWaitMs: 120_000,
+        }),
+      },
+    });
+    try {
+      const first = consumer.waitForNextInput({ abortSignal: abort.signal });
+      // End the wait at the next event-loop turn if Pending wrongly blocks the Run.
+      const stop = setImmediate(() => abort.abort());
+      expect(await first).toEqual(batch);
+      clearImmediate(stop);
+      const committed = await consumer.finalizeContextOnlyInput({
+        batch, abortSignal: abort.signal, recheck: async () => true, commit: async () => true,
+      });
+      expect(committed).toBe('committed');
+    } finally { abort.abort(); }
+  });
+
+  it('clears the current countdown and claims messages on the metadata change to Off', async () => {
+    const abort = new AbortController();
+    const mode = { id: 'foreground' };
+    const messageQueue = new MessageQueue2<typeof mode, string>(() => 'mode');
+    const collectUntilMs = Date.now() + 120_000;
+    const published: Array<number | undefined> = [];
+    let minutes: number | null = 2;
+    const changed = createDeferred<boolean>();
+    const listening = createDeferred<void>();
+    let waits = 0;
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue,
+      resolveSessionMessageCollectMinutes: () => minutes,
+      session: {
+        waitForMetadataUpdate: signal => {
+          listening.resolve();
+          if (waits++ === 0) return changed.promise;
+          return new Promise<boolean>(resolve => signal?.addEventListener('abort', () => resolve(false), { once: true }));
+        },
+        publishCollectionDeadline: deadline => { published.push(deadline); },
+        materializeNextPendingMessageSafely: async options => {
+          if (options?.collectAfterMinutes) return {
+            type: 'deferred', reason: 'collecting_session_messages',
+            collectUntilMs, collectionWaitMs: 120_000,
+          };
+          messageQueue.pushImmediate('waiting peer report', mode);
+          return { type: 'materialized', localId: 'original', seq: 1, content: null };
+        },
+      },
+    });
+    try {
+      const turn = consumer.waitForNextInput({ abortSignal: abort.signal });
+      await listening.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(published).toEqual([collectUntilMs]);
+      minutes = null;
+      changed.resolve(true);
+      const stop = setImmediate(() => abort.abort());
+      expect(await turn).toMatchObject({ message: 'waiting peer report' });
+      clearImmediate(stop);
+      expect(published).toEqual([collectUntilMs, undefined]);
+    } finally { abort.abort(); }
+  });
+
+  it('delivers immediately if the saved Collect choice cannot be read', async () => {
+    const abort = new AbortController();
+    const mode = { id: 'foreground' };
+    const messageQueue = new MessageQueue2<typeof mode, string>(() => 'mode');
+    const materialize = vi.fn(async (_options?: MaterializeNextPendingOptions) => {
+      messageQueue.pushImmediate('the first queued report', mode);
+      return { type: 'materialized' as const, localId: 'original', seq: 1, content: null };
+    });
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue,
+      resolveSessionMessageCollectMinutes: () => null,
+      session: {
+        waitForMetadataUpdate: () => new Promise<boolean>(() => {}),
+        materializeNextPendingMessageSafely: materialize,
+      },
+    });
+    try {
+      expect(await consumer.waitForNextInput({ abortSignal: abort.signal })).toMatchObject({ message: 'the first queued report' });
+      expect(materialize.mock.calls[0]?.[0]).not.toHaveProperty('collectAfterMinutes');
+    } finally { abort.abort(); }
+  });
+
+  it.each([undefined, null])('clears a resumed collection deadline when collection is Off (%s)', async afterMinutes => {
+    vi.useFakeTimers();
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    const queue = new MessageQueue2<{ id: string }, string>(() => 'hash');
+    const abort = new AbortController();
+    const collectUntilMs = Date.now() + 120_000;
+    const publishCollectionDeadline = vi.fn();
+    let inputCount = 0;
+    const materialize = vi.fn(async (_options?: MaterializeNextPendingOptions) => {
+      const localId = `pending-${++inputCount}`;
+      queue.pushImmediate(localId, { id: 'mode' });
+      return { type: 'materialized' as const, localId, seq: inputCount, content: null };
+    });
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue: queue,
+      resolveSessionMessageCollectMinutes: () => afterMinutes ?? null,
+      session: {
+        materializeNextPendingMessageSafely: materialize,
+        // The saved tuple can remain visible until its asynchronous clear is acknowledged.
+        getAgentStateSnapshot: () => ({ collectUntilMs }),
+        publishCollectionDeadline,
+        waitForMetadataUpdate: async () => false,
+      },
+    });
+    const wait = () => consumer.waitForNextInput({ abortSignal: abort.signal });
+    try {
+      await expect(wait()).resolves.toMatchObject({ message: 'pending-1' });
+      consumer.releaseInputBatch();
+      await expect(wait()).resolves.toMatchObject({ message: 'pending-2' });
+      expect(materialize.mock.calls.map(([options]) => options?.collectAfterMinutes)).toEqual([undefined, undefined]);
+      expect(timers.mock.calls.some(([, delay]) => delay === 120_000)).toBe(false);
+      expect(publishCollectionDeadline.mock.calls).toEqual([[undefined]]);
+    } finally {
+      abort.abort();
+      timers.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    { boundary: 'person model', count: 2 },
+    { boundary: 'refused person', count: 2 },
+    { boundary: 'compatible', count: 2 },
+    { boundary: 'compatible', count: 3 },
+    { boundary: 'compatible', count: 20 },
+    { boundary: 'different permission', count: 3 },
+    { boundary: 'native command', count: 3 },
+  ] as const)('preserves $count ordered original claims at a $boundary collection boundary', async ({ boundary, count }) => {
+    const splitPermission = boundary === 'different permission';
+    const nativeCommand = boundary === 'native command';
+    const refusedPerson = boundary === 'refused person';
+    const hasPerson = refusedPerson || boundary === 'person model';
+    const split = splitPermission || nativeCommand || refusedPerson;
+    const ids = ['design', 'tests', 'release', ...Array.from({ length: Math.max(0, count - 3) }, (_, index) => `peer-${index + 4}`)].slice(0, count);
+    const inputs = [...ids];
+    const claims: string[] = [];
+    const selectedModel = { source: 'native', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'selected-model' } as const;
+    const returned: string[] = [];
+    const returnInputForPreparation = async (localId: string, claimUpdatedAt: number) => {
+      expect(claimUpdatedAt).toBe(claims.length);
+      returned.push(localId);
+      inputs.unshift(localId);
+      return true;
+    };
+    const retained: Array<Readonly<{ prior?: readonly string[]; exact?: string; minutes?: number | null }>> = [];
+    let receive: ((message: UserMessage) => boolean | void) | undefined;
+    const session = createMutableApiSessionClientFixture({
+      sessionId: 'receiver',
+      metadata: createTestMetadata({ permissionMode: 'default' }),
+      overrides: { onUserMessage: handler => { receive = handler; } },
+    });
+    const { messageQueue } = createPermissionModeQueueState({
+      session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default',
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => true,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {},
+        isProviderNativeCommand: text => text === '/vendor-command' },
+    });
+    const materialize = vi.fn(async (options?: MaterializeNextPendingOptions) => {
+      const localId = inputs.shift();
+      if (!localId) return { type: 'no_pending' as const };
+      retained.push({ prior: options?.collectedSessionMessageLocalIds && [...options.collectedSessionMessageLocalIds],
+        exact: options?.collectionExpectedLocalId, minutes: options?.collectAfterMinutes });
+      claims.push(localId);
+      const collectionSuccessorLocalId = inputs[0];
+      const writtenByPerson = hasPerson && localId === 'tests';
+      const inputAdmissionReceipt = writtenByPerson
+        ? { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'owner', sessionRelationship: 'owner' as const }
+        : { v: 1 as const, issuer: 'authenticatedMachine' as const };
+      const authority = settleSessionInputRequestV1({
+        request: writtenByPerson
+          ? { v: 1, producer: 'happierApp', permission: {} }
+          : { v: 1, producer: 'sessionAction', permission: {},
+            sourceSession: { sourceSessionId: `${localId}-sender`, sourceTurnId: `${localId}-turn`,
+              sourceInputId: `${localId}-input`, via: 'action' } },
+        currentSessionPermissionCeiling: splitPermission && localId !== 'design' ? 'read-only' : 'default',
+        inputAdmissionReceipt,
+      });
+      if (!receive) throw new Error('Pending input binding missing');
+      const message = {
+        role: 'user' as const, localId, content: {
+          type: 'text' as const, text: (nativeCommand || refusedPerson) && localId === 'tests' ? '/vendor-command' : `${localId} content`,
+        },
+        inputAdmissionReceipt,
+        actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: localId, messageRole: 'user', origin: null,
+          persona: { serverId: 'home', sessionId: 'receiver' }, inputAdmissionReceipt, inputAuthority: authority }),
+        meta: {
+          ...withSessionInputAuthorityV1(writtenByPerson
+            ? withSessionMessageModelSelectionV1({ appendSystemPrompt: 'selected instructions' },
+              { v: 2, updatedAt: 1, ref: selectedModel })
+            : {}, authority),
+          ...(writtenByPerson ? {} : { [SESSION_MESSAGE_PROVENANCE_META_KEY]: {
+            v: 1 as const, kind: 'happierSession' as const, sourceSessionId: `${localId}-sender`, via: 'action' as const,
+          } }),
+        },
+        pendingProviderAction: 'send' as const, pendingRequestedAction: { v: 1, kind: 'enqueue' } as const,
+        pendingSessionMessageCollection: true as const,
+        [claimedPendingInputOriginal]: { localId, readOriginal: () => undefined },
+      };
+      receive(message);
+      return { type: 'materialized' as const, localId, seq: claims.length, updatedAt: claims.length, content: null,
+        ...(collectionSuccessorLocalId ? { collectionSuccessorLocalId, collectionReleased: true as const } : {}) };
+    });
+    const consumer = createSessionProviderInputConsumer({
+      messageQueue, readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
+      resolveSessionMessageCollectMinutes: () => 2,
+      session: { materializeNextPendingMessageSafely: materialize, waitForMetadataUpdate: async () => false,
+        ...(hasPerson ? { returnInputForPreparation } : {}) },
+    });
+    const abort = new AbortController();
+    const wait = () => consumer.waitForNextInput({ abortSignal: abort.signal });
+    try {
+      const first = await wait();
+      expect(first?.message[claimedPendingInputOriginal]?.map(original => original.localId))
+        .toEqual(split ? ['design'] : ids);
+      expect(first?.mode.permissionMode).toBe('default');
+      if (refusedPerson) {
+        expect(returned).toEqual(['tests']);
+        expect(inputs).toEqual(['tests']);
+        consumer.releaseInputBatch();
+        expect((await wait())?.message.localId).toBe('tests');
+        return;
+      }
+      if (hasPerson) {
+        expect(first?.mode).toMatchObject({ modelSelection: selectedModel, appendSystemPrompt: 'selected instructions' });
+      }
+      if (!split) {
+        if (!first) throw new Error('Expected collected provider input');
+        const prompt = renderSessionInputProviderPrompt({
+          prompt: first.message, transformedUserText: first.message.text,
+          providerNativeCommand: false, resolvedContext: { structuredInput: null, promptContext: { references: {} } },
+        });
+        expect(prompt).toMatch(new RegExp(ids.flatMap(id => hasPerson && id === 'tests' ? [`${id} content`] : [`${id}-sender`, `${id} content`]).join('[\\s\\S]*')));
+      } else {
+        consumer.releaseInputBatch();
+        const second = await wait();
+        expect(second?.mode.permissionMode).toBe(splitPermission ? 'read-only' : 'default');
+        expect(second?.message[claimedPendingInputOriginal]?.map(original => original.localId))
+          .toEqual(nativeCommand ? ['tests'] : ['tests', 'release']);
+        if (nativeCommand) {
+          expect(second?.message.text).toBe('/vendor-command');
+          consumer.releaseInputBatch();
+          const third = await wait();
+          expect(third?.message[claimedPendingInputOriginal]?.map(original => original.localId)).toEqual(['release']);
+        }
+      }
+      expect(claims).toEqual(ids);
+      expect(retained).toEqual(ids.map((id, index) => index === 0
+        ? { exact: undefined, prior: undefined, minutes: 2 }
+        : { exact: id, prior: split ? [ids[index - 1]] : ids.slice(0, index), minutes: 0 }));
+      expect(messageQueue.size()).toBe(0);
+    } finally { abort.abort(); }
   });
 
   it('lets user input win during the final context-only recheck, retaining the taken item for its own later turn', async () => {

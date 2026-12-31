@@ -1,4 +1,5 @@
 import type { LaunchProfileRevisionV1 } from '@happier-dev/protocol/profiles/launchProfileRevisionV1';
+import type { SessionMessageCollectBirthV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { z } from 'zod/mini';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -220,6 +221,7 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   manager?: SessionManagerV1;
   /** Retained on the helper at birth. Null disables quiet reports. */
   tellLeadWhenQuietAfterMs?: number | null;
+  sessionMessageCollect?: SessionMessageCollectBirthV1;
   /** Host-resolved role selection and complete lead snapshot, seeded in fresh owner metadata only. */
   initialSessionRolesV1?: SessionRolesV1;
   /** Requester-admitted, secret-free definition written to protected owner metadata at birth. */

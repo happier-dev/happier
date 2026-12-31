@@ -80,7 +80,7 @@ import {
 import { publishBlockedPendingDelivery, publishEnqueuedPendingMessage } from "@/app/session/pending/publishPendingSettlement";
 import { controlAutonomousExchange, readAutonomousExchangeControl } from '@/app/session/pending/autonomousExchangeControl';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
-import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1, SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1, SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingTemplateOnboardingResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
@@ -691,6 +691,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
+                        ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
                         localId: PendingLocalIdSchema,
                         messageRole: z.optional(z.unknown()),
@@ -709,6 +710,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
+                        ...SESSION_PENDING_COLLECTION_ADMISSION_FIELDS_V1,
                         reply: z.optional(SessionMessageReplyAdmissionV1Schema),
                         localId: PendingLocalIdSchema,
                         messageRole: z.optional(z.unknown()),
@@ -764,6 +766,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...("followDeliveryV1" in body ? { followDeliveryV1: body.followDeliveryV1 } : {}),
                 ...(body.automatedInput === true ? { automatedInput: true as const } : {}),
                 ...("nextTurnNote" in body ? { nextTurnNote: body.nextTurnNote } : {}),
+                ...("mayWait" in body && body.mayWait === true ? { mayWait: true as const } : {}),
             };
             const driveReach = readRequestMachineDriveCaller(request) ?? null;
             const res = await (content
