@@ -363,43 +363,47 @@ describe('origin workflow current-state pull', () => {
     }
   }, 30_000);
 
-  it('pulls only after its own Session wakes, never per input pass or for a sibling Session', async () => {
+  it.each(['stored', 'newborn', 'newborn with an early wake'] as const)(
+    'pulls for the %s origin only when its delivery may have changed', async start => {
     let pulls = 0;
     const wake = createSessionFollowWakeSignal(() => 'origin');
     const sibling = createSessionFollowWakeSignal(() => 'sibling');
+    const emptyAtBirthGeneration = start === 'stored' ? undefined : wake.workflowOrigin.readGeneration();
+    const startupPulls = start === 'newborn' ? 0 : 1;
     try {
+      if (start === 'newborn with an early wake') publishSessionFollowWakeInvalidation('origin');
       const port = createWorkflowOriginContextInputPort({ ...dispatchBoundary, accountId, originSessionId: 'origin', machineId: 'machine',
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         storage: { execute: async operation => {
           if (operation.operation === 'delivery.pull') { pulls++; return { runs: [] }; }
           throw new Error('unexpected operation');
-        } }, onError: error => { throw error; }, deliveryWake: wake.workflowOrigin });
+        } }, onError: error => { throw error; }, deliveryWake: wake.workflowOrigin, emptyAtBirthGeneration });
       const signal = new AbortController().signal;
       const pass = async () => {
         expect(await port.take(signal)).toBeNull();
         expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
       };
-      // Startup reads once; later passes without a wake have nothing new to read.
+      // A new origin starts empty until a wake; a stored origin has to establish a baseline.
       for (let turn = 0; turn < 3; turn++) await pass();
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // A sibling hosted Session's change cannot produce this origin's delivery.
       publishSessionFollowWakeInvalidation('sibling');
       await pass();
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // Three ordinary turns can wake Follow while the origin delivery proof keeps its read quiet.
       for (let turn = 0; turn < 3; turn++) {
         publishSessionFollowWakeInvalidation('origin', false);
         await pass();
       }
-      expect(pulls).toBe(1);
+      expect(pulls).toBe(startupPulls);
       // The origin's own durable Session change (workflow delivery publishes one) reads again, once.
       publishSessionFollowWakeInvalidation('origin');
       await pass();
-      expect(pulls).toBe(2);
+      expect(pulls).toBe(startupPulls + 1);
       // Destination-unknown recovery (gap, reconnect fallback) still reaches every Session.
       publishSessionFollowWakeInvalidation();
       await pass();
-      expect(pulls).toBe(3);
+      expect(pulls).toBe(startupPulls + 2);
     } finally {
       wake.dispose?.();
       sibling.dispose?.();

@@ -2712,9 +2712,7 @@ export class ApiSessionClient extends EventEmitter {
                     hasMetadataWaiters: this.interactionApi.hasAccountMetadataWaiters(),
                 }),
             kickUserSocketConnect: () => this.kickUserSocketConnect(),
-            syncChangesOnConnect: async (opts) => {
-                await this.recoveryRuntime.syncChangesOnConnect(opts);
-            },
+            syncChangesOnConnect: (opts) => this.recoveryRuntime.syncChangesOnConnect(opts),
             shouldSyncSessionSnapshotOnConnect: () =>
                 shouldSyncSessionSnapshotOnConnect({ metadataVersion: this.metadataVersion, agentStateVersion: this.agentStateVersion }),
             syncSessionSnapshotFromServer: async (opts) => {
@@ -2821,7 +2819,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
-                ? () => options.onSessionFollowInvalidated!(this.sessionId, this.readProtectedSessionSettings ? true : undefined) : undefined,
+                ? (workflowOriginMayHaveChanged) => options.onSessionFollowInvalidated!(this.sessionId, workflowOriginMayHaveChanged) : undefined,
         });
         this.userSocket = userSocket;
         if (userSocket) {
@@ -3721,6 +3719,10 @@ export class ApiSessionClient extends EventEmitter {
         } catch (error) {
             logger.debug('[API] Failed to read the Session Finished verdict', { error: serializeAxiosErrorForLog(error) });
         }
+    }
+
+    get workflowOriginStartsAtBirth(): boolean {
+        return this.recoveryRuntime.workflowOriginStartsAtBirth;
     }
 
     private readSessionSnapshotMetadataAuthority(): SessionMetadataAuthority['kind'] {

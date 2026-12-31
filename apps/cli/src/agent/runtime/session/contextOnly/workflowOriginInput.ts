@@ -39,6 +39,7 @@ type WorkflowOriginInputOptions = Readonly<{
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
   onError: (error: unknown) => void;
   deliveryWake?: SessionFollowWakeSignal['workflowOrigin'];
+  emptyAtBirthGeneration?: number;
   deliverRunReturn?: (offer: WorkflowRunReturnOffer, signal: AbortSignal) => Promise<'accepted' | 'openable' | 'unavailable'>;
 }> & (WorkflowOriginOwnerOptions | { admittedOwner: WorkflowOriginDeliveryReader });
 
@@ -414,7 +415,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
   // reconnect catch-up and feed gaps). A pull that found nothing deliverable and
   // hit no error is therefore current until the next wake: later input passes and
   // prompt preparations have nothing new to read.
-  let settledAtWake: number | null = null;
+  let settledAtWake: number | null = options.emptyAtBirthGeneration ?? null;
   let bindingCheckedAtWake: number | null = null;
   const readUpdates = async (signal: AbortSignal, workerWake?: Parameters<HostContextOnlyInputPort['take']>[1]) => {
     const wake = deliveryWake.readGeneration();

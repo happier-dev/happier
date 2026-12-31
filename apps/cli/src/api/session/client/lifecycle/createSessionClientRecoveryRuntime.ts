@@ -20,7 +20,10 @@ import type { SessionStoredContentCryptoContext } from '@/session/transport/encr
 
 export type SessionClientRecoveryRuntime = Readonly<{
     catchUpSessionMessages: (request: SessionCatchUpRequest) => Promise<void>;
-    syncChangesOnConnect: (opts: { reason: 'connect' | 'reconnect' | 'live' }) => Promise<void>;
+    /** The authenticated Account feed will replay from before this Session existed. */
+    workflowOriginStartsAtBirth: boolean;
+    /** False means the feed took responsibility for the initial Workflow invalidation. */
+    syncChangesOnConnect: (opts: { reason: 'connect' | 'reconnect' | 'live' }) => Promise<false | void>;
     getAccountId: () => Promise<string | null>;
 }>;
 
@@ -48,9 +51,16 @@ export function createSessionClientRecoveryRuntime(
     const env = params.env ?? sessionProcessEnvironment();
     const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
     const hostedScope = readHostedSessionScope();
-    const birthCheckpoint = hostedScope?.accountChangesCheckpoint;
+    const checkpoint = hostedScope?.accountChangesCheckpoint;
+    const birthCheckpoint = checkpoint && checkpoint.sessionId === params.sessionId
+        && normalizeServerHttpBaseUrl(checkpoint.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverUrl)
+        ? checkpoint : undefined;
     const authenticatedAccountId = params.authenticatedAccountId
         ?? hostedScope?.readAdmittedInstalledAccountId?.(params.token, serverUrl);
+    const workflowOriginStartsAtBirth = birthCheckpoint !== undefined
+        && birthCheckpoint.accountId === authenticatedAccountId
+        && params.accountChangesEnabled !== false
+        && isV2ChangesSyncEnabled(env.HAPPY_ENABLE_V2_CHANGES);
     let accountIdPromise: Promise<string> | null = null;
     let changesSyncInFlight: Promise<void> | null = null;
     let liveChangesPending = false;
@@ -128,8 +138,7 @@ export function createSessionClientRecoveryRuntime(
             return existing;
         }
 
-        if (birthCheckpoint && birthCheckpoint.accountId === accountId && birthCheckpoint.sessionId === params.sessionId
-            && normalizeServerHttpBaseUrl(birthCheckpoint.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverUrl)) {
+        if (birthCheckpoint && birthCheckpoint.accountId === accountId) {
             sessionChangesCursorByAccountId.set(accountId, birthCheckpoint.after);
             return birthCheckpoint.after;
         }
@@ -152,23 +161,23 @@ export function createSessionClientRecoveryRuntime(
         }
     };
 
-    const syncChangesOnConnect = async (opts: { reason: 'connect' | 'reconnect' | 'live' }): Promise<void> => {
+    const syncChangesOnConnect: SessionClientRecoveryRuntime['syncChangesOnConnect'] = async opts => {
         if (params.accountChangesEnabled !== false && !isV2ChangesSyncEnabled(env.HAPPY_ENABLE_V2_CHANGES)) {
             if (opts.reason === 'live' && !params.getClosed()) {
                 params.onSessionFollowInvalidated?.();
                 await params.refreshDemandedAccountCatalogs?.(ACCOUNT_CATALOGS);
             }
-            return;
+            return undefined;
         }
 
-        if (params.getClosed()) return;
+        if (params.getClosed()) return undefined;
         if (changesSyncInFlight) {
             if (opts.reason === 'live') {
                 // A hint may describe a write after the active read began.
                 // Keep one follow-up on this owner rather than one read per waiter.
                 liveChangesPending = true;
                 await changesSyncInFlight;
-                return;
+                return undefined;
             }
             await changesSyncInFlight.catch(() => {});
         }
@@ -184,6 +193,7 @@ export function createSessionClientRecoveryRuntime(
             })()
             : runWithServerHttpBaseUrl(serverUrl, () => runSessionChangesSyncOnConnect({
             reason,
+            workflowOriginStartsAtBirth,
             token: params.token,
             sessionId: params.sessionId,
             lastObservedMessageSeq: params.getLastObservedMessageSeq(),
@@ -218,9 +228,11 @@ export function createSessionClientRecoveryRuntime(
                 changesSyncInFlight = null;
             }
         }
+        return opts.reason === 'connect' && workflowOriginStartsAtBirth ? false : undefined;
     };
 
     return {
+        workflowOriginStartsAtBirth,
         catchUpSessionMessages,
         syncChangesOnConnect,
         getAccountId,

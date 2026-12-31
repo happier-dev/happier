@@ -387,6 +387,7 @@ function fetchSessionChangesPage(request: Readonly<{ token: string; after: numbe
 
 export async function runSessionChangesSyncOnConnect(params: {
     reason: 'connect' | 'reconnect' | 'live';
+    workflowOriginStartsAtBirth?: boolean;
     token: string;
     sessionId: string;
     lastObservedMessageSeq: number;
@@ -404,9 +405,11 @@ export async function runSessionChangesSyncOnConnect(params: {
     onDebug: (message: string, data?: unknown) => void;
 }): Promise<void> {
     const requestSupervisionScope = params.connectionSupervisor?.captureProbeReportScope?.();
+    const useWorkflowOriginHints = params.reason === 'live'
+        || (params.reason === 'connect' && params.workflowOriginStartsAtBirth === true);
     const accountId = await params.getAccountId();
     if (!accountId) {
-        if (params.reason === 'live') params.onSessionFollowInvalidated?.();
+        if (useWorkflowOriginHints) params.onSessionFollowInvalidated?.();
         return;
     }
     const refreshDemandedAccountCatalogs = async (
@@ -471,7 +474,7 @@ export async function runSessionChangesSyncOnConnect(params: {
             return;
         }
         // Without change details, retain the previous conservative recovery.
-        if (params.reason === 'live') params.onSessionFollowInvalidated?.();
+        if (useWorkflowOriginHints) params.onSessionFollowInvalidated?.();
 
         // Backwards compatibility: old servers may not support /v2/changes yet (e.g. 404).
         // On reconnect, fall back to the snapshot-based convergence path.
@@ -556,7 +559,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     };
 
     let hasRelevantSessionChange = false;
-    let workflowOriginMayHaveChanged = params.reason !== 'live';
+    let workflowOriginMayHaveChanged = !useWorkflowOriginHints;
     let shouldCatchUpSessionMessages = false;
     let shouldSyncSnapshotFallback = false;
     const pendingExecutionRunIds = new Set<string>();

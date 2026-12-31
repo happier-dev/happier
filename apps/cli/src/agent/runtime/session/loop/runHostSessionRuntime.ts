@@ -1476,7 +1476,8 @@ async function runHostedSessionRuntime(
   let latestSessionContextUsage: SessionContextUsageSnapshotV1 | null = null;
   // This Session's Follow wake; hosted siblings are not woken by its own facts.
   // Its durable Session changes (incl. workflow origin delivery) address it by id.
-  const sessionFollowWake = createSessionFollowWakeSignal(() => session?.sessionId);
+  const sessionFollowWake = createSessionFollowWakeSignal(() => session?.sessionId ?? runtimeOpts.existingSessionId);
+  const workflowOriginBirthGeneration = sessionFollowWake.workflowOrigin.readGeneration();
   disposeSessionFollowWake = sessionFollowWake.dispose;
   const runtimeState = { thinking: false };
   let reconnectionHandle: { cancel: () => void } | null = null;
@@ -2444,6 +2445,9 @@ async function runHostedSessionRuntime(
         onError: () => logger.warnLocalFile(`${config.uiLogPrefix} Workflow origin context unavailable`, { originSessionId }),
         deliverRunReturn: (offer, signal) => currentLifecycleSession.deliverWorkflowRunReturn(offer, signal),
         deliveryWake: sessionFollowWake.workflowOrigin,
+        ...(currentLifecycleSession.workflowOriginStartsAtBirth ? {
+          emptyAtBirthGeneration: workflowOriginBirthGeneration,
+        } : {}),
       }) };
     }
     return currentWorkflowInput.port;
