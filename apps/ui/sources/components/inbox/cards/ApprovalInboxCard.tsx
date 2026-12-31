@@ -45,6 +45,8 @@ import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatus
 import { readFailedApprovalReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { canShowApprovalQuickActions } from '@/components/approvals/approvalQuickActions';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { readActionApprovalReview, type ActionApprovalReview } from '@/components/approvals/actionApprovalReview';
 import { readProjectCommandApproval } from '@/components/approvals/ProjectCommandApprovalFacts';
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
@@ -188,6 +190,11 @@ export const ApprovalInboxCard = React.memo(
     const executorRequest = parsedApproval?.family === 'built_in' || parsedApproval?.family === 'target_action'
       ? parsedApproval.request : null;
     const computerNotice = useApprovalExecutorComputer(executorRequest, props.artifact.id);
+    const actionId = parsedApproval?.family === 'built_in' ? parsedApproval.request.actionId : props.artifact.header?.actionId;
+    const fileEditorReview = typeof actionId === 'string' && isFileEditorMutationActionId(actionId);
+    const open = serverId && fileEditorReview && !props.onDismissFailure
+      ? () => { showApprovalReview({ artifactId: props.artifact.id, serverId }); }
+      : props.onPress;
     // The shared review owner, read once per approval version: list re-renders never re-derive it.
     const review = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readActionApprovalReview(parsedApproval.request) : null,
@@ -358,7 +365,7 @@ export const ApprovalInboxCard = React.memo(
         phase={failed ? 'finished' : undefined}
         wrapNoticeCopy={failed ? true : undefined}
         accessibilityLabel={accessibilityLabel}
-        onPress={props.onPress}
+        onPress={open}
         belowAccessory={quickDecision && props.decideBelow ? quickDecision : undefined}
         trailingAccessory={
           props.onDismissFailure ? (
@@ -372,7 +379,7 @@ export const ApprovalInboxCard = React.memo(
               display="secondary"
               hitReach={ROW_BUTTON_REACH}
               title={props.inlineActionLabel}
-              onPress={props.onPress}
+              onPress={open}
             />
           ) : undefined
         }

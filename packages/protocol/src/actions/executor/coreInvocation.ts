@@ -35,6 +35,7 @@ export type PreparedCoreAdmission = Readonly<{
     askStored?: true;
     /** The Session's saved Allow answered this invocation's Ask at admission. */
     allowedInSession?: true;
+    receiverApprovalRequired?: true;
     /** Selected native Review profile facts, shared by policy and dispatch. */
     reviewEngineAdmission?: import('./review/engineAdmission.js').ReviewEngineAdmissionV1;
     /** Exact host-derived scope for this admitted Action; never caller context or persisted. */

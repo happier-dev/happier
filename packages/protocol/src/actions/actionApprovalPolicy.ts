@@ -1,3 +1,4 @@
+import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import { readSessionAttentionRunCauseV1 } from '../automations/automationRunCause.js';
 import { startsWithoutRequesterAccountKeyV1 } from '../sessions/creation/enrolledWorkflowRunStepV1.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, REVIEW_COMMENT_VERIFICATION_ACTION_IDS_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
@@ -78,6 +79,8 @@ export type ActionApprovalRoutingDecision = Readonly<{
   liveSideChatUiRoute?: ActionExecutorContext['sideChatUiRouteV1'];
   profile?: ApprovalProfileResolutionV1;
   approvalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
+  /** The receiver must preserve the ordinary policy Ask across the wire. */
+  receiverApprovalRequired?: true;
   unattendedPresetPreparation?: UnattendedPresetPreparationPolicyV1;
 }>;
 
@@ -225,7 +228,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'approvalRequired' | 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'projectSessionDefaultsPermissionChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired' | 'actionChoices'>;
   requiredByPolicy?: boolean;
@@ -890,9 +893,11 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   // A connected assistant's default can answer for absent settings, but cannot answer an unreadable saved Ask.
   const unreadableAccountAsk = args.accountSettingsUnreadable === true && surface === 'mcp' && !approvalAlreadyOwned
     && args.spec.sideEffectClass !== 'read' && args.spec.sideEffectClass !== 'none';
-  const requiredByPolicy = args.reviewAdmitted === true || directReviewInvocation
+  const requiredByPolicy = args.context?.approvalRequired === true
+    ? true
+    : args.reviewAdmitted === true || directReviewInvocation
     ? false
-    : args.requiredByPolicy === true || (credentialRequiresApproval && args.approvalOwner !== 'receiver') ? true
+    : args.requiredByPolicy === true || (credentialRequiresApproval && (args.approvalOwner !== 'receiver' || isFileEditorMutationActionId(args.actionId))) ? true
     : readPersonsYesV1(args.context, policyActionId, args.input, args.reviewedParentActionId) === 'named_token'
     // The owner of the shared computer or database chose this Ask, not the person who made the token.
     ? args.externalRequesterPolicy?.approvalRequired === true || args.targetApproval?.databaseAgentLevel === 'readWriteAsk'
@@ -905,7 +910,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     : args.externalRequesterPolicy?.approvalRequired === true ? true
     : typeof args.requiredByPolicy === 'boolean'
     ? args.requiredByPolicy
-    : args.approvalOwner === 'receiver'
+    : args.approvalOwner === 'receiver' && !isFileEditorMutationActionId(args.actionId)
     ? false
     : decideWithSettings();
   // Enforce ApprovalProfileV1 sessionAttention bounds once at the canonical approval router.
@@ -969,10 +974,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     }
   }
   // Approval replay answers the admitted operation once; a profile is never a new authority.
-  const required = deciderRequirement !== undefined || !approvalControl
+  const ordinaryRequired = deciderRequirement !== undefined || !approvalControl
     && (args.inputRequired || !directReviewInvocation && preparedReviewRequired || (args.context?.bypassApprovals === true
       ? false
       : effectiveRequiredByPolicy || (!directReviewInvocation && profileControlRequired)));
+  const receiverAsks = args.approvalOwner === 'receiver' && isFileEditorMutationActionId(args.actionId);
+  const receiverApprovalRequired = receiverAsks && ordinaryRequired;
+  const required = receiverAsks ? false : ordinaryRequired;
 
   // The public Action API reports a created approval artifact to its caller;
   // it cannot retain an HTTP or server-relay request as the blocking waiter.
@@ -1072,5 +1080,6 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     ...(liveSideChatUiRoute ? { liveSideChatUiRoute } : {}),
     ...(profile ? { profile } : {}),
     ...(profileCausedHold ? { approvalProfileSource } : {}),
+    ...(receiverApprovalRequired ? { receiverApprovalRequired: true as const } : {}),
   };
 }

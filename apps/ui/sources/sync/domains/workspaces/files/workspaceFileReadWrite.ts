@@ -14,6 +14,7 @@ export async function workspaceWriteFile(params: Readonly<{
     content: string | Uint8Array;
     expectedHash?: string | null;
     signal?: AbortSignal | null;
+    confirmed?: true;
     onApprovalPending?: (registration: ActionApprovalContinuation) => void;
 }>): Promise<WorkspaceWriteFileResponse> {
     return await writeWorkspaceFile(
@@ -21,6 +22,6 @@ export async function workspaceWriteFile(params: Readonly<{
         params.path,
         params.content,
         params.expectedHash,
-        { signal: params.signal, accountId: params.accountId, onApprovalPending: params.onApprovalPending },
+        { signal: params.signal, accountId: params.accountId, onApprovalPending: params.onApprovalPending, confirmed: params.confirmed },
     );
 }

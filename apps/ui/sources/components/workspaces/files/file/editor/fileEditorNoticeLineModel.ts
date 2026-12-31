@@ -116,6 +116,16 @@ export function resolveFileEditorNoticeLine(
       ],
     };
   }
+  // Nothing failed and nothing is owed: an Agent's request was about an earlier text. Save stays where it is.
+  if (editor.refusal?.kind === 'approvalStale') {
+    return {
+      key: 'approval-stale',
+      tone: 'neutral',
+      glyph: 'info',
+      reason: t('files.editing.approval.refusedChangedSince'),
+      actions: [],
+    };
+  }
   if (editor.refusal?.kind === 'failed') {
     return {
       key: 'failed',

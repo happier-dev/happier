@@ -2,6 +2,17 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FilesystemWriteFileInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { UiActionDispatchRequestV1Schema, sessionUiActionClientRpcMethod } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { loadBrowserDaemonRuntimeForTests } from '@/dev/testkit/harness/browserDaemonRuntime';
+import { readFileEditorApprovalReview } from '@happier-dev/protocol/actions/scopeActionFamily';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import type { WorkspaceFileEditorDraft } from './workspaceFileEditorDraft';
 import { ScopeActionOutputSchemas } from '@happier-dev/protocol/actions/scopeActionFamily';
 
@@ -15,6 +26,7 @@ import {
     installWorkspaceFileDetailsActionBoundary,
     installWorkspaceFileDetailsCommonModuleMocks,
     prepareWorkspaceFileDetailsActionBoundary,
+    workspaceFileDetailsApprovalHome,
 } from './workspaceFileDetailsTestHelpers';
 import type { WorkspaceFileEditorState } from './useWorkspaceFileEditorState';
 import type { WorkspaceFileEditorHeaderModel } from './workspaceFileEditorHeaderModel';
@@ -22,11 +34,22 @@ import type { WorkspaceWriteFileResponse } from '@/sync/ops/workspaceFileSystem/
 
 installWorkspaceFileDetailsCommonModuleMocks();
 installWorkspaceFileDetailsActionBoundary();
+let replayAtDaemon: ReturnType<typeof createActionExecutor>['replayApprovedApprovalRequest'] | undefined;
+installSessionActionRpcBoundary((request, { signal }) => {
+    if (replayAtDaemon && request.method === `${scope.machineId}:${RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED}`) {
+        const { artifactId } = readRecord(request.params);
+        if (typeof artifactId !== 'string') throw new Error('Expected approval Artifact id');
+        return replayAtDaemon({ artifactId, signal, currentAccount: {
+            accountId: 'account-a', serverId: scope.serverId, serverIdentityId: 'srv_workspace_file_details',
+        } });
+    }
+    return { error: 'RPC method not found', errorCode: 'METHOD_NOT_FOUND' };
+});
 
 const { storage, useActiveServerAccountScope } = await import('@/sync/domains/state/storage');
 const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
-const { invokeScopeAction, readWorkspaceFileEditorHolder } = await import('@/sync/ops/actions/scopeActionFamily');
+const { invokeScopeAction, prepareFileEditorApproval, readFileEditorApprovalDraft, readWorkspaceFileEditorHolder } = await import('@/sync/ops/actions/scopeActionFamily');
 const { useWorkspaceFileEditorState } = await import('./useWorkspaceFileEditorState');
 const { useWorkspaceFileEditorCommands } = await import('./useWorkspaceFileEditorCommands');
 const { Platform } = await import('react-native');
@@ -65,7 +88,7 @@ function RetainedEditor({ id, focused, target = scope, path = `src/${id}.ts`, dr
         persistDraft: draft => { if (draft) drafts?.set(id, draft); else drafts?.delete(id); },
         fileText, fileHash, fileWriteSupported, setFileWriteSupported,
         fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
-        filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef, refreshAll,
+        active: focused, filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef, refreshAll,
     });
     const header = useWorkspaceFileEditorCommands({ editor, tabKey: `file:${path}`,
         file: { scope: target, path },
@@ -103,6 +126,7 @@ describe('mounted file editor commands through the real editor, keyboard and Act
     });
 
     afterEach(async () => {
+        replayAtDaemon = undefined;
         await standardCleanup();
         browser.activate();
         await accountReplacement?.rollback();
@@ -112,6 +136,243 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         });
         await cleanupWorkspaceFileDetailsActionBoundary();
         browser.restore();
+    });
+
+    it.each(['unchanged', 'changed', 'restored', 'disk changed', 'closed', 'legacy', 'use theirs', 'discard draft'] as const)(
+        'settles a reviewed editor Action when the draft is %s', async scenario => {
+        const pane = (fileText?: string, fileHash?: string) => <KeyboardShortcutProvider handlers={{}}>
+            <RetainedEditor id="a" focused fileText={fileText} fileHash={fileHash} />
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(pane());
+        const useMine = scenario === 'disk changed';
+        const resolution = useMine ? 'useMine' : scenario === 'use theirs' ? 'useTheirs'
+            : scenario === 'discard draft' ? 'discardDraft' : undefined;
+        const actionId = resolution ? 'file.editor.resolve' : 'file.editor.save';
+        const serverId = scope.serverId;
+        const requester = { serverId, serverIdentityId: 'srv_workspace_file_details', runtimeAccountId: 'account-a' };
+        const artifactId = 'review-editor-save';
+        let stored: ApprovalRequest | null = null;
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            approvalsCreate: async ({ request }) => { stored = request; return { artifactId }; },
+            approvalsGet: async () => stored,
+            approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+            isApprovalExecutionOriginCurrent: async () => true,
+            sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+            buildApprovalPreview: ({ input, context }) => prepareFileEditorApproval(actionId, input, context),
+            scopeAction: ({ actionId, input, context }) => invokeScopeAction(actionId, input, context),
+        }));
+        const draftA = 'Draft at Ask';
+        const draftB = 'Later draft';
+        const suggested = { tabId: 'file:src/a.ts', ...(resolution ? { resolution } : {}) };
+        const agent = {
+            ...requester, surface: 'agent', authority: 'account_automation', actionRequestId: 'agent-editor-save',
+            defaultSessionId: 'requester-session', defaultSessionMachineId: scope.machineId,
+            actionCaller: { kind: 'session', sessionId: 'requester-session', turnDepth: 0, starterDepth: 0 },
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+                [actionId]: { approvalRequiredSurfaces: ['agent'] },
+                'daemon.filesystem.writeFile': { approvalRequiredSurfaces: ['ui'] },
+            } }),
+        } as const;
+        await act(async () => { editorFor('a').startEditingFile(); });
+        const clean = await executor.execute(actionId, suggested, { ...agent, actionRequestId: 'clean-editor' });
+        expect(clean).toMatchObject({ ok: false, errorCode: 'client_control_unavailable' });
+        expect(stored).toBeNull();
+
+        await act(async () => { editorFor('a').onEditorChange(draftA); });
+        if (useMine || scenario === 'use theirs') await screen.update(pane('first changed disk', 'disk-1'));
+        const requested = await executor.execute(actionId, suggested, agent);
+        expect(requested).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+        const request = (): ApprovalRequest => {
+            if (!stored) throw new Error('Missing Approval record');
+            return stored;
+        };
+        const storedJson = JSON.stringify(request());
+        expect(storedJson).not.toContain(draftA);
+        expect(storedJson).not.toContain('first changed disk');
+        const review = readFileEditorApprovalReview(request().preview);
+        const match = () => readFileEditorApprovalDraft(actionId, request().actionArgs, requester, review).snapshot;
+        expect(review).toEqual({ path: 'src/a.ts', baseHash: useMine || scenario === 'use theirs' ? 'disk-1' : 'base-a',
+            draftDigest: expect.stringMatching(/^[0-9a-f]{64}$/), ...(resolution ? { resolution } : {}) });
+        expect(match()?.draft).toBe(draftA);
+        expect(writtenRequests()).toEqual([]);
+        if (scenario === 'changed' || scenario === 'restored') {
+            await act(async () => { editorFor('a').onEditorChange(draftB); });
+            expect(match()).toBeNull();
+            if (scenario === 'restored') await act(async () => { editorFor('a').onEditorChange(draftA); });
+        }
+        if (scenario === 'closed') {
+            await screen.unmount();
+            expect(match()).toBeNull();
+        }
+        if (scenario === 'legacy') {
+            const old = request();
+            const preview = { ...readRecord(old.preview) };
+            delete preview.fileEditorReview;
+            stored = { ...old, preview };
+        }
+        actionBoundary.read.mockResolvedValueOnce(useMine
+            ? { success: false, errorCode: 'hash_mismatch', error: 'Different disk version' }
+            : { success: true, hash: 'reviewed-write' });
+        let result: unknown;
+        await act(async () => {
+            result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+                ...requester, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            });
+        });
+        if (scenario === 'changed' || scenario === 'legacy' || scenario === 'closed' || useMine) {
+            const errorCode = scenario === 'closed' ? 'client_surface_unavailable' : useMine ? 'hash_mismatch' : 'approval_stale';
+            expect(result).toMatchObject({ ok: true, result: { execution: { ok: false, errorCode } } });
+        } else {
+            expect(result).toMatchObject({ ok: true, result: { execution: { ok: true } } });
+        }
+        if (scenario === 'unchanged' || scenario === 'restored' || useMine) {
+            expect(writtenRequests()).toEqual([{ path: '/repo/src/a.ts', content: draftA, expectedHash: useMine ? 'disk-1' : 'base-a' }]);
+        } else {
+            expect(writtenRequests()).toEqual([]);
+        }
+        if (useMine || scenario === 'changed' || scenario === 'legacy') {
+            expect(editorFor('a').getEditorText()).toBe(scenario === 'changed' ? draftB : draftA);
+            if (!useMine) expect(headers.get('a')?.refusal?.kind).toBe('approvalStale');
+        }
+        if (scenario === 'use theirs') expect(editorFor('a').getEditorText()).toBe('first changed disk');
+        if (scenario === 'discard draft') expect(editorFor('a').readSnapshot().isEditingFile).toBe(false);
+    });
+
+    it.each(['unchanged', 'changed', 'no editor', 'other person'] as const)(
+        'routes a daemon Save Ask to the mounted App and settles the Agent result (%s)', async scenario => {
+        const actionId = 'file.editor.save';
+        const agentSessionId = 'requester-session';
+        const accountId = 'account-a';
+        const custodianAccountId = 'machine-custodian';
+        const serverId = scope.serverId;
+        const serverIdentityId = 'srv_workspace_file_details';
+        const draft = 'The draft reviewed by the person';
+        const home = workspaceFileDetailsApprovalHome(serverId);
+        home.installRequester(agentSessionId, scope.machineId);
+        await home.require(actionId, 'agent');
+        await home.require('daemon.filesystem.writeFile', 'ui');
+        const mounted = scenario === 'no editor' ? null : await renderScreen(<RetainedEditors focused="a" />);
+        if (mounted) {
+            await act(async () => {
+                editorFor('a').startEditingFile();
+                editorFor('a').onEditorChange(draft);
+            });
+        }
+        const { createClientActionReverseDispatcher, readClientActionApprovalOwner } = await loadBrowserDaemonRuntimeForTests();
+        const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/clientActionReverseDispatch');
+        const { createLazyDefaultActionExecutor } = await import('@/sync/ops/actions/lazyDefaultActionExecutor');
+        const receive = createUiClientActionReverseHandler({
+            serverId, accountId, machineId: scope.machineId, sessionScoped: true, isCurrent: () => true,
+        });
+        const signal = new AbortController().signal;
+        const wire = vi.fn(async (method: string, payload: unknown,
+            options: { principalAccountId: string | undefined }) => {
+            expect(options.principalAccountId).toBe(accountId);
+            expect(method).toBe(sessionUiActionClientRpcMethod());
+            const request = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(payload)));
+            expect(request).toMatchObject({ actionId, sessionId: agentSessionId,
+                context: { surface: 'agent', actionCaller: { kind: 'session', sessionId: agentSessionId } } });
+            expect(request.context).not.toHaveProperty('serverId');
+            expect(request.context).not.toHaveProperty('runtimeAccountId');
+            expect(request.context).not.toHaveProperty('approvedActionReplay');
+            expect(request.context.approvalRequired).toBe(true);
+            return { ok: true as const, result: await receive(request, { signal }) };
+        });
+        const read = (artifactId: string) => {
+            const body = home.artifacts.readPlainBody(artifactId);
+            return body ? ApprovalRequestV2Schema.parse(JSON.parse(body)) : null;
+        };
+        const daemonCreate = vi.fn(async () => { throw new Error('The App must create the question'); });
+        const agentMessages: { sessionId: string; message: string }[] = [];
+        const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+            buildApprovalPreview: ({ defaultPreview }) => defaultPreview,
+            readApprovalOwner: id => readClientActionApprovalOwner(id) ?? 'local',
+            approvalsCreate: daemonCreate,
+            approvalsGet: async ({ artifactId }) => read(artifactId),
+            approvalsUpdate: async ({ artifactId, request }) => {
+                const row = home.artifacts.read(artifactId);
+                if (!row) throw new Error('The App must have stored the finished request');
+                home.artifacts.replaceStoredRow({ ...row, body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }) });
+                return { ok: true };
+            },
+            sessionSendMessage: async ({ sessionId, message, authoredInput }) => {
+                agentMessages.push({ sessionId, message });
+                if (!authoredInput?.localId) throw new Error('Expected an authored approval result');
+                return { status: 'accepted', localId: authoredInput.localId };
+            },
+            clientActionExecute: createClientActionReverseDispatcher(() => ({
+                hasConnectedClientRpcHandler: () => true, callConnectedClientRpc: wire,
+            })),
+        }));
+        replayAtDaemon = daemon.replayApprovedApprovalRequest;
+        const agent = {
+            surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+            serverId, serverIdentityId, defaultSessionId: agentSessionId, defaultSessionMachineId: scope.machineId,
+            machineAdmission: { actorAccountId: accountId, custodianAccountId, machineId: scope.machineId,
+                installationId: 'serving-installation', role: 'use', encryptionMode: 'plain' },
+            actionRequestAttributionV1: {
+                requestRef: 'edit-request', persona: { serverId, sessionId: agentSessionId }, origin: null,
+                requester: { serverId, accountId: scenario === 'other person' ? custodianAccountId : accountId },
+            },
+            actionRequestId: 'save-from-daemon', actionCaller: { kind: 'session', sessionId: agentSessionId, turnDepth: 0, starterDepth: 0 },
+            actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {
+                [actionId]: { approvalRequiredSurfaces: ['agent'] },
+            } }),
+        } as const;
+        const requested = await daemon.execute(actionId, { tabId: 'file:src/a.ts' }, agent);
+        if (scenario === 'other person') {
+            expect(requested).toMatchObject({ ok: false, errorCode: 'client_not_available' });
+            expect(wire).not.toHaveBeenCalled();
+            expect(daemonCreate).not.toHaveBeenCalled();
+            expect(home.artifacts.list()).toEqual([]);
+            expect(writtenRequests()).toEqual([]);
+            return;
+        }
+        expect(wire, JSON.stringify(requested)).toHaveBeenCalledOnce();
+        if (scenario === 'no editor') {
+            expect(requested).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+            expect(home.artifacts.list()).toEqual([]);
+            expect(daemonCreate).not.toHaveBeenCalled();
+            expect(writtenRequests()).toEqual([]);
+            return;
+        }
+        expect(requested, JSON.stringify(requested)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+        expect(daemonCreate).not.toHaveBeenCalled();
+        const { artifactId } = readRecord(requested.ok ? requested.result : null);
+        if (typeof artifactId !== 'string') throw new Error('Expected App Approval artifact id');
+        const request = read(artifactId);
+        expect(request?.executionOriginV1).toMatchObject({ accountId, serverId, serverIdentityId,
+            caller: { kind: 'session', sessionId: agentSessionId } });
+        expect(JSON.stringify(request)).not.toContain(draft);
+        const binding = { serverId, runtimeAccountId: accountId };
+        const review = readFileEditorApprovalReview(request?.preview);
+        expect(review).toMatchObject({ path: 'src/a.ts', baseHash: 'base-a' });
+        if (scenario === 'unchanged') await mounted?.update(<RetainedEditors focused="b" />);
+        expect(readFileEditorApprovalDraft(actionId, request?.actionArgs, binding, review).snapshot?.draft).toBe(draft);
+        expect(writtenRequests()).toEqual([]);
+        if (scenario === 'changed') await act(async () => { editorFor('a').onEditorChange('An unreviewed edit'); });
+        actionBoundary.read.mockResolvedValue({ success: true, hash: 'reviewed-write' });
+        const app = createLazyDefaultActionExecutor();
+        const decide = () => app.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId,
+        });
+        const execution = scenario === 'changed' ? { ok: false, errorCode: 'approval_stale' } : { ok: true };
+        await act(async () => {
+            expect(await decide()).toMatchObject({ ok: true, result: { execution } });
+            await decide();
+        });
+        expect(wire).toHaveBeenCalledOnce();
+        expect(writtenRequests()).toEqual(scenario === 'changed' ? [] : [
+            { path: '/repo/src/a.ts', content: draft, expectedHash: 'base-a' },
+        ]);
+        expect(Modal.confirm).not.toHaveBeenCalled();
+        expect(agentMessages).toHaveLength(1);
+        expect(agentMessages[0].sessionId).toBe(agentSessionId);
+        expect(JSON.parse(agentMessages[0].message)).toMatchObject({ artifactId, actionId, execution });
+        expect(agentMessages[0].message).not.toContain(draft);
+        expect(await daemon.execute('approval.request.get', { artifactId }, agent)).toMatchObject({
+            ok: true, result: { request: { status: scenario === 'changed' ? 'failed' : 'executed', execution } },
+        });
     });
 
     it('keeps the working draft and its Compare choice when the person keeps editing', async () => {

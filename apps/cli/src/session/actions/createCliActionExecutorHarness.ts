@@ -1,3 +1,4 @@
+import { readClientActionApprovalOwner } from './clientActionReverseDispatch';
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
@@ -169,7 +170,7 @@ export function createCliActionExecutorHarness(
   // Original CLI finite admission defers Ask to the receiving signed Machine root; projectAction
   // refuses a host-only Ask that the Account cannot preserve before anything is sent.
   const readApprovalOwner: NonNullable<ActionExecutorDeps['readApprovalOwner']> = (id, ctx, input) =>
-    requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local';
+    readClientActionApprovalOwner(id) ?? (requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local');
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {

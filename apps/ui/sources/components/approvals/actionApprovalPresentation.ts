@@ -33,6 +33,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/de
 import { CrewUpdateApprovalFactsSchema } from '@happier-dev/protocol/actions/specs/crews';
 import { DeploymentBackupRestoreConfirmInputV1Schema, DeploymentNativeSnapshotUnavailableV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
+import { presentFileEditorApproval } from './fileEditorApproval';
 import { formatGovernanceChange, formatGovernanceSummary, readGovernanceApprovalPhase, type GovernanceApprovalPhase } from './governanceApprovalSummary';
 import { appendTeamCredentialSourceSummary } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -341,6 +342,8 @@ export function readActionApprovalConfirmLabel(actionId: string, preview: unknow
     if (parsed.data === 'session.pending.markHandled') return t('session.pendingMessages.actions.markHandled');
     if (parsed.data === 'session.pending.dismiss') return t('common.discard');
     if (parsed.data === 'session.pending.sendAsNew') return t('session.pendingMessages.actions.sendAgain');
+    const fileEditor = presentFileEditorApproval({ actionId, preview });
+    if (fileEditor) return fileEditor.confirmLabel;
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
@@ -464,6 +467,9 @@ export function readWorkspaceSyncConflictReview(input: Pick<ActionApprovalPresen
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
 }> {
+    const fileEditor = presentFileEditorApproval(input);
+    if (fileEditor) return { title: fileEditor.title, summary: fileEditor.summary, confirmLabel: fileEditor.confirmLabel,
+        ...(fileEditor.destructive ? { destructive: true } : {}) };
     const serviceControl = presentLocalServiceControlApproval({ actionId: input.actionId, actionArgs: input.actionArgs, subject: input.subject });
     const parsed = ActionIdSchema.safeParse(input.actionId);
     if (!parsed.success) {

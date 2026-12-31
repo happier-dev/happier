@@ -37,14 +37,14 @@ export function showApprovalReview(
   input: Readonly<{
     artifactId: string;
     serverId: string;
-    onDismissed: () => void;
+    onDismissed?: () => void;
     onDecisionRecorded?: ApprovalReviewInput['onDecisionRecorded'];
   }>,
 ): string {
   return Modal.show({
     component: ApprovalReviewModalHost,
     props: input,
-    onRequestClose: input.onDismissed,
+    ...(input.onDismissed ? { onRequestClose: input.onDismissed } : {}),
     // A stray click outside never closes a consent; Close, Escape and the decisions do.
     closeOnBackdrop: false,
     chrome: {

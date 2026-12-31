@@ -82,7 +82,8 @@ export async function loadBrowserDaemonRuntimeForTests() {
         vi.importActual<{ createBrowserAutomationReverseDispatcher(input: Readonly<{
             getMachineClient(): ReverseClient | null | undefined;
         }>): RuntimeActionExecute }>(reverseSource),
-        vi.importActual<{ createClientActionReverseDispatcher(getMachineClient: () => ReverseClient | null | undefined,
+        vi.importActual<{ readClientActionApprovalOwner(actionId: string): 'receiver' | undefined;
+            createClientActionReverseDispatcher(getMachineClient: () => ReverseClient | null | undefined,
             voiceRun?: VoiceRunActionDispatchRequestV1['voiceRun']):
             (request: Omit<ClientActionRequest, 'execute'> & Partial<Pick<ClientActionRequest, 'execute'>>) => ReturnType<ClientActionExecute> }>(clientSource),
         vi.importActual<{ createUnavailableActionTransportDeps(): ActionExecutorDeps }>(transportsSource),

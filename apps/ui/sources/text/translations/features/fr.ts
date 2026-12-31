@@ -1733,6 +1733,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'En attente d’approbation pour enregistrer. Tes modifications sont conservées.',
     saveFailed: 'Impossible d’enregistrer. Tes modifications sont conservées.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Enregistrer tes modifications de ${file}` : 'Enregistrer tes modifications',
+      saveSummary: 'Tes modifications remplacent le fichier sur le disque.',
+      useMineTitle: ({ file }) => file ? `Garder ta version de ${file}` : 'Garder ta version',
+      useMineSummary: 'Le fichier a aussi changé sur le disque. Tes modifications remplacent cette version.',
+      useTheirsTitle: ({ file }) => file ? `Prendre ${file} du disque` : 'Prendre la version du disque',
+      useTheirsSummary: 'La version du disque remplace tes modifications non enregistrées dans l’éditeur.',
+      discardTitle: ({ file }) => file ? `Abandonner tes modifications de ${file}` : 'Abandonner tes modifications',
+      discardSummary: 'Tes modifications non enregistrées sont perdues. Le fichier sur le disque reste tel quel.',
+      changesOnDisk: 'Ce qui change sur le disque',
+      changesInEditor: 'Ce qui change dans ton éditeur',
+      diskToEdits: 'Du fichier sur le disque à tes modifications',
+      editsToDisk: 'De tes modifications au fichier sur le disque',
+      changedSince: 'Ce fichier ou tes modifications ont changé depuis la demande. Si tu le veux toujours, demande à l’Agent de réessayer.',
+      notOpenHere: 'Tes modifications de ce fichier ne sont pas ouvertes ici. Ouvre le fichier là où tu les as faites pour voir le changement et décider.',
+      refusedChangedSince: 'Ce fichier ou tes modifications ont changé depuis la demande de l’Agent, donc rien n’a été fait. Tes modifications sont conservées.',
+    },
     draftNotStored:
       'Tes modifications ne sont pas stockées sur cet appareil. Enregistre pour les garder.',
     lineEndings: ({ ending }) =>

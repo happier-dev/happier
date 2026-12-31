@@ -208,10 +208,12 @@ export async function workspaceWriteFile(
     content: string | Uint8Array,
     expectedHash?: string | null,
     options?: Readonly<{ signal?: AbortSignal | null; accountId?: string | null;
+        confirmed?: true;
         onApprovalPending?: (registration: ActionApprovalContinuation) => void;
         onFinalizeRecovery?: (recovery: TransferFinalizeRecoveryContinuation<WorkspaceFileUploadFinalizeResponse>) => void }>,
 ): Promise<WorkspaceWriteFileResponse> {
     options?.signal?.throwIfAborted();
+    if (options?.confirmed && !expectedHash) return { success: false, errorCode: 'approval_stale', error: 'approval_stale' };
     const route = projectWorkspaceFileSystemRoute(target);
     const contentBytes = typeof content === 'string' ? new TextEncoder().encode(content) : content;
     const inlineMaxBytes = resolveWorkspaceFileInlineMaxBytes();
@@ -231,6 +233,7 @@ export async function workspaceWriteFile(
     const accountId = options?.accountId ?? account?.accountId;
     const operation = invokeWorkspaceFileSystemAction(account && target.kind !== 'managed' ? { ...target, serverId: account.serverId } : target,
         'daemon.filesystem.writeFile', input, { ...(accountId ? { accountId } : {}),
+        ...(options?.confirmed ? { confirmed: true, signal: options.signal } : {}),
         ...(contentBytes.byteLength > inlineMaxBytes ? { delivery: async ({ context }) => {
         const recoveryObservation = mergeAbortSignals([options?.signal ?? undefined, context.signal]);
         try {

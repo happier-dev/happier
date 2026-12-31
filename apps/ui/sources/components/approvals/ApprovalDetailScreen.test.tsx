@@ -6122,6 +6122,71 @@ describe('ApprovalDetailScreen', () => {
     expect(JSON.parse(homes.artifacts(account.serverId).readPlainBody('artifact-1')!)).toMatchObject({ decision: { kind: 'approve' } });
   });
 
+  it('offers No and withholds Yes for a file draft unavailable on this App', async () => {
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const actionId = 'file.editor.save';
+    const actionArgs = { tabId: 'file:src/main.ts' };
+    const request = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs, summary: 'Save draft',
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64) } },
+    });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findByTestId('approvals.reject')?.props.disabled).toBe(false);
+    expect(readRenderedText(screen)).toContain(t('files.editing.approval.notOpenHere'));
+    expect(readRenderedText(screen)).toContain('src/main.ts');
+  });
+
+  it.each([
+    { actionId: 'file.editor.save', resolution: undefined, before: 'disk text', after: 'draft text' },
+    { actionId: 'file.editor.resolve', resolution: 'useMine', before: 'disk text', after: 'draft text' },
+    { actionId: 'file.editor.resolve', resolution: 'useTheirs', before: 'draft text', after: 'disk text' },
+    { actionId: 'file.editor.resolve', resolution: 'discardDraft', before: 'draft text', after: 'disk text' },
+  ] as const)('shows what $actionId $resolution replaces until the draft changes', async ({ actionId, resolution, before, after }) => {
+    const artifact = await createCurrentApprovalArtifact('server-approval');
+    const base = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const tabId = 'file:src/main.ts';
+    const actionArgs = { tabId, ...(resolution ? { resolution } : {}) };
+    const { hashBinaryContent } = await import('@/sync/encryption/binaryContent');
+    const { registerFileEditorActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
+    const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
+    let draft = 'draft text';
+    const listeners = new Set<() => void>();
+    onTestFinished(registerFileEditorActionOwner(() => ({
+      tabId, serverId: account.serverId, accountId: 'account-1', editing: true,
+      save: async () => { throw new Error('The page never saves by itself'); },
+      resolve: async () => { throw new Error('The page never resolves by itself'); },
+      review: {
+        read: () => ({ path: 'src/main.ts', draft, base: { text: 'disk text', hash: 'disk' } }),
+        subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        execute: async () => { throw new Error('Nothing is approved here'); },
+        refuseStale: () => {},
+      },
+    })));
+    const request = ApprovalRequestV2Schema.parse({
+      ...base, actionId, actionArgs, summary: 'Change draft',
+      executionOriginV1: { ...base.executionOriginV1, actionId },
+      preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk',
+        draftDigest: hashBinaryContent(new TextEncoder().encode(draft)), ...(resolution ? { resolution } : {}) } },
+    });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
+    const screen = await renderScreen(<ApprovalDetailScreen artifactId="artifact-1" />);
+    await vi.waitFor(() => expect(screen.findAllByType(DiffViewer).map(viewer => viewer.props)).toEqual([
+      expect.objectContaining({ oldText: before, newText: after, filePath: 'src/main.ts' })]));
+    expect(screen.findByTestId('approvals.approve')?.props.disabled).toBe(false);
+
+    await act(async () => { draft = 'typed after the request'; listeners.forEach(listener => listener()); });
+    expect(screen.findByTestId('approvals.approve')).toBeNull();
+    expect(screen.findAllByType(DiffViewer)).toHaveLength(0);
+    expect(screen.findByTestId('approvals.reject')?.props.disabled).toBe(false);
+    expect(readRenderedText(screen)).toContain(t('files.editing.approval.changedSince'));
+  });
+
   it('renders legacy external session.title.set requests without offering an unsafe approval replay', async () => {
     currentArtifact = createSessionTitleApprovalArtifact('server-approval');
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

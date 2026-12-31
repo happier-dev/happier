@@ -84,6 +84,23 @@ describe('workspaceWriteFile finalize recovery composition', () => {
         expect(harness.uploads[0]?.bytes).toEqual(new TextEncoder().encode('hello'));
     });
 
+    it('uses the editor confirmation for a single prepared upload with the reviewed hash', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
+        const boundary = harness = await createWorkspaceFileDownloadHarness();
+        await boundary.homes.requireActionApproval(boundary.scope.serverId, 'daemon.filesystem.writeFile', 'ui');
+        const expectedHash = 'a'.repeat(64);
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+
+        await expect(workspaceWriteFile(boundary.scope, 'large.txt', 'reviewed upload', expectedHash, { confirmed: true }))
+            .resolves.toMatchObject({ success: true });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(boundary.uploads).toEqual([expect.objectContaining({
+            input: expect.objectContaining({ expectedHash, overwrite: true }),
+            bytes: new TextEncoder().encode('reviewed upload'),
+            finalizeAttempts: 1,
+        })]);
+    });
+
     it('shows the Machine limit for an over-limit guarded save', async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_SESSION_FILE_INLINE_MAX_BYTES', '4');
         harness = await createWorkspaceFileDownloadHarness({ uploadMaxBytes: 16 });

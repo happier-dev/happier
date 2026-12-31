@@ -61,6 +61,12 @@ function resolve(
 }
 
 describe('file editor notice line', () => {
+  it('says why a late approval did nothing, without offering a Save nobody asked for', () => {
+    const line = resolve(editor({ refusal: { kind: 'approvalStale' } }));
+    expect(line?.reason).toBe('files.editing.approval.refusedChangedSince');
+    expect(line?.actions).toEqual([]);
+  });
+
   it('shows nothing while not editing or while editing is healthy', () => {
     expect(
       resolveFileEditorNoticeLine({

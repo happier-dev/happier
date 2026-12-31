@@ -683,7 +683,8 @@ import { createUiActionExecutionOriginContextPreparer } from './prepareActionExe
 import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
 import { createPluginExecutionOriginActionDeps } from './pluginExecutionOriginActionDeps';
 import { createUiPluginSettingsAdministrationAction } from './pluginSettingsAdministrationAction';
-import { invokeScopeAction } from './scopeActionFamily';
+import { invokeScopeAction, prepareFileEditorApproval } from './scopeActionFamily';
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { invokeDiagnosticAction } from '@/components/settings/diagnosis/diagnosticsActionRuntime';
 import { signOutEverywhere } from '@/sync/api/account/signOutEverywhere';
 import { listAccountSignIns, revokeAccountSignIn, revokeLegacyAccountSignIns } from '@/sync/api/account/accountSignIns';
@@ -2751,6 +2752,7 @@ function deferActionPort<T>(create: () => T): () => T {
       }
     },
     buildApprovalPreview: async ({ actionId, input, context, defaultPreview }) => {
+      if (isFileEditorMutationActionId(actionId)) return prepareFileEditorApproval(actionId, input, context);
       if (isVoiceDictationActionId(actionId)) {
         const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
         const scope = accountContext?.accountLifetime.scope;
@@ -3088,7 +3090,10 @@ function deferActionPort<T>(create: () => T): () => T {
     usageSourceAction: accountContext ? createUiUsageSourceActionPort(accountContext) : undefined,
     scmActionExecute,
     appShellAction: createAppShellAction(accountContext),
-    clientActionExecute: request => executeDesktopAppWindowClientAction(request, {
+    clientActionExecute: request => isFileEditorMutationActionId(request.actionId)
+      && (opts?.admittedClientActionId === request.actionId || request.context.approvedActionReplay)
+      ? request.execute()
+      : executeDesktopAppWindowClientAction(request, {
       screenCaptureSendDraftOnly: opts?.screenCaptureSendDraftOnly,
       screenCaptureWindowPress: opts?.screenCaptureWindowPress,
     }, {
@@ -7834,6 +7839,11 @@ function deferActionPort<T>(create: () => T): () => T {
     };
   };
 
+  const executeReceivedClientAction = (actionId: ActionId, input: unknown, context: ActionExecutorContext) =>
+    isFileEditorMutationActionId(actionId)
+      ? executor.execute(actionId, input, context)
+      : executor.executeAdmittedClientAction(actionId, input, context);
+
   const executeAction = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
     input = normalizeTerminalHomeInput(actionId, input);
     let resolved = resolveContext(context, input, actionId);
@@ -7847,7 +7857,7 @@ function deferActionPort<T>(create: () => T): () => T {
       return await executeDesktopAppWindowClientAction({ actionId, input,
         context: { ...resolved, surface: resolved.surface ?? 'ui', authority: resolved.authority ?? 'account_automation',
           runtimeAccountId: resolved.runtimeAccountId ?? resolved.expectedAccountId },
-        execute: () => executor.executeAdmittedClientAction(actionId, input, resolved) });
+        execute: () => executeReceivedClientAction(actionId, input, resolved) });
     }
     if (actionId === MANAGED_ACQUIRE_ACTION_ID_V1) input = await prepareManagedOneOffSetupOperand(input, resolved);
     const targeted = await resolveWorkflowStartTarget(actionId, input, resolved);
@@ -7956,7 +7966,8 @@ function deferActionPort<T>(create: () => T): () => T {
       return { ...prepared, invocation: { ...prepared.invocation, run: async () =>
         project(await confirmCarriedReview(actionId, input, resolved, await prepared.invocation.run())) } };
     },
-    executeAdmittedClientAction: (actionId, input, context) => executor.executeAdmittedClientAction(actionId, input, context),
+    executeAdmittedClientAction: (actionId, input, context) => executeReceivedClientAction(actionId, input,
+      isFileEditorMutationActionId(actionId) ? resolveContext(context, input, actionId) : context),
     execute: (actionId, input, context) => executeAction(actionId, input, context).finally(disposeApprovalProfileAccount),
     executeConfirmed: (actionId, input, context) => executeAction(actionId, input, context, true).finally(disposeApprovalProfileAccount),
     replayApprovedApprovalRequest: async (args) => await executor.replayApprovedApprovalRequest(args),
@@ -8697,7 +8708,8 @@ export async function executeAdmittedDesktopAppWindowAction(
   if (local) return local.execute(actionId, input, context);
   return withDefaultActionExecuteContext({ ...options, admittedClientActionId: actionId }, { ...context, serverId: context.serverId },
     (executor, account) => executor.executeAdmittedClientAction(actionId, input,
-      { ...context, runtimeAccountId: account.accountId }), actionId);
+      { ...context, runtimeAccountId: account.accountId,
+        ...(account.serverIdentityId ? { serverIdentityId: account.serverIdentityId } : {}) }), actionId);
 }
 
 /** Execute through the complete UI Action owner while borrowing an already-captured Account lifetime. */

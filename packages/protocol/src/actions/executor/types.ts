@@ -1537,8 +1537,13 @@ export type ActionExecutorContext = Readonly<{
   /** Reviewed effects of this exact Account deletion. Carries no execution authority. */
   accountErasureConsent?: AccountErasureConsentV1;
 
+  /** The daemon's policy owner requires the receiving App to ask. Wire-only host fact. */
+  approvalRequired?: true;
+
   /** Host-only approved proposal reference. Original caller facts supply defaults, never execution authority or policy. */
   approvedActionReplay?: Readonly<{ artifactId?: string;
+    /** Digest and disk basis from the mounted editor that prepared this Ask. */
+    fileEditorReview?: import('../scopeActionFamily.js').FileEditorApprovalReview;
     /** Approved replay in the requester's App with the saved grant. */
     hostedCheckNow?: true;
     /** A validated App-owned approval to start this Session without the requester's sign-in. */

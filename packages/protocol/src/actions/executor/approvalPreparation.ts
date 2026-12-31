@@ -20,6 +20,8 @@ import { readTriggeredSessionAttentionCreatedAt } from '../actionApprovalPolicy.
 import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
   type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
+import { isFileEditorMutationActionId } from '../scopeActionIdsV1.js';
+import { readFileEditorApprovalReview, ScopeActionInputSchemas } from '../scopeActionFamily.js';
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../sessionStateFieldActions.js';
 import type { AdmittedActionInputById } from '../actionSpecs.js';
 import { isAccountEncryptionDowngradeSettingsInvocationV1 } from '../settings/settingsDeclarations.js';
@@ -974,6 +976,15 @@ export async function prepareApprovalRequest(params: Readonly<{
   }) ?? defaultPreview;
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
+  if (isFileEditorMutationActionId(params.actionId)) {
+    const fileEditorReview = readFileEditorApprovalReview(customized);
+    const bound = ScopeActionInputSchemas[params.actionId].safeParse(readRecord(customized).actionArgs);
+    const resolution = bound.success && 'resolution' in bound.data ? bound.data.resolution : undefined;
+    if (!bound.success || !bound.data.tabId || !fileEditorReview || fileEditorReview.resolution !== resolution) {
+      return { ok: false, errorCode: 'client_surface_unavailable', error: 'client_surface_unavailable', effectAttempted: false };
+    }
+    return { actionArgs: bound.data, preview: { ...defaultPreview, actionArgs: bound.data, fileEditorReview } };
+  }
   const { accountErasure: _untrustedErasure, accountErasureSharedEnvironmentDetails: _untrustedErasureDetails,
     teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
   // The host can report a completed no-op while preparing a review.

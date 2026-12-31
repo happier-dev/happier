@@ -1713,6 +1713,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'Aguardando aprovação para salvar. Suas alterações foram mantidas.',
     saveFailed: 'Não foi possível salvar. Suas alterações foram mantidas.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Salvar suas alterações em ${file}` : 'Salvar suas alterações',
+      saveSummary: 'Suas alterações substituem o arquivo no disco.',
+      useMineTitle: ({ file }) => file ? `Usar a sua versão de ${file}` : 'Usar a sua versão',
+      useMineSummary: 'O arquivo também mudou no disco. Suas alterações substituem essa versão.',
+      useTheirsTitle: ({ file }) => file ? `Usar ${file} do disco` : 'Usar a versão do disco',
+      useTheirsSummary: 'A versão do disco substitui suas alterações não salvas no editor.',
+      discardTitle: ({ file }) => file ? `Descartar suas alterações em ${file}` : 'Descartar suas alterações',
+      discardSummary: 'Suas alterações não salvas serão perdidas. O arquivo no disco fica como está.',
+      changesOnDisk: 'O que muda no disco',
+      changesInEditor: 'O que muda no seu editor',
+      diskToEdits: 'Do arquivo no disco às suas alterações',
+      editsToDisk: 'Das suas alterações ao arquivo no disco',
+      changedSince: 'Este arquivo ou suas alterações mudaram depois do pedido. Se você ainda quiser, peça ao Agente para tentar de novo.',
+      notOpenHere: 'Suas alterações neste arquivo não estão abertas aqui. Abra o arquivo onde você as fez para ver a mudança e decidir.',
+      refusedChangedSince: 'Este arquivo ou suas alterações mudaram depois do pedido do Agente, então nada foi feito. Suas alterações foram mantidas.',
+    },
     draftNotStored:
       'Suas alterações não estão guardadas neste dispositivo. Salve para mantê-las.',
     lineEndings: ({ ending }) =>

@@ -4,6 +4,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_PASSWORD_REQUEST_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, isCurrentUiContextActionId, isSupporterHomeActionIdV1, SESSION_PENDING_EDIT_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
 import { ApiTokenGrantReadV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
@@ -181,6 +182,7 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     externalActionTarget: z.optional(ExternalActionTargetV1Schema),
     admittedHostReviewedChildren: z.optional(AdmittedHostReviewedChildrenV1Schema),
     accountErasureConsent: z.optional(AccountErasureConsentV1Schema),
+    approvalRequired: z.optional(z.literal(true)),
   }),
 }).check(z.superRefine((request, ctx) => {
   const spec = getActionSpec(request.actionId);
@@ -191,6 +193,9 @@ export const UiActionDispatchRequestV1Schema = lazyZodSchema(() => z.strictObjec
     || (!legacySupporter && resolveActionExecutionPlacementForInput(spec, input.data, request.context.actionCaller, request.context.surface) !== 'client'
       && !requiresRequesterAppReview(spec, input.data, request.context.actionCaller, request.context.surface))) {
     ctx.addIssue({ code: 'custom', message: 'Invalid client Action', path: ['input'] });
+  }
+  if (request.context.approvalRequired && !isFileEditorMutationActionId(request.actionId)) {
+    ctx.addIssue({ code: 'custom', message: 'approvalRequired belongs to a file editor mutation', path: ['context', 'approvalRequired'] });
   }
   if (request.context.accountErasureConsent && request.actionId !== ACCOUNT_DELETE_ACTION_ID_V1) {
     ctx.addIssue({ code: 'custom', message: 'Account erasure consent belongs to Account deletion', path: ['context', 'accountErasureConsent'] });
@@ -216,7 +221,8 @@ export function buildUiActionDispatchRequestV1(request: Readonly<{
   const { callerPermissionMode, causalPermissionAuthority, defaultSessionId, defaultSessionMachineId, sideChatUiRouteV1, ...hostContext } = request.context;
   // Only the executor's closed admission supplies these facts, never a caller's context projection.
   const context = { ...Object.fromEntries(Object.entries(hostContext)
-    .filter(([key]) => key !== 'admittedHostReviewedChildren' && Object.hasOwn(shape, key))),
+    .filter(([key]) => key !== 'admittedHostReviewedChildren' && Object.hasOwn(shape, key)
+      && (key !== 'approvalRequired' || isFileEditorMutationActionId(request.actionId)))),
     ...(defaultSessionId == null ? {} : { defaultSessionId }),
     ...(defaultSessionMachineId == null ? {} : { defaultSessionMachineId }),
     ...(sideChatUiRouteV1 && isCurrentUiContextActionId(request.actionId) ? { sideChatUiRouteV1 } : {}),

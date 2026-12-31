@@ -612,7 +612,8 @@ import { isPluginCollectionSharingActionIdV1 } from '../plugins/data/collectionS
 import type { PluginCollectionSharingActionRequestV1 } from '../plugins/data/collectionSharingActionsV1.js';
 import { PluginCollectionSharingClientErrorV1 } from '../plugins/data/collectionSharingClientErrorV1.js';
 import { isTeamMembershipHistoryActionIdV1, TeamMembershipHistoryInputV1Schema } from '../teams/membershipHistoryPreparationV1.js';
-import { ScopeActionIdSchema } from './scopeActionFamily.js';
+import { ScopeActionIdSchema, readFileEditorApprovalReview } from './scopeActionFamily.js';
+import { isFileEditorMutationActionId } from './scopeActionIdsV1.js';
 import { DiagnosticsActionIdSchema } from './diagnosticsActionFamily.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1, ConnectedServiceConfigurationActionIdV1Schema } from '../connect/configurationActionsV1.js';
 import { isSettingsDeclarationActionIdV1 } from './settingsDeclarationActionFamily.js';
@@ -3057,6 +3058,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // A signed Account or terminal carrier authenticates proposal authoring. The verified
     // deciding person supplies a fresh invocation; grants and admitted list
     // corpora retain their original execution authority.
+    const fileEditorApproval = actionId !== null && isFileEditorMutationActionId(actionId);
     const appOwnedContextReplay = appOwnedReplay && origin?.success
       && (!origin.data.externalActionExecutionAuthorization
         || 'authentication' in origin.data.externalActionExecutionAuthorization.binding)
@@ -3385,6 +3387,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? {
           ...(actionId === ACCOUNT_DELETE_ACTION_ID_V1 ? { accountErasureConsent: readConfirmedAccountErasureConsentV1(request.preview) } : {}),
           approvedActionReplay: { artifactId: args.artifactId,
+          ...(fileEditorApproval ? { fileEditorReview: readFileEditorApprovalReview(request.preview) } : {}),
           ...(appOwnedContextReplay && isRequesterAppHostedCheckNowV1(request) ? { hostedCheckNow: true as const } : {}),
           ...(scopedRequesterSessionStart ? { scopedRequesterSessionStart: true as const } : {}),
           ...(workflowProposalInputs ? { workflowProposalInputs } : {}),
@@ -3419,7 +3422,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             } : {}), ...(replayReviewedChildren
             ? { hostReviewedChildren: replayReviewedChildren } : {}),
           ...(!request.requesterConfirmation
-            && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' ? { personDecision: true as const } : {}) } } : {}),
+            && request.decision?.kind === 'approve' && request.decision.authority === 'present_user' ? { personDecision: true as const } : {}) } }
+        : fileEditorApproval ? { approvedActionReplay: { artifactId: args.artifactId } } : {}),
       ...(request.actionId === 'workspace.sync.conflict.resolve'
         ? { actionRequestId: args.artifactId }
         : {}),
@@ -6221,7 +6225,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
       ? { required: false, flow: 'deferred' as const, result: 'none' as const,
         ...(existingAdmission?.allowedInSession && !options?.approvalReplay && !ctx.approvedActionReplay
-          ? { allowedInSession: true as const } : {}) }
+          ? { allowedInSession: true as const } : {}),
+        ...(existingAdmission?.receiverApprovalRequired ? { receiverApprovalRequired: true as const } : {}) }
       : resolveBaseApprovalRouting(ctx, reviewedBefore);
     // Only where this host would ask: match the approved request its caller is running, or refuse. Never ask twice.
     if (baseApprovalRouting.required && ctx.deliveredApprovalArtifactId) {
@@ -6230,7 +6235,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       catch (error) { return { ...approvalContextUnavailable(error), effectAttempted: false }; }
       if (!record) return { ...approvalContextUnavailable(), effectAttempted: false };
       // A delivery carries no proof that the person saw a consequence this host needs reviewed, so refuse.
-      const deliveredApproval = childReviewRequired || preparedReviewRequired || inputRequired ? null : admitDeliveredApprovalV1(actionId, semanticInput, ctx,
+      const deliveredApproval = childReviewRequired || preparedReviewRequired || inputRequired || isFileEditorMutationActionId(actionId) ? null : admitDeliveredApprovalV1(actionId, semanticInput, ctx,
         StoredApprovalRequestSchema.safeParse(record).data ?? null, home => isSameHome(home, ctx.serverIdentityId ?? ctx.serverId, ctx));
       if (!deliveredApproval) return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
       ctx = { ...ctx, presentUserApproval: deliveredApproval };
@@ -6456,7 +6461,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && actionId === SCM_CHANGE_DISCARD_ACTION_ID_V1
           && (readRecord(input).file !== undefined || readRecord(input).scope !== undefined))
           ? { askStored: true as const } : {}) } : {};
-    const admittedSessionAllow = approvalRouting.allowedInSession ? { allowedInSession: true as const } : {};
+    const admittedSessionAllow = { ...(approvalRouting.allowedInSession ? { allowedInSession: true as const } : {}),
+      ...(approvalRouting.receiverApprovalRequired ? { receiverApprovalRequired: true as const } : {}) };
     const retainPreparedAdmission = (input: unknown, context: ActionExecutorContext): PreparedCoreAdmission => ({
       actionId, input, context,
       ...admittedSessionAllow,
@@ -6620,7 +6626,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (refusal && !isWidgetAdmissionUndecidableHereV1(refusal)) return refusal;
         }
         // Project runs find their Machine only after this question: the person's one yes also covers those reads.
-        if (approvalRouting.uiConfirmationRequired && deps.presentUserActionConfirmation) {
+        if (approvalRouting.uiConfirmationRequired && deps.presentUserActionConfirmation && !isFileEditorMutationActionId(actionId)) {
           const confirmedContext = { ...ctx, presentUserConfirmation: { actionId } };
           const confirm = deps.presentUserActionConfirmation;
           return ready({ actionId, input: admittedInput, context: ctx,
@@ -7110,7 +7116,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // including on a trusted prepared continuation. Missing surfaces stay closed.
         const surface = availability?.surface ?? ctx.surface;
         if (!surface) return actionDisabled(availability);
-        admittedClientContext = { ...ctx, surface, authority: resolveHostStampedAuthority(ctx) };
+        admittedClientContext = { ...ctx, surface, authority: resolveHostStampedAuthority(ctx),
+          ...(isFileEditorMutationActionId(actionId) && approvalRouting.receiverApprovalRequired
+            ? { approvalRequired: true as const } : {}) };
       }
       // A captured keyholder can execute this exact client Action locally.
       // Preserve generic reverse delivery only when that native port is absent.

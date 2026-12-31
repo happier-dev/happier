@@ -35,8 +35,14 @@ export const ACCOUNT_CLIENT_VIEW_ACTION_IDS = [
 export const FILE_VIEW_GET_ACTION_ID_V1 = 'file.view.get';
 export const FILE_VIEW_SET_ACTION_ID_V1 = 'file.view.set';
 
+const FILE_EDITOR_MUTATION_ACTION_IDS = ['file.editor.save', 'file.editor.resolve'] as const;
+
+export function isFileEditorMutationActionId(id: string): id is typeof FILE_EDITOR_MUTATION_ACTION_IDS[number] {
+  return FILE_EDITOR_MUTATION_ACTION_IDS.some(candidate => candidate === id);
+}
+
 export const SCOPE_ACTION_IDS = [
   ...ACCOUNT_CLIENT_VIEW_ACTION_IDS,
   FILE_VIEW_GET_ACTION_ID_V1, FILE_VIEW_SET_ACTION_ID_V1, 'file.view.preference.set',
-  'file.editor.save', 'file.editor.resolve',
+  ...FILE_EDITOR_MUTATION_ACTION_IDS,
 ] as const;

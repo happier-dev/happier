@@ -1714,6 +1714,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'S’espera l’aprovació per desar. Els teus canvis es conserven.',
     saveFailed: 'No s’ha pogut desar. Els teus canvis es conserven.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Desa els teus canvis a ${file}` : 'Desa els teus canvis',
+      saveSummary: 'Els teus canvis substitueixen el fitxer del disc.',
+      useMineTitle: ({ file }) => file ? `Fes servir la teva versió de ${file}` : 'Fes servir la teva versió',
+      useMineSummary: 'El fitxer també ha canviat al disc. Els teus canvis substitueixen aquella versió.',
+      useTheirsTitle: ({ file }) => file ? `Fes servir ${file} del disc` : 'Fes servir la versió del disc',
+      useTheirsSummary: 'La versió del disc substitueix els teus canvis sense desar a l’editor.',
+      discardTitle: ({ file }) => file ? `Descarta els teus canvis a ${file}` : 'Descarta els teus canvis',
+      discardSummary: 'Els teus canvis sense desar es perden. El fitxer del disc queda com està.',
+      changesOnDisk: 'Què canvia al disc',
+      changesInEditor: 'Què canvia al teu editor',
+      diskToEdits: 'Del fitxer del disc als teus canvis',
+      editsToDisk: 'Dels teus canvis al fitxer del disc',
+      changedSince: 'Aquest fitxer o els teus canvis són diferents des que es va demanar. Si encara ho vols, demana a l’Agent que ho torni a provar.',
+      notOpenHere: 'Els teus canvis en aquest fitxer no estan oberts aquí. Obre el fitxer on els vas fer per veure’n el canvi i decidir.',
+      refusedChangedSince: 'Aquest fitxer o els teus canvis són diferents des que l’Agent ho va demanar, així que no s’ha fet res. Els teus canvis es conserven.',
+    },
     draftNotStored:
       'Els teus canvis no estan desats en aquest dispositiu. Desa per conservar-los.',
     lineEndings: ({ ending }) =>

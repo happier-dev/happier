@@ -20,7 +20,7 @@ export type ApprovalReviewModalProps = CustomModalInjectedProps &
     artifactId: string;
     serverId: string;
     /** The host owns withdrawal or reopening when the person closes the review. */
-    onDismissed: () => void;
+    onDismissed?: () => void;
     onDecisionRecorded?: ApprovalReviewInput['onDecisionRecorded'];
   }>;
 
@@ -34,7 +34,7 @@ export function ApprovalReviewModal(props: ApprovalReviewModalProps) {
   const router = useRouter();
   const { onClose, onDismissed, setChrome } = props;
   const close = React.useCallback(() => {
-    onDismissed();
+    onDismissed?.();
     onClose();
   }, [onClose, onDismissed]);
   const openRoute = React.useCallback((route: Href) => {

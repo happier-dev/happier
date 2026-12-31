@@ -4,6 +4,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { storage } from '@/sync/domains/state/storage';
 
 type WorkspaceFileDetailsModuleFactory = () => unknown | Promise<unknown>;
 
@@ -65,6 +67,19 @@ export async function answerWorkspaceFileDetailsAccountActions(
             } });
         }
     }
+}
+
+export function workspaceFileDetailsApprovalHome(serverId: string) {
+    return {
+        installRequester: (id: string, machineId: string) => installSessionActionFixture({
+            homes: workspaceFileDetailsHomes, storage, serverId, session: {
+                id, metadata: { path: '/repo', host: 'tester.local', homeDir: '/Users/tester', machineId },
+            },
+        }),
+        artifacts: workspaceFileDetailsHomes.artifacts(serverId),
+        require: (actionId: string, surface: 'agent' | 'ui') =>
+            workspaceFileDetailsHomes.requireActionApproval(serverId, actionId, surface),
+    };
 }
 
 export async function prepareWorkspaceFileDetailsActionBoundary(machineId = 'm1', accountId = 'account-a'): Promise<string> {

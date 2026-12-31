@@ -1712,6 +1712,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'Esperando aprobación para guardar. Tus cambios se conservan.',
     saveFailed: 'No se pudo guardar. Tus cambios se conservan.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Guardar tus cambios en ${file}` : 'Guardar tus cambios',
+      saveSummary: 'Tus cambios reemplazan el archivo del disco.',
+      useMineTitle: ({ file }) => file ? `Usar tu versión de ${file}` : 'Usar tu versión',
+      useMineSummary: 'El archivo también cambió en el disco. Tus cambios reemplazan esa versión.',
+      useTheirsTitle: ({ file }) => file ? `Usar ${file} del disco` : 'Usar la versión del disco',
+      useTheirsSummary: 'La versión del disco reemplaza tus cambios sin guardar en el editor.',
+      discardTitle: ({ file }) => file ? `Descartar tus cambios en ${file}` : 'Descartar tus cambios',
+      discardSummary: 'Tus cambios sin guardar se pierden. El archivo del disco queda como está.',
+      changesOnDisk: 'Qué cambia en el disco',
+      changesInEditor: 'Qué cambia en tu editor',
+      diskToEdits: 'Del archivo del disco a tus cambios',
+      editsToDisk: 'De tus cambios al archivo del disco',
+      changedSince: 'Este archivo o tus cambios ya no son los mismos que cuando se pidió. Si todavía lo quieres, pídele al Agente que lo intente de nuevo.',
+      notOpenHere: 'Tus cambios en este archivo no están abiertos aquí. Abre el archivo donde los hiciste para ver el cambio y decidir.',
+      refusedChangedSince: 'Este archivo o tus cambios ya no son los mismos que cuando el Agente lo pidió, así que no se hizo nada. Tus cambios se conservan.',
+    },
     draftNotStored:
       'Tus cambios no están guardados en este dispositivo. Guarda para conservarlos.',
     lineEndings: ({ ending }) =>

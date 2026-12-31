@@ -1704,6 +1704,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'Czekam na zgodę na zapis. Twoje zmiany zostały zachowane.',
     saveFailed: 'Nie udało się zapisać. Twoje zmiany zostały zachowane.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Zapisz swoje zmiany w ${file}` : 'Zapisz swoje zmiany',
+      saveSummary: 'Twoje zmiany zastąpią plik na dysku.',
+      useMineTitle: ({ file }) => file ? `Użyj swojej wersji ${file}` : 'Użyj swojej wersji',
+      useMineSummary: 'Plik zmienił się też na dysku. Twoje zmiany zastąpią tamtą wersję.',
+      useTheirsTitle: ({ file }) => file ? `Użyj ${file} z dysku` : 'Użyj wersji z dysku',
+      useTheirsSummary: 'Wersja z dysku zastąpi twoje niezapisane zmiany w edytorze.',
+      discardTitle: ({ file }) => file ? `Odrzuć swoje zmiany w ${file}` : 'Odrzuć swoje zmiany',
+      discardSummary: 'Twoje niezapisane zmiany przepadną. Plik na dysku zostanie bez zmian.',
+      changesOnDisk: 'Co zmieni się na dysku',
+      changesInEditor: 'Co zmieni się w twoim edytorze',
+      diskToEdits: 'Od pliku na dysku do twoich zmian',
+      editsToDisk: 'Od twoich zmian do pliku na dysku',
+      changedSince: 'Ten plik lub twoje zmiany są inne niż w chwili prośby. Jeśli nadal tego chcesz, poproś Agenta, aby spróbował ponownie.',
+      notOpenHere: 'Twoje zmiany w tym pliku nie są tu otwarte. Otwórz plik tam, gdzie je wprowadzasz, aby zobaczyć zmianę i zdecydować.',
+      refusedChangedSince: 'Ten plik lub twoje zmiany są inne niż w chwili prośby Agenta, więc nic nie zrobiono. Twoje zmiany zostały zachowane.',
+    },
     draftNotStored:
       'Twoje zmiany nie są przechowywane na tym urządzeniu. Zapisz, aby je zachować.',
     lineEndings: ({ ending }) =>

@@ -1,3 +1,4 @@
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
@@ -178,7 +179,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     const spec = actionId.success ? getActionSpec(actionId.data) : null;
     // Specialized review owns its picker, private entry, refreshed resource selection or visual.
     // A compact row cannot substitute an unchanged decision for one of those interactions.
-    const requiresReview = confidentialAction || confidentialInputs !== null || isComputerApprovalAction(request.actionId)
+    const requiresReview = isFileEditorMutationActionId(request.actionId) || confidentialAction || confidentialInputs !== null || isComputerApprovalAction(request.actionId)
         || capabilityEnable !== null || promptDocUpdate !== null || docEditProposal !== null || resourceProposal !== null
         // What a page may reach and do is read on the page before deciding.
         || canRequestApprovalPage(request.actionId, request.actionArgs)

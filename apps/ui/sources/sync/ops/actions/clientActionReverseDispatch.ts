@@ -52,7 +52,7 @@ export function createUiClientActionReverseHandler(binding: Readonly<{
                 signal: context.signal,
                 ...(agentSession ? { [admittedClientAgentSession]: agentSession } : {}),
             };
-            const execution = matchesRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface)
+            const execution = matchesRequesterAppReview(spec, input, admitted.actionCaller, admitted.surface) && !admitted.approvalRequired
                 ? await (async () => {
                     const personAtCli = admitted.surface === 'cli' && isPresentUserHostInvocation(admitted);
                     if (!canRouteRequesterAppReview(spec, admitted.surface)

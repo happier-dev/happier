@@ -1708,6 +1708,23 @@ const fileEditingTranslations = {
     awaitingApproval:
       'Warte auf Freigabe zum Speichern. Deine Änderungen bleiben erhalten.',
     saveFailed: 'Speichern fehlgeschlagen. Deine Änderungen bleiben erhalten.',
+    approval: {
+      saveTitle: ({ file }) => file ? `Deine Änderungen an ${file} speichern` : 'Deine Änderungen speichern',
+      saveSummary: 'Deine Änderungen ersetzen die Datei auf dem Datenträger.',
+      useMineTitle: ({ file }) => file ? `Deine Version von ${file} verwenden` : 'Deine Version verwenden',
+      useMineSummary: 'Die Datei wurde auch auf dem Datenträger geändert. Deine Änderungen ersetzen diese Version.',
+      useTheirsTitle: ({ file }) => file ? `${file} vom Datenträger verwenden` : 'Die Version vom Datenträger verwenden',
+      useTheirsSummary: 'Die Version vom Datenträger ersetzt deine nicht gespeicherten Änderungen im Editor.',
+      discardTitle: ({ file }) => file ? `Deine Änderungen an ${file} verwerfen` : 'Deine Änderungen verwerfen',
+      discardSummary: 'Deine nicht gespeicherten Änderungen gehen verloren. Die Datei auf dem Datenträger bleibt, wie sie ist.',
+      changesOnDisk: 'Was sich auf dem Datenträger ändert',
+      changesInEditor: 'Was sich in deinem Editor ändert',
+      diskToEdits: 'Von der Datei auf dem Datenträger zu deinen Änderungen',
+      editsToDisk: 'Von deinen Änderungen zur Datei auf dem Datenträger',
+      changedSince: 'Diese Datei oder deine Änderungen sind seit der Anfrage anders. Wenn du es noch möchtest, bitte den Agenten, es noch einmal zu versuchen.',
+      notOpenHere: 'Deine Änderungen an dieser Datei sind hier nicht geöffnet. Öffne die Datei dort, wo du sie bearbeitet hast, um die Änderung zu sehen und zu entscheiden.',
+      refusedChangedSince: 'Diese Datei oder deine Änderungen sind seit der Anfrage des Agenten anders, daher ist nichts passiert. Deine Änderungen bleiben erhalten.',
+    },
     draftNotStored:
       'Deine Änderungen sind auf diesem Gerät nicht gespeichert. Speichere, um sie zu behalten.',
     lineEndings: ({ ending }) =>

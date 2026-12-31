@@ -527,9 +527,20 @@ describe('remote person approval through credentialed CLI and registered daemon 
         } }),
         externalActionTarget: { kind: 'session', sessionId: managerSessionId } }))
         .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+      else if (missingClientPort) {
+        expect(await daemon.execute('approval.request.create', {
+          actionId: 'file.editor.save', actionArgs: { tabId: 'file:src/main.ts' },
+          summary: 'Save draft', createdBy: { surface: 'agent' },
+        }, originContext)).toMatchObject({ ok: false, errorCode: 'client_surface_unavailable' });
+        expect(approvalCreates).toBe(0);
+        expect(stored).toBeNull();
+        expect(effects).toEqual([]);
+        expect(transport).not.toHaveBeenCalled();
+        const counts: Record<string, number> = {};
+        return { first: { http: counts, ...executionCounts() }, replay: { http: counts, ...executionCounts() } };
+      }
       else if (!target) expect(await daemon.execute('approval.request.create', {
         ...(failedBeforeOverride ? { actionId: 'machines.command.run', actionArgs: { command: 'printf effect' } }
-          : missingClientPort ? { actionId: 'file.editor.save', actionArgs: {} }
           : { actionId: 'session.goal.set', actionArgs: { sessionId: managerSessionId, objective: 'Ship goal controls', resumeInactiveWithInitialGoal: false } }),
         summary: failedBeforeOverride ? 'Run command after check' : 'Set manager goal',
         createdBy: { surface: hostOverride ? 'cli' : 'agent' },
@@ -846,32 +857,6 @@ describe('remote person approval through credentialed CLI and registered daemon 
         const counts: Record<string, number> = {};
         return { first: { http: counts, ...executionCounts() }, replay: { http: counts, ...executionCounts() } };
       }
-      if (missingClientPort) {
-        expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } } });
-        expect(stored).toMatchObject({ status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } });
-        expect(transport.mock.calls.map(([request]) => request.method))
-          .toEqual([RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED]);
-        expect(await decide()).toMatchObject({ ok: true, result: { status: 'failed', execution: {
-          ok: false, errorCode: 'unsupported_action',
-        } } });
-        expect(transport.mock.calls.map(([request]) => ({ method: request.method, request: request.request })))
-          .toEqual([{ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, request: { artifactId: 'approval' } }]);
-        expect(signedAdmissions).toBe(1);
-        expect(signedDeliveries).toBe(1);
-        expect(effects).toEqual([]);
-        expect(publications.size).toBe(1);
-        expect(publicationRequests).toEqual(['approval-result:approval']);
-        expect(JSON.parse(publications.get('approval-result:approval')!)).toMatchObject({
-          artifactId: 'approval', actionId: 'file.editor.save', status: 'failed',
-          execution: { ok: false, errorCode: 'unsupported_action' },
-        });
-        const http: Record<string, number> = {};
-        return { first: { http, ...executionCounts() }, replay: { http, ...executionCounts() } };
-      }
       if (missingAppWaiter) {
         expect(transport).not.toHaveBeenCalled();
         expect(signedDeliveries).toBe(0);
@@ -946,7 +931,7 @@ describe('remote person approval through credentialed CLI and registered daemon 
     await approveGoal(false, 'mcp_client');
   });
 
-  it('records a failed client effect when the originating daemon lacks a client port', async () => {
+  it('refuses to create an editor approval when the originating daemon lacks a client port', async () => {
     await approveGoal(false, 'missing_client');
   });
 

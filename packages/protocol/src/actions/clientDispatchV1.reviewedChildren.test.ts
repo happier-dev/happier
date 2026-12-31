@@ -51,3 +51,21 @@ describe('admitted client reviewed-child continuation', () => {
       input: substitution === 'operand' ? { ...input, version: '2.0.0' } : input, context }).success).toBe(false);
   });
 });
+
+describe('file editor approval dispatch context', () => {
+  it('preserves the daemon Ask only for file editor mutations', () => {
+    const editor = buildUiActionDispatchRequestV1({
+      actionId: 'file.editor.save', input: { tabId: 'file:src/a.ts' },
+      context: { surface: 'agent', authority: 'account_automation', approvalRequired: true },
+    });
+    expect(editor.context.approvalRequired).toBe(true);
+    expect(UiActionDispatchRequestV1Schema.safeParse({
+      ...editor, actionId: 'clipboard.write', input: { text: 'ordinary' }, context: { ...editor.context },
+    }).success).toBe(false);
+    const ordinary = buildUiActionDispatchRequestV1({
+      actionId: 'clipboard.write', input: { text: 'ordinary' },
+      context: { surface: 'agent', authority: 'account_automation', approvalRequired: true },
+    });
+    expect(ordinary.context).not.toHaveProperty('approvalRequired');
+  });
+});

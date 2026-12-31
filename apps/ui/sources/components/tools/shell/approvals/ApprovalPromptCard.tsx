@@ -3,6 +3,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHref } from 'expo-router/build/link/href';
 import type { ApprovalRequest, ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isFileEditorMutationActionId } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -501,6 +503,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     // Declared secret inputs are chosen on the approval's own page, like a fill; plain Approve cannot answer them.
     const confidentialInputs = review.confidentialInputs;
     const secretPrompt = confidentialAction || confidentialInputs !== null;
+    const fileEditorPrompt = isFileEditorMutationActionId(props.approval.actionId);
     // A settled confidential fill reads as what was entered and what is still held for the person (lab `b-secret` F);
     // a refused one is a failure and says why through the failure outcome.
     const confidentialOutcome = React.useMemo(() => {
@@ -633,6 +636,12 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         computer?: ComputerApprovalDecisionOptions }>) => {
         if (accessDisabled || requesterDecision.withheld || isDeciding || (decision !== 'cancel' && approvalRouteUnavailable)
             || (decision === 'approve' && (computerDeleted || approvalWithheld || publicLinkWithheld || taskReturnWithheld))) return;
+        if (decision === 'approve' && fileEditorPrompt) {
+            if (approvalHome.serverId && transcriptSource.navigate) {
+                showApprovalReview({ artifactId: props.artifact.id, serverId: approvalHome.serverId });
+            }
+            return;
+        }
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
             const home = resolveApprovalHomeServerId({
@@ -682,7 +691,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnWithheld, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, fileEditorPrompt, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnWithheld, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -830,12 +839,13 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <ApprovalDecisionFooter
                     approveLabel={checksDecision?.kind === 'override' ? t('workflows.triggers.checks.approveAnyway')
                         : secretPrompt ? t('approvals.confidential.review')
+                        : fileEditorPrompt ? t('approvals.review')
                         : projectCommandDecisions?.approve ?? proposalLabels?.approve ?? discussionDraft?.postLabel ?? review.approveVerb ?? undefined}
                     irreversible={review.irreversible && !secretPrompt}
                     rejectLabel={ownDecision?.label ?? projectCommandDecisions?.reject ?? proposalLabels?.reject ?? discussionDraft?.declineLabel ?? viewerDecision.label}
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable && ownDecision?.decision !== 'cancel'}
-                    approveHidden={computerDeleted}
+                    approveHidden={computerDeleted || fileEditorPrompt && !transcriptSource.navigate}
                     approveDisabled={approvalRouteUnavailable || approvalWithheld || publicLinkWithheld || taskReturnWithheld}
                     approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission)
                         : publicLink && publicLinkWithheld ? readPublicLinkApprovalWithheldHint(publicLink) : undefined}
@@ -917,7 +927,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <PromptDocApprovalDiff request={promptDocUpdate} serverId={transcriptSource.serverId ?? null}
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
-            ) : (computerAction || experimentChoice.proposal || taskReturn) && !failureOutcome && !toolOutput ? null
+            ) : (computerAction || experimentChoice.proposal || taskReturn || fileEditorPrompt) && !failureOutcome && !toolOutput ? null
             : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>
@@ -939,7 +949,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             ) : null}
             {publicLink ? <PublicLinkApprovalChoiceField choice={publicLink} onCard disabled={isDeciding} /> : null}
             <ApprovalSessionConsentRow choice={sessionConsentChoice} onCard
-                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled}
+                open={props.approval.status === 'open' && !decisionRecorded && !decisionDisabled && !fileEditorPrompt}
                 agentLabel={describeApprovalAgent(props.approval.createdBy.agentId)} actionTitle={actionTitle}
                 disabled={isDeciding || approvalWithheld || publicLinkWithheld} />
         </ApprovalPromptChrome>

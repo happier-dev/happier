@@ -1,5 +1,5 @@
 import { THEME_ACTION_IDS, isThemeActionId } from '@happier-dev/protocol/actions/themeActionIdsV1';
-import { ACCOUNT_CLIENT_VIEW_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
+import { isFileEditorMutationActionId, ACCOUNT_CLIENT_VIEW_ACTION_IDS, WORKFLOW_LIBRARY_VIEW_ACTION_IDS, WORKFLOW_RUN_VIEW_ACTION_IDS } from '@happier-dev/protocol/actions/scopeActionIdsV1';
 import { USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PROFILE_DRAFT_DISCARD_ACTION_ID_V1 } from '@happier-dev/protocol/profiles/profileActionIdsV1';
@@ -48,6 +48,11 @@ type ClientActionReverseRequest = Omit<Parameters<NonNullable<ActionExecutorDeps
   context: ActionExecutorContext;
   execute?: Parameters<NonNullable<ActionExecutorDeps['clientActionExecute']>>[0]['execute'];
 }>;
+
+/** These Actions can only review the live state of their receiving App. */
+export function readClientActionApprovalOwner(actionId: string): 'receiver' | undefined {
+  return isFileEditorMutationActionId(actionId) ? 'receiver' : undefined;
+}
 
 /** One delivery owner for client continuations and the owning Voice Run frontdoor; no retry after issuance. */
 export function createClientActionReverseDispatcher(

@@ -47,6 +47,7 @@ import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/execu
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { createDefaultWorkspaceExecutionSettingsV1 } from '@happier-dev/protocol/workspaces/projectWorkerPreferencesV1';
 import { t } from '@/text';
+import { Modal } from '@/modal';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 import type { ComputerTargetPickerModal } from '@/components/computer/showComputerTargetPicker';
@@ -372,6 +373,24 @@ describe('ApprovalPromptCard', () => {
             toolOutput={options.toolOutput} settledPresentation={options.settledPresentation}
         />, createApprovalTestSource());
     }
+
+    it('reviews an open file change over the transcript without leaving its editor', async () => {
+        const base = daemonApprovalRequest();
+        const actionId = 'file.editor.save';
+        const approval = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs: { tabId: 'file:src/main.ts' },
+            executionOriginV1: { ...base.executionOriginV1, actionId }, summary: 'Save draft',
+            preview: { fileEditorReview: { path: 'src/main.ts', baseHash: 'disk', draftDigest: 'a'.repeat(64) } } });
+        const screen = await renderCard(approval);
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
+            props: expect.objectContaining({ artifactId: 'approval-1', serverId: homeId }),
+            chrome: expect.objectContaining({ phonePresentation: 'sheet' }),
+        }));
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(readApproval()).toMatchObject({ status: 'open' });
+        expect(readApproval()).not.toHaveProperty('decision');
+    });
+
 
     it.each(['projects.compute.exec', 'projects.script.run'] as const)('shows the saved worker and source checkout for %s after preferences change', async actionId => {
         const source = createMachineFixture({ id: 'checkout-source', metadata: createMachineMetadataFixture({ displayName: 'Source laptop' }) });
