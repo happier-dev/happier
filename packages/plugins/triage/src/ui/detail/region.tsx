@@ -19,7 +19,6 @@ import {
   BrandMark,
   EmptyState,
   ErrorState,
-  Form,
   HappierBreadcrumb,
   Heading,
   Icon,
@@ -36,7 +35,6 @@ import {
   useSessionStates,
   usePluginHostApi,
   usePluginSurfaceVisible,
-  usePluginUiFocusTarget,
   usePluginUiEphemeralSharedScope,
   usePluginTranslation,
   useSurfaceContext,
@@ -69,12 +67,10 @@ import { TriageLinkedTasks } from './linkedTasks.js';
 import { readTodoClaimedSessionIdV1, selectTodoStatusSessionsV1, TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 } from '../../sourceResourceFailure.js';
 import { readTriageComparisonSource } from './readComparison.js';
-import type { PluginUiActionControlController, OpenAutomationEventRequest, PluginUiHostApi, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
-import { TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 } from '../../actions/configuredActionRunProtocol.js';
+import type { OpenAutomationEventRequest, PluginUiHostApi, PluginUiTargetedContributionOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 import { applyTriageActionLaunchModeV1, readTriageActionButtonLaunchModeV1, readTriageActionLaunchModeV1, readTriageActionTitleKeyV1, type TriageActionV1 } from '../../settings/actions.js';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
-import { renderSessionInputContextPromptV1 } from '@happier-dev/plugin-sdk/sessions';
 import {
   TriageEvidenceDisclosureProvider,
   TriageActivityAgentProvider,
@@ -98,7 +94,6 @@ import {
 import { buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import { readTriageActionFieldHeadV1 } from './actionFieldHead.js';
 import { buildTriageEntryDetailLaunchInput } from '../../composer/entryDetailLaunchInput.js';
-import { projectTriageDispatchContext } from '../../composer/resolveForDispatch.js';
 import { useTriageTierBEvidenceInsertion } from '../../composer/tierBEvidenceInsertion.js';
 import type { TriageMountedActionsV1 } from '../actions/useTriageActions.js';
 import {
@@ -556,43 +551,24 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const shareRef = props.target.kind === 'entry' ? readTriageTaskShareRefV1(props.target.entryRef, viewerScope) : null;
   // Only a colleague's Task has somebody to keep one's own agents from.
   const ownWorkRef = props.viewerIsResponsible && shareRef !== null && shareRef.ownerAccountId !== shareRef.scope.accountId ? shareRef : null;
-  const [orchestrationPrompt, setOrchestrationPrompt] = React.useState<string | null>(null);
-  const promptFocus = usePluginUiFocusTarget();
-  const editingOrchestration = orchestrationPrompt !== null;
-  React.useEffect(() => {
-    if (editingOrchestration) promptFocus.focus();
-  }, [editingOrchestration, promptFocus]);
   const busy = controller.phase.kind === 'resolving' || controller.phase.kind === 'choosing'
     || controller.phase.kind === 'starting';
-  const pendingPrompt = controller.pendingOrchestrationPrompt;
-  const editOrchestration = () => {
-    if (props.target.kind !== 'entry' || props.snapshot === undefined || busy) return;
-    setOrchestrationPrompt(pendingPrompt ?? renderSessionInputContextPromptV1({
-      transformedUserText: text('plugins.triage.surface.orchestrate.instruction', 'Plan and orchestrate the work described in this issue.'),
-      forgeEvidence: { v: 1, items: [{
-        source: { kind: 'entry', label: props.snapshot.scopeLabel },
-        author: { kind: 'unknown' },
-        text: projectTriageDispatchContext({ entryRef: props.target.entryRef, snapshot: props.snapshot }),
-      }] },
-    }));
-  };
-  const prepareOrchestration: PluginUiActionControlController['prepare'] = (options) => {
-    if (props.target.kind !== 'entry' || orchestrationPrompt === null || !orchestrationPrompt.trim()) return null;
+  const openOrchestrationDraft = () => {
+    if (props.target.kind !== 'entry') return;
     const target = props.target;
-    // A transient prompt feeds the incumbent controller; it is not Account action configuration.
     const action: TriageActionV1 = {
       actionId: 'orchestrate-issue', label: text('plugins.triage.surface.orchestrate.title', 'Orchestrate this'), enabled: true,
       appliesTo: ['issue'], profileId: null, workspaceMode: 'repository',
-      target: { kind: 'agent', promptInvocationId: null, delivery: 'send' },
+      target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
     };
-    return controller.prepareAction({
-      action, orchestrationPrompt: pendingPrompt ?? orchestrationPrompt,
+    void controller.start({
+      action,
       entryRef: target.entryRef, display: props.display,
       sourceInstance: { source: target.entryRef.source, sourceInstanceId: target.sourceInstanceId },
       presentation: props.presentation,
       ...(props.lastKnownLocator === undefined ? {} : { lastKnownLocator: props.lastKnownLocator }),
       ...(props.repository === undefined ? {} : { repository: props.repository }),
-    }, options);
+    });
   };
   const [comparisonFailure, setComparisonFailure] = React.useState<TriageNewSessionFailureV1 | null>();
   const [readingComparison, setReadingComparison] = React.useState(false);
@@ -931,7 +907,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
 
   return props.children(
     <Stack gap="small">
-      {props.workflowSubject === null ? null : orchestrationPrompt === null ? <TriageEntryActionControls
+      {props.workflowSubject === null ? null : <TriageEntryActionControls
         target={props.target}
         actions={props.actions.actions}
         accountCatalogReadable={props.actions.read.kind !== 'unreadable'}
@@ -994,7 +970,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             id: 'orchestrate', icon: 'workflow' as const,
             label: text('plugins.triage.surface.orchestrate.title', 'Orchestrate this'),
             disabled: busy,
-            onPress: editOrchestration,
+            onPress: openOrchestrationDraft,
           }] : []),
           ...(offerAutomate ? [{
             id: 'automate', icon: 'robot' as const,
@@ -1022,25 +998,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         ]}
         {...(props.onAgentEntry === undefined ? {} : { onAgentEntry: props.onAgentEntry })}
         {...(props.onReviewEntry === undefined ? {} : { onReviewEntry: props.onReviewEntry })}
-      /> : (
-        <Stack gap="small">
-          <Form.TextField labelKey="plugins.triage.surface.orchestrate.prompt" label="Orchestration prompt"
-            multiline value={pendingPrompt ?? orchestrationPrompt} onChange={setOrchestrationPrompt}
-            focusTarget={promptFocus}
-            disabled={busy || pendingPrompt !== null} />
-          <Text tone="muted" variant="micro" valueKey="plugins.triage.surface.orchestrate.attached"
-            fallback="The issue stays attached even if you replace the prompt." />
-          <Row gap="small" wrap>
-            <Action.Control action={{ pluginId: 'happier.triage', localId: TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1 }}
-              titleKey={pendingPrompt === null ? 'plugins.triage.surface.orchestrate.start' : 'plugins.triage.surface.orchestrate.resume'}
-              title={pendingPrompt === null ? 'Start orchestration' : 'Resume orchestration'} variant="primary"
-              disabled={busy || !orchestrationPrompt.trim()} controller={{ prepare: prepareOrchestration, onSettled: controller.settleAction }} />
-            {/* One filled action: leaving the prompt is the quiet way out, not a second slab. */}
-            <Button titleKey="plugins.triage.surface.actions.cancel" title="Cancel" variant="plain"
-              disabled={busy || pendingPrompt !== null} onPress={() => setOrchestrationPrompt(null)} />
-          </Row>
-        </Stack>
-      )}
+      />}
       {automateSessionLinks === undefined || !viewerScope ? null : <TriagePrSessionAutomations
         links={automateSessionLinks} serverId={viewerScope.serverId} label={automateLabel}
         close={() => setAutomateSessionLinks(undefined)} />}

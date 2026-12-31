@@ -338,8 +338,6 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     authoringResult?: 'seeded' | 'cancelled';
     /** Last settled canonical result, retained even when a later outer response is lost. */
     configuredResult: TriageRunConfiguredActionResultV1 | null;
-    /** The canonical custody's prompt, immutable while this orchestration can only resume. */
-    pendingOrchestrationPrompt: string | null;
     /** A linked selected-PR Session whose Review preparation or recovery outlives a closed form. */
     review: TriagePendingPullRequestReviewV1 | null;
     reviewChooserPhase: TriageReviewChooserPhaseV1;
@@ -1651,9 +1649,6 @@ export function createTriageEntrySessionStartController(
         phase, review, reviewChooserPhase, setReviewChooserPhase, finishReview,
         reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, resolveAndStart, prepareAction, settleAction, configuredResult, reconcileTaskStart, reset,
         ...(authoringResult === undefined ? {} : { authoringResult }),
-        pendingOrchestrationPrompt: preparedAction?.singleIntent?.kind === 'orchestrate' && (configuredResult?.recovery !== undefined || configuredOutcomeUnknown)
-            ? preparedAction.singleIntent.prompt : custody.current?.input.orchestrate === true
-                ? custody.current.input.delivery?.text ?? null : null,
     });
     snapshot = readSnapshot();
     return Object.freeze({

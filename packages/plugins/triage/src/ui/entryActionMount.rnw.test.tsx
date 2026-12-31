@@ -1026,46 +1026,28 @@ describe('the entry action controls on the mounted detail header', () => {
         await expect(shell.queryByText('This session could not be created.')).resolves.toBeUndefined();
     }, 15_000);
 
-    it.each([undefined, 'Plan only the migration; leave the UI unchanged.'])
-    ('edits the issue orchestration prompt before opening the prefilled composer (%s)', async (replacement) => {
+    it.each([false, true])('opens an unsent New Session draft with the exact issue (matching project: %s)', async (matchingProject) => {
         const harness = createHarness({ issue: true });
+        if (matchingProject) harness.setRegistry({ items: [projectRow()], truncated: false });
         const shell = await mountShell(harness);
         await openTheRow(shell);
         await pressAction(shell, 'More actions');
         await pressMenuItem(shell, 'Orchestrate this');
+        await settle();
         expect(harness.startRequests).toEqual([]);
+        expect(harness.configuredRequests).toEqual([]);
         expect(draftsOpened).toBe(0);
-        const field = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Orchestration prompt"]');
-        expect(field).not.toBeNull();
-        expect(document.activeElement === field).toBe(true);
-        await expect(shell.getByText('The issue stays attached even if you replace the prompt.')).resolves.toBeDefined();
-        // The canonical evidence builder owns the default prompt's formatting.
-        expect(field!.value).toContain(ENTRY_TITLE);
-        const prompt = replacement ?? field!.value;
-        if (replacement !== undefined) {
-            await act(async () => {
-                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, replacement);
-                field!.dispatchEvent(new Event('input', { bubbles: true }));
-            });
-        }
-        await pressAction(shell, 'Start orchestration');
-        // Unresolved placement (owner ruling 16:50Z): the prefilled composer carries the edited prompt and the issue.
-        expect(harness.startRequests).toEqual([]);
-        expect(draftsOpened).toBe(0);
-        expect(newSessionSeeds).toEqual([expect.objectContaining({ prompt,
-            attachments: [expect.objectContaining({ attachmentLocalId: 'entry' })] })]);
-    }, 60_000);
-
-    it('cancels the issue prompt without starting or choosing a Session', async () => {
-        const harness = createHarness({ issue: true });
-        const shell = await mountShell(harness);
-        await openTheRow(shell);
-        await pressAction(shell, 'More actions');
-        await pressMenuItem(shell, 'Orchestrate this');
-        await pressAction(shell, 'Cancel');
-        expect(harness.startRequests).toEqual([]);
-        expect(draftsOpened).toBe(0);
-        await expect(shell.queryByRole('textbox', { name: 'Orchestration prompt' })).resolves.toBeUndefined();
+        expect(newSessionSeeds).toEqual([expect.objectContaining({
+            sessionName: expect.stringContaining(ENTRY_TITLE),
+            postCreateAction: expect.objectContaining({ input: expect.objectContaining({ entryRef: ENTRY_REF, sourceInstanceId: INSTANCE }) }),
+            attachments: [expect.objectContaining({
+                attachmentLocalId: 'entry',
+                value: expect.objectContaining({ value: expect.objectContaining({
+                    entryRef: ENTRY_REF, sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+                }) }),
+            })],
+        })]);
+        expect(newSessionSeeds[0]).not.toHaveProperty('prompt');
     }, 60_000);
 
     it('renders the actions this entry subject is offered', async () => {
