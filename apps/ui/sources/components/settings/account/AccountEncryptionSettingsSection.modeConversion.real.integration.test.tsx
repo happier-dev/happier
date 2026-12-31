@@ -816,6 +816,32 @@ it.each(['same Home', 'another Home'] as const)('handles an encryption-on challe
     }, 'rotated');
 });
 
+it.each([
+    ['a busy Home', 503, { error: 'key_challenge_v2_unavailable' }],
+    ['an older Home', 400, { error: 'Bad Request' }],
+] as const)('names why %s gave no challenge and turns encryption on at the next try', async (home, status, body) => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            await toggle(false);
+            setRuntimeFetch(async (input, init) => new URL(String(input)).pathname === '/v1/auth/challenge' && init?.method === 'POST'
+                ? Response.json(body, { status }) : await homeFetch(input, init));
+            try {
+                await toggle(true, { closeRecovery() {} });
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledOnce();
+            const message = alert.mock.calls[0]?.[1];
+            if (home === 'a busy Home') expect(message).toBe(t('errors.serverError'));
+            else expect(message).not.toBe(t('errors.serverError'));
+            expect(migrations).toEqual([200]);
+            await toggle(true, { closeRecovery() {} });
+            expect(migrations).toEqual([200, 200]);
+            expect(alert).toHaveBeenCalledOnce();
+        });
+    }, 'rotated');
+});
+
 it('explains an unreachable Home when turning encryption off cannot read Account currentness', async () => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {

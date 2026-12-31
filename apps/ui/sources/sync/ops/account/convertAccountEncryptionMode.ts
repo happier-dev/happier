@@ -831,6 +831,10 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             body: JSON.stringify({ expectedAccountId: accountId, continuation: operation }),
                             signal: params.signal,
                         }, { includeAuth: false, retry: 'none' });
+                        // A Home that is only busy says nothing about its version.
+                        if (response.status >= 500 || response.status === 429) {
+                            throw new HappyError(t('errors.serverError'), true, { status: response.status, kind: 'server' });
+                        }
                         if (!response.ok) throw new AccountRecipientKeyUnavailableError('update_required');
                         const challenge = KeyChallengeV2IssueResponseSchema.parse(await response.json());
                         requireCurrentScope();
