@@ -41,7 +41,7 @@ import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDi
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { previewDiscussionSecondOpinion } from '@/app/discussions/secondOpinion';
-import { DiscussionTaskAudienceQueryV1Schema, DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionReviewedArtifactQueryV1Schema, DiscussionReviewedArtifactResponseV1Schema, DiscussionTaskAudienceQueryV1Schema, DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { readTaskDiscussionAudience } from '@/app/discussions/taskDiscussionAudience';
 import { DiscussionSettingsSetRequestV1Schema, DiscussionSettingsNegotiatedResponseV1Schema, type DiscussionSettingsNegotiatedResponseV1 } from '@happier-dev/protocol/discussions/settings';
@@ -292,10 +292,12 @@ export function registerDiscussionRoutes(app: Fastify) {
         errorHandler: discussionRouteErrorHandler,
         schema: {
             params: DiscussionRouteDiscussionParamsV1Schema,
-            response: { 200: DiscussionDetailsResponseV1Schema, 304: z.undefined(), ...PresentUserDiscussionErrorResponses },
+            querystring: DiscussionReviewedArtifactQueryV1Schema,
+            response: { 200: DiscussionReviewedArtifactResponseV1Schema, 304: z.undefined(), ...PresentUserDiscussionErrorResponses },
         },
     }, async (request, reply) => {
         const result = await getDiscussion({
+            includeReviewedArtifact: request.query.reviewedArtifact === '1',
             actorAccountId: request.userId,
             discussionId: request.params.discussionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),

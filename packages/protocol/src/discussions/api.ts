@@ -624,6 +624,22 @@ export const DiscussionDetailsResponseV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type DiscussionDetailsResponseV1 = z.infer<typeof DiscussionDetailsResponseV1Schema>;
 
+// An older Home ignores the new query parameter.
+export const DiscussionReviewedArtifactQueryV1Schema = lazyZodSchema(() => z.object({
+  reviewedArtifact: z.optional(z.literal('1')),
+}));
+export function bindDiscussionReviewedArtifactPathV1(discussionId: string): string {
+  return `${DISCUSSION_HTTP_PATHS_V1.discussion.replace(':discussionId', encodeURIComponent(discussionId))}?reviewedArtifact=1`;
+}
+/**
+ * The exact read, with what a public link's guests reviewed when the reader asks for it. Only that review's owner
+ * gets it, also once the link is off; the reviewed Artifact may be deleted by then.
+ */
+export const DiscussionReviewedArtifactResponseV1Schema = lazyZodSchema(() => z.extend(DiscussionDetailsResponseV1Schema, {
+  publicReviewArtifactId: z.optional(DiscussionIdSchema),
+}));
+export type DiscussionReviewedArtifactResponseV1 = z.infer<typeof DiscussionReviewedArtifactResponseV1Schema>;
+
 export const DiscussionCreateResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussion: DiscussionSummaryV1Schema,
   firstMessage: DiscussionMessageV1Schema,

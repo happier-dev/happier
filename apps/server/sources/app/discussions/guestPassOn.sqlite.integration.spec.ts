@@ -8,7 +8,7 @@ import {
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import {
     buildDiscussionMutationRequestBodyV1, DISCUSSION_HTTP_PATHS_V1, DiscussionCreateResponseV1Schema,
-    DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema,
+    DiscussionDetailsResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostDefaultResponderResponseV1Schema,
 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
@@ -211,10 +211,10 @@ describe('passing a public review comment into a private Discussion', () => {
                     blobId, mime: 'image/png', sizeBytes: photoBytes.length, sha256: createHash('sha256').update(photoBytes).digest('hex'),
                 } },
             }] };
-            const post = async (discussionId: string, reviewedAudience?: string, postLocalId = localId, includePhoto = false) => {
+            const post = async (discussionId: string, reviewedAudience?: string, postLocalId = localId, includePhoto = false, passedOn = source) => {
                 const authoredContent = includePhoto ? withPhoto : forwarded;
                 const content = await storeContent(authoredContent, keys?.destination);
-                const intent = { kind: 'post' as const, content: authoredContent, mentionedAccountIds: [], guestPassOnSource: source };
+                const intent = { kind: 'post' as const, content: authoredContent, mentionedAccountIds: [], guestPassOnSource: passedOn };
                 const payload = buildDiscussionMutationRequestBodyV1({
                     ...intent, content, localId: postLocalId, reviewedAudience, authoredContent,
                     ...(keys ? { requestEqualityEvidenceV1: equalityTag(keys.destination, intent) } : {}),
@@ -320,6 +320,46 @@ describe('passing a public review comment into a private Discussion', () => {
             expect(deleted.statusCode, deleted.body).toBe(409);
             expect(deleted.json()).toEqual({ error: 'discussion_guest_comment_deleted' });
             expect((await messages(destination.id)).map(message => message.id).sort()).toEqual([firstMessage.id, accepted.id].sort());
+
+            // A review is usually over once its link is off: only its owner still learns what was reviewed, and can pass the words on.
+            const last = await app.inject({ method: 'POST', url: `${publicPath}/comments`, headers: guest,
+                payload: { localId: crypto.randomUUID(), content: await storeContent(guestBody, keys?.review) } });
+            expect(last.statusCode, last.body).toBe(200);
+            const lastId = PublicShareReviewCommentResultV1Schema.parse(last.json()).comment.id;
+            const lastWords = (await messages(reviewId)).find(message => message.id === lastId)!;
+            const lastSource = { discussionId: reviewId, messageId: lastId, contentVersion: computeDiscussionGuestPassOnContentVersionV1(lastWords.content) };
+            const readReview = (headers: Record<string, string>, query = '?reviewedArtifact=1') => app.inject({ method: 'GET',
+                url: `${discussionPath(DISCUSSION_HTTP_PATHS_V1.discussion, reviewId)}${query}`, headers });
+            const ownReview = async () => (await readReview(ownerHeaders)).json();
+            // An App or daemon from before this answer refuses a field it doesn't know, so it must never get one.
+            const readersWithoutTheQuestion = async () => {
+                expect(DiscussionDetailsResponseV1Schema.parse((await readReview(ownerHeaders, '')).json()).discussion.id).toBe(reviewId);
+                const list = await app.inject({ method: 'GET', url: DISCUSSION_HTTP_PATHS_V1.collection, headers: ownerHeaders });
+                expect(DiscussionListResponseV1Schema.parse(list.json()).discussions.map(row => row.id)).toContain(reviewId);
+            };
+            expect(await ownReview()).toMatchObject({ discussion: { publicReviewLinkV1: { artifactId, shareId: publicShare.id } }, publicReviewArtifactId: artifactId });
+            await readersWithoutTheQuestion();
+            const closed = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${publicShare.id}`, headers: ownerHeaders });
+            expect(closed.statusCode, closed.body).toBe(200);
+            expect(await ownReview()).toMatchObject({ discussion: { publicReviewLinkV1: null }, publicReviewArtifactId: artifactId });
+            await readersWithoutTheQuestion();
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const refused = await readReview(await accountHeaders(stranger.id));
+            expect(refused.statusCode).not.toBe(200);
+            expect(refused.body).not.toContain(artifactId);
+            const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.discussionGrant.create({ data: { discussionId: reviewId, principalKind: 'account', accountId: reader.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            const shared = await readReview(await accountHeaders(reader.id));
+            expect(shared.statusCode, shared.body).toBe(200);
+            expect(shared.json()).not.toHaveProperty('publicReviewArtifactId');
+            expect(shared.body).not.toContain(artifactId);
+            const afterClosing = await post(destination.id, receipt, crypto.randomUUID(), false, lastSource);
+            expect(afterClosing.statusCode, afterClosing.body).toBe(200);
+            await db.artifact.delete({ where: { id: artifactId } });
+            expect(await ownReview()).toMatchObject({ discussion: { publicReviewLinkV1: null }, publicReviewArtifactId: artifactId });
+            const afterDeletion = await post(destination.id, receipt, crypto.randomUUID(), false, lastSource);
+            expect(afterDeletion.statusCode, afterDeletion.body).toBe(200);
         }, { authentication: 'real' });
     });
 });

@@ -69,7 +69,7 @@ import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol
 import { bindDiscussionParticipantInvitersPathV1, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInitialParticipantsV1Schema, DiscussionInviteResponseV1Reader, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1, type DiscussionParticipantsListResponseV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
+import { bindDiscussionReviewedArtifactPathV1, DiscussionReviewedArtifactResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
     DiscussionExactMessagesResponseV1Schema, type DiscussionAttentionQueryV1, type DiscussionExactMessagesRequestV1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -1138,6 +1138,20 @@ export async function readDiscussionSummaries(options: AdapterOptions, discussio
     }
 }
 
+/** What a public link's guests reviewed, named to that review's owner also once the link is off. */
+export async function readDiscussionReviewedArtifactId(options: AdapterOptions, discussionId: string,
+    signal?: AbortSignal): Promise<DiscussionClientOutcome<string | null>> {
+    if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+    try {
+        const value = DiscussionReviewedArtifactResponseV1Schema.parse(await readTransportJson(options,
+            bindDiscussionReviewedArtifactPathV1(discussionId), 'GET', undefined, signal));
+        return { kind: 'succeeded', value: value.publicReviewArtifactId ?? null };
+    } catch (error) {
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+    }
+}
+
 /** Exact messages grouped by Discussion, each group opened with its own key; titles are `null` where unreadable. */
 export type DiscussionExactMessagesResult = Readonly<{
     discussions: readonly Readonly<{ discussionId: string; title: string | null; messages: readonly DiscussionOpenedMessageV1[] }>[];
@@ -1458,6 +1472,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             runOnAccount(signal, adapter => readDiscussionAttentionPage(adapter, input, signal)),
         readBatch: (discussionIds: readonly string[], signal?: AbortSignal) =>
             runOnAccount(signal, adapter => readDiscussionSummaries(adapter, discussionIds, signal)),
+        reviewedArtifactId: (discussionId: string, signal?: AbortSignal) =>
+            runOnAccount(signal, adapter => readDiscussionReviewedArtifactId(adapter, discussionId, signal)),
         /** One exact read of messages across Discussions (a storage page's files), opened on this device. */
         exactMessages: (messages: DiscussionExactMessagesRequestV1['messages'], signal?: AbortSignal,
             representation?: Readonly<{ includeReactions?: boolean }>): Promise<DiscussionClientOutcome<DiscussionExactMessagesResult>> =>

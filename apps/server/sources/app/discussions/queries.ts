@@ -1,4 +1,4 @@
-import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, DiscussionListQueryV1Schema, isDiscussionMessagesSelectionValidV1, type DiscussionDetailsResponseV1, type DiscussionReadBatchResponseV1, type DiscussionExactMessagesRequestV1, type DiscussionExactMessagesResponseV1, type DiscussionListQueryV1, type DiscussionListResponseV1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, DiscussionListQueryV1Schema, isDiscussionMessagesSelectionValidV1, type DiscussionReviewedArtifactResponseV1, type DiscussionReadBatchResponseV1, type DiscussionExactMessagesRequestV1, type DiscussionExactMessagesResponseV1, type DiscussionListQueryV1, type DiscussionListResponseV1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionSummaryV1, DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
@@ -711,7 +711,7 @@ export async function readDiscussionSummaries(input: Reader & Readonly<{ discuss
     });
 }
 
-export async function getDiscussion(input: Reader & Readonly<{ discussionId: string }>): Promise<DiscussionResult<DiscussionDetailsResponseV1>> {
+export async function getDiscussion(input: Reader & Readonly<{ discussionId: string; includeReviewedArtifact?: boolean }>): Promise<DiscussionResult<DiscussionReviewedArtifactResponseV1>> {
     return inReadSnapshot(async tx => {
         const refusals = new Map<string, DiscussionFailure>();
         const contexts = await readSummaryContextsInTx(tx, input, [input.discussionId], refusals);
@@ -729,6 +729,9 @@ export async function getDiscussion(input: Reader & Readonly<{ discussionId: str
             discussion: recipientKeyPreparationRequired === undefined
                 ? projected.value
                 : { ...projected.value, recipientKeyPreparationRequired },
+            // The projection above names a link, or null, only to the review's owner.
+            ...(input.includeReviewedArtifact && projected.value.publicReviewLinkV1 !== undefined && discussion.publicReviewArtifactId !== null
+                ? { publicReviewArtifactId: discussion.publicReviewArtifactId } : {}),
         });
     });
 }

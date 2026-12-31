@@ -96,6 +96,7 @@ import { DiscussionParticipantRequestLine } from '@/components/discussions/Discu
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useLentHeaderMenuRows } from '@/components/navigation/stackHeaderActions';
+import { useClosedReviewArtifactId } from './useClosedReviewArtifactId';
 import { useDiscussionSettings } from './useDiscussionSettings';
 import { buildDiscussionCheckInMenuAction } from './discussionCheckInMenu';
 import { describeStoppedMember, describeWaitingDefault, discussionDefaultResponderChoices, discussionRecipientKey, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
@@ -811,6 +812,7 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
 
 function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     repository: DiscussionRepository;
+    discussionClient: ReturnType<typeof createDiscussionClient>;
     snapshot: ReturnType<typeof useDiscussionComposerSnapshot>;
     source: DiscussionSource | null;
     attachmentReader: DiscussionAttachmentReader | null;
@@ -986,7 +988,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const anchorPending = props.active && (!props.source || props.source.contentPending);
     // A doc passage and a Design canvas both hang off one Artifact, named and opened the same way.
     // What guests write through a public link hangs off the shared one; only its owner's Discussion names it.
-    const reviewedDocId = discussion?.publicReviewLinkV1?.artifactId ?? null;
+    const closedReviewDocId = useClosedReviewArtifactId(props.discussionClient, props.active && discussion?.publicReviewLinkV1 === null ? discussion.id : null);
+    const reviewedDocId = discussion?.publicReviewLinkV1?.artifactId ?? closedReviewDocId;
     const anchorArtifactId = readDiscussionAnchorArtifactIdV1(discussion?.anchor);
     const anchorDocId = anchorArtifactId ?? reviewedDocId;
     // An expired public link is null, never absent: this stays a review Discussion.
@@ -1880,12 +1883,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         workflowInvocationFacts: workflowInvocations.byInvocationId,
         canReply: discussion?.archivedAt === null && discussion.capabilities.postMessages,
         viewer, mutation, source: props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, crewGroups, clockEnabled: threadViewed && !accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
+        openQuotedMessage, replyToMessage, reviewedDocId, dismissRefusal, resolveTaskSource: taskSources.resolve, newestSendableAnswerId,
         refusedAudience: refusedPostLocalId === null ? null : reviewedAudience,
     }), [stoppedMembers, requesterApprovalsByMessage, proposalDocReads, proposalClient, shownProposalDocs,
         managedRuns.metadataByRunId, managedRuns.callerAccessByRunId, managedRuns.supportsAnotherRoundByRunId, managedRuns.retry, workflowInvocations.errors, workflowInvocations.byInvocationId,
         discussion?.archivedAt, discussion?.capabilities.postMessages, viewer, mutation, plainItemReply, props.source, mentionedSessionTitles, mentionedSessionAgentIds, rosterPresentations, crewGroups, threadViewed, accessRevoked,
-        openQuotedMessage, replyToMessage, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience, phoneThread]);
+        openQuotedMessage, replyToMessage, reviewedDocId, dismissRefusal, taskSources.resolve, newestSendableAnswerId, messageId, refusedPostLocalId, reviewedAudience, phoneThread]);
     // The canonical Legend adapter admits only a primitive dataVersion. Adapt
     // actual context changes to that key; do not serialize the entire history.
     const rowContextVersion = React.useRef({ context: rowContext, revision: 0 });

@@ -96,6 +96,12 @@ it('returns the canonical file-size refusal', async () => {
         .resolves.toEqual({ kind: 'unavailable', errorCode: 'attachment_too_large' });
 });
 
+it('leaves the pictures out when the reviewed Design is deleted', async () => {
+    const { input } = await openHome(DESIGN_WORK_ARTIFACT_KIND_V1);
+    await expect(loadDiscussionGuestPassOnPictures({ ...input, artifactId: 'deleted-design', marks: [{ frameId: 'frame', nodeId: 'selected', draftId }] }))
+        .resolves.toEqual({ kind: 'ready', pictures: [] });
+});
+
 it('preserves the signed-in Artifact read refusal', async () => {
     const { input } = await openHome(DESIGN_PREVIEW_ARTIFACT_KIND_V1, { refuseBlob: true });
     await expect(loadDiscussionGuestPassOnPictures({ ...input, marks: [{ frameId: 'frame', nodeId: 'selected', draftId }] }))

@@ -35,7 +35,9 @@ export async function loadDiscussionGuestPassOnPictures(input: Readonly<{
         const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
         try {
             const artifact = await account.readArtifact(artifactId, { fresh: true, signal });
-            if (!artifact?.isDecrypted) throw artifactContentUnavailable(artifact);
+            // A deleted Design takes its photos along; the guest's words can still go on.
+            if (!artifact) return { kind: 'ready', pictures: [] };
+            if (!artifact.isDecrypted) throw artifactContentUnavailable(artifact);
             const header = artifact.rawHeader ?? artifact.header;
             const body = artifact.body;
             if (!header) throw artifactContentUnavailable(artifact);

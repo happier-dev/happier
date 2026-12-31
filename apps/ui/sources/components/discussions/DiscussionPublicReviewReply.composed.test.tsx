@@ -58,7 +58,7 @@ const link: DiscussionPublicReviewLinkV1 = { artifactId: 'shared-page', shareId:
 const linkPath = '/v1/public-shares/share-1/review-comments';
 
 /** The owner's link review with one comment by a guest; `answers` holds what reached the guest's side. */
-async function openReview(name: string, publicReviewLinkV1: DiscussionPublicReviewLinkV1 | null | undefined) {
+async function openReview(name: string, publicReviewLinkV1: DiscussionPublicReviewLinkV1 | null | undefined, publicReviewArtifactId?: string) {
     const serverUrl = `https://public-review-${name}.test`;
     const serverIdentityId = `srv_public_review_${name}`;
     const serverId = await homes.addHome({ name: 'Review Home', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true });
@@ -79,6 +79,9 @@ async function openReview(name: string, publicReviewLinkV1: DiscussionPublicRevi
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const stored = thread.stored()!;
     if (publicReviewLinkV1 !== undefined) Object.assign(stored.discussion, { publicReviewLinkV1 });
+    // The Home names the reviewed page only to a reader that asks for it.
+    if (publicReviewArtifactId) homes.answer(serverId, `/v1/discussions/${discussionId}`, { select: (_body, request) => ({
+        body: { discussion: stored.discussion, ...(new URL(request.url).searchParams.get('reviewedArtifact') === '1' ? { publicReviewArtifactId } : {}) } }) });
     stored.discussion.messageSeq = 2;
     thread.messages.push({ ...stored.firstMessage, id: 'guest-comment', seq: 2, localId: null, authorAccountId: null, accountActor: null,
         producerV1: { v: 1, kind: 'public_share_guest', shareId: link.shareId },
@@ -271,12 +274,13 @@ it('sends nothing when the person keeps a guest’s words', async () => {
     expect(posts()).toEqual([]);
 });
 
-it('offers Pass on for a guest’s words in the review, and for no other message there', async () => {
-    const review = await openReview('offer', link);
+it.each([['while the link is on', 'offer', link, undefined], ['after the link is off', 'offer-off', null, link.artifactId]] as const)(
+    'offers Pass on for a guest’s words in the review, and for no other message there, %s', async (_when, name, reviewLink, reviewed) => {
+    const review = await openReview(name, reviewLink, reviewed);
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
         target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('The date is wrong.'));
-    const offered = screen.findAllByType(DropdownMenu).filter(node => (node.props.items as readonly { id: string }[]).some(item => item.id === 'passOn'))
+    const offered = () => screen.findAllByType(DropdownMenu).filter(node => (node.props.items as readonly { id: string }[]).some(item => item.id === 'passOn'))
         .map(node => node.props.testID as string);
-    expect(offered).toEqual(['session-discussion-message-menu-guest-comment']);
+    await vi.waitFor(() => expect(offered()).toEqual(['session-discussion-message-menu-guest-comment']));
 });

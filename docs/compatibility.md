@@ -22709,3 +22709,12 @@ opening Share from its photos page sends `photoCount`. Both requests are strict:
 computer with an earlier 0.3 Design plugin refuses to publish a set until it restarts,
 and an App tab from before refuses that Share until it is reloaded. Nothing is lost.
 Other Designs and their links send neither field. 0.2 isn't affected.
+
+## Reviewed item after a public link is off (unreleased 0.3)
+
+The exact Discussion read `GET /v1/discussions/:discussionId` answers
+`?reviewedArtifact=1` with an extra `publicReviewArtifactId`, for the owner of a
+public link's review only, also after the link is off. Discussion rows and reads
+without the query stay as they were, so earlier strict development readers keep
+working. An older Home ignores the query; "Pass on…" then stays unavailable once
+the link is off. No stored data changes.
