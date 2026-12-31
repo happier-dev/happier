@@ -232,18 +232,21 @@ export function projectDesignDiscussionRead(
         return { proposals: [] };
     }
     const kind = 'kind' in rootContent ? rootContent.kind : undefined;
+    const accountReview = !root.producerV1 && 'parts' in rootContent ? rootContent.publicReview : undefined;
     const rootTarget = 'kind' in rootContent && rootContent.kind === 'canvas_node_comment' ? rootContent.node
         : 'kind' in rootContent && rootContent.kind === 'canvas_edit_proposal' ? rootContent.proposal.target : undefined;
     const isThisWork = (candidate: CanvasNodeRefV1['ref']) => candidate.serverId === ref.serverId && candidate.artifactId === ref.artifactId;
-    if (rootTarget ? !isThisWork(rootTarget.ref) : kind !== undefined || !canvas || !isThisWork(canvas.ref) || !isDesignReview(root)) {
+    if (rootTarget ? !isThisWork(rootTarget.ref) : kind !== undefined || !canvas || !isThisWork(canvas.ref) || !(isDesignReview(root) || accountReview)) {
         return { proposals: [] };
     }
-    const { frameId, nodeId } = rootTarget ?? { frameId: '', nodeId: '' };
+    const pins = readDiscussionPublicReviewPinsV1(accountReview);
+    const review = accountReview ? projectDesignReviewMarks(pins, work, pins.length ? designReviewPhotoTargets(work) : undefined) : undefined;
+    const { frameId, nodeId } = rootTarget ?? review?.pin ?? { frameId: '', nodeId: '' };
     const frame = Object.hasOwn(work.frames, frameId) ? work.frames[frameId] : undefined;
     const proposals: DesignProposalReviewItem[] = [];
     const comments: DesignCommentThread['messages'][number][] = [];
     for (const { row: message, name, comment, proposal } of messages) {
-        if (comment) comments.push(comment);
+        if (comment) comments.push(message.id === root.id && review?.marks.length ? { ...comment, marks: review.marks } : comment);
         if (proposal) {
             const { target, operations, rationale } = proposal;
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
@@ -262,9 +265,10 @@ export function projectDesignDiscussionRead(
     return {
         proposals,
         ...(comments.length > 0 ? { thread: {
-            id: root.discussionId, frameId, nodeId, where: pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
-                : work.nodes[frameId]?.title ?? 'Design',
-            ...(pinned ? {} : { unpinned: true, ...(rootTarget ? { earlier: true } : {}) }),
+            id: root.discussionId, frameId, nodeId,
+            where: review?.where || (pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
+                : work.nodes[frameId]?.title ?? 'Design'),
+            ...(pinned ? {} : { unpinned: true, ...(rootTarget || review?.earlier ? { earlier: true } : {}) }),
             resolved: false, messages: comments, startedAt: root.createdAt, parent: root.messageRef,
             ...(pinned && isDesignReview(root) ? { reviewNote: comments.find(comment => comment.id === root.id)?.text } : {}),
         } } : {}),
@@ -298,6 +302,39 @@ export function isDesignLinkReviewParent(value: unknown): value is DesignLinkRev
 
 const GUEST_RELATION = 'Guest (unverified)';
 
+function designReviewPhotoTargets(work: DesignWorkV1) {
+    const album = readDesignReviewAlbum(work);
+    return album && new Map(album.map((photo, order) => [photo.frameId, { photo, order }]));
+}
+
+function projectDesignReviewMarks(
+    pins: ReturnType<typeof readDiscussionPublicReviewPinsV1>,
+    work: DesignWorkV1,
+    photos: ReturnType<typeof designReviewPhotoTargets>,
+) {
+    const resolved: { order: number; mark: Exclude<DesignLinkReviewMark, { kind: 'earlier' }> }[] = [];
+    const earlier: DesignLinkReviewMark[] = [];
+    for (const pin of pins) {
+        if (photos) {
+            const entry = photos.get(pin.frameId);
+            if (entry?.photo.nodeId === pin.nodeId) {
+                resolved.push({ order: entry.order, mark: { kind: 'photo', ...pin, title: entry.photo.title } });
+                continue;
+            }
+        } else if (Object.hasOwn(work.frames, pin.frameId)
+            && Object.hasOwn(work.frames[pin.frameId]!.layerTree.nodes, pin.nodeId)) {
+            resolved.push({ order: resolved.length, mark: { kind: 'point', ...pin } });
+            continue;
+        }
+        earlier.push({ kind: 'earlier' });
+    }
+    if (photos) resolved.sort((left, right) => left.order - right.order);
+    const pin = resolved[0]?.mark;
+    const marks = [...resolved.map(entry => entry.mark), ...earlier];
+    const where = photos ? resolved.map(({ mark }) => work.nodes[mark.frameId]!.title).join(', ') : pin ? `${work.nodes[pin.frameId]?.title ?? 'Frame'} › ${designLayerName(work.frames[pin.frameId]!, pin.nodeId)}` : '';
+    return { pin, marks, earlier: earlier.length > 0, where };
+}
+
 /**
  * Thread a preview link's guest comments onto the current Work. Missing targets stay as anonymous
  * earlier-version entries, and the surviving marks can still anchor the thread.
@@ -308,9 +345,8 @@ export function projectDesignLinkReview(
     work: DesignWorkV1,
     reactionDiscussionId?: string,
 ): DesignCommentThread[] {
-    const album = comments.some(comment => !comment.replyTo && comment.content?.publicReview)
-        ? readDesignReviewAlbum(work) : undefined;
-    const photos = album && new Map(album.map((photo, order) => [photo.frameId, { photo, order }]));
+    const photos = comments.some(comment => !comment.replyTo && comment.content?.publicReview)
+        ? designReviewPhotoTargets(work) : undefined;
     const byId = new Map(comments.map(comment => [comment.id, comment]));
     const guestPeople = new Map<string, DesignReactionPerson>();
     for (const comment of comments) {
@@ -344,25 +380,7 @@ export function projectDesignLinkReview(
     return [...threads.entries()].map(([rootId, messages]) => {
         const root = byId.get(rootId)!;
         const pins = root.replyTo ? [] : readDiscussionPublicReviewPinsV1(root.content?.publicReview);
-        const resolved: { order: number; mark: Exclude<DesignLinkReviewMark, { kind: 'earlier' }> }[] = [];
-        const earlier: DesignLinkReviewMark[] = [];
-        for (const pin of pins) {
-            if (photos) {
-                const entry = photos.get(pin.frameId);
-                if (entry?.photo.nodeId === pin.nodeId) {
-                    resolved.push({ order: entry.order, mark: { kind: 'photo', ...pin, title: entry.photo.title } });
-                    continue;
-                }
-            } else if (Object.hasOwn(work.frames, pin.frameId)
-                && Object.hasOwn(work.frames[pin.frameId]!.layerTree.nodes, pin.nodeId)) {
-                resolved.push({ order: resolved.length, mark: { kind: 'point', ...pin } });
-                continue;
-            }
-            earlier.push({ kind: 'earlier' });
-        }
-        if (photos) resolved.sort((left, right) => left.order - right.order);
-        const pin = resolved[0]?.mark;
-        const marks = [...resolved.map(entry => entry.mark), ...earlier];
+        const { pin, marks, earlier, where } = projectDesignReviewMarks(pins, work, photos);
         const rootName = root.author === 'guest' ? root.content?.publicReview?.name : undefined;
         const linkReplyRecipients = [{ messageId: rootId, name: rootName ?? 'Guest' }];
         const seenGuests = new Set([root.guestActorId ?? root.id]);
@@ -376,13 +394,13 @@ export function projectDesignLinkReview(
             id: `link:${link.shareId}:${rootId}`,
             frameId: pin?.frameId ?? '',
             nodeId: pin?.nodeId ?? '',
-            where: photos ? resolved.map(({ mark }) => work.nodes[mark.frameId]!.title).join(', ') : pin ? `${work.nodes[pin.frameId]?.title ?? 'Frame'} › ${designLayerName(work.frames[pin.frameId]!, pin.nodeId)}` : '',
+            where,
             resolved: false,
             source: 'link' as const,
             ...(guestPeople.size ? { people: guestPeople } : {}),
             startedAt: messages[0]!.createdAt,
             ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
-            ...(pin ? {} : { unpinned: true, ...(earlier.length ? { earlier: true } : {}) }),
+            ...(pin ? {} : { unpinned: true, ...(earlier ? { earlier: true } : {}) }),
             parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,
             linkReplyRecipients,
             messages: messages.map(message => {

@@ -205,7 +205,8 @@ export function SessionPublicLinkCard(props: Readonly<{
     publicShare: PublicLinkCardPublication | null;
     /** Local bearer URL supplied by the creating client, never a transport projection. */
     shareUrl?: string | null;
-    description?: string;
+    /** What the link gives, or that said for the comments chosen just now. */
+    description?: string | ((comments: PublicShareCommentSettingsV1 | null) => string);
     grantsLabel?: string;
     preparationFailure?: PublicLinkCardFailure | null;
     networkPolicyLabel?: string | null;
@@ -423,7 +424,8 @@ export function SessionPublicLinkCard(props: Readonly<{
             status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
             detail={publicShare ? describeSessionPublicLink(publicShare, active ? props.grantsLabel ?? t('session.collaboration.pane.linkGrants') : '', expiryLabel) : ''}
-            description={props.description ?? t('session.sharing.publicLinkDescription')}
+            description={(typeof props.description === 'function' ? props.description(comments ?? props.comments ?? null) : props.description)
+                ?? t('session.sharing.publicLinkDescription')}
             expiresLabel={expiryLabelText}
             usesLabel={t('session.sharing.maxUsesLabel')}
             consentTitle={t('session.sharing.requireConsent')}

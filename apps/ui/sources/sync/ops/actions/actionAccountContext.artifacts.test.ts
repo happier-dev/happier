@@ -2119,7 +2119,16 @@ describe('scoped Account workflow Artifact operations', () => {
             })));
             const caller = { surface: 'ui' as const, authority: 'present_user' as const,
                 actionCaller: { kind: 'host' as const }, actionsSettings };
-            expect(await execute('artifact.create', { artifactId, header: { title: 'First' }, body: 'initial' }, caller))
+            const firstHeader = { title: 'First private photo album', reviewQuestion: 'Which original photo fits?', sharerName: 'Nora Home Photographer' };
+            const nextHeader = { ...firstHeader, title: 'Second private photo album', reviewQuestion: 'Which photo goes second?' };
+            const expectEncryptedHeader = (header: typeof firstHeader) => {
+                if (mode !== 'e2ee') return;
+                const transportRow = JSON.stringify(stored);
+                for (const fact of ['reviewQuestion', 'sharerName', ...Object.values(header)]) {
+                    expect(transportRow).not.toContain(fact);
+                }
+            };
+            expect(await execute('artifact.create', { artifactId, header: firstHeader, body: 'initial' }, caller))
                 .toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 1, bodyVersion: 1 } } });
             const openedEnvelope = async () => {
                 const row = stored!;
@@ -2143,14 +2152,19 @@ describe('scoped Account workflow Artifact operations', () => {
                 return (await openArtifactFixtureCipher(row, encryption)).decryptHeaderRaw(row.header);
             };
             expect(await openedEnvelope()).toEqual({ body: 'initial' });
+            expect(await openedPublicHeader()).toMatchObject(firstHeader);
+            expectEncryptedHeader(firstHeader);
             expect(await openedProvenance()).toEqual({ savedBy: { kind: 'person', accountId: 'artifact-account' } });
             expect(stored?.dataEncryptionKey === ARTIFACT_PLAIN_DATA_KEY_MARKER).toBe(mode === 'plain');
-            expect(await execute('artifact.get', { artifactId }, caller)).toMatchObject({ ok: true, result: { artifact: { artifactId, body: 'initial', header: { title: 'First' } } } });
+            expect(await execute('artifact.get', { artifactId }, caller)).toMatchObject({ ok: true, result: { artifact: { artifactId, body: 'initial', header: firstHeader } } });
             const listed = await execute('artifact.list', {}, caller);
-            expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { items: [{ artifactId, header: { title: 'First' } }] } });
-            expect(await execute('artifact.update', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: { title: 'Second' }, body: 'changed' }, caller))
+            expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { items: [{ artifactId, header: firstHeader }] } });
+            expect(await execute('artifact.update', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: nextHeader, body: 'changed' }, caller))
                 .toEqual({ ok: true, result: { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } } });
             expect(await openedEnvelope()).toEqual({ body: 'changed' });
+            expect(await openedPublicHeader()).toMatchObject(nextHeader);
+            expectEncryptedHeader(nextHeader);
+            expect(await execute('artifact.get', { artifactId }, caller)).toMatchObject({ ok: true, result: { artifact: { artifactId, body: 'changed', header: nextHeader } } });
             expect(await openedProvenance()).toEqual({ savedBy: { kind: 'person', accountId: 'artifact-account' } });
             expect(await execute('artifact.update', { artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, header: {}, body: 'stale' }, caller))
                 .toMatchObject({ ok: false, errorCode: 'version_mismatch' });

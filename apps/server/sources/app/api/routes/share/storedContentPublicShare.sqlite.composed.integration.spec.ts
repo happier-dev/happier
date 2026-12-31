@@ -114,6 +114,20 @@ async function prepareArtifactOwner(mode: 'plain' | 'e2ee', key: Uint8Array, fix
         expectedOwnerContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint };
 }
 
+async function expectSealedDesignHeader(artifactId: string, key: Uint8Array, header: Readonly<Record<string, string>>) {
+    const row = await db.artifact.findUniqueOrThrow({ where: { id: artifactId } });
+    expect(row.kind).toBe(tryDeriveArtifactStoredKindV1(header));
+    expect(await openSessionDataKeyBundleV0(row.header, key)).toMatchObject({ status: 'authenticated', value: header });
+    const share = await db.publicSessionShare.findUnique({ where: { artifactId }, include: { reviewDiscussion: true } });
+    const stored = JSON.stringify([row, share, share?.reviewDiscussion].map(record =>
+        Object.entries(record ?? {}).map(([name, value]) => [name,
+            value instanceof Uint8Array ? new TextDecoder().decode(value) : value])));
+    for (const fact of ['reviewQuestion', 'sharerName', header.title, header.reviewQuestion, header.sharerName]) {
+        if (fact) expect(stored).not.toContain(fact);
+    }
+    return row;
+}
+
 describe("stored-content public share owner (real SQLite)", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
@@ -129,7 +143,9 @@ describe("stored-content public share owner (real SQLite)", () => {
         const key = new Uint8Array(32).fill(61);
         const owner = await prepareArtifactOwner('e2ee', key, 61);
         const artifactId = crypto.randomUUID();
-        const header = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ kind: 'design_preview.v1', title: 'Captured' }, key));
+        const firstHeader = { kind: 'design_preview.v1', title: 'Captured Cloud photo album',
+            reviewQuestion: 'Which Cloud photo would you frame?', sharerName: 'Nora Cloud Photographer' };
+        const header = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(firstHeader, key));
         async function sealPackage(value: string) {
             const blobId = crypto.randomUUID();
             const bytes = new TextEncoder().encode(value);
@@ -165,6 +181,7 @@ describe("stored-content public share owner (real SQLite)", () => {
         const created = await publishCloudDesignPreview({ ...context, artifactId }, publicationRequest);
         expect(created).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Cloud publication fixture was refused');
+        await expectSealedDesignHeader(artifactId, key, firstHeader);
         await withAuthenticatedTestApp(app => {
             // Directory sign-in identity is supplied by the authentication boundary in production.
             app.addHook('onRequest', async request => { request.authSignInId = 'directory-fixture'; });
@@ -230,11 +247,15 @@ describe("stored-content public share owner (real SQLite)", () => {
                 publicShare: { id: created.value.publicShare.id, useCount: 0 }, header, body, headerVersion: 1, bodyVersion: 1,
             });
             expect(captured.json()).not.toHaveProperty('blob');
+            const updatedHeader = { ...firstHeader, reviewQuestion: 'Which Cloud photo would you retake?' };
+            const nextHeader = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(updatedHeader, key));
             const next = await sealPackage('Second frozen package');
             const refresh = await app.inject({ method: 'PATCH', url: `${url}/${created.value.publicShare.id}`, headers,
-                payload: { body: { content: next.body, expectedVersion: 1 }, blob: next.blob } });
+                payload: { header: { content: nextHeader, expectedVersion: 1 },
+                    body: { content: next.body, expectedVersion: 1 }, blob: next.blob } });
             expect(refresh.statusCode, refresh.body).toBe(200);
-            expect(refresh.json()).toMatchObject({ bodyVersion: 2 });
+            expect(refresh.json()).toMatchObject({ headerVersion: 2, bodyVersion: 2 });
+            await expectSealedDesignHeader(artifactId, key, updatedHeader);
             await expect(db.artifactRevision.findFirst({ where: { artifactId, bodyVersion: 1 } }))
                 .resolves.toMatchObject({ blobId: blob.blobId });
             const otherRevision = await app.inject({ method: 'GET', url: `${url}?previewBodyVersion=1`, headers });
@@ -258,7 +279,10 @@ describe("stored-content public share owner (real SQLite)", () => {
             async function openReview(response: Response) {
                 expect(response.status).toBe(200);
                 const content = StoredContentPublicShareReadResponseV1Schema.parse(await response.json());
-                expect(content.content).toMatchObject({ kind: 'artifact', header, body: next.body });
+                expect(content.content).toMatchObject({ kind: 'artifact', header: nextHeader, body: next.body });
+                if (content.content?.kind !== 'artifact') throw new Error('Expected a Cloud preview Artifact');
+                expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(content.content.header), key))
+                    .toMatchObject({ status: 'authenticated', value: updatedHeader });
                 return createPublicShareReviewClient({ origin, lookupId, fragmentSecret, guestSecret, consent: false,
                     encrypted: true, review: PublicShareReviewOpenV1Schema.parse(content.review), fetch, randomBytes });
             }
@@ -1195,9 +1219,11 @@ describe("stored-content public share owner (real SQLite)", () => {
                 } } },
             }),
         }));
-        async function create(kind: string) {
+        const workHeader = { kind: 'design_work.v1', title: 'Private Design photo album', reviewQuestion: 'Which original photo belongs here?' };
+        const copyHeader = { kind: 'design_preview.v1', title: workHeader.title, reviewQuestion: workHeader.reviewQuestion,
+            sharerName: 'Nora Home Photographer' };
+        async function create(header: typeof workHeader | typeof copyHeader) {
             const artifactId = crypto.randomUUID();
-            const header = { kind, title: 'Design' };
             expect(await createArtifact({ artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header),
                 header: await bytes(header), body: await bytes({ body: previewBody('Original headline') }),
                 ...envelope, dataEncryptionKey: privacyKit.decodeBase64(envelope.dataEncryptionKey),
@@ -1215,15 +1241,30 @@ describe("stored-content public share owner (real SQLite)", () => {
             return { dataEncryptionKey: discussionEnvelope.encryptedDataKey,
                 expectedOwnerContentPublicKeyFingerprint: discussionEnvelope.recipientContentPublicKeyFingerprint,
                 sealedDiscussionKey: sealPublicShareDataKeyV1({ dataKey: discussionKey, secret, randomBytes }),
-                titleContent: await reviewContent({ v: 1, title: 'Review' }) };
+                titleContent: await reviewContent({ v: 1, title: workHeader.title }) };
         })() : undefined;
-        const live = await create('design_work.v1');
-        const preview = await create('design_preview.v1');
-        const unindexedPreview = mode === 'plain' ? await create('design_preview.v1') : undefined;
+        const live = await create(workHeader);
+        const preview = await create(copyHeader);
+        const unindexedPreview = mode === 'plain' ? await create(copyHeader) : undefined;
+        const changedQuestion = 'Which of these photos would you take again?';
         if (unindexedPreview) await db.artifact.update({ where: { id: unindexedPreview }, data: { kind: null } });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); artifactsRoutes(app); }, async app => {
             const encryptedDataKey = mode === 'e2ee' ? sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes }) : undefined;
             const ownerHeaders = { 'x-test-user-id': ownerId };
+            const updateHeader = async (artifactId: string, header: typeof workHeader | typeof copyHeader) => {
+                const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}`, headers: ownerHeaders,
+                    payload: { header: privacyKit.encodeBase64(await bytes(header)), kind: tryDeriveArtifactStoredKindV1(header),
+                        expectedMetadataRevision: { headerVersion: 1, bodyVersion: 1 } } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ success: true, headerVersion: 2 });
+            };
+            if (mode === 'e2ee') {
+                const original = await expectSealedDesignHeader(live, key, workHeader);
+                const updated = { ...workHeader, reviewQuestion: changedQuestion };
+                await updateHeader(live, updated);
+                const revised = await expectSealedDesignHeader(live, key, updated);
+                expect(revised).toMatchObject({ body: original.body, bodyVersion: original.bodyVersion });
+            }
             const publish = (id: string, lookupId: string) => app.inject({ method: 'POST', url: '/v1/public-shares',
                 headers: ownerHeaders, payload: { subject: { kind: 'artifact', id }, lookupId, keyDerivation: 'fragment_v1',
                     encryptedDataKey, maxUses: 1, commentMode: 'open', reviewKeys } });
@@ -1231,6 +1272,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const share = await publish(preview, lookupId);
             expect(share.statusCode, share.body).toBe(200);
             const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(share.json());
+            if (mode === 'e2ee') await expectSealedDesignHeader(preview, key, copyHeader);
             const settings = `/v1/public-shares/${publicShare.id}`;
             const location = { origin: viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${secret}` };
             let loseGuestPostResponse = false;
@@ -1255,12 +1297,12 @@ describe("stored-content public share owner (real SQLite)", () => {
                 return new Response(response.body, { status: response.statusCode });
             };
             const guestSecret = () => 'B'.repeat(43);
-            const open = async (headline: string) => {
+            const open = async (headline: string, header = copyHeader) => {
                 const opened = await loadPublicShareViewerContent({ location, fetch, guestSecret });
                 if (opened.status !== 'ready' || !opened.review || opened.artifact?.body?.kind !== 'text') {
                     throw new Error(`Guest could not open the Design review (${opened.status})`);
                 }
-                expect(opened.artifact.header).toEqual({ kind: 'design_preview.v1', title: 'Design' });
+                expect(opened.artifact.header).toEqual(header);
                 expect(opened.artifact.body.text).not.toContain('private-home');
                 expect(compilePublishedDesignPreviewHtmlV1({ header: opened.artifact.header, body: opened.artifact.body.text })).toContain(`${headline}</h1>`);
                 return createPublicShareReviewClient({ origin: location.origin, ...opened.review, review: opened.review.open,
@@ -1311,23 +1353,29 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect(await reviewLink()).toEqual([{ artifactId: preview, shareId: publicShare.id, everyoneSeesComments: false }]);
             // The first guest comment opens a Plain link's Discussion under its Document's title.
             if (mode === 'plain') expect(await db.discussion.findFirst({ where: { publicReviewArtifactId: preview } }))
-                .toMatchObject({ titleContent: { t: 'plain', v: { title: 'Design' } } });
+                .toMatchObject({ titleContent: { t: 'plain', v: { title: copyHeader.title } } });
             const reply = await app.inject({ method: 'POST', url: `${settings}/review-comments`, headers: ownerHeaders, payload: {
                 artifactId: preview, comment: { localId: crypto.randomUUID(), replyTo: commentId, content: await reviewContent({
                     v: 1, parts: [{ t: 'text', text: 'Updated the headline' }], publicReview: { name: 'Owner' },
                 }) },
             } });
             expect(reply.statusCode, reply.body).toBe(200);
-            expect(await updateArtifact({ artifactId: preview, actorUserId: ownerId,
-                body: { bytes: await bytes({ body: previewBody('Updated headline') }), expectedVersion: 1 },
-            })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
+            const updatedHeader = { ...copyHeader, reviewQuestion: changedQuestion };
+            await updateHeader(preview, updatedHeader);
+            if (mode === 'e2ee') await expectSealedDesignHeader(preview, key, updatedHeader);
+            await open('Original headline', updatedHeader);
+            const updatedBody = await app.inject({ method: 'POST', url: `/v1/artifacts/${preview}`, headers: ownerHeaders,
+                payload: { body: privacyKit.encodeBase64(await bytes({ body: previewBody('Updated headline') })),
+                    expectedHeaderVersion: 2, expectedBodyVersion: 1 } });
+            expect(updatedBody.statusCode, updatedBody.body).toBe(200);
+            expect(updatedBody.json()).toMatchObject({ success: true, bodyVersion: 2 });
             const denied = await publish(live, crypto.randomUUID());
             expect(denied.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
             if (unindexedPreview) {
                 const deniedUnindexed = await publish(unindexedPreview, crypto.randomUUID());
                 expect(deniedUnindexed.json()).toMatchObject({ error: 'artifact_kind_not_shareable' });
             }
-            const updated = await open('Updated headline');
+            const updated = await open('Updated headline', updatedHeader);
             expect(await updated.list()).toMatchObject({ ok: true, value: { comments: [
                 { replyTo: commentId, mine: false, opened: { text: 'Updated the headline' } },
                 { id: commentId, mine: true, opened: { text: draft.text, pins: draft.pins } },

@@ -52,7 +52,7 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     const executeAction = vi.fn(async (_request: unknown): Promise<{ artifact: ReturnType<typeof ArtifactDocumentV1Schema.parse> | null }> => ({
         artifact: {
             artifactId: 'design-artifact', ownerAccountId: 'author', access: 'owner', publicAudience: 'none',
-            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', projectKey: 'project-checkout' }, seq: 1, createdAt: 1, updatedAt: 1,
+            storedSizeBytes: 2, header: { kind: 'design_work.v1', title: 'Pricing', projectKey: 'project-checkout', reviewQuestion: 'Which photo?' }, seq: 1, createdAt: 1, updatedAt: 1,
             revision: { headerVersion: 1, bodyVersion: 1 }, body: '{}',
         },
     }));
@@ -66,13 +66,14 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
         requestSurface: workbench, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
     });
     try {
-        const intent = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share', projectSourceId: 'source' } as const;
+        const intent = { kind: 'artifact', artifactId: 'design-artifact', presentation: 'share', projectSourceId: 'source', photoCount: 3 } as const;
         await adapter.api.openResource(intent);
         expect(executeAction.mock.calls[0]?.[0]).toMatchObject({
             method: 'executeAction', payload: { action: 'artifact.get', input: { artifactId: intent.artifactId, projectSourceId: intent.projectSourceId } },
         });
         expect(showDocumentShareSheet).toHaveBeenCalledWith(expect.objectContaining({
             artifactId: intent.artifactId, kind: 'design_work.v1', name: 'Pricing', scope, projectKey: 'project-checkout',
+            designAlbum: { photoCount: 3, reviewQuestion: 'Which photo?' },
         }));
         executeAction.mockResolvedValueOnce({ artifact: null });
         await expect(adapter.api.openResource(intent)).rejects.toMatchObject({ code: 'unavailable' });

@@ -47,6 +47,8 @@ type Storage_ = Pick<Storage, 'getItem' | 'setItem'>;
  */
 export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<{
     client: PublicShareReviewClient; review: PublicShareReviewOpenV1; encrypted: boolean; storage: Storage_ | null; signal: AbortSignal;
+    /** What a set of photos was sent with. */
+    asked?: Readonly<{ reviewQuestion?: string; sharerName?: string }>;
 }>): ArtifactReviewLayerV1 {
     const document = panel.ownerDocument;
     const { client, signal } = input;
@@ -861,9 +863,9 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             anchors = next;
             if (next.album && !photos) {
                 photos = mountPublicShareAlbum(panel, next.album, layer, next.reveal, signal);
-                text.placeholder = 'Write something about them';
+                text.placeholder = input.asked?.reviewQuestion ? 'Your answer' : 'Write something about them';
                 text.setAttribute('aria-label', 'Your answer');
-                post.textContent = 'Send';
+                post.textContent = input.asked?.sharerName ? `Send to ${input.asked.sharerName}` : 'Send';
             }
             render();
         },

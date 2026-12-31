@@ -47,7 +47,7 @@ import {
     projectDesignMarkdown, projectDesignTokensCss, replaceDesignSystem,
 } from '../artifacts/designSystemV1.js';
 import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes, resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
-import { designViewports, designViewportSize, designWorkWithEffectiveViewports, designWithFrameViewport, designWithFrameViewports } from '../ui/editor/designWorkProjection.js';
+import { designViewports, designViewportSize, designWorkWithEffectiveViewports, designWithFrameViewport, designWithFrameViewports, readDesignReviewAlbum } from '../ui/editor/designWorkProjection.js';
 
 const positive = z.number().int().positive();
 // The SDK schema type permits draft extensions that this closed source descriptor does not use.
@@ -379,6 +379,17 @@ function withDesignProject(header: OpenArtifactWork['artifact']['header'], proje
     return {
         ...unplaced, ...(projectKey ? { projectKey, ...(projectSourceId ? { projectSourceId } : {}) } : {}),
     };
+}
+
+function withDesignWorkHeaderChanges(header: OpenArtifactWork['artifact']['header'], input: {
+    projectKey?: string | null;
+    projectSourceId?: string;
+    reviewQuestion?: string;
+}) {
+    const placed: OpenArtifactWork['artifact']['header'] = input.projectKey === undefined ? header : withDesignProject(header, input.projectKey, input.projectSourceId);
+    if (input.reviewQuestion === undefined) return placed;
+    const { reviewQuestion: _previous, ...rest } = placed;
+    return input.reviewQuestion.trim() ? { ...rest, reviewQuestion: input.reviewQuestion } : rest;
 }
 
 function linkedTokenModes(opened: OpenArtifactWork | OpenRepoWork) {
@@ -909,6 +920,7 @@ export const designActions = {
             assetChunk: DesignRepoAssetChunkRequestSchema.optional(),
             assetTransferClose: z.string().optional(),
             renderTarget: DesignReadRenderTargetSchema.optional(),
+            reviewAlbum: z.literal(true).optional(),
         }), false, async (input, context): Promise<JsonValue> => {
             if (input.assetTransferClose) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset transfer is only supported for repository Works.');
@@ -918,6 +930,14 @@ export const designActions = {
             if (input.assetChunk) {
                 if (input.ref.kind !== 'repo') fail('design_invalid_edit', 'Asset chunk transfer is only supported for repository Works.');
                 return readRepoAssetChunk(context, input.ref, input.assetChunk);
+            }
+            if (input.reviewAlbum && input.ref.kind !== 'repo') {
+                const { artifact, work } = await openSelectedWork(context, input.ref, input.revision, { includeAssets: false });
+                const photos = readDesignReviewAlbum(work);
+                const question = artifact.header.reviewQuestion;
+                return { artifactId: artifact.artifactId, revision: artifact.revision, album: photos ? {
+                    photoCount: photos.length, ...(typeof question === 'string' ? { reviewQuestion: question } : {}),
+                } : null };
             }
             const preferences = readDesignSettings(context);
             // The Work read may fail first. Keep its failure and let breakpoint resolution surface any preferences failure.
@@ -962,8 +982,11 @@ export const designActions = {
         parameters: DesignParametersV1Schema.optional(),
         // The Work's Project, written the way `work/create` writes it; null unlinks the Work from its Project.
         projectKey: z.optional(z.nullable(designId)), projectSourceId: z.optional(designId),
+        reviewQuestion: z.string().optional(),
     }), true, async (input, context) => {
-        if (input.ref.kind !== 'repo' && input.projectKey !== undefined
+        const changesHeader = input.projectKey !== undefined || input.reviewQuestion !== undefined;
+        if (input.ref.kind === 'repo' && input.reviewQuestion !== undefined) throw new PluginError({ code: 'design_invalid_edit' });
+        if (input.ref.kind !== 'repo' && changesHeader
             && input.title === undefined && input.breakpoints === undefined && input.parameters === undefined) {
             const expected = requireArtifactMutationRevision(input);
             requireDesignArtifactHome(context, input.ref);
@@ -973,10 +996,11 @@ export const designActions = {
                 fail('design_content_unavailable', 'The selected Artifact is not a Design Work.');
             }
             if (!pluginJsonValuesEqual(artifact.revision, expected)) conflict(expected, artifact.revision);
-            return context.services.actions.execute('artifact.update', {
+            const updated = context.services.actions.execute('artifact.update', {
                 artifactId: artifact.artifactId, expectedRevision: expected,
-                header: withDesignProject(artifact.header, input.projectKey, input.projectSourceId),
+                header: withDesignWorkHeaderChanges(artifact.header, input),
             }, { signal: context.signal });
+            return input.reviewQuestion === undefined ? updated : updated.then(completed);
         }
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const { breakpoints: previous, ...rest } = basis.work;
@@ -985,9 +1009,8 @@ export const designActions = {
             fail('design_invalid_edit', 'Move the repository Design folder to change its Project.');
         }
         let placed = basis;
-        if ('artifact' in basis && input.projectKey !== undefined) {
-            placed = { ...basis, artifact: { ...basis.artifact,
-                header: withDesignProject(basis.artifact.header, input.projectKey, input.projectSourceId) } };
+        if ('artifact' in basis && changesHeader) {
+            placed = { ...basis, artifact: { ...basis.artifact, header: withDesignWorkHeaderChanges(basis.artifact.header, input) } };
         }
         return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}),
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);

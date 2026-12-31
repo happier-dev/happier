@@ -349,15 +349,19 @@ export async function mountDesignPage(context: RenderContext) {
 
     function openedWork(basis: Awaited<ReturnType<typeof readWork>>,
         breakpointProjection?: Awaited<typeof basis.breakpointProjection>): DesignArtifactEditorOpened {
+        const { artifact } = basis;
+        const { header, access, ownerDisplayName } = artifact;
         return {
-            artifactId: basis.artifact.artifactId, revision: basis.artifact.revision,
-            title: typeof basis.artifact.header.title === 'string' ? basis.artifact.header.title : '',
-            ...(typeof basis.artifact.header.projectKey === 'string' ? { projectKey: basis.artifact.header.projectKey } : {}),
-            work: basis.work, media: basis.media, breakpointProjection, storageMode: basis.artifact.storageMode,
+            artifactId: artifact.artifactId, revision: artifact.revision,
+            title: typeof header.title === 'string' ? header.title : '',
+            ...(typeof header.reviewQuestion === 'string' ? { reviewQuestion: header.reviewQuestion } : {}),
+            ...(typeof ownerDisplayName === 'string' ? { ownerDisplayName } : {}),
+            ...(typeof header.projectKey === 'string' ? { projectKey: header.projectKey } : {}),
+            work: basis.work, media: basis.media, breakpointProjection, storageMode: artifact.storageMode,
             storeCopy: basis.storeCopy,
             savedBy: basis.savedBy,
-            canEdit: hasResourceAccessLevelV1(basis.artifact.access, 'edit'),
-            ...(basis.artifact.access !== 'owner' ? { shared: true as const } : {}),
+            canEdit: hasResourceAccessLevelV1(access, 'edit'),
+            ...(access !== 'owner' ? { shared: true as const } : {}),
         };
     }
 
@@ -856,7 +860,7 @@ export async function mountDesignPage(context: RenderContext) {
                 initialDiscussions: basis.initialDiscussions,
                 retainSavedRevision: Boolean(originalRevision || input.refinement || input.visitorImprovement),
                 visitorImprovement: input.visitorImprovement,
-                opensPhotos: !frozen && !signedInLink && !revision && !frameId && !panelRunId && !input.refinement && !input.proposal && !input.visitorImprovement,
+                opensPhotos: !frozen && !repoHistory && !revision && !frameId && !panelRunId && !input.refinement && !input.proposal && !input.visitorImprovement,
                 ...(panelRunId && sessionId ? {
                     improveFrom: { previous: { runId: panelRunId, round: Math.max(1, input.round?.round ?? 1) } },
                 } : {}),
@@ -922,7 +926,8 @@ export async function mountDesignPage(context: RenderContext) {
                     onStoreReplace: recover,
                     ...(['owner', 'admin'].includes(basis.artifact.access) ? {
                         mayDeleteBuilt: true,
-                        openWorkShare: anchor => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource },
+                        openWorkShare: (anchor, photoCount) => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource,
+                            ...(photoCount === undefined ? {} : { photoCount }) },
                             anchor ? { ...options, anchor } : options),
                     } : {}),
                     copyToRepo: {

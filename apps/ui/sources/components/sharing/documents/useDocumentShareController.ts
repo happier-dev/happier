@@ -505,6 +505,7 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
             directory: { query, sections: editable && addsPeople ? directory.sections : [] },
         },
         actions,
+        viewerProfile,
         ...(state.issue || review.issue ? { issue: state.issue ?? review.issue } : {}),
         ...(notice ? { notice } : {}),
         loading: input !== null && (state.phase === 'initial' || review.phase === 'initial'),

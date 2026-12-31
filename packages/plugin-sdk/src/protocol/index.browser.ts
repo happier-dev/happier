@@ -378,7 +378,7 @@ export { readDeploymentReceiptArtifactV1 } from './deployment.js';
 export { readDeploymentTargetLinkArtifactV1 } from './deployment.js';
 export { readDiscussionMessageExpressionV1 } from './discussionContent.js';
 export { readDiscussionMessagePartsV1 } from './discussionContent.js';
-export { readDiscussionPublicReviewPinsV1 } from './discussionContent.js';
+export { buildDiscussionPublicReviewDisplayV1, readDiscussionPublicReviewPinsV1 } from './discussionContent.js';
 export { readOwnedAccountNoticeHeaderV1 } from './accountNotice.js';
 export { readOwnedNoticeArtifactV1 } from './accountNotice.js';
 export { readPaddedBase64DecodedLength } from './encoding.js';

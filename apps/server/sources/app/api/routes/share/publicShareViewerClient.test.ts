@@ -1160,13 +1160,20 @@ describe("isolated public viewer browser boundary", () => {
     it.each([['e2ee', true], ['plain', false]] as const)('heads a %s per-kind viewer with the title and a truthful encryption line', async (mode, encrypted) => {
         const key = new Uint8Array(32).fill(7);
         const seal = async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key));
-        const header = { title: 'Pricing page refresh', kind: 'design_preview.v1' };
+        const header = { title: 'Pricing page refresh', kind: 'design_preview.v1', reviewQuestion: 'Which photo should go first?', sharerName: 'Nora' };
         const payload = { ...plain, encryptionMode: mode, encryptedDataKey: mode === 'plain' ? null
             : sealPublicShareDataKeyV1({ dataKey: key, secret, randomBytes: length => new Uint8Array(length).fill(4) }),
             content: { ...plain.content, header: mode === 'plain' ? encodePlainArtifactStoredContent(header) : await seal({ ...header, sealedFor: { artifactId: plain.subject.id } }),
                 body: mode === 'plain' ? encodePlainArtifactStoredContent({ body: 'frames' }) : await seal({ body: 'frames' }) } };
         const result = await loadPublicShareViewerContent({ location, fetch: vi.fn<BrowserFetchBoundary>().mockResolvedValue(new Response(JSON.stringify(payload))) });
-        expect(result).toMatchObject({ status: 'ready', encrypted });
+        expect(result).toMatchObject({ status: 'ready', encrypted, reviewQuestion: header.reviewQuestion, sharerName: header.sharerName });
+        const foreignHeader = { ...header, reviewQuestion: { text: 'foreign' }, sharerName: 7 };
+        const foreign = { ...payload, content: { ...payload.content,
+            header: encrypted ? await seal({ ...foreignHeader, sealedFor: { artifactId: plain.subject.id } }) : encodePlainArtifactStoredContent(foreignHeader) } };
+        const foreignResult = await loadPublicShareViewerContent({ location, fetch: async () => Response.json(foreign) });
+        expect(foreignResult).toMatchObject({ status: 'ready', title: header.title });
+        expect(foreignResult).not.toHaveProperty('reviewQuestion');
+        expect(foreignResult).not.toHaveProperty('sharerName');
         // What the header was sealed for never reaches a viewer.
         expect(result).toHaveProperty('artifact.header', header);
         const { root, elements } = createBrowserBoundary('isolated-origin');

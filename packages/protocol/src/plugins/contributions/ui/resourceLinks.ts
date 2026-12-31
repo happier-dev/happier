@@ -4,7 +4,7 @@ import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedS
 import { PluginIdSchema } from '../../pluginId.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
-import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
 import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
@@ -34,6 +34,20 @@ export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject(
     filePosition: PluginUiFilePositionV1Schema.optional(),
   }, { policy: 'closed' });
 
+const artifactShareFields = {
+  kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
+  presentation: defineProtocolLiteral('share'), projectSourceId: defineProtocolString({ minLength: 1 }).optional(),
+};
+const repoDesignShareFields = {
+  kind: defineProtocolLiteral('design_repo_work'), presentation: defineProtocolLiteral('share'),
+  ref: defineProtocolObject({
+    kind: defineProtocolLiteral('repo'), workspaceId: defineProtocolString({ minLength: 1 }),
+    machineId: defineProtocolString({ minLength: 1 }), path: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
+  name: defineProtocolString({ minLength: 1 }), repoSaveBasis: defineProtocolJsonValue(),
+};
+const designAlbumPhotoCount = defineProtocolNumber({ integer: true, minimum: 1 });
+
 /** Host navigation extends provider URL intents without widening provider lookup inputs. */
 export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   PluginUiResourceIntentV1Schema,
@@ -42,18 +56,8 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
     url: defineProtocolString({ minLength: 1, pattern: '^https?://' }),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }) }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
-    presentation: defineProtocolLiteral('share'), projectSourceId: defineProtocolString({ minLength: 1 }).optional(),
-  }, { policy: 'closed' }),
-  defineProtocolObject({
-    kind: defineProtocolLiteral('design_repo_work'), presentation: defineProtocolLiteral('share'),
-    ref: defineProtocolObject({
-      kind: defineProtocolLiteral('repo'), workspaceId: defineProtocolString({ minLength: 1 }),
-      machineId: defineProtocolString({ minLength: 1 }), path: defineProtocolString({ minLength: 1 }),
-    }, { policy: 'closed' }),
-    name: defineProtocolString({ minLength: 1 }), repoSaveBasis: defineProtocolJsonValue(),
-  }, { policy: 'closed' }),
+  defineProtocolObject(artifactShareFields, { policy: 'closed' }),
+  defineProtocolObject(repoDesignShareFields, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('artifact_shared_folder'), presentation: defineProtocolLiteral('share'),
     folder: defineProtocolObject({
@@ -76,11 +80,13 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 /**
  * Live host requests may also open a checkout file, a mounted Session's Board item, a public sticker's pack callout,
- * a Discussion, or the New schedule form with a saved Data View already chosen.
+ * a Discussion, the share sheet's album context, or the New schedule form with a saved Data View already chosen.
  * Stored Workflow links retain their existing grammar.
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+  defineProtocolObject({ ...artifactShareFields, photoCount: designAlbumPhotoCount }, { policy: 'closed' }),
+  defineProtocolObject({ ...repoDesignShareFields, photoCount: designAlbumPhotoCount }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('discussion'), ...discussionAddressV1ProtocolFields,
     reportDraft: defineProtocolObject({

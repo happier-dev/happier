@@ -23,6 +23,7 @@ import { t } from '@/text';
 import { Modal } from '@/modal';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
+import { DesignAlbumQuestionField, describeDesignAlbum, type DesignAlbumShare } from './DesignAlbumShare';
 import type { DocumentShareKind } from './documentShareAdapter';
 import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkChoice';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -51,10 +52,12 @@ const styles = StyleSheet.create(theme => ({
     comments: { marginTop: theme.space.s16, gap: theme.space.s16 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
     previewAction: { flexDirection: 'row' },
+    question: { marginBottom: theme.space.s16 },
 }));
 
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
 type DocumentPublicLinkSectionProps = Readonly<{
+    album?: DesignAlbumShare;
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
     updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => Promise<PluginSurfaceActionDispatchOutcome>;
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
@@ -84,7 +87,7 @@ export function DocumentPublicLinkSection(props: DocumentPublicLinkSectionProps)
 }
 
 function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): React.ReactElement {
-    const { link, idPrefix } = props;
+    const { link, idPrefix, album } = props;
     const homeLabel = useHomeDisplayLabel(React.useMemo(() => getServerProfileById(link.configurationScope.serverId),
         [link.configurationScope.serverId]));
     const servedBy = link.cloudHosted ? t('setupOnboarding.relayCloudTitle') : homeLabel;
@@ -99,6 +102,11 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
         : props.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1
             ? { label: t('shareSheet.publicLink.designLinkLabel'), description: t('shareSheet.publicLink.designDescription'), grants: t('shareSheet.publicLink.designGrants') }
             : { label: t('shareSheet.publicLink.linkLabel'), description: t('shareSheet.publicLink.description'), grants: t('shareSheet.publicLink.grants') };
+    const question = album?.question;
+    // The link opens a copy, and only the copy says which question it holds.
+    const linkQuestion = link.publication ? link.reviewQuestion ?? '' : undefined;
+    const linkAsks = linkQuestion === undefined ? undefined : linkQuestion !== '';
+    const questionBehind = question !== undefined && linkQuestion !== undefined && question.saved !== linkQuestion;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
     const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
     // Guests load linked photos only when the preview links them and the link itself leaves network access on.
@@ -133,6 +141,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                     : home.success ? { kind: 'home' as const, revision: home.data } : undefined;
                 await link.recordPreviewRefresh(id, photoDelivery, publishedVersion ? {
                     publishedVersion, frozen: DesignPreviewFrozenV1Schema.safeParse(result?.frozen).data,
+                    reviewQuestion: typeof result?.reviewQuestion === 'string' ? result.reviewQuestion : undefined,
                 } : undefined);
             }
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
@@ -208,11 +217,14 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             value={props.destination.selection} onChange={props.destination.select} /> : null}
         {props.onConnectCloud ? <Item testID={`${idPrefix}document-share-link-connect-cloud`} icon={<Icon name="cloud" />}
             title={t('shareSheet.publicLink.connectCloud')} onPress={props.onConnectCloud} /> : null}
+        {question ? <View style={styles.question}><DesignAlbumQuestionField question={question} disabled={link.readOnly}
+            testID={`${idPrefix}document-share-link-question`} /></View> : null}
         <SessionPublicLinkCard key={link.scopeKey} testID={`${idPrefix}document-share-public-link-card`}
             presentation="inline"
             configurationScope={link.configurationScope}
             publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null}
-            description={`${words.description} ${t(publishesCopy ? 'shareSheet.publicLink.frozenUntilUpdate' : 'shareSheet.publicLink.latestOnOpen')}`} publishCommit={props.publishCommit}
+            description={album ? comments => describeDesignAlbum(album, { link: true, asks: linkAsks, comments: comments?.commentMode === 'open' })
+                : `${words.description} ${t(publishesCopy ? 'shareSheet.publicLink.frozenUntilUpdate' : 'shareSheet.publicLink.latestOnOpen')}`} publishCommit={props.publishCommit}
             grantsLabel={words.grants}
             loading={link.loading} loaded={link.loaded && workflowContentReady} failed={link.error} readFailure={link.issue}
             presentFailure={link.presentFailure} readOnly={link.readOnly}
@@ -234,11 +246,13 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                 testID: `${idPrefix}document-share-public-link-frozen`,
                 title: shownVersion === undefined ? t('shareSheet.publicLink.frozenWhen', { when: frozenWhen })
                     : t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: frozenWhen }),
-                ...(newerVersions > 0 ? { behind: true, detail: t('shareSheet.publicLink.newerVersions', { count: newerVersions }) } : {}),
+                ...(newerVersions > 0 ? { behind: true, detail: t('shareSheet.publicLink.newerVersions', { count: newerVersions }) }
+                    : questionBehind ? { behind: true, detail: t('shareSheet.album.questionBehind') } : {}),
             } : undefined}
             guestView={link.publication ? <PublishedLinkGuestView
                 key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])} link={link} idPrefix={idPrefix}
                 facts={[
+                    ...(album ? [{ text: describeDesignAlbum(album, { link: true, asks: linkAsks, comments: link.publication.commentMode === 'open' }), icon: <GuestFactIcon name="eye" /> }] : []),
                     ...(publishesCopy ? [] : [{ text: t('shareSheet.publicLink.latestOnOpen'), icon: <GuestFactIcon name="file" /> }]),
                     ...(shownVersion === undefined ? [] : [{ text: t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: '' }),
                         icon: <GuestFactIcon name="file" /> }]),
@@ -282,7 +296,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     </View>;
 }
 
-function GuestFactIcon({ name }: Readonly<{ name: 'chat-circle' | 'cloud' | 'file' | 'house' | 'image' }>) {
+function GuestFactIcon({ name }: Readonly<{ name: 'chat-circle' | 'cloud' | 'eye' | 'file' | 'house' | 'image' }>) {
     const { theme } = useUnistyles();
     return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
 }

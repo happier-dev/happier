@@ -9,6 +9,7 @@ import {
     WidgetDefinitionV1StoredSchema, getWidgetSharedInputIssuesV1, isWidgetDefinitionPubliclyRenderableV1, readWidgetDefinitionNetworkOverrideV1, type WidgetDefinitionV1,
     type PublicShareReviewOpenV1,
 } from "@happier-dev/protocol/sharing/public-viewer";
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { createPublicShareReviewClient, PUBLIC_SHARE_GUEST_SECRET_HEADER } from './publicShareReviewClient';
 import { mountPublicShareReviewPanel, PUBLIC_SHARE_UNAVAILABLE_COPY } from './publicShareReviewPanel';
@@ -49,7 +50,7 @@ type PublicSessionPicture = (signal: AbortSignal) => Promise<Blob | null>;
 const publicUserPictureMeta = z.object({ role: z.literal('user'), meta: z.object({ [HOME_PICTURE_UPLOAD_IDS_META_KEY]: HomePictureUploadIdsV1Schema }) });
 
 export type PublicShareViewerResult =
-    | { status: "ready"; title: string; text: string; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
+    | { status: "ready"; title: string; reviewQuestion?: string; sharerName?: string; text: string; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
     | { status: "invalid_link" | "unavailable" | "invalid_content" | "consent_required" | "network_error" | "rate_limited" | "metadata_privacy_upgrade_required" };
 
 /** What an admitted Artifact link says about guest comments, with what this visit needs to take part. */
@@ -206,7 +207,11 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             }
             const text = typeof body.body === 'string' ? body.body : '';
             const title = readWorkflowDefinitionTitleV1(header) ?? (typeof header.title === 'string' ? header.title : 'Shared Artifact');
-            return { status: "ready", title, ...artifactAccess,
+            const albumFacts = header.kind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 ? {
+                ...(typeof header.reviewQuestion === 'string' ? { reviewQuestion: header.reviewQuestion } : {}),
+                ...(typeof header.sharerName === 'string' ? { sharerName: header.sharerName } : {}),
+            } : {};
+            return { status: "ready", title, ...artifactAccess, ...albumFacts,
                 text, ...(typeof header.mime === 'string' ? { mime: header.mime } : {}), ...(html ? { html } : {}), ...(binary ? { binary } : {}),
                 ...(typeof header.kind === 'string' && !html ? { artifact: { kind: header.kind, header,
                     body: binary ? { kind: 'binary', ...binary } : typeof body.body === 'string' ? { kind: 'text', text } : null } } : {}),
@@ -682,7 +687,7 @@ function renderOpenedText(document: Document, text: string, renderText: PublicSh
 
 type PublicShareHeader = Readonly<{ head: HTMLElement; slot: HTMLElement; describe: (kind?: string) => void }>;
 
-function renderPublicShareHeader(document: Document, title: HTMLElement, result: Readonly<{ revision?: number; encrypted?: boolean }>): PublicShareHeader {
+function renderPublicShareHeader(document: Document, title: HTMLElement, result: Readonly<{ revision?: number; encrypted?: boolean; reviewQuestion?: string; sharerName?: string }>): PublicShareHeader {
     // One calm header: product, title and what it is, room for the viewer's one action, and an encryption line
     // only when this link really is end-to-end encrypted.
     const head = document.createElement('header');
@@ -693,7 +698,31 @@ function renderPublicShareHeader(document: Document, title: HTMLElement, result:
     const name = document.createElement('div');
     name.setAttribute('data-public-share-title', '');
     const subtitle = document.createElement('p');
-    name.append(title, subtitle);
+    // Who asks, and what: only a set of photos shows them (`publicShareAlbumStyle`), every other page keeps its title.
+    const { reviewQuestion, sharerName } = result;
+    if (sharerName) {
+        const from = document.createElement('p');
+        from.setAttribute('data-public-share-from', '');
+        const face = document.createElement('span');
+        face.setAttribute('aria-hidden', 'true');
+        face.textContent = ([...sharerName.trim()][0] ?? '').toUpperCase();
+        const words = document.createElement('span');
+        const who = document.createElement('strong');
+        who.textContent = sharerName;
+        words.append(who, reviewQuestion ? ' asks you' : ' shows you');
+        from.append(face, words);
+        name.append(from);
+    }
+    name.append(title);
+    if (reviewQuestion) {
+        const question = document.createElement('p');
+        question.setAttribute('data-public-share-question', '');
+        question.setAttribute('role', 'heading');
+        question.setAttribute('aria-level', '1');
+        question.textContent = reviewQuestion;
+        name.append(question);
+    }
+    name.append(subtitle);
     const slot = document.createElement('div');
     slot.setAttribute('data-public-share-slot', '');
     head.append(brand, name, slot);
@@ -719,6 +748,7 @@ function mountReviewPanel(
     reviewed: PublicShareViewerReview,
     reviewOptions: NonNullable<PublicShareViewerRenderOptions['review']>,
     controller: AbortController,
+    asked: Readonly<{ reviewQuestion?: string; sharerName?: string }>,
 ): ArtifactReadOnlyViewerInputV1['review'] {
     const document = root.ownerDocument;
     const layout = document.createElement('div');
@@ -740,6 +770,7 @@ function mountReviewPanel(
         encrypted,
         storage: reviewOptions.storage,
         signal: controller.signal,
+        asked,
     });
 }
 
@@ -823,7 +854,7 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             const presentation: { controller: AbortController; dispose?: () => void } = { controller };
             artifactPresentations.set(root, presentation);
             const header = renderPublicShareHeader(document, title, result);
-            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller);
+            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller, result);
             return { controller, presentation, header, review };
         } : undefined;
         const renderText = () => result.text

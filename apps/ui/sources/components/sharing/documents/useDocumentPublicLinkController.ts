@@ -39,6 +39,8 @@ function isPublicLinkGone(error: unknown): boolean {
 /** What a Work link's frozen preview shows: when it was frozen and, for an Account Work, which Work version. */
 export type DocumentPublicLinkFrozen = DesignPreviewFrozenV1;
 type PublicationFacts = Readonly<{
+    /** What the copy behind the link asks about its photos. */
+    reviewQuestion?: string;
     unsplashPhotoDelivery?: DesignPreviewPhotoDeliveryV1;
     frozen?: DocumentPublicLinkFrozen;
     publishedVersion?: DesignPreviewPublishedVersionV1;
@@ -52,9 +54,12 @@ const EMPTY_STATE: State = { publication: null, loaded: false, loading: false, e
 export type DocumentPublicLinkSubject = Readonly<{
     key?: string;
     designSourceArtifactId?: string;
-    list(isCurrent: () => boolean): Promise<readonly Readonly<{ artifactId: string; frozen?: DocumentPublicLinkFrozen }>[]>;
+    list(isCurrent: () => boolean): Promise<readonly Readonly<{ artifactId: string; frozen?: DocumentPublicLinkFrozen;
+        readQuestion?: (served?: DocumentPublicLinkFrozen) => string }>[]>;
+    /** What a set of photos asks now; a link whose copy asks something else gets a new copy. */
+    reviewQuestion?(): string;
     prepare(request: (actionId: 'artifact.get', input: unknown) => Promise<unknown | null>, isCurrent: () => boolean,
-        unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1): Promise<string | null>;
+        unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1, existingShare?: StoredContentPublicShareV1): Promise<string | null>;
 }>;
 
 type DocumentPublicLinkSource =
@@ -79,7 +84,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
     resource.current = scopeKey;
     const router = useDestinationRouter();
     const mounted = React.useRef(true);
-    const targetArtifact = React.useRef<{ id: string; preparedPhotoDelivery?: DesignPreviewPhotoDeliveryV1 } | null>(null);
+    const targetArtifact = React.useRef<{ id: string; preparedPhotoDelivery?: DesignPreviewPhotoDeliveryV1; preparedQuestion?: string } | null>(null);
     const permitted = React.useRef(canManage);
     permitted.current = canManage;
     const readable = React.useRef(enabled);
@@ -149,6 +154,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             ...(readFailure ? { error: true, failure: readFailure.failure } : { error: false }),
             ...(facts ?? (value?.id === state.publication?.id ? {
                 unsplashPhotoDelivery: state.unsplashPhotoDelivery, frozen: state.frozen, publishedVersion: state.publishedVersion,
+                reviewQuestion: state.reviewQuestion,
             } : {})),
             activeDesignLinks: facts?.activeDesignLinks ?? (value && value.subject.id === state.publication?.subject.id
                 ? state.activeDesignLinks?.map(row => row.subject.id === value.subject.id ? value : row) : undefined),
@@ -214,7 +220,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 const batch = subject && candidates.length > 1 && audience === 'anonymous'
                     ? preferred && !cloudHosted ? [preferred, ...candidates.filter(row => row !== preferred)] : candidates
                     : undefined;
-                for (const { artifactId: candidate, frozen } of batch ? batch.slice(0, 1) : candidates) {
+                for (const row of batch ? batch.slice(0, 1) : candidates) {
+                    const { artifactId: candidate } = row;
                     if (!current()) return undefined;
                     const response = await list({
                         artifactId: candidate, ...(audience === 'signed_in' ? { audience } : {}),
@@ -230,13 +237,14 @@ export function useDocumentPublicLinkController(input: Readonly<{
                     if (!active) continue;
                     // The served copy states its own facts. A Cloud link reports only Cloud's copy, which a refused
                     // update leaves behind the Home preview; an unstamped Home copy falls back to the Home list.
-                    const listedFrozen = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId)?.frozen : frozen;
-                    const served = response.frozen ?? (cloudHosted ? undefined : listedFrozen);
+                    const listed = batch ? batch.find(({ artifactId }) => active.subject.id === artifactId) : row;
+                    const served = response.frozen ?? (cloudHosted ? undefined : listed?.frozen);
                     const activeDesignLinks = cloudHosted && batch ? response.publicShares
                         : batch && response.publicShares.length > 1
                             ? candidates.flatMap(({ artifactId }) => response.publicShares.filter(row => row.subject.kind === 'artifact' && row.subject.id === artifactId))
                             : undefined;
-                    return { active, activeDesignLinks, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion };
+                    return { active, activeDesignLinks, unsplashPhotoDelivery: response.unsplashPhotoDelivery, frozen: served, publishedVersion: response.publishedVersion,
+                        reviewQuestion: listed?.readQuestion?.(response.frozen) };
                 }
                 return null;
             }
@@ -251,7 +259,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
             if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
             const facts = publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
-                publishedVersion: publicationRead?.publishedVersion,
+                publishedVersion: publicationRead?.publishedVersion, reviewQuestion: publicationRead?.reviewQuestion,
                 activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
                 workflowDisclosure: null,
             } : undefined;
@@ -287,13 +295,15 @@ export function useDocumentPublicLinkController(input: Readonly<{
         const active = publication.current;
         let target = workflow ? artifactId : active?.subject.id ?? artifactId;
         let unsplashPhotoDelivery = state.unsplashPhotoDelivery;
-        if (subject && !active) {
-            unsplashPhotoDelivery = options.networkOff === false ? 'linked_unsplash' : 'embedded';
+        const question = subject?.reviewQuestion?.();
+        if (subject && (!active || (question !== undefined && question !== (state.reviewQuestion ?? '')))) {
+            unsplashPhotoDelivery = active ? unsplashPhotoDelivery ?? 'embedded'
+                : options.networkOff === false ? 'linked_unsplash' : 'embedded';
             const prepared = targetArtifact.current;
-            target = prepared?.preparedPhotoDelivery === unsplashPhotoDelivery ? prepared.id
-                : await subject.prepare(request, current, unsplashPhotoDelivery);
+            target = !active && prepared?.preparedPhotoDelivery === unsplashPhotoDelivery && prepared.preparedQuestion === question ? prepared.id
+                : await subject.prepare(request, current, unsplashPhotoDelivery, active ?? undefined);
             if (!target || !current()) return null;
-            targetArtifact.current = { id: target, preparedPhotoDelivery: unsplashPhotoDelivery };
+            targetArtifact.current = { id: target, preparedPhotoDelivery: unsplashPhotoDelivery, preparedQuestion: question };
         }
         if (!target || !current()) return null;
         targetArtifact.current ??= { id: target };
@@ -337,10 +347,11 @@ export function useDocumentPublicLinkController(input: Readonly<{
         publication.current = null;
         if (workflow) targetArtifact.current = { id: publicShare.subject.id };
         setGone(false);
-        apply(publicShare, { unsplashPhotoDelivery, frozen, publishedVersion });
+        // Either its copy was made just now with this question, or the link that was replaced had it already.
+        apply(publicShare, { unsplashPhotoDelivery, frozen, publishedVersion, reviewQuestion: question });
         return publicShare;
     }, [apply, artifactId, audience, cloudDestination, isCurrent, request, subject, visual, openNetworkResource, networkPolicy,
-        state.unsplashPhotoDelivery, workflow]);
+        state.unsplashPhotoDelivery, state.reviewQuestion, workflow]);
     const refreshWorkflow = React.useCallback(async () => {
         const active = publication.current;
         if (!workflow || !artifactId || !active) return;
@@ -436,7 +447,7 @@ export function useDocumentPublicLinkController(input: Readonly<{
         if (cloudHosted && isPublicLinkGone(failure)) await reconcileWithdrawnPublication(shareId);
     };
     const recordPreviewRefresh = async (shareId: string, unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
-        facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen'>) => {
+        facts?: Pick<PublicationFacts, 'publishedVersion' | 'frozen' | 'reviewQuestion'>) => {
         const previous = publication.current;
         if (!isReadCurrent() || previous?.id !== shareId) return;
         const recordFacts = (read?: Readonly<{ failure: unknown }> | null) => {
@@ -465,7 +476,8 @@ export function useDocumentPublicLinkController(input: Readonly<{
         }
         apply(current, { unsplashPhotoDelivery,
             frozen: facts?.frozen ?? response.frozen ?? state.frozen,
-            publishedVersion: facts?.publishedVersion ?? response.publishedVersion });
+            publishedVersion: facts?.publishedVersion ?? response.publishedVersion,
+            reviewQuestion: facts ? facts.reviewQuestion : state.reviewQuestion });
     };
     const { publication: previewLink, publishedVersion: previewVersion } = state;
     const readPreview = !previewLink || !previewVersion || !canManage ? undefined : async (signal: AbortSignal) => {

@@ -2681,3 +2681,27 @@ it.each([
     page.remove();
   }
 });
+
+it.each([
+  ["a question", { sharerName: "Nora", reviewQuestion: "Which of these would you take again?" }, "Nora asks you", "Your answer", "Send to Nora"],
+  ["no question", { sharerName: "Nora" }, "Nora shows you", "Write something about them", "Send to Nora"],
+  ["no name", {}, undefined, "Write something about them", "Send"],
+] as const)("says on a set of photos who sent it: %s", (_case, asked, from, placeholder, send) => {
+  const root = document.createElement("main");
+  renderPublicShareViewer(root, { status: "ready", title: "Market photos", text: "Photos", nextBeforeSeq: null, messagesAccessToken: null,
+    artifact: { kind: "design_preview", header: {}, body: { kind: "text", text: "Photos" } }, ...asked },
+  undefined, { loadArtifactViewer: () => new Promise(() => {}) });
+  expect(root.querySelector("[data-public-share-from]")?.lastElementChild?.textContent).toBe(from);
+  expect(root.querySelector("[data-public-share-question]")?.textContent).toBe("reviewQuestion" in asked ? asked.reviewQuestion : undefined);
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(vi.fn(async () => Response.json({ ...openReview, nextBeforeSeq: null, comments: [] }))),
+      review: openReview, encrypted: false, storage: null, signal: controller.signal, asked })
+      .connect({ album: [{ frameId: "first", nodeId: "image", title: "first", mount: () => undefined }], describe: () => "", reveal: () => {} });
+    expect(panel.querySelector("textarea")?.placeholder).toBe(placeholder);
+    expect(panel.querySelector("button[type=submit]")?.textContent).toBe(send);
+  } finally {
+    controller.abort();
+  }
+});

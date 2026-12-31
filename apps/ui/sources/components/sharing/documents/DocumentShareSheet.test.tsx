@@ -794,6 +794,26 @@ async function installDesignForShare() {
     return design.dispose;
 }
 
+/** One link on the Home copy of a Design, as the Design plugin recorded it. */
+async function publishHomePreview(previewId: string, sourceId: string, header: Readonly<{ kind: string; title: string }> & Record<string, unknown>, body = '{}') {
+    const preview = { header, body };
+    host.workflowPublications.set(previewId, { ...storedArtifact(previewId, preview), access: 'owner',
+        ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+    const { manifest } = await import('@happier-dev/plugins-design');
+    const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+    if (!contribution) throw new Error('Missing Design Preview collection declaration');
+    const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+    const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, workArtifactId: sourceId },
+        isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
+        material: null, randomBytes: length => new Uint8Array(length) });
+    if (row.status !== 'encoded') throw new Error(row.reason);
+    host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
+    host.previewAssociationReads = 0;
+    host.publicShare = { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
+        expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+        createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+}
+
 // Render the real confirmation owner and answer its public controls at the presentation boundary.
 async function answerNativeReview(decision: 'approve' | 'reject' = 'approve') {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
@@ -2590,26 +2610,184 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it('discovers the saved album when opening Share from Artifacts', async () => {
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const frameIds = ['first', 'second'];
+        const assetId = 'photo';
+        const work = {
+            v: 1, kind: 'design_work.v1', roots: frameIds, viewports: [], themeModes: [], assets: [assetId],
+            nodes: Object.fromEntries(frameIds.map(id => [id, { kind: 'frame', title: id, children: [] }])),
+            frames: Object.fromEntries(frameIds.map(id => [id, {
+                frameId: id, frameRevision: 1, stylesheet: '', styles: {},
+                layerTree: { roots: ['photo'], nodes: { photo: {
+                    kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: {}, styles: {}, assetId,
+                } } },
+            }])),
+        };
+        const header = { kind: 'design_work.v1', title: 'Garden', reviewQuestion: 'Which angle?' };
+        host.document = { header, body: JSON.stringify(work) };
+        host.documentVersion = 7;
+        host.documentBodyVersion = 4;
+        host.previewAssociationReads = 0;
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', true)).toBe(true);
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const screen = await renderScreen(<ModalProvider />);
+        try {
+            const { shareArtifactFrom } = await import('@/components/artifacts/useArtifactOperations');
+            await act(async () => shareArtifactFrom(scope, {
+                id: 'wf-1', title: 'Garden', header, access: 'owner', revision: { headerVersion: 7, bodyVersion: 4 },
+            }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-public-link')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-public-link');
+            expect(screen.findByType(DocumentPublicLinkSection).props.album).toMatchObject({
+                photoCount: 2, question: { saved: 'Which angle?' },
+            });
+        } finally {
+            await screen.unmount();
+            await disposeDesign();
+            host.previewAssociationReads = null;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
+    it('says what somebody gets with a set of photos, and saves the question before adding them', async () => {
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' },
+            body: JSON.stringify({ v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] }) };
+        host.documentVersion = 7;
+        host.documentBodyVersion = 4;
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const screen = await renderScreen(<DocumentShareSheet scope={scope} artifactId="wf-1" kind="design_work.v1"
+            revision={{ headerVersion: 7, bodyVersion: 4 }} designAlbum={{ photoCount: 8 }} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-grant-account:ana')).not.toBeNull());
+            const sees = (can: 'answer' | 'write') => t('shareSheet.album.sees', { count: 8, fromYou: false, can });
+            expect(screen.getTextContent()).toContain(sees('write'));
+            await act(async () => screen.changeTextByTestId('document-share-question', 'Which photo?'));
+            const requests = host.requests.length;
+            const search = screen.find(node => node.props?.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+            await act(async () => { search.props.onFocus(); });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-candidate-team:payments')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-candidate-team:payments');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-grant-team:payments')).not.toBeNull());
+            expect(host.document.header.reviewQuestion).toBe('Which photo?');
+            expect(host.requests.slice(requests).filter(request => request.method === 'PUT')).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(sees('answer'));
+            await screen.pressByTestIdAsync('document-share-level:account:ana');
+            expect(screen.getTextContent(screen.findByTestId('document-share-level:account:ana:view')!)).toContain(t('shareSheet.documents.levels.canComment'));
+        } finally {
+            await screen.unmount();
+            await disposeDesign();
+        }
+    });
+
+    it.each(['home', 'cloud'] as const)('saves the album question before preparing a %s guest link', async destination => {
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const work = { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden', reviewQuestion: 'Old question' }, body: JSON.stringify(work) };
+        host.documentVersion = 7;
+        host.documentBodyVersion = 4;
+        host.previewAssociationReads = 0;
+        const publish = vi.spyOn(await import('./runDesignPreviewAction'), 'runDesignPreviewAction');
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const disconnect = destination === 'cloud' ? await connectCloudAccount() : undefined;
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => {
+            primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+            getStorage().setState({ profile: AccountProfileSchema.parse({ id: 'owner', name: 'Nora' }), profileScope: scope });
+        });
+        const screen = await renderScreen(<DocumentShareSheet scope={scope} artifactId="wf-1" kind="design_work.v1"
+            revision={{ headerVersion: 7, bodyVersion: 4 }} designAlbum={{ photoCount: 3, reviewQuestion: 'Old question' }} />);
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            if (destination === 'cloud') {
+                await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-link-destination:cloud')).not.toBeNull());
+                await screen.pressByTestIdAsync('document-share-link-destination:cloud');
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-options-create')?.props.disabled).toBe(false));
+            const album: React.ComponentProps<typeof DocumentPublicLinkSection>['album'] = screen.findByType(DocumentPublicLinkSection).props.album;
+            expect(album).toMatchObject({ photoCount: 3, sharerName: 'Nora', question: { saved: 'Old question' } });
+            album?.question?.setReviewQuestion('Which photo?');
+            expect(host.documentUpdates).toEqual([]);
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+            await waitForHomeGovernance(() => {
+                expect(host.document.header.reviewQuestion).toBe('Which photo?');
+                expect(host.document.body).toBe(JSON.stringify(work));
+                expect(publish.mock.calls.find(([, action]) => action === 'previewPublish')?.[2]).toMatchObject({
+                    expectedRevision: { headerVersion: 8, bodyVersion: 4 }, sharerName: 'Nora',
+                    ...(destination === 'cloud' ? { cloudDestination: CLOUD_DESTINATION } : {}),
+                });
+            });
+        } finally {
+            await screen.unmount();
+            await disconnect?.();
+            await disposeDesign();
+            publish.mockRestore();
+            host.previewAssociationReads = null;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
+    it('keeps saying that the link is behind until its copy holds the question', async () => {
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const previewId = 'design-preview';
+        const work = JSON.stringify({ v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] });
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden', reviewQuestion: 'Which photo?' }, body: work };
+        host.documentVersion = 7;
+        host.documentBodyVersion = 4;
+        await publishHomePreview(previewId, 'wf-1', { kind: 'design_preview.v1', title: 'Garden', frozenAt: 1, sourceVersion: 4 }, work);
+        host.publicShare = { ...host.publicShare!, commentMode: 'open' };
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const behind = t('shareSheet.album.questionBehind');
+        const sees = (can: 'answer' | 'write') => t('shareSheet.album.sees', { count: 3, fromYou: false, link: true, can });
+        const screen = await renderScreen(<DocumentShareSheet scope={scope} artifactId="wf-1" kind="design_work.v1"
+            revision={{ headerVersion: 7, bodyVersion: 4 }} designAlbum={{ photoCount: 3, reviewQuestion: 'Which photo?' }} />);
+        try {
+            // The question was saved in an earlier visit of this window.
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(behind));
+            expect(screen.getTextContent()).toContain(sees('write'));
+            let refused = 0;
+            host.repositoryStoreRoute = request => request.method === 'POST' && request.path === `/v1/artifacts/${previewId}`
+                ? (refused += 1, Response.json({ error: 'internal' }, { status: 500 })) : undefined;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await waitForHomeGovernance(() => {
+                expect(refused).toBeGreaterThan(0);
+                expect(screen.findByTestId('document-share-public-link-update-preview')?.props.disabled).toBe(false);
+            });
+            expect(screen.getTextContent()).toContain(behind);
+            host.repositoryStoreRoute = null;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain(behind));
+            expect(screen.getTextContent()).toContain(sees('answer'));
+            expect(decodePlainArtifactStoredContent(host.workflowPublications.get(previewId)!.header)).toMatchObject({ reviewQuestion: 'Which photo?' });
+        } finally {
+            host.repositoryStoreRoute = null;
+            await screen.unmount();
+            await disposeDesign();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+        }
+    });
+
     it('sends the stored Design source when replacing its Home preview link', async () => {
         const sourceId = 'wf-1';
         const previewId = 'design-preview';
         host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
-        const preview = { header: { kind: 'design_preview.v1', title: 'Garden' }, body: '{}' };
-        host.workflowPublications.set(previewId, { ...storedArtifact(previewId, preview), access: 'owner',
-            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
-        const { manifest } = await import('@happier-dev/plugins-design');
-        const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
-        if (!contribution) throw new Error('Missing Design Preview collection declaration');
-        const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
-        const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, workArtifactId: sourceId },
-            isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
-            material: null, randomBytes: length => new Uint8Array(length) });
-        if (row.status !== 'encoded') throw new Error(row.reason);
-        host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
-        host.previewAssociationReads = 0;
-        host.publicShare = { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
-            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
-            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        await publishHomePreview(previewId, sourceId, { kind: 'design_preview.v1', title: 'Garden' });
         let disposeDesign: (() => Promise<void>) | undefined;
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {

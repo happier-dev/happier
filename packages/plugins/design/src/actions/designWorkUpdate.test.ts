@@ -68,6 +68,19 @@ it.each([false, true])('links and unlinks while keeping the exact body revision 
     expect(work.bytesOpened()).toBe(0);
 });
 
+it.each([false, true])('saves, replaces and removes the album question without changing the Work body (packed: %s)', async packed => {
+    const header = { kind: 'design_work.v1', title: 'Untitled design' };
+    const work = home(header, packed);
+    await work.update({ reviewQuestion: 'Which photo would you take again?' });
+    expect(work.header()).toEqual({ ...header, reviewQuestion: 'Which photo would you take again?' });
+    await work.update({ reviewQuestion: 'Which photo should go first?' });
+    expect(work.header()).toEqual({ ...header, reviewQuestion: 'Which photo should go first?' });
+    await work.update({ reviewQuestion: '' });
+    expect(work.header()).toEqual(header);
+    expect(work.revision()).toEqual({ headerVersion: 4, bodyVersion: 1 });
+    expect(work.bytesOpened()).toBe(0);
+});
+
 it('preserves a rejection from the Artifact Action when linking a Design to a Project', async () => {
     const rejection = new PluginError('access_denied', 'This Artifact cannot be updated.');
     const header = { kind: 'design_work.v1', title: 'Untitled design' };

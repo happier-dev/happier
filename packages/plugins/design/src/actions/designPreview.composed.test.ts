@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { z } from 'zod/v4';
 import { computeSha256HexDigest, definePlugin, type JsonValue } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1, type ActionsService, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
@@ -12,6 +13,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@
 
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
+import { createArtifactPublicLinkActionsV1 } from '../../../../protocol/src/actions/executor/artifactPublicLinkActions.js';
 import { createActionExecuteFailureError } from '../../../../protocol/src/actions/actionExecutionResult.js';
 import { createWorktreeReadTransferHost } from '../../../../../apps/cli/src/transfers/worktreeReadTransfer';
 import { TransferSessionStore } from '../../../../transfers/src/node/transferSessionStore.js';
@@ -74,6 +76,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const bytes = packaged ? encodeDesignPackageV1({ snapshot, assets: [image, unusedImage, font, unusedFont], fontFaces }) : undefined;
     let workRevision = expectedRevision;
     let workTitle = 'Review';
+    let workHeader: typeof sourceHeader & { reviewQuestion?: string } = sourceHeader;
     const associations = new Map<string, import('@happier-dev/plugin-sdk').JsonValue>();
     const created = new Map<string, { header: Record<string, unknown>; body: string | Uint8Array; revision: typeof previewRevision }>();
     // Artifact persistence and binary transfer are the system boundary. The manifest and account Action are real.
@@ -161,7 +164,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
                 if (bytes) options?.artifactBinaryTransfer?.opened?.(artifactId, encodeDesignPackageV1({
                     snapshot: nextSnapshot, assets: [image, unusedImage, font, unusedFont], fontFaces,
                 }));
-                return { artifact: { artifactId, access, header: sourceHeader, revision: workRevision,
+                return { artifact: { artifactId, access, header: workHeader, revision: workRevision,
                     body: bytes ? { mime: DESIGN_PACKAGE_MIME_V1 } : nextSnapshot } };
             }
             if (id === 'artifact.create' || id === 'artifact.update') {
@@ -203,6 +206,7 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, storage } });
     return { kit, actions, created, associations, snapshot,
         counts: () => ({ artifactListCalls, artifactHeadersRead, collectionGetCalls, collectionQueryCalls }),
+        setSourceQuestion(reviewQuestion: string) { workHeader = { ...sourceHeader, reviewQuestion }; },
         resetCounts() { artifactListCalls = 0; artifactHeadersRead = 0; collectionGetCalls = 0; collectionQueryCalls = 0; },
         goOffline() { offline = true; }, allowRepoSave() {
         remoteState = { manifestHash: 'b'.repeat(64), files: {} };
@@ -211,6 +215,28 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
         workRevision = { ...expectedRevision, bodyVersion: expectedRevision.bodyVersion + 1 };
     } };
 }
+
+it('opens an existing Work and lists its preview when their Artifact headers carry review details', async () => {
+    const { kit, created, associations, snapshot } = await setup();
+    try {
+        const reviewQuestion = 'Which of these photos would you print?';
+        const workHeader = { ...sourceHeader, reviewQuestion };
+        const previewId = 'photo-review';
+        const previewHeader = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Private photo review',
+            reviewQuestion, sharerName: 'Nora Photographer' };
+        created.set(ref.artifactId, { header: workHeader, body: snapshot, revision: expectedRevision });
+        created.set(previewId, { header: previewHeader, body: snapshot, revision: previewRevision });
+        associations.set(previewId, { id: previewId, workArtifactId: ref.artifactId });
+        const caller = { accountScope, surface: 'ui' } as const;
+
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.read, { ref }, caller)).resolves.toMatchObject({
+            artifactId: ref.artifactId, header: workHeader, revision: expectedRevision, work: { roots: ['frame'] },
+        });
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
+            previews: [{ artifactId: previewId, frozenAt: 2 }],
+        });
+    } finally { await kit.dispose(); }
+});
 
 it('keeps the photo delivery on an untouched refresh and switches to embedded on the same preview', async () => {
     const { kit, created } = await setup({ packaged: true });
@@ -235,7 +261,8 @@ it('keeps the photo delivery on an untouched refresh and switches to embedded on
 });
 
 it('freezes the next Work version for a different Account to adopt while keeping the link snapshot', async () => {
-    const { kit, created, associations, nextVersion } = await setup({ packaged: true });
+    const { kit, created, associations, nextVersion, setSourceQuestion } = await setup({ packaged: true });
+    setSourceQuestion('A question kept with the Design');
     const caller = { accountScope, surface: 'ui' } as const;
     await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller);
     const [existingId, before] = [...created.entries()][0]!;
@@ -243,7 +270,7 @@ it('freezes the next Work version for a different Account to adopt while keeping
     const originalLinkBytes = before.body.slice();
 
     const first = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
-    expect(first).toHaveProperty('version', '4');
+    expect(first).toEqual({ name: 'Checkout', version: '4', contentBase64: encodeBase64(originalLinkBytes) });
     expect(first).toHaveProperty('contentBase64', encodeBase64(originalLinkBytes));
     nextVersion();
     const latest = await kit.invokeAction(DESIGN_ACTION_IDS.previewFreeze, { ref }, caller);
@@ -271,11 +298,24 @@ it('freezes the next Work version for a different Account to adopt while keeping
         ref: { serverId: accountScope.serverId, artifactId: copy.artifactId },
     }, readerCaller)).resolves.toMatchObject({ work: { nodes: { frame: { title: 'Latest review' } } } });
     expect(artifact.header).toMatchObject({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, storeLineage: { source } });
+    expect(artifact.header).not.toHaveProperty('reviewQuestion');
+    expect(artifact.header).not.toHaveProperty('sharerName');
     expect(artifact.body).toEqual(decodeBase64(contentBase64));
     if (typeof artifact.body === 'string') throw new Error('Expected the adopted package');
     expect(JSON.parse(decodeDesignPackageV1(artifact.body).snapshot)).toMatchObject({
         nodes: { frame: { title: 'Latest review' } },
     });
+});
+
+it('does not carry the source question when another Account duplicates a Design', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ access: 'view' });
+    setSourceQuestion('A question kept with the Design');
+    try {
+        await kit.invokeAction(DESIGN_ACTION_IDS.duplicate, { ref, destination: 'personal', title: 'My copy' },
+            { accountScope, surface: 'ui' });
+        const [copy] = created.values();
+        expect(copy?.header).toEqual({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'My copy' });
+    } finally { await kit.dispose(); }
 });
 
 it('freezes a checkout Work at its save basis without creating a Home preview', async () => {
@@ -388,12 +428,13 @@ it('preserves repo conflicts and routes an edit from its own admitted read', asy
 it('publishes the admitted checkout into the requester’s Preview and keeps its provenance private', async () => {
     const { kit, created, associations } = await setup({ repo: true, denied: true });
     try {
-        const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis }, { accountScope, surface: 'ui' });
+        const result = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref: repoRef, repoSaveBasis, sharerName: 'Nora' }, { accountScope, surface: 'ui' });
         const [[previewId, opened]] = [...created.entries()];
         expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId },
             frozen: { at: opened.header.frozenAt } });
         expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', sharerName: 'Nora',
+            unsplashPhotoDelivery: 'embedded', frozenAt: expect.any(Number) });
         for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
             expect(JSON.stringify(opened)).not.toContain(value);
         }
@@ -899,6 +940,57 @@ it('stamps a copy frozen before copies carried their facts, then keeps that stam
     } finally { await kit.dispose(); }
 });
 
+it('gives readers from before the question a copy, a list and link facts they accept', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    // What an App or a Design page released before the question reads from a list of previews.
+    const earlierList = z.object({ previews: z.array(z.object({ artifactId: z.string().min(1), frozenAt: z.number().int().nonnegative() })) });
+    try {
+        setSourceQuestion('Which photo would you take again?');
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, sharerName: 'Nora' }, caller) as { ref: typeof ref };
+        const { artifactId } = published.ref;
+        const copy = created.get(artifactId)!;
+        expect(copy.header).toMatchObject({ reviewQuestion: 'Which photo would you take again?', sharerName: 'Nora' });
+
+        const listed = await kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller);
+        expect(listed).toMatchObject({ previews: [{ artifactId, question: { text: 'Which photo would you take again?', at: copy.header.frozenAt } }] });
+        expect(earlierList.parse(listed)).toEqual({ previews: [{ artifactId, frozenAt: expect.any(Number) }] });
+
+        // The link Action's answer is strict on both sides, so an unknown field there would refuse the whole answer.
+        const links = createArtifactPublicLinkActionsV1({
+            read: async () => ({ artifactId, access: 'owner', header: copy.header, encryptionMode: 'plain', dataKey: null, revision: copy.revision }),
+            randomBytes: length => new Uint8Array(length), request: async () => ({ publicShares: [] }),
+        });
+        await expect(links({ actionId: 'artifact.public_link.list', input: { artifactId } })).resolves.toEqual({
+            publicShares: [], unsplashPhotoDelivery: 'embedded',
+            frozen: { at: copy.header.frozenAt, version: expectedRevision.bodyVersion },
+        });
+        const refreshed = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller) as Record<string, unknown>;
+        expect(refreshed.frozen).toEqual({ at: copy.header.frozenAt, version: expectedRevision.bodyVersion });
+    } finally { await kit.dispose(); }
+});
+
+it('refreshes the saved question without losing the publisher name when the scene did not change', async () => {
+    const { kit, created, setSourceQuestion } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    try {
+        setSourceQuestion('Which photo would you take again?');
+        const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, sharerName: 'Nora' }, caller) as { ref: typeof ref };
+        const copy = () => created.get(published.ref.artifactId)!;
+        expect(copy().header).toMatchObject({ reviewQuestion: 'Which photo would you take again?', sharerName: 'Nora' });
+        const before = copy();
+        setSourceQuestion('Which photo should go first?');
+        await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller))
+            .resolves.toMatchObject({ reviewQuestion: 'Which photo should go first?' });
+        expect(copy().header).toMatchObject({ reviewQuestion: 'Which photo should go first?', sharerName: 'Nora' });
+        expect(copy().body).toEqual(before.body);
+        setSourceQuestion('');
+        await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { existingPreviewRef: published.ref }, caller);
+        expect(copy().header).not.toHaveProperty('reviewQuestion');
+        expect(copy().header).toHaveProperty('sharerName', 'Nora');
+    } finally { await kit.dispose(); }
+});
+
 it('reads only the selected Work’s Preview headers even when the Account inventory grows', async () => {
     const { kit, created, associations, counts, resetCounts } = await setup();
     const caller = { accountScope, surface: 'ui' } as const;
@@ -954,7 +1046,7 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
     const releasePreview = Promise.withResolvers<void>();
     const reads: string[] = [];
     let heldPreview: string | undefined;
-    const { kit, created, associations, nextVersion } = await setup({ packaged: true,
+    const { kit, created, associations, nextVersion, setSourceQuestion } = await setup({ packaged: true,
         refreshCloud: async () => ({ publicShare: { id: 'captured-share' },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 } }),
         onArtifactRead(artifactId) {
@@ -970,14 +1062,17 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
     const cloudDestination = { endpoint: 'https://cloud.example.test', serverIdentityId: 'srv_4luMRDbZRe1sLam081BDhxUa5LuzbXf3', accountId: 'cloud-account' };
     try {
         const home = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision }, caller) as { ref: typeof ref };
-        const cloud = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination }, caller) as { ref: typeof ref };
+        setSourceQuestion('Which Cloud photo would you frame?');
+        const cloud = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, { ref, expectedRevision, cloudDestination, sharerName: 'Nora' }, caller) as { ref: typeof ref };
         expect(cloud.ref.artifactId).not.toBe(home.ref.artifactId);
         expect(associations.get(cloud.ref.artifactId)).toMatchObject({ workArtifactId: ref.artifactId, cloudDestination });
         const beforeCloud = created.get(cloud.ref.artifactId);
+        expect(beforeCloud?.header).toMatchObject({ reviewQuestion: 'Which Cloud photo would you frame?', sharerName: 'Nora' });
         const beforeHome = created.get(home.ref.artifactId);
 
         const basis = { existingPreviewRef: cloud.ref };
         nextVersion();
+        setSourceQuestion('Which Cloud photo would you retake?');
         reads.length = 0;
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, basis, caller)).rejects.toMatchObject({ code: 'design_preview_source_unavailable' });
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
@@ -991,6 +1086,7 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         const finished = expect(refresh).resolves.toEqual({
             ref: cloud.ref, revision: { headerVersion: 2, bodyVersion: 2 },
             publishedVersion: { kind: 'cloud', bodyVersion: 9 }, frozen: { at: 4, version: 2 },
+            reviewQuestion: 'Which Cloud photo would you retake?',
         });
         await Promise.race([previewReadStarted.promise, finished]);
         const readsWhilePreviewWasHeld = [...reads];
@@ -998,13 +1094,15 @@ it('keeps a Cloud publication bound to its destination Account alongside existin
         await finished;
         expect(readsWhilePreviewWasHeld.sort()).toEqual([cloud.ref.artifactId, ref.artifactId].sort());
         expect(reads).toHaveLength(2);
-        const updated = created.get(cloud.ref.artifactId)!.body;
-        expect(JSON.parse(typeof updated === 'string' ? updated : decodeDesignPackageV1(updated).snapshot))
+        const updated = created.get(cloud.ref.artifactId)!;
+        expect(updated.header).toMatchObject({ reviewQuestion: 'Which Cloud photo would you retake?', sharerName: 'Nora' });
+        expect(JSON.parse(typeof updated.body === 'string' ? updated.body : decodeDesignPackageV1(updated.body).snapshot))
             .toMatchObject({ nodes: { frame: { title: 'Latest review' } } });
         expect(created.get(home.ref.artifactId)).toEqual(beforeHome);
         await expect(kit.invokeAction(DESIGN_ACTION_IDS.previewList, { ref }, caller)).resolves.toEqual({
             previews: [{ artifactId: home.ref.artifactId, frozenAt: 1 }],
-            cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination }],
+            cloudPreviews: [{ artifactId: cloud.ref.artifactId, cloudDestination,
+                question: { text: 'Which Cloud photo would you retake?', at: updated.header.frozenAt } }],
         });
     } finally {
         releasePreview.resolve();

@@ -146,6 +146,8 @@ export function createDocumentShareAdapter(input: Readonly<{
     artifactId: string;
     kind: DocumentShareKind;
     readersComment?: boolean;
+    /** A set of photos: whoever views it ticks and answers, so its row says so. */
+    photoSet?: boolean;
     description?: string;
     grants: readonly ArtifactAccessGrantRowV1[];
     grantRows?: readonly ShareGrantRowModel[];
@@ -167,7 +169,8 @@ export function createDocumentShareAdapter(input: Readonly<{
                 : grant.acceptedVersions.map(report => t('botTemplates.acceptedVersionReport', report))]))
         : null;
     const readiness = new Map(input.grants.map(grant => [sharePrincipalKey(grant.principal), grant.readiness]));
-    const view = documentLevel(input.artifactId, input.kind, 'view', input.readersComment);
+    const viewLevel = documentLevel(input.artifactId, input.kind, 'view', input.readersComment);
+    const view = input.photoSet ? { ...viewLevel, label: t('shareSheet.documents.levels.canComment') } : viewLevel;
     const viewOnly = documentShareOffersOnlyView(input.kind);
     const hasGrantDetails = versionReports !== null || input.grantRows?.some(row =>
         row.operation.kind === 'error' && 'actionFailure' in row.operation.error && row.operation.error.actionFailure !== undefined);

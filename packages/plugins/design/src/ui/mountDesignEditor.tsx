@@ -9,17 +9,17 @@ import type { PluginUiOpenResourceAnchorV1 } from '@happier-dev/plugin-sdk/proto
 import type { ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-import { DesignLintResultV1Schema, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { DesignLintResultV1Schema, buildDiscussionPublicReviewDisplayV1, decodeBase64, encodeBase64, pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { buildQualifiedPluginContributionKey, computeSha256HexDigest, isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from '@happier-dev/plugin-sdk/actions';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiContextEnrichmentV1, PluginUiHostApi, PluginUiActionExecutionOptions, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { ArtifactActionOutputSchemasV1, ArtifactHistoryWritersV1Schema, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
+import { ArtifactAccessActionOutputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactHistoryWritersV1Schema, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ArtifactRevisionV1Schema, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, PublicShareReviewOwnerOpenedCommentsV1Schema,
   type ArtifactRevisionV1, type CanvasNodeRefV1, type readArtifactRevisionDisplayAuthorV1 } from '@happier-dev/plugin-sdk/resources';
 import { DiscussionDetailsResultV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionPostResultV1Schema,
-  DiscussionReadResultV1Schema, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
+  DiscussionReadResultV1Schema, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 
 import { CanvasEditDecisionInputV1Schema, DocEditDecisionResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
@@ -30,7 +30,7 @@ import { designBuiltName } from './built/DesignBuiltSwitch.js';
 import { createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
-import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
+import { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from '../actions/designPreviewContracts.js';
 import type { DesignSystemFontSource } from './editor/DesignFontPicker.js';
 import { listDesignArtifacts, readDesignSystemDocument, readListedDesignSystem, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
@@ -95,6 +95,7 @@ import type { DesignInsertSources, DesignInsertTemplate, DesignInsertTemplateWor
 import type { DesignBulkRow, DesignParameterValue } from './editor/designBulkRows.js';
 import { isDesignTokenNameAvailable, type WriteDesignTokens } from './editor/designEditorParts.js';
 import { DesignPhotosPage } from './editor/DesignPhotosPage.js';
+import type { DesignAlbumAnswer } from './editor/DesignPhotosAskPage.js';
 import { designFrameViewports, designViewports, designWorkWithEffectiveViewports, readDesignReviewAlbum, type DesignFramePlacement } from './editor/designWorkProjection.js';
 import {
   buildDesignCommentParts,
@@ -172,6 +173,8 @@ export type DesignArtifactEditorOpened = Readonly<{
   storageMode?: 'plain' | 'e2ee';
   savedBy?: ReturnType<typeof readArtifactRevisionDisplayAuthorV1>;
   title: string;
+  reviewQuestion?: string;
+  ownerDisplayName?: string;
   /** The Project the Work is linked to (`header.projectKey`); absent for a Work linked to none. */
   projectKey?: string;
   work: DesignWorkV1;
@@ -224,13 +227,13 @@ export type DesignEditorMountInput = Readonly<{
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string, action?: Readonly<{ label?: string; run(): Promise<void> }>, busy?: boolean) => void;
   presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
-  openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis'] }, anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
+  openRepoShare?(source: { ref: DesignRepoRef; name: string; repoSaveBasis: DesignRepoEditorOpened['repoSaveBasis']; photoCount?: number }, anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
   openWork?(artifactId: string): Promise<void>;
   onStoreReplace?(): void;
   /** This person may delete a saved build. */
   mayDeleteBuilt?: boolean;
-  openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1): Promise<void>;
+  openWorkShare?(anchor?: PluginUiOpenResourceAnchorV1, photoCount?: number): Promise<void>;
   openSourceControl?(): Promise<void>;
   repoProjectName?: string;
   repoMachineName?: string;
@@ -441,6 +444,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let repoTokenModes = 'ref' in opened ? opened.repoTokenModes : undefined;
   let breakpointProjection = input.opened.breakpointProjection;
   let canEdit = input.opened.canEdit ?? input.canEdit ?? false;
+  let reviewQuestion = 'artifactId' in opened ? opened.reviewQuestion : undefined;
+  let ownerDisplayName = 'artifactId' in opened ? opened.ownerDisplayName : undefined;
   let title = input.opened.title;
   let draftTitle: { value: string } | undefined;
   let projectKey = 'artifactId' in opened ? opened.projectKey : undefined;
@@ -454,6 +459,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   // Whoever drops photos onto the canvas stays there until the Design is opened again.
   let photosOpen = input.opensPhotos === true && readDesignReviewAlbum(work) !== undefined;
   let sharePressed = false;
+  let albumReader: string | undefined;
+  let albumPeople: readonly Readonly<{ id: string; name: string }>[] = [];
   const resolveAsset = designImageResolver(() => media?.assets);
   const readFonts = (source = media) => source?.fontFaces.flatMap(face => {
     const asset = source.assets.get(face.assetId);
@@ -541,7 +548,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const { repoBuildHistory: builtHistory } = input;
   /** The Session input that starts the proposal discussion for this Built observation. */
   let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; inputId: string }> | undefined;
-  function listenOnEditorWindow(event: 'online' | 'focus', callback: () => void) {
+  function listenOnEditorWindow<TEvent extends 'online' | 'focus' | 'pointerover'>(event: TEvent, callback: (event: WindowEventMap[TEvent]) => void) {
     const target = input.element.ownerDocument.defaultView;
     if (!target || observationSignal.aborted) return;
     target.addEventListener(event, callback);
@@ -594,6 +601,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   // Guest comments on all associated preview links of this Work: read when the comment list opens and after the owner acts on one.
   type LinkReview = Readonly<{ link: DesignLinkReviewLink; comments: readonly DesignLinkReviewComment[]; discussionId?: string }>;
   let linkReview: readonly LinkReview[] = [];
+  /** What the copy behind each link asks about its photos. */
+  let linkQuestions: readonly string[] = [];
   let linkReviewRead = false;
   let linkReviewReading = false;
   let linkReviewInvalidated = false;
@@ -606,10 +615,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let previousLinkReviewActiveIds: ReadonlySet<string> = new Set();
   const hasMorePreviousLinkReviews = () => [...previousLinkReviewNextByArtifact.values()].some((next) => next !== null);
   const linkReviewDemand = !input.frozenPreview && !input.readOnly ? { openLinkReview } : {};
-  function currentDiscussionDemand() {
+  function currentDiscussionDemand(includeLinkReview = true) {
+    const linkDemand = includeLinkReview ? linkReviewDemand : {};
     const hasMore = hasMorePreviousLinkReviews();
     const previousLinkReviews =
-      linkReviewDemand.openLinkReview &&
+      linkDemand.openLinkReview &&
       (input.fetchPublicReviewDiscussions || previousLinkReviewEntries.length > 0 || previousLinkReviewLoading || previousLinkReviewError)
         ? {
             entries: previousLinkReviewEntries,
@@ -637,9 +647,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ...(input.selfAccountId && input.expressionHost?.mutateDiscussionReaction && !input.frozenPreview
         && (artifact || linkReview.some(review => review.discussionId)) ? { changeReaction } : {}),
       ...(cursors[discussionState] && !loadingPage ? { loadMore: loadMoreDiscussions } : {}),
-      ...linkReviewDemand,
-      counted: !cursors.active && (!linkReviewDemand.openLinkReview || linkReviewRead),
-      resolvedCounted: cursors.archived === null && (!linkReviewDemand.openLinkReview || linkReviewRead),
+      ...linkDemand,
+      counted: !cursors.active && (!linkDemand.openLinkReview || linkReviewRead),
+      resolvedCounted: cursors.archived === null && (!linkDemand.openLinkReview || linkReviewRead),
       ...(previousLinkReviews ? { previousLinkReviews } : {}),
     };
   }
@@ -1155,21 +1165,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const { previews, cloudPreviews = [] } = DesignPreviewListResultSchema.parse(
       await input.executeAction(DESIGN_ACTION_IDS.previewList, { ref: workRef }, { signal }),
     );
-    const publications: Omit<DesignLinkReviewLink, 'shareId'>[] = [...previews, ...cloudPreviews]
-      .map(({ artifactId, ...preview }) => ({ artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) }));
+    const publications = [...previews, ...cloudPreviews].map(preview => {
+      const address: Omit<DesignLinkReviewLink, 'shareId'> = { artifactId: preview.artifactId, ...('cloudDestination' in preview ? { cloudDestination: preview.cloudDestination } : {}) };
+      return { preview, address };
+    });
     const previewArtifactIds = previews.map(({ artifactId }) => artifactId);
     type PublicationOutcome =
-      | { kind: 'ok'; entries: { link: DesignLinkReviewLink; comments: DesignLinkReviewComment[]; observedDiscussionId: string | undefined }[] }
+      | { kind: 'ok'; entries: { link: DesignLinkReviewLink; comments: DesignLinkReviewComment[]; observedDiscussionId: string | undefined; question: string }[] }
       | { kind: 'cloud_failure'; cause: unknown };
-    const outcomes = await Promise.all(publications.map(async (publication): Promise<PublicationOutcome> => {
+    const outcomes = await Promise.all(publications.map(async ({ preview, address: publication }): Promise<PublicationOutcome> => {
       try {
-        const { publicShares } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
+        const { publicShares, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.list'].parse(
           await input.executeAction('artifact.public_link.list', publication, { signal }));
         if (signal.aborted) return { kind: 'ok', entries: [] };
         const entries = await Promise.all(publicShares.map(async (share) => {
           const link: DesignLinkReviewLink = { ...publication, shareId: share.id };
           const { comments, observedDiscussionId } = await readLinkReviewComments(link, signal);
-          return { link, comments, observedDiscussionId };
+          return { link, comments, observedDiscussionId, question: readDesignPreviewLinkQuestion(preview, frozen) };
         }));
         return { kind: 'ok', entries };
       } catch (cause) {
@@ -1178,6 +1190,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
     }));
     const reviews: LinkReview[] = [];
+    const questions: string[] = [];
     const activeDiscussions = new Map<string, DesignLinkReviewLink>();
     let cloudFailure: { cause: unknown } | undefined;
     for (const outcome of outcomes) {
@@ -1185,14 +1198,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         cloudFailure ??= { cause: outcome.cause };
         continue;
       }
-      for (const { link, comments, observedDiscussionId } of outcome.entries) {
+      for (const { link, comments, observedDiscussionId, question } of outcome.entries) {
+        questions.push(question);
         if (observedDiscussionId) activeDiscussions.set(observedDiscussionId, link);
         if (!link.cloudDestination || comments.length) {
           reviews.push({ link, comments, ...(observedDiscussionId ? { discussionId: observedDiscussionId } : {}) });
         }
       }
     }
-    return { previewArtifactIds, reviews, activeDiscussions, cloudFailure };
+    return { previewArtifactIds, reviews, questions, activeDiscussions, cloudFailure };
   }
 
   function watchLinkReviews(active: ReadonlyMap<string, DesignLinkReviewLink>) {
@@ -1342,9 +1356,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!root || input.signal.aborted) return;
     if (linkReviewReading) { linkReviewInvalidated = true; return; }
     linkReviewReading = true;
-    void readLinkReview().then(({ previewArtifactIds, reviews, activeDiscussions, cloudFailure }) => {
+    void readLinkReview().then(({ previewArtifactIds, reviews, questions, activeDiscussions, cloudFailure }) => {
       if (!root || input.signal.aborted) return;
       linkReview = reviews;
+      linkQuestions = questions;
       linkReviewRead = !cloudFailure;
       previousLinkReviewArtifactIds = previewArtifactIds;
       previousLinkReviewActiveIds = new Set(activeDiscussions.keys());
@@ -1383,11 +1398,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     | { kind: 'discussion'; key: string; action: ReturnType<typeof prepareDesignComment> }
     | { kind: 'link'; key: string; action: Promise<JsonValue> };
   const preparedPosts = new Map<string, PreparedPost>();
-  async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput, localId: string): Promise<JsonValue> {
-    // Guests see the name a reply carries; the owner's profile name, else "Owner".
+  async function readReviewDisplayName(fallback: string): Promise<string> {
     const profile = await input.executeAction('account.profile.get', {}, options);
-    const name = !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
-      ? profile.name.trim() : say('plugins.design.ui.owner', 'Owner');
+    return !isPluginActionApprovalRequestCreated(profile) && isRecord(profile) && typeof profile.name === 'string' && profile.name.trim()
+      ? profile.name.trim() : fallback;
+  }
+  async function prepareLinkReply(parent: DesignLinkReviewParent, draft: DesignCommentInput, localId: string): Promise<JsonValue> {
+    const name = await readReviewDisplayName(say('plugins.design.ui.owner', 'Owner'));
     const parts = buildDesignCommentParts(draft, localId);
     return {
       artifactId: parent.artifactId, shareId: parent.shareId,
@@ -1549,7 +1566,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   async function comment(target: Readonly<{ frameId: string; nodeId: string }>, draft: DesignCommentInput, parent: unknown, localId: string,
-    itemEncryptionMode: 'plain' | 'e2ee' | undefined, commentTarget?: CanvasNodeRefV1) {
+    itemEncryptionMode: 'plain' | 'e2ee' | undefined, commentTarget?: CanvasDiscussionNoteV1['target'],
+    publicReview?: CanvasDiscussionNoteV1['content']['publicReview']) {
     let itemComment: Parameters<typeof failureText>[4] = 'comment';
     try {
       const slot = commentSlot(target, parent);
@@ -1559,7 +1577,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const committed = target.frameId ? undefined : DiscussionMessageRefV1Schema.safeParse(parent).data;
         const canvas = committed && discussions.get(committed.discussion.discussionId)?.canvas;
         const address = canvas ? { v: 1 as const, ref: canvas.ref, baseRevision: canvas.revision } : commentTarget ?? nodeRef(target);
-        prepared = { kind: 'discussion', key, action: prepareDesignComment(address, draft, parent, input.serverId, localId, itemEncryptionMode) };
+        prepared = { kind: 'discussion', key, action: prepareDesignComment(address, draft, parent, input.serverId, localId, itemEncryptionMode, publicReview) };
         preparedPosts.set(slot, prepared);
       }
       const { action } = prepared;
@@ -1575,7 +1593,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (created && created.serverId !== input.serverId) return;
       if (!root || input.signal.aborted) return { accepted: true };
       if (created) {
-        addDiscussion(created.firstMessage, false, created.discussion.capabilities, created.discussion.encryptionMode);
+        const anchor = created.discussion.anchor;
+        addDiscussion(created.firstMessage, false, created.discussion.capabilities, created.discussion.encryptionMode,
+          anchor?.kind === 'canvas' ? anchor.canvas : undefined);
       } else if (posted.kind === 'reply') applyPostedMessage(posted.post);
       if (preparedPosts.get(slot) === prepared) preparedPosts.delete(slot);
       input.onStatus('');
@@ -1586,6 +1606,40 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return { accepted: false, outcomeUnknown: isDesignCommentOutcomeUnknown(error) };
     }
   }
+  // Everybody but the owner answers a set of photos, whether they may change it or not. The Home takes a comment from every reader.
+  const canAnswerAlbum = () => root !== null && !input.signal.aborted && photosOpen
+    && 'shared' in opened && opened.shared === true;
+  let albumAnswer: Readonly<{
+    key: string;
+    localId: string;
+    review: Promise<NonNullable<CanvasDiscussionNoteV1['content']['publicReview']>>;
+  }> | undefined;
+  const answerAlbum: DesignAlbumAnswer = async (text, selectedPhotos) => {
+    const note = text.trim();
+    if (!artifact || !canAnswerAlbum() || !note) return;
+    const marks = selectedPhotos.map(({ frameId, nodeId }) => ({ frameId, nodeId, x: 0.5, y: 0.5 }));
+    const key = JSON.stringify([note, marks]);
+    const address = { v: 1 as const, ref: artifact.ref, baseRevision: artifact.revision };
+    if (albumAnswer?.key !== key) {
+      albumAnswer = { key, localId: globalThis.crypto.randomUUID(),
+        review: readReviewDisplayName(say('plugins.design.ui.happierMember', 'Happier member'))
+          .then(name => buildDiscussionPublicReviewDisplayV1(name, marks)) };
+    }
+    const submitted = albumAnswer;
+    let review: Awaited<typeof submitted.review>;
+    try {
+      review = await submitted.review;
+    } catch (error) {
+      if (albumAnswer === submitted) albumAnswer = undefined;
+      if (!canAnswerAlbum()) return;
+      await presentActionFailure(error, say('plugins.design.ui.theCommentWasNotPosted', 'The comment was not posted.'));
+      return { accepted: false };
+    }
+    if (!canAnswerAlbum()) return;
+    const result = await comment({ frameId: '', nodeId: '' }, note, undefined, submitted.localId, artifact.storageMode, address, review);
+    if (result?.accepted && albumAnswer === submitted) albumAnswer = undefined;
+    return result;
+  };
   const refinementRecord = {
     kind: buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_WORK_CONTEXT_KIND }),
     id: recordId,
@@ -1946,7 +2000,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       offerSaveRestoredDraft();
       return;
     }
-    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis }, anchor);
+    const photoCount = committed ? readDesignReviewAlbum(committed)?.length : undefined;
+    await input.openRepoShare?.({ ref: repo.ref, name: title, repoSaveBasis: repo.basis, ...(photoCount === undefined ? {} : { photoCount }) }, anchor);
   }
 
   async function commitCheckout() {
@@ -2039,7 +2094,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     ...(input.openWorkShare ? [{ id: 'work', label: say('plugins.design.ui.shareWork', 'Share design'), icon: 'users' as const,
       description: say('plugins.design.ui.invitePeopleToViewOr', 'Invite people to view or edit this live design.'),
       onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(async () => {
-        if (await savedWork({ leaveRetryVisible: true })) await input.openWorkShare!(anchor);
+        const saved = await savedWork({ leaveRetryVisible: true });
+        if (saved) await input.openWorkShare!(anchor, readDesignReviewAlbum(saved.work)?.length);
       })() }] : []),
     ...(input.openRepoShare ? [{ id: 'preview', label: say('plugins.design.ui.publishFrozenPreview', 'Publish frozen preview'), icon: 'link' as const,
       description: say('plugins.design.ui.aReadOnlyLinkPinned', 'A read-only link pinned to this version.'), onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => openRepoShare(anchor))() }] : []),
@@ -3254,16 +3310,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           ));
         }
       : input.editorOptions?.onBack;
-    const photos = photosOpen && editable() ? readDesignReviewAlbum(displayWork) : undefined;
+    const photos = photosOpen ? readDesignReviewAlbum(displayWork) : undefined;
     if (!photos) photosOpen = false;
-    const shareWork = shareChoices.find(({ id }) => id === 'work');
     if (photos) {
-      root?.render(<DesignDiscussionDemand.Provider value={currentDiscussionDemand()}>
-        <DesignPhotosPage title={draftTitle?.value ?? title} work={displayWork} photos={photos} comments={projected.comments} shared={linkReview.length > 0}
+      const editAlbum = editable();
+      const shareWork = editAlbum ? shareChoices.find(({ id }) => id === 'work') : undefined;
+      root?.render(<DesignDiscussionDemand.Provider value={currentDiscussionDemand(editAlbum)}>
+        <DesignPhotosPage title={draftTitle?.value ?? title} work={displayWork} photos={photos}
+          reviewQuestion={reviewQuestion} ownerDisplayName={ownerDisplayName} onAnswer={canAnswerAlbum() ? answerAlbum : undefined}
+          comments={editAlbum ? projected.comments : projected.comments.filter(thread => thread.source !== 'link')}
+          linked={!editAlbum || linkQuestions.length === 0 ? undefined
+            : linkQuestions.every(question => question === (reviewQuestion ?? '')) ? 'current' : 'behind'}
+          sharedWith={editAlbum ? albumPeople : []} reader={albumReader}
           resolveAsset={resolveAsset} fonts={fonts} appearance={input.appearance} phone={appearance?.phone === true} headerEndInsetPx={appearance?.headerEndInsetPx}
           uiContext={photosContext} onBack={onBack && (() => { void closeAfterSaves(onBack); })}
           onShare={shareWork && (anchor => { sharePressed = true; shareWork.onSelect(anchor); })}
-          onEdit={() => { photosOpen = false; render(); }} />
+          onEdit={editAlbum ? () => { photosOpen = false; render(); } : undefined} />
       </DesignDiscussionDemand.Provider>);
       return;
     }
@@ -3606,6 +3668,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       installMedia(opened.media);
       breakpointProjection = opened.breakpointProjection;
       title = opened.title;
+      reviewQuestion = opened.reviewQuestion;
+      ownerDisplayName = opened.ownerDisplayName;
       projectKey = opened.projectKey;
       displayBasis = undefined;
       canEdit = opened.canEdit ?? canEdit;
@@ -3623,6 +3687,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     adoptArtifactRevision(revision);
     if (isRecord(result.header)) {
       if (typeof result.header.title === 'string') title = result.header.title;
+      reviewQuestion = typeof result.header.reviewQuestion === 'string' ? result.header.reviewQuestion : undefined;
       projectKey = typeof result.header.projectKey === 'string' ? result.header.projectKey : undefined;
     }
   }
@@ -5245,11 +5310,34 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     else if (edits?.length) restoreWaitingEdits(edits);
   });
   // The Share window belongs to the host and doesn't say what it changed.
-  if (photosOpen) listenOnEditorWindow('focus', () => {
-    if (!photosOpen || !sharePressed) return;
-    sharePressed = false;
-    openLinkReview();
-  });
+  if (photosOpen) {
+    const readAlbumPeople = async () => {
+      if (!artifact || !editable()) return;
+      const roster = ArtifactAccessActionOutputSchemasV1['artifact.access.grants.list'].safeParse(
+        await input.executeAction('artifact.access.grants.list', { artifactId: artifact.ref.artifactId }, { signal: observationSignal })).data;
+      if (!roster || roster.access !== 'owner' || stopped()) return;
+      albumPeople = roster.grants.flatMap(({ principal, display }) => {
+        const name = display.name ?? display.username;
+        return principal.kind === 'account' && name ? [{ id: principal.accountId, name }] : [];
+      });
+      render();
+    };
+    const readAfterShare = () => {
+      if (!photosOpen || !sharePressed) return;
+      sharePressed = false;
+      openLinkReview();
+      void readAlbumPeople().catch(() => undefined);
+    };
+    listenOnEditorWindow('focus', readAfterShare);
+    // Closing a question the window asked leaves the focus with the host; the pointer comes back all the same.
+    listenOnEditorWindow('pointerover', event => { if (event.relatedTarget === null) readAfterShare(); });
+    if (editable()) void readAlbumPeople().catch(() => undefined);
+    if (canAnswerAlbum()) void readReviewDisplayName('').then(name => {
+      if (!name || stopped()) return;
+      albumReader = name;
+      render();
+    }).catch(() => undefined);
+  }
   const unsubscribeAppearance = input.appearanceSource?.subscribe(() => {
     if (root && !input.signal.aborted) render();
   });

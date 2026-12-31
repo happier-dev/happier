@@ -68,10 +68,11 @@ export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Re
 
 /** One comment, prepared once per draft so that posting it again is the same comment. */
 export function prepareDesignComment(target: CanvasDiscussionNoteV1['target'], draft: DesignCommentInput, parent: unknown,
-  serverId: string, localId: string, itemEncryptionMode?: 'plain' | 'e2ee'): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
+  serverId: string, localId: string, itemEncryptionMode?: 'plain' | 'e2ee',
+  publicReview?: CanvasDiscussionNoteV1['content']['publicReview']): ReturnType<typeof prepareCanvasDiscussionMutationV1> {
   return prepareCanvasDiscussionMutationV1({
     target, localId,
-    content: { v: 1, parts: buildDesignCommentParts(draft, localId) },
+    content: { v: 1, parts: buildDesignCommentParts(draft, localId), ...(publicReview ? { publicReview } : {}) },
     ...(parent ? { parentMessageRef: parent } : itemEncryptionMode ? { expectedItemEncryptionMode: itemEncryptionMode } : {}),
   }, serverId);
 }

@@ -228,6 +228,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         ? <HappierShareSummary host={presentationHost} testID={`${idPrefix}${adapter.namespace}-summary`}
             facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} size="line" /> }))} />
         : null;
+    const summaryLead = peopleComposition && !directoryKind && adapter.summaryLead ? <View style={SUMMARY_LEAD}>{adapter.summaryLead}</View> : null;
     const publish = peopleComposition ? adapter.publishToStore : undefined;
     const publishRow = publish ? <host.NavigationRow icon="store" title={publish.label} subtitle={publish.description}
         testID={`${idPrefix}${adapter.namespace}-publish-to-store`} onPress={publish.onOpen} /> : null;
@@ -255,7 +256,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             loading={inviting} disabled={inviting} /> } : {})}
         autoFocusInputOnWeb={!phone && presentation !== 'inline' && tab === 'people' && !props.hostFieldFirst} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
-        bodyFooter={help || summary ? <>{help}{summary}</> : undefined}
+        bodyFooter={help || summaryLead || summary ? <>{help}{summaryLead}{summary}</> : undefined}
         // A popover has no footer beside Done: its list keeps the note in view below the rows.
         pinnedRow={presentation === 'compact' && adapter.footnote
             ? <View style={[PINNED_NOTE, { borderTopColor: presentationHost.borderColor }]}>
@@ -314,6 +315,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
 const PANE_FILL = { flex: 1, minHeight: 0 } as const;
 const PANE_FIT = { flexShrink: 1, minHeight: 0 } as const;
 const PANE_UNDER_TABS = { paddingTop: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } as const;
+const SUMMARY_LEAD = { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx, paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx } as const;
 const PANE_HIDDEN = { display: 'none' } as const;
 const PINNED_NOTE = { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
     paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;

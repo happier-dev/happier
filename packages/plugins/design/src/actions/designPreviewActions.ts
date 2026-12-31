@@ -36,6 +36,7 @@ const freezeInput = z.union([
 const publishOptions = {
     cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
     cloudShareId: z.string().min(1).optional(),
+    sharerName: z.string().min(1).optional(),
     unsplashPhotoDelivery: z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1).optional(),
 };
 const publishInput = z.union([
@@ -159,8 +160,10 @@ export const designPreviewActions = {
             for (const { artifactId, header, updatedAt } of [...items].sort((left, right) => right.updatedAt - left.updatedAt)) {
                 if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) continue;
                 const destination = matching.get(artifactId);
-                if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination });
-                else homePreviews.push({ artifactId, frozenAt: updatedAt });
+                const { reviewQuestion: text, frozenAt: at } = header;
+                const question = typeof text === 'string' && typeof at === 'number' ? { question: { text, at } } : {};
+                if (destination) cloudPreviews.push({ artifactId, cloudDestination: destination, ...question });
+                else homePreviews.push({ artifactId, frozenAt: updatedAt, ...question });
             }
             return { previews: homePreviews, ...(cloudPreviews.length ? { cloudPreviews } : {}) };
         }, { invokingUi: true }),
@@ -201,7 +204,15 @@ export const designPreviewActions = {
             const { title, sourceVersion } = ownedPreviewSource(basis);
             const unsplashPhotoDelivery = input.unsplashPhotoDelivery
                 ?? (preview && readDesignPreviewPhotoDeliveryV1(preview.artifact.header)) ?? 'embedded';
-            const facts = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery, ...(sourceVersion === undefined ? {} : { sourceVersion }) };
+            const reviewQuestion = 'artifact' in basis ? basis.artifact.header.reviewQuestion : undefined;
+            const previousName = preview?.artifact.header.sharerName;
+            const sharerName = input.sharerName ?? (typeof previousName === 'string' ? previousName : undefined);
+            const asked: { reviewQuestion?: string } = typeof reviewQuestion === 'string' && reviewQuestion.trim() ? { reviewQuestion } : {};
+            const facts = {
+                kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery,
+                ...(sourceVersion === undefined ? {} : { sourceVersion }), ...asked,
+                ...(sharerName === undefined ? {} : { sharerName }),
+            };
             // The copy carries when it was frozen, so a destination serving an older copy reports that copy's facts.
             const header = { ...facts, frozenAt: Date.now() };
             const frozen = { at: header.frozenAt, ...(sourceVersion === undefined ? {} : { version: sourceVersion }) };
@@ -231,7 +242,7 @@ export const designPreviewActions = {
                             artifactId: current.artifactId, shareId: cloudShareId, cloudDestination, refreshContent: true,
                         }, { signal }));
                         if (!publishedVersion) throw new PluginError({ code: 'invalid_action_output' });
-                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}) };
+                        return { ...home, publishedVersion, ...(frozen ? { frozen } : {}), ...asked };
                     } catch (error) {
                         const failure = isPluginError(error) ? error : new PluginError({
                             // Read the nested Action's settlement code separately from its diagnostic cause.
@@ -246,7 +257,7 @@ export const designPreviewActions = {
                         }, { cause: error });
                     }
                 }
-                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at } };
+                return { ...home, frozen: { ...frozen, at: retainedStamp ?? frozen.at }, ...asked };
             }
             const artifactId = globalThis.crypto.randomUUID();
             await sources.put({ id: artifactId, ...('artifact' in basis ? { workArtifactId: basis.artifact.artifactId } : { repo: basis.ref }),

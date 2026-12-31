@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
-import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -81,6 +81,7 @@ export function shareArtifactFrom(scope: ServerAccountScope, target: ShareableAr
         kindLabel: artifactKindLabel(classifyArtifactViewKind(target)), scope,
         name: target.title || t('artifacts.untitled'), linkPath: artifactViewRoute(target.id), ...(anchor ? { anchor } : {}),
         ...(target.revision ? { revision: target.revision } : {}),
+        ...(header.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? { readDesignAlbum: true as const } : {}),
         ...(shown?.bodyVersion !== undefined && shown.body && sharesOneVersion(shown) ? { version: { artifact: shown, body: shown.body,
             bodyVersion: shown.bodyVersion, latest: shown.bodyVersion === target.revision?.bodyVersion } } : {}),
         ...(isArtifactProseDocument(target) ? { readersComment: true } : {}),

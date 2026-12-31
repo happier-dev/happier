@@ -66,7 +66,9 @@ export type ShareSheetAdapter<TRow extends ShareGrantRowModel = ShareGrantRowMod
      * What the people with access get, one short fact each, closing the People tab of a tabbed sheet in place of
      * the leading description. The adapter derives each fact from its own owner; the sheet only draws them.
      */
-    summary?: readonly Readonly<{ icon: 'users' | 'info' | 'image' | 'link' | 'lock' | 'live'; text: string }>[];
+    summary?: readonly Readonly<{ icon: 'users' | 'info' | 'image' | 'link' | 'lock' | 'live' | 'eye'; text: string }>[];
+    /** The domain's own field right above `summary` (a question sent along). */
+    summaryLead?: ReactNode;
     /** Hands the person a copy instead of access. */
     sendCopy?: () => void;
     /** Opens the owner's public Store publication review. */

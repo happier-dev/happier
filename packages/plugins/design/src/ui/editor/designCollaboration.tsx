@@ -60,15 +60,20 @@ const subscribeToStaticSnapshot = () => () => {};
 
 const AVATAR_COLORS = ['#E0567C', '#2BA88A', '#E0862D', '#7C6CF2', '#3D8BD9', '#B5653C'];
 
+/** The two letters and the color that stand for a person without a photo: always the same ones for the same person. */
+export function designFace(id: string, name: string): Readonly<{ initials: string; color: string }> {
+    let hash = 0;
+    for (const char of id) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+    return { initials: name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase(),
+        color: AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]! };
+}
+
 /** People in the room, the viewer excluded; a withdrawn room (access revoked) shows nobody. */
 export function designPresenceViewers(snapshot: DesignPresenceSnapshot, selfAccountId: string | null): readonly DesignPresenceViewer[] {
     if (!snapshot || snapshot.state !== 'active') return [];
     return snapshot.viewers.filter(({ account }) => account.accountId !== selfAccountId).map(({ account, typing }) => {
         const name = account.name || [account.firstName, account.lastName].filter(Boolean).join(' ') || account.username || say('plugins.design.ui.happierMember', 'Happier member');
-        const initials = name.split(/\s+/u).map((part) => part[0] ?? '').join('').slice(0, 2).toUpperCase();
-        let hash = 0;
-        for (const char of account.accountId) hash = (hash * 31 + char.charCodeAt(0)) | 0;
-        return { id: account.accountId, name, initials, color: AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]!, avatarUrl: account.avatarUrl ?? null, typing };
+        return { id: account.accountId, name, ...designFace(account.accountId, name), avatarUrl: account.avatarUrl ?? null, typing };
     });
 }
 

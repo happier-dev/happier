@@ -17,9 +17,12 @@ import { createDocumentShareAdapter, type DocumentShareKind } from './documentSh
 import { useDocumentShareController } from './useDocumentShareController';
 import { Item } from '@/components/ui/lists/Item';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
-import { designRepoPreviewShareSource, designWorkPreviewShareSource, prepareDesignStorePreview, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { designRepoPreviewShareSource, designWorkPreviewShareSource, prepareDesignStorePreview, resolveDesignShareAlbum, saveDesignReviewQuestion, updateDesignPreviewLink, type DesignRepoShareIntent } from './designPreviewShareSubject';
+import { useShareViewerProfile } from '../useShareViewerProfile';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { DocumentPublicLinkSection } from './DocumentPublicLinkSection';
 import { useDocumentSharedFolderSections } from './DocumentSharedFolderSection';
+import { DesignAlbumQuestionField, describeDesignAlbum, type DesignAlbumShare } from './DesignAlbumShare';
 import type { SharedFolderShareRequest } from '../folders/showSharedFolderShareSheet';
 import { DocumentSignedInLinkDetails, useSignedInLinkOperation } from './DocumentSignedInLinkSection';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -48,6 +51,9 @@ export type DocumentShareSheetProps = Readonly<{
     /** The host's existing copy hand-off (for example a workflow's JSON export). */
     onSendCopy?: () => void;
     name?: string;
+    designAlbum?: Readonly<{ photoCount: number; reviewQuestion?: string }>;
+    /** The Artifacts browser opens Share from a listed header, before Design has opened its scene. */
+    readDesignAlbum?: true;
     presentation?: ShareSheetPresentation;
     onRequestClose?: () => void;
     testID?: string;
@@ -124,6 +130,55 @@ function useDocumentStorePublication({ scope, name, artifactId, design, enabled 
     } : undefined;
 }
 
+function useDesignAlbumQuestion(scope: ServerAccountScope, artifactId: string,
+    startingQuestion: string, revision: ArtifactRevisionV1 | undefined) {
+    const [saved, setSaved] = React.useState(startingQuestion);
+    const [error, setError] = React.useState<string | null>(null);
+    const mounted = React.useRef(true);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const current = React.useRef({ question: startingQuestion, revision });
+    const draft = React.useRef(startingQuestion);
+    const setReviewQuestion = React.useCallback((question: string) => { draft.current = question.trim(); }, []);
+    // Leaving the field and pressing Create save at the same moment: one after the other, each on the revision before it.
+    const writing = React.useRef<Promise<unknown>>(Promise.resolve());
+    const store = React.useCallback((isCurrent: () => boolean, fallbackRevision?: ArtifactRevisionV1) => {
+        const next = writing.current.then(async () => {
+            const question = draft.current;
+            const expected = current.current.revision ?? fallbackRevision;
+            if (question === current.current.question) return { ok: true as const, revision: expected, question };
+            if (!expected) return { ok: false as const, code: 'invalid_action_input', reason: 'invalid_action_input' };
+            const outcome = await saveDesignReviewQuestion({ serverId: scope.serverId, accountId: scope.accountId }, artifactId, expected, question, isCurrent);
+            if (!outcome.ok) return outcome;
+            current.current = { question, revision: outcome.revision };
+            setSaved(question);
+            return { ...outcome, question };
+        });
+        writing.current = next.catch(() => undefined);
+        return next;
+    }, [scope.serverId, scope.accountId, artifactId]);
+    const commit = React.useCallback(async () => {
+        const fallback = t('shareSheet.album.notSaved');
+        try {
+            const outcome = await store(() => mounted.current);
+            if (mounted.current) setError(outcome.ok ? null : resolveActionExecutionErrorMessage(
+                { ...outcome, errorCode: outcome.code, error: 'message' in outcome && outcome.message ? outcome.message : outcome.reason }, fallback));
+            return outcome.ok;
+        } catch (failure) {
+            if (mounted.current) setError(resolveActionExecutionErrorMessage(parseActionExecuteFailure(failure), fallback));
+            return false;
+        }
+    }, [store]);
+    const review = React.useMemo(() => ({ draft: () => draft.current, save: store }), [store]);
+    return { question: { saved, error, setReviewQuestion, commit }, review };
+}
+
+function useDesignShareName(profile: Parameters<typeof formatAccountDisplayName>[0] | null, album: boolean) {
+    const sharerName = album && profile ? formatAccountDisplayName(profile) ?? undefined : undefined;
+    const current = React.useRef(sharerName);
+    current.current = sharerName;
+    return { sharerName, readSharerName: React.useCallback(() => current.current, []) };
+}
+
 const DEFAULT_TEST_ID = 'document-share-editor';
 function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ scope: ServerAccountScope }>): React.ReactElement {
     const controller = useDocumentShareController({ artifactId: props.artifactId, kind: props.kind, scope: props.scope,
@@ -145,9 +200,15 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const canManagePublicLink = publicLinkAllowed && canManageLinks;
     const signedInRow = signedInLinkAllowed && canManageLinks;
     const { artifactId, scope } = props;
-    const workSource = React.useMemo(() => workPreview ? designWorkPreviewShareSource(scope, artifactId, props.revision) : undefined,
-        [workPreview, scope.serverId, scope.accountId, artifactId, props.revision]);
-    const workSubject = React.useMemo(() => workSource?.(), [workSource]);
+    const { actions } = controller;
+    const { question, review } = useDesignAlbumQuestion(scope, artifactId, props.designAlbum?.reviewQuestion ?? '', props.revision);
+    const { sharerName, readSharerName } = useDesignShareName(controller.viewerProfile, props.designAlbum !== undefined);
+    const album: DesignAlbumShare | undefined = workPreview && props.designAlbum ? { photoCount: props.designAlbum.photoCount, sharerName, question } : undefined;
+    const workReview = album ? review : undefined;
+    const workSource = React.useMemo(() => workPreview
+        ? designWorkPreviewShareSource(scope, artifactId, props.revision, readSharerName, workReview) : undefined,
+    [workPreview, scope.serverId, scope.accountId, artifactId, props.revision, readSharerName, workReview]);
+    const workLink = React.useMemo(() => workSource?.(), [workSource]);
     const publishToStore = useDocumentStorePublication({
         scope, name: props.name, artifactId, design: workPreview ? artifactId : undefined,
         enabled: getArtifactKindPolicyV1(anonymousKind).storePublishAllowed
@@ -157,11 +218,11 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const showCloudPublishSuggestion = publishToStore && !publishToStore.hasIndex && suggestCloudPublish;
     const linkDestination = useDesignCloudLinkDestination(scope, workPreview && canManagePublicLink);
     const cloud = linkDestination.cloud;
-    const cloudSubject = React.useMemo(() => cloud ? workSource?.(cloud.destination) : undefined, [cloud, workSource]);
+    const cloudWorkLink = React.useMemo(() => cloud ? workSource?.(cloud.destination) : undefined, [cloud, workSource]);
     const cloudSelected = linkDestination.selection === 'cloud';
-    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workSubject,
+    const homeLink = useDocumentPublicLinkController({ artifactId, scope, kind: anonymousKind, subject: workLink?.subject,
         enabled: !cloudSelected && publicLinkAllowed && controller.canLoadPublicLink, canManage: canManagePublicLink });
-    const cloudLink = useDocumentPublicLinkController({ artifactId, scope, subject: cloudSubject, cloud,
+    const cloudLink = useDocumentPublicLinkController({ artifactId, scope, subject: cloudWorkLink?.subject, cloud,
         enabled: cloudSelected && controller.canLoadPublicLink, canManage: cloud !== undefined });
     const publicLink = cloudSelected ? cloudLink : homeLink;
     const signedInLink = useDocumentPublicLinkController({ artifactId, scope, kind: props.kind, audience: 'signed_in',
@@ -170,8 +231,11 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const existingPreviewId = publicLink.publication?.subject.id;
     const existingPreviewShareId = publicLink.publication?.id;
     const updatePreview = anonymousKind === DESIGN_PREVIEW_ARTIFACT_KIND_V1 && canManagePublicLink && existingPreviewId && existingPreviewShareId
-        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
+        ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => {
+            const selected = cloudSelected ? cloudWorkLink : workLink;
+            return selected ? selected.refresh(existingPreviewId, existingPreviewShareId, isCurrent, photoDelivery)
+                : updateDesignPreviewLink(scope, existingPreviewId, isCurrent, photoDelivery);
+        } : undefined;
     const { sections: folderSections, confirmedOutsideSharedFolder } = useDocumentSharedFolderSections({ scope: props.scope, artifactId: props.artifactId, kind: props.kind,
         editable: controller.model.editable, hasInheritedAudience: controller.hasInheritedAudience, onRemovedFromSharedFolder: controller.onRemovedFromSharedFolder, reloadGrants: controller.reloadGrants,
         ...(props.openFolderSharing ? { openFolderSharing: props.openFolderSharing } : {}),
@@ -188,6 +252,7 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         artifactId: props.artifactId,
         kind: props.kind,
         readersComment: props.readersComment,
+        photoSet: album !== undefined,
         description: note ? [props.description, note].filter(Boolean).join('\n') : props.description,
         grants: controller.grants,
         grantRows: controller.model.grants,
@@ -207,6 +272,8 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const audienceFact = t('shareSheet.documents.audience', {
         people: (controller.model.owner ? 1 : 0) + openGrants.length - teamGrants, teams: teamGrants });
     const settled = !controller.loading && !controller.issue;
+    const [onlyGrant] = controller.model.grants;
+    const onlyPerson = controller.model.grants.length === 1 && onlyGrant?.principal.ref.kind === 'account' ? onlyGrant.principal.displayName : undefined;
     // The public link adds everyone who holds it, which no count of people covers. Until it is read, nothing is claimed.
     const destinations = cloud ? [homeLink, cloudLink] : [homeLink];
     const publicLinkOn = canManagePublicLink && destinations.some(link => !link.error && (
@@ -220,6 +287,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
     const accessFact = publicLinkOn ? t(workPreview ? 'shareSheet.documents.guestPreview.emptyBody' : 'shareSheet.documents.anyoneWithPublicLink')
         : directAudienceOnly ? audienceFact : null;
     const shownFolderSections = settled ? folderSections : NO_SECTIONS;
+    // Whoever is added opens the photos at once: the question they were asked is saved first.
+    const sheetActions = !album ? actions : { ...actions,
+        addPrincipal: (principal: Parameters<typeof actions.addPrincipal>[0]) => { void question.commit().then(saved => { if (saved) actions.addPrincipal(principal); }); } };
     const adapter = {
         ...baseAdapter,
         ...(publishToStore ? { publishToStore } : {}),
@@ -267,7 +337,9 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
         // A sheet with people to manage opens on the People composition (and a guest link's tab); grants apply as made.
         ...(canManagePublicLink || signedInRow ? {
             composition: 'people' as const,
+            ...(album && controller.model.editable ? { summaryLead: <DesignAlbumQuestionField question={question} testID="document-share-question" /> } : {}),
             summary: [
+                ...(album ? [{ icon: 'eye' as const, text: describeDesignAlbum(album, { comments: true, name: onlyPerson }) }] : []),
                 { icon: props.description ? 'info' as const : 'live' as const, text: props.description ?? t('shareSheet.documents.summary.live') },
                 ...(note ? [{ icon: props.ownerNote ? 'info' as const : 'image' as const, text: note }] : []),
                 ...(props.sealed ? [{ icon: 'lock' as const, text: t('shareSheet.documents.summary.sealed') }] : []),
@@ -281,13 +353,13 @@ function ScopedDocumentShareSheet(props: DocumentShareSheetProps & Readonly<{ sc
             renderContent: (context: Parameters<NonNullable<typeof baseAdapter.sections>>[0]) => <DocumentPublicLinkSection
                     key={`${publicLink.scopeKey}:${publicLink.publication?.id ?? 'off'}:${publicLink.publication?.updatedAt ?? ''}`}
                     link={publicLink} idPrefix={context.idPrefix} publishCommit={context.publishCommit} kind={anonymousKind} updatePreview={updatePreview}
-                    destination={cloud ? linkDestination : undefined}
+                    album={album} destination={cloud ? linkDestination : undefined}
                     onConnectCloud={workPreview && suggestCloudLinks && !cloud ? connectCloud : undefined} workVersion={workPreview ? props.revision?.bodyVersion : undefined} />,
         } } : {}),
     };
     return <>
         {linkedDocuments.run}
-        <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
+        <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={sheetActions} adapter={adapter}
             resolveLinkPath={path => resolvePublicShareApplicationUrl(path, props.scope.serverId)}
             presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose} testID={props.testID ?? DEFAULT_TEST_ID}
             {...(props.publishHeaderActions ? { publishHeaderActions: props.publishHeaderActions } : {})} />
@@ -308,7 +380,11 @@ type RepoDocumentShareSheetProps = Readonly<{ scope: ServerAccountScope; repo: D
 
 function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareSheetProps): React.ReactElement {
     const enabled = useFeatureEnabled('sharing.public', { scopeKind: 'spawn', serverId: scope.serverId });
-    const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo), [scope, repo]);
+    const profile = useShareViewerProfile(scope);
+    const photoCount = 'photoCount' in repo ? repo.photoCount : undefined;
+    const { sharerName, readSharerName } = useDesignShareName(profile, photoCount !== undefined);
+    const album = photoCount === undefined ? undefined : { photoCount, sharerName };
+    const source = React.useMemo(() => designRepoPreviewShareSource(scope, repo, readSharerName), [scope, repo, readSharerName]);
     const subject = React.useMemo(() => source(), [source]);
     const kind = DESIGN_PREVIEW_ARTIFACT_KIND_V1;
     const publishToStore = useDocumentStorePublication({ scope, name: repo.name, design: repo, enabled: true });
@@ -326,15 +402,32 @@ function RepoDocumentLink({ scope, repo, onRequestClose }: RepoDocumentShareShee
     const existingPreviewShareId = link.publication?.id;
     const updatePreview = previewId && existingPreviewShareId
         ? (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => updateDesignPreviewLink(scope, previewId, isCurrent, photoDelivery,
-            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined) : undefined;
+            cloudSelected && cloud ? { destination: cloud.destination, shareId: existingPreviewShareId } : undefined, sharerName) : undefined;
     return <>
         {publishToStore ? <Item testID="document-share-publish-to-store" title={publishToStore.label}
             subtitle={publishToStore.description} onPress={publishToStore.onOpen} /> : null}
         {enabled ? <DocumentPublicLinkSection key={`${link.scopeKey}:${link.publication?.id ?? 'off'}:${link.publication?.updatedAt ?? ''}`}
-        link={link} kind={kind} idPrefix="" updatePreview={updatePreview}
+        link={link} kind={kind} idPrefix="" updatePreview={updatePreview} album={album}
         destination={cloud ? linkDestination : undefined} onConnectCloud={suggestCloudLinks && !cloud ? connectCloud : undefined} />
             : <Text>{t('shareSheet.documents.errors.unavailable')}</Text>}
     </>;
+}
+
+function ListedDesignWorkShareSheet(props: DocumentShareSheetProps & Readonly<{ scope: ServerAccountScope }>): React.ReactElement | null {
+    const { scope: { serverId, accountId }, artifactId, revision } = props;
+    const [opened, setOpened] = React.useState<Awaited<ReturnType<typeof resolveDesignShareAlbum>>>();
+    React.useEffect(() => {
+        const request = new AbortController();
+        const { signal } = request;
+        const settle = (result: Awaited<ReturnType<typeof resolveDesignShareAlbum>>) => {
+            if (!signal.aborted) setOpened(result);
+        };
+        void resolveDesignShareAlbum({ serverId, accountId }, artifactId, revision, signal).then(settle, () => settle(null));
+        return () => request.abort();
+    }, [serverId, accountId, artifactId, revision]);
+    if (opened === undefined) return null;
+    return <ScopedDocumentShareSheet {...props} revision={opened?.revision ?? revision}
+        designAlbum={opened?.album ?? undefined} />;
 }
 
 function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.ReactElement {
@@ -342,6 +435,8 @@ function ArtifactDocumentShareSheet(props: DocumentShareSheetProps): React.React
     const scope = props.scope ?? activeScope;
     if (scope && props.reviewedSelection) return <ReviewedDocumentShareSheet key={`${scope.serverId}:${scope.accountId}:${props.artifactId}`}
         {...props} scope={scope} reviewedSelection={props.reviewedSelection} />;
+    if (scope && props.readDesignAlbum && !props.designAlbum) return <ListedDesignWorkShareSheet
+        key={`${scope.serverId}:${scope.accountId}:${props.artifactId}:${props.revision?.headerVersion}:${props.revision?.bodyVersion}`} {...props} scope={scope} />;
     if (scope) return <ScopedDocumentShareSheet key={`${scope.serverId}:${scope.accountId}:${props.artifactId}`} {...props} scope={scope} />;
     const adapter = createDocumentShareAdapter({
         artifactId: props.artifactId,

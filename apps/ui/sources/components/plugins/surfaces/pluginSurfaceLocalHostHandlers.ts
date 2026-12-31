@@ -2,6 +2,7 @@ import { router, type Href } from 'expo-router';
 import { PluginUiDeviceStateRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { PortableComposerAttachmentV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { isInternalTaskReferenceV1, readTriageEntryComposerAttachmentRefV1 } from '@happier-dev/triage-protocol/v1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -240,12 +241,16 @@ export function createPluginSurfaceLocalHostHandlers(
                 const { showDocumentShareSheet } = await import('@/components/sharing/documents/showDocumentShareSheet');
                 const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
                 if (retired) return retired;
-                const { kind, title, projectKey } = artifact.data.header;
+                const { kind, title, projectKey, reviewQuestion } = artifact.data.header;
+                const photoCount = 'photoCount' in resource ? resource.photoCount : undefined;
                 showDocumentShareSheet({
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
                     linkPath: artifactResourceRoute(resource),
                     revision: artifact.data.revision,
+                    ...(kind === DESIGN_WORK_ARTIFACT_KIND_V1 && photoCount !== undefined ? { designAlbum: {
+                        photoCount, ...(typeof reviewQuestion === 'string' ? { reviewQuestion } : {}),
+                    } } : {}),
                     ...(projectSourceId ? { projectSourceId } : {}),
                     ...(artifact.data.access === 'owner' && typeof projectKey === 'string' ? { projectKey } : {}),
                     ...(anchor ? { anchor } : {}),

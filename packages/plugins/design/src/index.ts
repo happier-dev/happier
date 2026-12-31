@@ -1,6 +1,6 @@
 export { PLUGIN_MANIFEST, manifest, activate, collectionMigrations } from './manifest.js';
 export { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './actions/designActionIds.js';
-export { DesignPreviewListResultSchema } from './actions/designPreviewContracts.js';
+export { DesignPreviewListResultSchema, readDesignPreviewLinkQuestion } from './actions/designPreviewContracts.js';
 export { readHomeDesignPreviewWorkArtifactId } from './actions/designPreviewActions.js';
 export { DesignProposalCreateResultSchema } from './actions/designProposalContracts.js';
 export { DESIGN_STUDIO_ID } from './ui/designPage.js';

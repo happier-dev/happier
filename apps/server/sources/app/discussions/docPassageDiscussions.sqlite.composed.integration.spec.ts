@@ -10,7 +10,7 @@ import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, Discu
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
-import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
+import { buildDiscussionPublicReviewDisplayV1, DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { DiscussionCreateResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSummaryV1Schema } from '@happier-dev/protocol/discussions/models';
@@ -607,6 +607,35 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await listed(late.id)).toEqual([]);
         expect(await attention(late.id)).toEqual([]);
         expect(await getDiscussion({ authentication, actorAccountId: late.id, discussionId: byReader.discussionId })).toMatchObject({ ok: false });
+    });
+
+    it('takes the answer of whoever views a set of photos under their own name, until the access is taken away', async () => {
+        const { owner, reader } = await fixture();
+        const header = { title: 'Photos', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+        const photos = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(), kind: deriveArtifactStoredKindV1(header),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(header)), body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ v: 1 })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!photos.ok) throw new Error(photos.error);
+        const artifactId = photos.artifact.id;
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId, accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const answer = async (words: string) => {
+            const prepared = prepareCanvasDiscussionMutationV1({ target: { v: 1, ref: { artifactId, serverId: 'test-home' },
+                baseRevision: { headerVersion: photos.artifact.headerVersion, bodyVersion: photos.artifact.bodyVersion } }, localId: randomUUID(),
+                content: { ...text(words), publicReview: buildDiscussionPublicReviewDisplayV1('Lea', [{ frameId: 'vase', nodeId: 'photo', x: 0.5, y: 0.5 }]) } }, 'test-home');
+            if (prepared.actionId !== 'discussion.create') throw new Error('Expected a new comment');
+            const { firstMessage, title, creationLocalId, anchor } = prepared.input;
+            return createDiscussion({ authentication, actorAccountId: reader.id, request: DiscussionCreateRequestV1Schema.parse({
+                creationLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } }, firstMessage: { localId: firstMessage.localId,
+                    content: { t: 'plain', v: firstMessage.content }, mentionedAccountIds: [], replyTarget: firstMessage.replyTarget } }) });
+        };
+        const sent = await answer('This one.');
+        if (!sent.ok) throw new Error(sent.error);
+        expect(sent.value.firstMessage.authorAccountId).toBe(reader.id);
+
+        await db.artifactGrant.delete({ where: { principalKind: 'account', artifactId_accountId: { artifactId, accountId: reader.id } } });
+        expect(await answer('And this one.')).toMatchObject({ ok: false });
+        expect(await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId: sent.value.discussion.id }))
+            .toMatchObject({ ok: true, value: { messages: [{ authorAccountId: reader.id, content: { v: { publicReview: { name: 'Lea' } } } }] } });
     });
 
     it('rejoins a retained Doc create when the canonical producer adds its derived source anchor', async () => {
