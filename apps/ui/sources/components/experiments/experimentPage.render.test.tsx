@@ -23,6 +23,20 @@ describe('the page of one experiment', () => {
         expect(text).toContain('Customers can still write to you');
     });
 
+    it('says both numbers of a try that did not hold, wherever it stands', async () => {
+        const { ExperimentPageSpecimen, EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { ExperimentLadder } = await import('./ExperimentLadder');
+        const both = t('experiments.notHeld', { first: '1.8', again: '2.4 s' });
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="fell" open="try-8" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
+        const phone = await renderScreen(<ExperimentLadder view={EXPERIMENT_SCENES.fell!} onOpen={() => {}} />);
+        expect(phone.findByTestId('experiment-rung-try-8')?.props.accessibilityLabel).toBe(`Load only this page’s code, ${both}`);
+        // The person kept this one all the same, so it isn't said to count for nothing.
+        const kept = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>)).getTextContent();
+        expect(kept).toContain(both);
+        expect(kept).not.toContain(t('experiments.notHeldBody', { first: '1.8 s', again: '2.4 s' }));
+    });
+
     it('asks whether to build on a better try, and hands over the answer once', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="asking" /></AppPaneProvider>);

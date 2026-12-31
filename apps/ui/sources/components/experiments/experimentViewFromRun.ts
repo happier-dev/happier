@@ -120,9 +120,9 @@ const COMPARATORS: readonly ExperimentComparator[] = ['lt', 'lte', 'gte', 'gt'];
 function createMeasure(rule: Rule | undefined, primary: Condition | undefined, unit: string | undefined, labels: ExperimentViewLabels, visitors: ExperimentVisitorGoal | undefined): ExperimentMeasure {
     const comparator = COMPARATORS.find((known) => known === (visitors ?? primary)?.comparator) ?? 'lt';
     const lowerIsBetter = isLowerBetter(comparator);
-    const { format, formatBare, formatSpelled } = visitors?.share ? createExperimentShareFormat() : createExperimentNumberFormat(visitors?.unit ?? unit);
+    const { format, formatBare, formatSpelled, isTime } = visitors?.share ? createExperimentShareFormat() : createExperimentNumberFormat(visitors?.unit ?? unit);
     return {
-        lowerIsBetter, format, formatBare, formatSpelled,
+        lowerIsBetter, format, formatBare, formatSpelled, ...(isTime ? { isTime } : {}),
         // It is still what the start called good enough where the experiment goes on past it.
         target: visitors ? toNumber(visitors.target) : rule ? toNumber(primary?.target) : null,
         targetIncluded: comparator === 'lte' || comparator === 'gte',
@@ -328,14 +328,14 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const unmet = (didNotHold || attempt === keptAttempt || compared)
             // The best one is not broken by being short of the aim: its number says that.
             ? conditions.find((condition) => (condition.id !== primary?.id || !(kept && !compared) || didNotHold) && conditionStatus(condition.id)?.status === 'not_met') : undefined;
-        // The number that counts breaks nothing by falling short: it isn't there yet.
+        // The number that counts breaks nothing by falling short: it isn't there yet. Where it didn't hold, its two numbers say so.
         const missed = unmet !== undefined && unmet.id === primary?.id && !unmet.mustStay ? toNumber(primary.target) : null;
         const cost = labels.describeUsage(attempt);
         const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
             ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
             : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
                 : outcome === 'unresolved' ? (candidate ? undefined : labels.describeUnmeasured(attempt)) ?? (firstUnknown ? labels.unresolvedName(firstUnknown.name) : undefined)
-                : unanswered ? labels.unanswered : unmet ? missed !== null ? labels.notGoodEnough(measure.formatTarget(missed)) : labels.brokeName(unmet.name) : undefined;
+                : unanswered ? labels.unanswered : unmet ? missed !== null ? didNotHold ? undefined : labels.notGoodEnough(measure.formatTarget(missed)) : labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({
             ...shared, value: outcome === 'unmeasured' ? null : outcome === 'not_confirmed' && !kept ? againValue ?? value : value, outcome,

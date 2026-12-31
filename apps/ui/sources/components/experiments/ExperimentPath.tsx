@@ -9,7 +9,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { VersionPicture } from '@/components/projects/deployments/versions/VersionPicture';
 
-import { capitalizeExperimentWords, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
+import { capitalizeExperimentWords, describeExperimentNotHeld, describeExperimentOutcome, describeExperimentReason, describeExperimentStage, describeExperimentUnmeasuredBefore, describeExperimentVisitorRound } from './experimentCopy';
 import { EXPERIMENT_PATH_METRICS as M, layoutExperimentPath, TARGET_WORDS_PX } from './experimentPathLayout';
 import { EXPERIMENT_BEFORE_ID, isExperimentTryRefused, readExperimentBaseValue, readExperimentBestValue, type ExperimentView } from './experimentView';
 
@@ -210,7 +210,7 @@ export const ExperimentPath = React.memo(function ExperimentPath(props: Readonly
                                 {layout.dense ? null : (
                                     <View style={[styles.caption, { top: layout.groundY - top + 4 }, openId === post.id ? styles.captionOpen : null]}>
                                         <Text variant="meta" emphasis="medium" numberOfLines={view.visitors ? 2 : 3} style={[styles.centered, openId === post.id ? styles.underlined : null]}>{post.item.name}</Text>
-                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentOutcome(post.item, view)}</Text>
+                                        <Text variant="meta" numberOfLines={view.visitors ? 3 : 2} style={[styles.centered, refused ? { color: danger } : styles.quiet]}>{view.visitors ? reason : describeExperimentNotHeld(post.item, view) ?? describeExperimentOutcome(post.item, view)}</Text>
                                     </View>
                                 )}
                             </HappierPressable>

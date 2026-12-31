@@ -78,6 +78,19 @@ describe('layoutExperimentPath', () => {
         expect(crowded.posts.slice(0, -1).map(({ value }) => value)).toEqual(crowded.posts.slice(0, -1).map(() => null));
     });
 
+    it('stands the number of a slower try below the words of its step when a better step follows', () => {
+        const words = measure({ format: (value) => `${value} ms`, target: 30 });
+        const draw = (slower: number) => layoutExperimentPath(view([attempt('slower', slower, 'worse'), attempt('better', 220, 'kept')], 'better',
+            { measure: words, before: { value: 400, readings: [] } }), { width: 648, height: 640, topRoom: 44 })!;
+        const far = draw(760);
+        const [mark] = far.posts;
+        expect(mark!.value).toMatchObject({ text: '760 ms', side: 'left' });
+        expect(mark!.x + mark!.width / 2 - mark!.value!.width).toBeGreaterThan(far.steps[0]!.x);
+        expect(mark!.y!).toBeGreaterThan(far.steps[0]!.y + EXPERIMENT_PATH_METRICS.wordsHeight);
+        // Beside the words themselves there is no room for it.
+        expect(draw(420).posts[0]!.value).toBeNull();
+    });
+
     it('says the number of a try above its step in the open air, and keeps the words of the target clear of its mark', () => {
         const words = measure({ format: (value) => `${value} ms`, target: 50 });
         const drawn = layoutExperimentPath(view([attempt('quick', 42, 'unresolved')], null, { measure: words, before: { value: 400, readings: [] } }), { ...size, width: 648 })!;

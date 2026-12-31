@@ -10,7 +10,7 @@ import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture }
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
 import { t } from '@/text';
 
-import { describeExperimentHeadline } from './experimentCopy';
+import { describeExperimentHeadline, describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
@@ -365,6 +365,33 @@ describe('experiment Run page evidence', () => {
         expect(run.view('succeeded').bestId).toBe('trials:1');
     });
 
+    it('calls a try that took longer slower, and one that counted less not better', async () => {
+        const throughput = { ...speed, id: 'throughput', name: 'Checkouts per second', measure: 'rate', comparator: 'gte', target: '10', unit: 'checkouts/s' } as const;
+        const words = async (primary: Measure, before: number, after: number) => {
+            const run = improve({ primary, before: samples(primary, before) });
+            await run.trial(samples(primary, after));
+            const view = run.view('running');
+            expect(view.tries[0]?.outcome).toBe('worse');
+            return describeExperimentOutcome(view.tries[0]!, view);
+        };
+        expect(await words(speed, 3.4, 3.9)).toBe(t('experiments.outcomeSlower'));
+        expect(await words(throughput, 6, 5)).toBe(t('experiments.outcomeWorse'));
+        // More of a time can be what the person wants.
+        expect(await words({ ...speed, comparator: 'gte' }, 3.4, 2.9)).toBe(t('experiments.outcomeWorse'));
+    });
+
+    it('says that the person left out the only try, and counts what helped once there are more', async () => {
+        const run = improve();
+        await run.trial(samples(speed, 1.8));
+        run.ask('completed', 'leave_out');
+        expect(describeExperimentHeadline(run.view('running')).tally).toBe(t('experiments.tallyLeftOut'));
+        const two = improve();
+        await two.trial(samples(speed, 3.9));
+        await two.trial(samples(speed, 1.8));
+        two.ask('completed', 'leave_out');
+        expect(describeExperimentHeadline(two.view('running')).tally).toBe(t('experiments.tally', { count: 2, helped: 0 }));
+    });
+
     it('keeps a final left-out fact and the earlier best when the run is reopened', async () => {
         const run = improve();
         await run.trial(samples(speed, 1.8));
@@ -470,13 +497,14 @@ describe('experiment Run page evidence', () => {
             { label: 'with', value: 1.8, values: [1.81, 1.84] },
             ...(again === null ? [] : [{ label: 'again', value: again, values }]),
         ]);
-        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : status === 'did_not_hold' ? 'Not yet: lt 2 s' : undefined);
+        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : undefined);
+        if (status === 'did_not_hold') expect(describeExperimentReason(view.tries[1]!, view)).toBe(t('experiments.notHeld', { first: '1.8', again: '2.6 s' }));
         expect(view.reached).toBe(status === 'held');
     });
 
     it.each([
         { again: 1.9, confirmed: 'held', reached: true, outcome: 'kept', reason: undefined },
-        { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: 'Not yet: lt 2 s' },
+        { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: undefined },
     ] as const)('reopens the slower version the person kept when confirmation is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
         const view = await compare(speed, [3.4, 1.9, 1.8], again, revisions[1]);
         expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed, reached });
@@ -499,7 +527,8 @@ describe('experiment Run page evidence', () => {
     it('can reopen Today as the explicitly kept version even when its confirmation fails', async () => {
         const view = await compare(speed, [3.4, 1.9, 1.8], 3.6, revisions[0]);
         expect(view).toMatchObject({ bestId: 'compare-trials:0', chosen: true, confirmed: 'did_not_hold', reached: false });
-        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4, reason: 'Not yet: lt 2 s' });
+        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4 });
+        expect(describeExperimentReason(view.tries[0]!, view)).toBe(t('experiments.notHeld', { first: '3.4', again: '3.6 s' }));
         expect(view.tries[0]?.readings.at(-1)).toEqual({ label: 'again', value: 3.6, values: [3.6] });
     });
 

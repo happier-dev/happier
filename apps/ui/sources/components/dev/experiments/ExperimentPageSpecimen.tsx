@@ -16,7 +16,7 @@ import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/compone
 
 const seconds = (value: number) => `${value.toFixed(1)} s`;
 const measure: ExperimentMeasure = {
-    lowerIsBetter: true, target: 2, targetIncluded: false, aim: 0.3, format: seconds, formatBare: (value) => value.toFixed(1), formatSpelled: (value) => `${value.toFixed(1)} seconds`,
+    lowerIsBetter: true, isTime: true, target: 2, targetIncluded: false, aim: 0.3, format: seconds, formatBare: (value) => value.toFixed(1), formatSpelled: (value) => `${value.toFixed(1)} seconds`,
     formatChange: (from, to) => `${to < from ? '−' : '+'}${Math.abs(from - to).toFixed(1)} s`, formatTarget: (value) => `under ${value} s`,
 };
 const around = (value: number, label: 'before' | 'with' | 'again') => ({ label, value, values: [-0.1, 0, 0.1, 0, 0.1].map((offset) => Number((value + offset).toFixed(1))) });
@@ -47,6 +47,8 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
         current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
     ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
     left_out: { ...base, tries: [pictures, { ...reviews, outcome: 'left_out' }], bestId: pictures.id, current: null },
+    left_out_only: { ...base, tries: [{ ...pictures, outcome: 'left_out' }], bestId: null, current: null },
+    asking_slower: { ...base, tries: [{ ...memory, id: 'try-1', order: 1, baseId: null, value: 4.6, readings: [around(3.4, 'before'), around(4.6, 'with')] }, { ...pictures, id: 'try-2', order: 2 }], bestId: 'try-2', asksAfterId: 'try-2', spending: '€0.84 of €6', current: null },
     asking: { ...base, tries: [pictures, reviews], bestId: reviews.id, asksAfterId: reviews.id, spending: '€0.84 of €6', current: null },
     unresolved: { ...base, tries: [pictures, reviews, { ...prices, outcome: 'unresolved', reason: t('experiments.rounds.unresolvedName', { name: 'Paying with a card works' }), mustStay: [{ id: 'pay', name: 'Paying with a card works', state: 'unknown' }, ...stays().slice(1)] }], bestId: reviews.id, asksAfterId: prices.id, spending: '€1.26 of €6', current: null },
     limit: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'tries', confirmed: 'held', maxTries: 5, spending: '€3.16 of €6' },
@@ -121,7 +123,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|left_out|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|asking_slower|left_out|left_out_only|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured|start_unmeasured|compared_none|away|stopping`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {

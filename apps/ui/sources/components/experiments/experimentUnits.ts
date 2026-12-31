@@ -16,7 +16,7 @@ function formatNumber(value: number, unit?: 'millisecond' | 'second' | 'minute')
     });
 }
 
-type ExperimentNumberFormat = Readonly<{ formatBare: (value: number) => string; format: (value: number) => string; formatSpelled: (value: number) => string }>;
+type ExperimentNumberFormat = Readonly<{ /** What is measured is a time. */ isTime?: boolean; formatBare: (value: number) => string; format: (value: number) => string; formatSpelled: (value: number) => string }>;
 
 /** A share of visitors, which the site counts from 0 to 1: "3 of 100". */
 export function createExperimentShareFormat(): ExperimentNumberFormat {
@@ -30,7 +30,7 @@ export function createExperimentNumberFormat(unit: string | undefined): Experime
     const formatBare = (value: number) => formatNumber(value);
     const word = unit?.trim() ?? '';
     const time = TIME_UNITS[word.toLowerCase()];
-    if (time !== undefined) return { formatBare, format: (value) => `${formatBare(value)} ${SYMBOLS[time]}`, formatSpelled: (value) => formatNumber(value, time) };
+    if (time !== undefined) return { isTime: true, formatBare, format: (value) => `${formatBare(value)} ${SYMBOLS[time]}`, formatSpelled: (value) => formatNumber(value, time) };
     const format = (value: number) => word === '' ? formatBare(value) : word === '%' ? `${formatBare(value)}%` : `${formatBare(value)} ${word}`;
     return { formatBare, format, formatSpelled: format };
 }

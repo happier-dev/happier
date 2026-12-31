@@ -37,6 +37,7 @@ export const experiments = {
   headlineUnmeasured: "Today wasn’t measured",
   tallyUnmeasured: ({ count }: Count): string => count === 0 ? "Nothing was tried." : "So nothing could be compared.",
   tallyNotMeasured: "No try could be measured.",
+  tallyLeftOut: "One try, and you left it out.",
   nothingToCompare: "Today wasn’t measured, so there’s nothing to compare it with",
   /** Why a measurement gave no number, without a full stop. */
   readingProblems: {
@@ -82,6 +83,7 @@ export const experiments = {
   outcomeKept: "Kept",
   outcomeTie: "No difference",
   outcomeWorse: "Not better",
+  outcomeSlower: "Slower",
   outcomeBroke: "It broke something",
   outcomeNotConfirmed: "It didn’t hold",
   outcomeLeftOut: "You left it out",
@@ -91,6 +93,8 @@ export const experiments = {
   brokeBodyPlain: "It broke something that must stay.",
   brokeName: ({ name }: Named) => `Broke: ${name}`,
   notGoodEnough: ({ target }: Readonly<{ target: string }>) => `It isn’t ${target} yet`,
+  notHeld: ({ first, again }: Readonly<{ first: string; again: string }>) => `${first}, then ${again}`,
+  notHeldBody: ({ first, again }: Readonly<{ first: string; again: string }>) => `${first} while trying, ${again} afterwards. So it doesn’t count.`,
   mustStay: "What must stay",
   notChecked: "Not checked",
   lookYourself: "Look at it yourself.",

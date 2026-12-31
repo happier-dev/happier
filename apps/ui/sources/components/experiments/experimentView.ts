@@ -70,6 +70,8 @@ export type ExperimentMeasure = Readonly<{
     target: number | null;
     /** Whether the target itself counts as good enough: "at most 2" does, "under 2" doesn't. */
     targetIncluded: boolean;
+    /** What is measured is a time: less of it is faster, more of it slower. */
+    isTime?: boolean;
     /** What the person wants it to think about; far away it is written at the edge. */
     aim: number | null;
     format: (value: number) => string;
@@ -124,6 +126,13 @@ export const EXPERIMENT_BEFORE_ID = 'before';
 /** What speaks against it carries one sign everywhere: it broke something, or it didn't hold. */
 export function isExperimentTryRefused(item: ExperimentTry): boolean {
     return item.outcome === 'broke' || item.outcome === 'not_confirmed';
+}
+
+/** What a try measured first and what it measured again, where that alone is why it didn't hold. */
+export function readExperimentNotHeld(item: ExperimentTry): Readonly<{ first: number; again: number }> | null {
+    const read = (label: ExperimentReadings['label']) => item.readings.find((entry) => entry.label === label)?.value;
+    const [first, again] = [read('with'), read('again')];
+    return item.outcome === 'not_confirmed' && item.reason === undefined && first !== undefined && again !== undefined ? { first, again } : null;
 }
 
 export function readExperimentBestValue(view: ExperimentView): number | null {

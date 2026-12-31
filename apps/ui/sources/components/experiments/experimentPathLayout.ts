@@ -84,6 +84,8 @@ const BELOW_TARGET_PX = 5;
 export const TARGET_WORDS_PX = 26;
 
 const valueWidth = (text: string) => VALUE_INSETS_PX + VALUE_CHARACTER_PX * text.length;
+/** The line of a number that hangs far enough down stands below the words of its step. */
+const isBelowWords = (y: number, stepY: number) => y - VALUE_LINE_PX / 2 >= stepY + EXPERIMENT_PATH_METRICS.wordsHeight;
 const valueReach = (text: string) => EXPERIMENT_PATH_METRICS.markRadius + VALUE_GAP_PX + valueWidth(text);
 
 export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ width: number; height: number; topRoom: number; small?: boolean }>): ExperimentPathLayout | null {
@@ -164,7 +166,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
                 // Above the step there is air on both sides: over its own words, and after the last one to the edge.
                 const above = mark.y < fromY;
                 const free = next ? next.center - EXPERIMENT_PATH_METRICS.markRadius : above && last ? size.width : startX + items.length * unit;
-                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : above ? startX - stepWidth : startX;
+                const taken = before ? before.center + (beforeValue?.side === 'right' ? valueReach(beforeValue.text) : EXPERIMENT_PATH_METRICS.markRadius) : above || isBelowWords(mark.y, fromY) ? startX - stepWidth : startX;
                 const reach = valueReach(text);
                 if (mark.center + reach <= free) value = { text, width: valueWidth(text), side: 'right' };
                 else if (mark.center - reach >= taken) value = { text, width: valueWidth(text), side: 'left' };
@@ -184,7 +186,7 @@ export function layoutExperimentPath(view: ExperimentView, size: Readonly<{ widt
         const y = isUnmeasured ? groundY - wordsHeight : placeOf(group.value);
         const own = placePosts(group.posts, x + stepWidth, y, group === groups.at(-1) && !view.current);
         const hanging = own.find((post) => post.y !== null && post.y > y + 1);
-        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
+        const wordsEnd = hanging ? hanging.x + hanging.width / 2 - (hanging.value?.side === 'left' && !isBelowWords(hanging.y!, y) ? valueReach(hanging.value.text) : HANGING_MARK_ROOM_PX) - x : width;
         const step: ExperimentPathStep = { id: group.id, x, width, ownWidth: hanging ? Math.max(stepWidth, wordsEnd) : width, y, item: group.item,
             best: view.bestId === null ? group.item === null : group.id === view.bestId };
         if (isUnmeasured) unmeasured = step;

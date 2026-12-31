@@ -2,14 +2,20 @@ import { describeVersionFailure } from '@/components/projects/deployments/versio
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { readExperimentAim, readExperimentAimTimes, type ExperimentStartDraft, type ExperimentStartSubject } from './experimentStartDraft';
-import { hasUnkeptBetterVersion, isBeforeFirstVisitors, readExperimentBestValue, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
+import { hasUnkeptBetterVersion, isBeforeFirstVisitors, readExperimentBestValue, readExperimentNotHeld, type ExperimentCurrentTry, type ExperimentEnd, type ExperimentTry, type ExperimentView } from './experimentView';
 import type { ExperimentReadingProblem } from './experimentViewFromRun';
 import type { ExperimentVisitorWords } from './experimentVisitorRun';
 
-type Kind = Pick<ExperimentView, 'compared' | 'chosen'>;
+type Kind = Pick<ExperimentView, 'compared' | 'chosen' | 'measure'>;
 
 export function describeExperimentReason(item: ExperimentTry, view: Kind): string {
-    return item.reason ?? describeExperimentOutcome(item, view);
+    return item.reason ?? describeExperimentNotHeld(item, view) ?? describeExperimentOutcome(item, view);
+}
+
+/** "1.8, then 2.4 s" for a try whose number didn't hold. */
+export function describeExperimentNotHeld(item: ExperimentTry, view: Kind): string | null {
+    const numbers = readExperimentNotHeld(item);
+    return numbers && t('experiments.notHeld', { first: view.measure.formatBare(numbers.first), again: view.measure.format(numbers.again) });
 }
 
 /** Versions side by side are the best one or not; a path keeps a try or doesn't. */
@@ -20,7 +26,7 @@ export function describeExperimentOutcome(item: ExperimentTry, view: Kind): stri
     switch (item.outcome) {
         case 'kept': return t('experiments.outcomeKept');
         case 'tie': return t('experiments.outcomeTie');
-        case 'worse': return t('experiments.outcomeWorse');
+        case 'worse': return t(view.measure.isTime && view.measure.lowerIsBetter ? 'experiments.outcomeSlower' : 'experiments.outcomeWorse');
         case 'broke': return t('experiments.outcomeBroke');
         case 'not_confirmed': return t('experiments.outcomeNotConfirmed');
         case 'left_out': return t('experiments.outcomeLeftOut');
@@ -107,6 +113,7 @@ export function describeExperimentHeadline(view: ExperimentView): Readonly<{ sen
             : best !== before ? t(view.end ? 'experiments.headlineBetter' : 'experiments.headlineBetterSoFar', { now: measure.formatBare(best), before: measure.formatSpelled(before) })
             : view.end ? t('experiments.headlineStays', { value: measure.formatSpelled(before) }) : t('experiments.headlineSame', { value: measure.formatSpelled(before) }),
         tally: view.visitors ? t('experimentVisitors.tally', { count: rounds, helped }) : view.chosen && bestName !== null ? t('experiments.chosenTally', { name: bestName }) : hasUnkeptBetterVersion(view) ? t('experiments.compareTallyNotKept', { count: view.tries.length }) : view.compared ? t('experiments.compareTally', { count: view.tries.length, best: bestName })
+            : view.tries.length === 1 && view.tries[0]!.outcome === 'left_out' ? t('experiments.tallyLeftOut')
             // A try without a number of its own neither helped nor failed to.
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured') ? t('experiments.tallyNotMeasured')
             : view.tries.length > 0 && view.tries.every((item) => item.outcome === 'unmeasured' || item.outcome === 'unresolved') ? t('experiments.rounds.tallyUnresolved')
