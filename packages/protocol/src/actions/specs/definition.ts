@@ -494,6 +494,8 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   returnsContent: z.optional(ActionReturnsContentV1Schema),
   /** A definitive transient failure can be retried without repeating an effect. */
   retrySafe: z.optional(z.boolean()),
+  /** Literal fields editable after a Workflow starts. Never list a computer, folder, path, account, credential, command, or script. */
+  workflowRunEditableLiteralInputs: z.optional(z.readonly(z.array(z.string()))),
   /** This Action mutates workspace files or repository state. Coordination writes do not. */
   workspaceWrite: z.optional(z.literal(true)),
   examples: z.optional(z.looseObject({
@@ -823,6 +825,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   sideEffectClass?: ParsedActionSpec['sideEffectClass'];
   returnsContent?: ParsedActionSpec['returnsContent'];
   retrySafe?: ParsedActionSpec['retrySafe'];
+  workflowRunEditableLiteralInputs?: ParsedActionSpec['workflowRunEditableLiteralInputs'];
   workspaceWrite?: ParsedActionSpec['workspaceWrite'];
   examples?: ParsedActionSpec['examples'];
   prompting?: ParsedActionSpec['prompting'];

@@ -5,7 +5,7 @@ import { WORK_SPENDING_LIMIT_REACHED_V1 } from '@happier-dev/protocol/automation
 import { resolveWorkSpendingLimitPeriodV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { scheduledWorkSpendingLimitUsageActions } from '@/api/checkScheduledWorkSpendingLimit';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, readWorkflowRunEditableLiteralInputNamesV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { workflowRetryNeedsConsentV1 } from '@happier-dev/protocol/workflows/workflowRetryV1';
 import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
@@ -91,7 +91,7 @@ import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITLAB_DEPLOYMENT_PUSH_EVENT_REF_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { convertLegacyAutomationRecipeToInlineWorkflowV1 } from '@happier-dev/protocol/automations/automationLegacyWorkflowV1';
 import { isWorkflowRunStartedByOriginAgentV1, WorkflowAcceptedSnapshotV1Schema, WorkflowResolvedInputsV1Schema, type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionMetadataV1, type WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
-import { materializeWorkflowAcceptedSnapshotV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { materializeWorkflowAcceptedSnapshotV1, materializeWorkflowRunActionLiteralEditV1, workflowRequiresMachineStartCapacityV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { projectWorkflowActionTriggerEventOccurrenceV1, projectWorkflowSessionAttentionEventOccurrenceV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { isMorningDigestWorkflowV1, readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
@@ -2525,7 +2525,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const materializedLeaves: WorkflowRunEditedLeafV1[] = [];
       const blocks = new Map(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(accepted.authoredDefinition))
         .map(block => [block.id, block]));
+      const seen = new Set<string>();
       for (const settings of content.settings) {
+        if (seen.has(settings.blockId)) return { kind: 'unsupported_change' };
+        seen.add(settings.blockId);
         const block = blocks.get(settings.blockId);
         if (!block || (block.kind !== 'step' && block.kind !== 'action') || block.kind !== settings.kind) {
           return { kind: 'unsupported_change' };
@@ -2534,6 +2537,26 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const action = block.kind === 'action' ? ActionIdSchema.safeParse(block.actionId) : undefined;
         if (workflowRetryNeedsConsentV1(retry, action?.success === true && getActionSpec(action.data).retrySafe === true)) {
           return { kind: 'needs_new_start' };
+        }
+        if (settings.kind === 'action' && block.kind === 'action' && settings.literalInputs !== undefined) {
+          const fields = Object.keys(settings.literalInputs);
+          if (fields.some(field => !Object.hasOwn(block.input, field) || block.input[field]?.kind !== 'literal')) {
+            return { kind: 'unsupported_change' };
+          }
+          if (fields.length > 0) {
+            const editableFields = readWorkflowRunEditableLiteralInputNamesV1(block.actionId);
+            if (input.editorAccountId !== starter || fields.some(field => !editableFields.includes(field))) {
+              return { kind: 'needs_new_start' };
+            }
+            const prior = this.definitionRevisions.readChanges(current, '$root', settings.blockId).settings;
+            const candidate = projectWorkflowRunStepSettingsV1(block, {
+              ...settings, literalInputs: { ...(prior?.kind === 'action' ? prior.literalInputs : {}), ...settings.literalInputs },
+            });
+            if (candidate.kind !== 'action') return { kind: 'unsupported_change' };
+            if (materializeWorkflowRunActionLiteralEditV1(accepted.authoredDefinition, candidate)) {
+              return { kind: 'invalid_input' };
+            }
+          }
         }
         if (settings.kind !== 'step') continue;
         const before = this.definitionRevisions.readChanges(current, '$root', settings.blockId).settings
@@ -2627,9 +2650,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const held = previous ?? (birth && readWorkflowRunEditedLeafV1(birth));
         if (!sameStrictJsonValue(held, leaf, { omitUndefinedObjectMembers: true })) return { kind: 'needs_new_start' };
       }
-      const admittedContent = { ...content, materializedLeaves };
-      const admittedRecord = sameStrictJsonValue(content.materializedLeaves, materializedLeaves, { omitUndefinedObjectMembers: true })
-        ? revisionRecord : { ...revisionRecord, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+      const admittedContent = { ...content, materializedLeaves,
+        attribution: { editorAccountId: input.editorAccountId, editedAtMs: input.editedAtMs } };
+      const admittedRecord = { ...revisionRecord, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
           sealWorkflowRunRevisionStoredEnvelopeV1({
             ...sealMode(this.params.encryption),
             binding: { v: 1, purpose: 'run_revision', accountId: this.params.accountId, runId: this.params.runId, recordId, revision },

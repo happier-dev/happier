@@ -93,6 +93,7 @@ const MACHINE_COMMAND_INPUT_FIELDS = [
 export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
   {
     id: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'none' },
+    workflowRunEditableLiteralInputs: ['note'],
     title: 'Evaluate experiment readings', description: 'Read admitted experiment rules and compare retained readings.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },

@@ -1,6 +1,6 @@
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
-import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ResolvedRoleV1Schema } from '../prompts/roles/rolesV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -8,7 +8,7 @@ import { WorkflowMaterializedLeafV1Schema, type WorkflowAcceptedSnapshotV1, type
 import { rewriteWorkflowBlocks } from './workflowDefinitionEditV1.js';
 import type { WorkflowRunRevisionRangeV1 } from './workflowRunStorageV1.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
-import { WorkflowRunStepSettingsV1Schema, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
+import { WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema, WorkflowRunStepSettingsV1Schema, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
 export { WorkflowRunStepSettingsV1Schema, type WorkflowRunStepSettingsV1 } from './workflowRunStepSettingsV1.js';
 import {
   type WorkflowActionLeafV1,
@@ -55,6 +55,7 @@ export function readWorkflowRunStarterAccountIdV1(
 export const WorkflowRunRevisionV1Schema = lazyZodSchema(() => z.strictObject({
   requestDigest: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
   settings: z.array(WorkflowRunStepSettingsV1Schema),
+  attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
   materializedLeaves: z.array(WorkflowRunEditedLeafV1Schema),
 }));
 export type WorkflowRunRevisionV1 = z.infer<typeof WorkflowRunRevisionV1Schema>;
@@ -73,11 +74,23 @@ export function createWorkflowRunRevisionHistoryV1(
   const readChanges = (revision: number, sourceKey: string, blockId: string) => {
     let settings: WorkflowRunStepSettingsV1 | undefined;
     let leaf: WorkflowRunEditedLeafV1 | undefined;
+    const literalInputs = new Map<string, JsonValue>();
     for (let number = revision; number > 0 && (!settings || !leaf); number--) {
       const record = revisions.get(number);
       if (!record) throw new Error('workflow_storage_response_invalid');
-      if (sourceKey === '$root') settings ??= record.settings.find(settings => settings.blockId === blockId);
+      if (sourceKey === '$root') {
+        const change = record.settings.find(settings => settings.blockId === blockId);
+        settings ??= change;
+        if (change?.kind === 'action') {
+          for (const [field, value] of Object.entries(change.literalInputs ?? {})) {
+            if (!literalInputs.has(field)) literalInputs.set(field, value);
+          }
+        }
+      }
       leaf ??= record.materializedLeaves.find(leaf => leaf.sourceKey === sourceKey && leaf.blockId === blockId);
+    }
+    if (settings?.kind === 'action' && literalInputs.size > 0) {
+      settings = { ...settings, literalInputs: Object.fromEntries(literalInputs) };
     }
     return { settings, leaf };
   };
@@ -96,6 +109,16 @@ export function createWorkflowRunRevisionHistoryV1(
       return true;
     },
     readChanges,
+    projectHistory(throughRevision: number): z.infer<typeof WorkflowRunRevisionHistoryEntryV1Schema>[] {
+      const history = [];
+      for (let revision = 1; revision <= throughRevision; revision++) {
+        const record = revisions.get(revision);
+        if (!record) throw new Error('workflow_storage_response_invalid');
+        history.push({ revision, blockIds: record.settings.map(settings => settings.blockId),
+          ...(record.attribution === undefined ? {} : { attribution: record.attribution }) });
+      }
+      return history;
+    },
     *readMaterializedChoices(): Iterable<WorkflowRunEditedLeafV1> {
       for (const record of revisions.values()) yield* record.materializedLeaves;
     },
@@ -139,10 +162,26 @@ export function workflowRunUpdateRequestDigestV1(request: Readonly<{
 
 const sameOptions = { omitUndefinedObjectMembers: true } as const;
 
-export function readWorkflowRunStepSettingsV1(block: WorkflowBlock): WorkflowRunStepSettingsV1 | undefined {
+export function readWorkflowRunActionLiteralInputsV1(block: WorkflowActionLeafV1): Readonly<Record<string, JsonValue>> {
+  return Object.fromEntries(Object.entries(block.input).flatMap(([field, binding]) =>
+    binding.kind === 'literal' ? [[field, binding.value]] : []));
+}
+
+export function readWorkflowRunStepSettingsV1(
+  block: WorkflowBlock,
+  prior?: WorkflowBlock,
+): WorkflowRunStepSettingsV1 | undefined {
   if (block.kind !== 'step' && block.kind !== 'action') return undefined;
   const settings = { blockId: block.id, timeoutMs: block.timeoutMs, maxAttempts: block.retry?.maxAttempts };
-  if (block.kind === 'action') return { ...settings, kind: 'action' };
+  if (block.kind === 'action') {
+    const changed = prior?.kind === 'action'
+      ? Object.entries(readWorkflowRunActionLiteralInputsV1(block)).filter(([field, value]) => {
+        const previous = prior.input[field];
+        return previous?.kind === 'literal' && !sameStrictJsonValue(previous.value, value);
+      })
+      : [];
+    return { ...settings, kind: 'action', ...(changed.length > 0 ? { literalInputs: Object.fromEntries(changed) } : {}) };
+  }
   const { agentTarget, modelSelection, roleId } = block.execution ?? {};
   return { ...settings, kind: 'step', instructions: block.document.text, engine: { agentTarget, modelSelection, roleId } };
 }
@@ -166,7 +205,13 @@ export function projectWorkflowRunStepSettingsV1(block: WorkflowBlock, settings:
   if (block.id !== settings.blockId || (block.kind !== 'step' && block.kind !== 'action')) return block;
   const limits = projectWorkflowRunStepLimitsV1(block, settings);
   if (block.kind === 'action' && settings.kind === 'action') {
-    return { ...block, ...limits } satisfies WorkflowActionLeafV1;
+    const { literalInputs } = settings;
+    const input = literalInputs === undefined ? block.input : Object.fromEntries(
+      Object.entries(block.input).map(([field, binding]) => {
+        const value = Object.hasOwn(literalInputs, field) ? literalInputs[field] : undefined;
+        return [field, binding.kind === 'literal' && value !== undefined ? { kind: 'literal' as const, value } : binding];
+      }));
+    return { ...block, ...limits, input } satisfies WorkflowActionLeafV1;
   }
   if (block.kind !== 'step' || settings.kind !== 'step') return block;
   const execution = { ...block.execution, agentTarget: settings.engine.agentTarget,
@@ -198,7 +243,7 @@ export function compareWorkflowRunDefinitionRevisionV1(
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(edited))) {
     const prior = priorById.get(block.id);
     if (!prior || prior.kind !== block.kind) return { kind: 'unsupported_change' };
-    const settings = readWorkflowRunStepSettingsV1(block);
+    const settings = readWorkflowRunStepSettingsV1(block, prior);
     if (settings && !sameStrictJsonValue(settings, readWorkflowRunStepSettingsV1(prior), sameOptions)) steps.push(settings);
   }
   const projected = projectWorkflowRunDefinitionRevisionV1(accepted, steps);

@@ -25,6 +25,7 @@ import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceI
 import * as zMini from '../zodRuntimePolicy.js';
 import { BrokerRentalWorkflowRunV1Schema, type BrokerRentalWorkflowRunV1 } from '../broker/brokerRentalStartV1.js';
 import { ScmCommitOidSchema } from '../scm/commitPublication.js';
+import { WorkflowRunRevisionAttributionV1Schema, WorkflowRunRevisionHistoryEntryV1Schema } from './workflowRunStepSettingsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -687,6 +688,7 @@ export const WorkflowRunGetRequestV1Schema = lazyZodSchema(() => z.strictObject(
   runId: WorkflowRunIdV1Schema,
   /** Scope readers need the accepted frame, without opening usage history. */
   includeUsage: z.optional(z.boolean()),
+  includeEditableSteps: z.optional(z.boolean()),
   /** Details that inspect run inputs can opt into the values sealed at admission. */
   includeTriggerEventValues: z.optional(z.boolean()),
   /** Read the title sealed for display separately from the accepted program. */
@@ -1000,7 +1002,7 @@ export const WorkflowRunReplayV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type WorkflowRunReplayV1 = z.infer<typeof WorkflowRunReplayV1Schema>;
 const WorkflowRunEditableStepFieldsV1Schema = lazyZodSchema(() => z.enum([
-  'instructions', 'engine', 'timeLimit', 'retryLimit',
+  'instructions', 'engine', 'timeLimit', 'retryLimit', 'literalInputs',
 ]));
 export type WorkflowRunEditableStepFieldV1 = z.infer<typeof WorkflowRunEditableStepFieldsV1Schema>;
 
@@ -1012,6 +1014,8 @@ const WorkflowRunEditorV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind
     steps: z.array(z.strictObject({
       blockId: WorkflowBlockIdSchema,
       fields: z.array(WorkflowRunEditableStepFieldsV1Schema),
+      literalInputNames: z.optional(z.array(z.string())),
+      lastEdit: z.optional(WorkflowRunRevisionAttributionV1Schema),
       remainingPieces: z.nullable(z.number().check(z.int(), z.nonnegative())),
     })),
   }),
@@ -1026,6 +1030,8 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
     testStep: zMini.ZodMiniOptional<typeof WorkflowRunTestStepCutV1Schema>;
     reviewImproveWithoutRoundLimit: zMini.ZodMiniOptional<zMini.ZodMiniLiteral<true>>;
     callerAccess: typeof WorkflowRunCallerAccessV1Schema;
+    editor: zMini.ZodMiniOptional<typeof WorkflowRunEditorV1Schema>;
+    definitionRevisionHistory: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunRevisionHistoryEntryV1Schema>>;
     definition: typeof WorkflowDefinitionV1Schema;
     acceptedContext: typeof WorkflowRunAcceptedContextV1Schema;
     triggerEventValues: zMini.ZodMiniOptional<typeof WorkflowTriggerEventValuesV1Schema>;
@@ -1049,6 +1055,8 @@ export const WorkflowRunGetResultV1Schema: z.ZodMiniObject<{
   reviewImproveWithoutRoundLimit: z.optional(z.literal(true)),
   /** Effective caller capabilities from the server's live Run access owner. */
   callerAccess: WorkflowRunCallerAccessV1Schema,
+  editor: z.optional(WorkflowRunEditorV1Schema),
+  definitionRevisionHistory: z.optional(z.array(WorkflowRunRevisionHistoryEntryV1Schema)),
   definition: WorkflowDefinitionV1Schema,
   acceptedContext: WorkflowRunAcceptedContextV1Schema,
   /** Exact qualified values selected by the accepted definition. */
@@ -1131,6 +1139,7 @@ export const WorkflowRunUpdateResultV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ kind: z.literal('accepted'), revision: RevisionSchema }),
   z.strictObject({ kind: z.literal('stale_revision'), revision: RevisionSchema }),
   z.strictObject({ kind: z.literal('unsupported_change') }),
+  z.strictObject({ kind: z.literal('invalid_input') }),
   z.strictObject({ kind: z.literal('needs_new_start') }),
   z.strictObject({ kind: z.literal('coordinator_unavailable') }),
   z.strictObject({ kind: z.literal('run_access_denied'), reason: z.optional(z.literal('credential_not_current')) }),
@@ -1188,6 +1197,8 @@ export const WorkflowInvocationListRequestV1Schema = lazyZodSchema(() => z.stric
   lifecycles: z.optional(z.array(WorkflowInvocationLifecycleV1Schema).check(z.minLength(1))),
   /** Omit only the already-opened bodies, retaining all selected page indices. */
   knownProgressRevisions: z.optional(z.record(WorkflowInvocationRecordIdSchema, WorkflowDecimalV1Schema)),
+  /** Open the Run's accepted edit history alongside the invocation page. */
+  includeDefinitionRevisions: z.optional(z.boolean()),
   /** Open private progress beside the selected indices, without recovery-detail reads. */
   includeContent: z.optional(z.boolean()),
 }).check(z.superRefine((value, context) => {
@@ -1216,10 +1227,12 @@ export const WorkflowInvocationListResultV1Schema: z.ZodMiniObject<{
     nextCursor: zMini.ZodMiniOptional<typeof CursorSchema>;
     parentRevision: typeof RevisionSchema;
     invocationDetails: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowInvocationDetailV1Schema>>;
+    definitionRevisionHistory: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowRunRevisionHistoryEntryV1Schema>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   invocations: z.array(WorkflowRunInvocationIndexV1Schema), nextCursor: zMini.optional(CursorSchema), parentRevision: RevisionSchema,
   /** Present for a content page, with matching known revisions omitted. */
   invocationDetails: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
+  definitionRevisionHistory: z.optional(z.array(WorkflowRunRevisionHistoryEntryV1Schema)),
 }));
 
 export const WorkflowInvocationGetRequestV1Schema = lazyZodSchema(() => z.strictObject({ runId: WorkflowRunIdV1Schema, invocationId: WorkflowInvocationRecordIdSchema }));

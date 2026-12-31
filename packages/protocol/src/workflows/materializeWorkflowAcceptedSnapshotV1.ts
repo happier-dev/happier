@@ -43,7 +43,7 @@ import { WorkflowAcceptedSnapshotV1Schema, WorkflowMaterializedLeafV1Schema, Wor
   type WorkflowReplayAgentOverrideV1,
   type WorkflowRunExecutionSeedV1, type WorkflowRunExecutionTargetV1 } from './workflowDefinitionV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1, parseWorkflowLiteralEngineSelectionV1, readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, resolveWorkflowStepSelectionV1, workflowActionInheritsRunPermissionModeV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1, type ResolveWorkflowStepSelectionV1Input, type WorkflowResolvedStepSelectionV1, type WorkflowStepSelectionRefusalV1, type WorkflowRoleSelectionContextV1 } from './workflowStepSelectionV1.js';
-import { validateWorkflowDefinition } from './workflowValidationV1.js';
+import { validateWorkflowActionLiteralInputV1, validateWorkflowDefinition } from './workflowValidationV1.js';
 import { WorkflowAcceptedStepExecutionSelectionV1Schema, WORKFLOW_AGENT_STEP_ONLY_SELECTION_FIELD_IDS, findWorkflowUnsupportedSelectionFieldV1, type WorkflowBlock, type WorkflowDefinitionV1,
   walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1,
   type WorkflowIngressContextV1, type WorkflowLeafV1,
@@ -216,6 +216,14 @@ export type MaterializeWorkflowDefinitionAuthorityV1Result =
 
 function invalidInput(blockId?: string, issues?: readonly WorkflowValidationIssue[]): WorkflowMaterializationFailure {
   return { ok: false, error: { code: 'invalid_input', ...(blockId === undefined ? {} : { blockId }), ...(issues === undefined ? {} : { issues }) } };
+}
+
+/** Reuse the start materializer's authored input check without rematerializing the admitted Run. */
+export function materializeWorkflowRunActionLiteralEditV1(
+  definition: WorkflowDefinitionV1, leaf: Extract<WorkflowBlock, { kind: 'action' }>,
+): WorkflowMaterializationFailure | undefined {
+  const issues = validateWorkflowActionLiteralInputV1(definition, leaf);
+  if (issues.some(issue => issue.severity === 'error')) return invalidInput(leaf.id, issues);
 }
 
 type FixCheckoutRefusal = Readonly<{ code: 'session_checkout_choice_required' | 'session_checkout_choice_unavailable' }>;

@@ -219,6 +219,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(refused.json()).toEqual({ error: "run_not_found" });
             expect(forward).not.toHaveBeenCalled();
 
+            const beforeDispatch = Date.now();
             const offline = await submit(editorToken);
             expect(offline.statusCode, offline.body).toBe(200);
             expect(offline.json()).toEqual({ kind: "coordinator_unavailable" });
@@ -230,9 +231,14 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(rejoined.statusCode, rejoined.body).toBe(200);
             expect(rejoined.json()).toEqual({ kind: "accepted", revision: 1 });
             expect(forward.mock.calls).toEqual([
-                [owner.id, { editorAccountId: editor.id, runId, requestId, revisionRecord, target, attempt: 2 }],
-                [owner.id, { editorAccountId: editor.id, runId, requestId, revisionRecord, target, attempt: 2 }],
+                [owner.id, { editorAccountId: editor.id, editedAtMs: expect.any(Number), runId, requestId, revisionRecord, target, attempt: 2 }],
+                [owner.id, { editorAccountId: editor.id, editedAtMs: expect.any(Number), runId, requestId, revisionRecord, target, attempt: 2 }],
             ]);
+            for (const [, dispatch] of forward.mock.calls) {
+                expect(dispatch).toMatchObject({
+                    editedAtMs: expect.toSatisfy((time: number) => time >= beforeDispatch && time <= Date.now()),
+                });
+            }
         }, { authentication: "real" });
     });
 

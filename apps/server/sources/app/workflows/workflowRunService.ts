@@ -3557,7 +3557,7 @@ export async function submitWorkflowRunRevision(
             target: { machineId: machine.id, installationId: machine.installationId } };
     }, { transactionClass: "workflow-submit-run-revision" });
     if (!claim || !forward) return { kind: "coordinator_unavailable" };
-    return forward(claim.accountId, { editorAccountId, runId, requestId, revisionRecord, attempt: claim.attempt, target: claim.target });
+    return forward(claim.accountId, { editorAccountId, editedAtMs: Date.now(), runId, requestId, revisionRecord, attempt: claim.attempt, target: claim.target });
 }
 
 export async function readWorkflowRunRevision(params: Readonly<{

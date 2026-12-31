@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowBlockIdSchema } from './workflowReferenceV1.js';
@@ -8,6 +9,16 @@ const WorkflowRunEditedEngineV1Schema = lazyZodSchema(() => z.strictObject({
   agentTarget: WorkflowStepSelectionV1Schema.shape.agentTarget,
   modelSelection: WorkflowStepSelectionV1Schema.shape.modelSelection,
   roleId: WorkflowStepSelectionV1Schema.shape.roleId,
+}));
+
+export const WorkflowRunRevisionAttributionV1Schema = lazyZodSchema(() => z.strictObject({
+  editorAccountId: z.string().check(z.minLength(1)),
+  editedAtMs: z.number().check(z.int(), z.nonnegative()),
+}));
+export const WorkflowRunRevisionHistoryEntryV1Schema = lazyZodSchema(() => z.strictObject({
+  revision: z.number().check(z.int(), z.positive()),
+  blockIds: z.array(WorkflowBlockIdSchema),
+  attribution: z.optional(WorkflowRunRevisionAttributionV1Schema),
 }));
 
 const commonFields = () => ({
@@ -22,6 +33,9 @@ export const WorkflowRunStepSettingsV1Schema = lazyZodSchema(() => z.discriminat
     instructions: WorkflowStepSchema.shape.document.shape.text,
     engine: WorkflowRunEditedEngineV1Schema,
   }),
-  z.strictObject({ ...commonFields(), kind: z.literal('action') }),
+  z.strictObject({
+    ...commonFields(), kind: z.literal('action'),
+    literalInputs: z.optional(z.record(z.string(), StrictJsonValueSchema)),
+  }),
 ]));
 export type WorkflowRunStepSettingsV1 = z.infer<typeof WorkflowRunStepSettingsV1Schema>;

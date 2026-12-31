@@ -16,6 +16,7 @@ import { BinaryBlobContentKindV1Schema } from '../storage/binaryBlobV1.js';
 import { deriveAccountPrivateArtifactCreateIdentityV1 } from '../artifacts/idScope.js';
 import type { WorkflowInvocationReportStoredBindingV1 } from './workflowStoredContentV1.js';
 import { deriveWorkflowReplacementId } from './workflowInvocationIdentityV1.js';
+import { WorkflowRunRevisionAttributionV1Schema } from './workflowRunStepSettingsV1.js';
 
 export const WorkflowRunOnStopV1Schema = lazyZodSchema(() => z.strictObject({
   actionId: z.string().check(z.minLength(1)),
@@ -186,7 +187,7 @@ export const WORKFLOW_RUN_REVISION_DAEMON_RPC_METHOD_V1 = 'workflow.runRevision.
 
 const WorkflowRunRevisionAdmittedSubmissionV1Schema = lazyZodSchema(() => z.strictObject({
   ...WorkflowRunRevisionSubmissionV1Schema.shape,
-  editorAccountId: z.string().check(z.minLength(1)),
+  ...WorkflowRunRevisionAttributionV1Schema.shape,
 }));
 export type WorkflowRunRevisionAdmittedSubmissionV1 = z.infer<typeof WorkflowRunRevisionAdmittedSubmissionV1Schema>;
 

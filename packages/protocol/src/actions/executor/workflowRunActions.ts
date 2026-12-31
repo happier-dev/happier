@@ -3,7 +3,7 @@ import { WORKFLOW_RUN_UPDATE_ACTION_ID_V1 } from '../actionIds.js';
 import { WorkflowRunUpdateResultV1Schema, type WorkflowRunUpdateResultV1 } from '../../workflows/actionsV1.js';
 import { compareWorkflowRunDefinitionRevisionV1, createWorkflowRunRevisionHistoryV1, projectWorkflowRunEditedLeafV1, readWorkflowRunEditedLeafV1, readWorkflowRunStarterAccountIdV1,
   readWorkflowRunStepSettingsV1, workflowRunUpdateRequestDigestV1,
-  readWorkflowRunUneditedSelectionV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
+  readWorkflowRunUneditedSelectionV1, readWorkflowRunActionLiteralInputsV1, type WorkflowRunEditedLeafV1 } from '../../workflows/workflowRunRevisionV1.js';
 import { workflowRunRevisionRecordIdV1, type WorkflowRunRevisionRecordV1 } from '../../workflows/workflowRunStorageV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowIdsV1.js';
 import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewCommandV1Schema, BrowserSetViewportCommandV1Schema } from '../../browser/control/v1.js';
@@ -13,7 +13,7 @@ import {
   WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1,
 } from '../actionIds.js';
 import { WorkflowDefinitionGetActionResultV1Schema, WorkflowDefinitionUpdateActionResultV1Schema,
-  WorkflowRunStartResultV1Schema } from '../../workflows/actionsV1.js';
+  WorkflowRunStartResultV1Schema, type WorkflowRunEditorV1 } from '../../workflows/actionsV1.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import {
   fingerprintWorkflowLocatorRepairLeafV1, projectWorkflowLocatorRepairSourceV1, readWorkflowLocatorRepairTargetV1,
@@ -103,7 +103,7 @@ import type { ReviewDocumentEditionRequestV1 } from '../../reviews/reviewKindsV1
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_HANDOVER_ACTION_ID_V1, type ActionId, type WorkflowActionIdV1 } from '../actionIds.js';
 import { workflowReadsPreviousRoundField } from './workflowRoundContext.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
-import { getActionSpec } from '../actionSpecs.js';
+import { getActionSpec, readWorkflowRunEditableLiteralInputNamesV1 } from '../actionSpecs.js';
 import { TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { isWorkflowExecutionRunStartAndWaitV1 } from '../../workflows/workflowActionOutputRefusalV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation, readApprovalReplayAskingSessionV1, resolveHostStampedAuthority } from '../invocationAuthority.js';
@@ -4508,6 +4508,43 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
   };
 
+  const readRunEditorAccountId = async (context: ActionExecutorContext) =>
+    context.actionRequestAttributionV1?.requester?.accountId
+      ?? readActionPrincipalAccountIdV1(context) ?? await deps.resolveAccountId(context.signal);
+
+  const readRunEditor = async (
+    opened: OpenedWorkflowRunContent,
+    callerAccess: ReturnType<typeof projectRunCallerAccess>,
+    context: ActionExecutorContext,
+    revision: number,
+    history: Awaited<ReturnType<typeof readDefinitionHistory>>,
+    entries: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']>,
+  ): Promise<WorkflowRunEditorV1> => {
+    const { accepted, accountId, snapshot } = opened;
+    const origin = 'origin' in accepted ? accepted.origin : undefined;
+    if (!callerAccess.canEdit || await readRunEditorAccountId(context) !== readWorkflowRunStarterAccountIdV1(origin, accountId)) {
+      return { kind: 'unavailable', reason: 'run_access_denied' };
+    }
+    if (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') {
+      return { kind: 'unavailable', reason: 'ineligible_state' };
+    }
+    const definition = history.projectDefinition(revision, accepted.authoredDefinition);
+    const lastEdits = new Map(entries.flatMap(entry => entry.blockIds.map(blockId => [blockId, entry.attribution] as const)));
+    const steps: Extract<WorkflowRunEditorV1, { kind: 'available' }>['steps'] = [];
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+      if (block.kind !== 'action') continue;
+      const editableFields = readWorkflowRunEditableLiteralInputNamesV1(block.actionId);
+      if (editableFields.length === 0) continue;
+      const authoredLiterals = readWorkflowRunActionLiteralInputsV1(block);
+      const literalInputNames = editableFields.filter(field => Object.hasOwn(authoredLiterals, field));
+      if (literalInputNames.length === 0) continue;
+      const lastEdit = lastEdits.get(block.id);
+      steps.push({ blockId: block.id, fields: ['literalInputs'], literalInputNames, remainingPieces: null,
+        ...(lastEdit === undefined ? {} : { lastEdit }) });
+    }
+    return { kind: 'available', revision, definition, steps };
+  };
+
   const prepareRunUpdate = async (
     args: WorkflowActionExecuteArgs<'workflow.run.update'>,
     opened: Awaited<ReturnType<typeof readAccepted>>,
@@ -4518,8 +4555,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const { context } = args;
     const { signal } = context;
     if (!projectRunCallerAccess(snapshot.keyCensus).canEdit) throw workflowError('run_access_denied');
-    const actor = context.actionRequestAttributionV1?.requester?.accountId
-      ?? readActionPrincipalAccountIdV1(context) ?? await deps.resolveAccountId(signal);
+    const actor = await readRunEditorAccountId(context);
     const recordId = workflowRunRevisionRecordIdV1(runId, actor, requestId);
     const requestDigest = workflowRunUpdateRequestDigestV1(args.input);
     const reviewed = context.approvedActionReplay;
@@ -4604,6 +4640,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const { signal } = args.context;
     const result = WorkflowRunUpdateResultV1Schema.parse(await storage.execute({ operation: 'run-revisions.submit', runId, requestId,
       revisionRecord: prepared.revisionRecord }, signal ? { signal } : {}));
+    if (result.kind === 'invalid_input') throw workflowError(result.kind);
     if (result.kind === 'run_access_denied') {
       const details = result.reason === undefined ? undefined : { reason: result.reason };
       throw workflowError(result.kind, details, details && readWorkflowOperationProblemCopyV1(result.kind, details).text);
@@ -6363,6 +6400,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         checkpointEnvelope: snapshot.checkpointEnvelope });
       const repeatSettings = readWorkflowRunRepeatSettings(checkpoint);
       const callerAccess = projectRunCallerAccess(snapshot.keyCensus, historyOnly);
+      let editRead: { editor: WorkflowRunEditorV1;
+        definitionRevisionHistory: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> } | undefined;
+      if (args.input.includeEditableSteps === true) {
+        const revision = Number(checkpoint?.definitionRevision ?? 0);
+        const history = await readDefinitionHistory(opened, revision, args.context.signal);
+        const definitionRevisionHistory = history.projectHistory(revision);
+        const editor = await readRunEditor(opened, callerAccess, args.context, revision, history, definitionRevisionHistory);
+        editRead = { editor, definitionRevisionHistory };
+      }
       let result: unknown;
       let finalProducer: ReturnType<typeof projectWorkflowFinalResultProducerV1> | undefined;
       if (snapshot.resultEnvelope) {
@@ -6437,6 +6483,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           skippedSummary,
           ...(heldStep === undefined ? {} : { heldStep }) },
         callerAccess,
+        ...editRead,
         ...(failureCause === undefined ? {} : { failureCause }),
         definition: accepted.definition,
         authoredDefinition: accepted.authoredDefinition,
@@ -6637,7 +6684,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     if (args.actionId === 'workflow.run.invocations.list') {
       try {
-        const { includeContent, knownProgressRevisions, ...input } = args.input;
+        const { includeContent, includeDefinitionRevisions, knownProgressRevisions, ...input } = args.input;
         const display = retainedDisplay(args.context);
         const page = record(await deps.storage.execute({
           operation: 'invocations.list',
@@ -6647,9 +6694,21 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(knownProgressRevisions === undefined ? {} : { knownProgressRevisions }),
           pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, args.context.signal ? { signal: args.context.signal } : {}));
+        let definitionRevisionHistory: ReturnType<Awaited<ReturnType<typeof readDefinitionHistory>>['projectHistory']> | undefined;
+        if (includeDefinitionRevisions === true) {
+          const opened = await readAcceptedContent(input.runId, args.context.signal, undefined, preopenedSnapshot, {
+            projectionOnly: true, includeUsage: false, display,
+            ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}),
+          });
+          const checkpoint = openSnapshotCheckpoint({ runId: input.runId, accountId: opened.accountId, enc: opened.enc,
+            checkpointEnvelope: opened.snapshot.checkpointEnvelope });
+          const revision = Number(checkpoint?.definitionRevision ?? 0);
+          definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
+        }
         const result = WorkflowActionOutputSchemasV1[args.actionId].parse({
           invocations: page.invocations,
           parentRevision: page.parentRevision,
+          ...(definitionRevisionHistory === undefined ? {} : { definitionRevisionHistory }),
           ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }),
         });
         if (includeContent !== true) return result;

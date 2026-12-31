@@ -312,7 +312,7 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
         readRecord(input).mode === 'recover' || context.authority !== 'present_user'
         || context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
     } : actionId === 'workflow.run.invocations.list' ? {
-      requesterAccountContentDemandForInput: (input: unknown, context: ActionExecutorContext) => readRecord(input).includeContent === true
+      requesterAccountContentDemandForInput: (input: unknown, context: ActionExecutorContext) => readRecord(input).includeContent === true || readRecord(input).includeDefinitionRevisions === true
         || context.externalActionTarget?.kind === 'machine' && Boolean(context.externalActionTarget.project),
     } : actionId === 'workflow.run.pause' || actionId === 'workflow.run.cancel' || actionId === 'workflow.run.delete' ? {
       requesterAccountContentDemandForInput: (_input: unknown, context: ActionExecutorContext) =>

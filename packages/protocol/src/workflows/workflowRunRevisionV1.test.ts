@@ -68,7 +68,38 @@ describe('accepted Workflow Run settings revisions', () => {
     expect(compareWorkflowRunDefinitionRevisionV1(noConsent, accepted)).toEqual({ kind: 'unsupported_change' });
   });
 
-  it('changes only the limits of an Action step, so the yes given at the start still covers what it does', () => {
+  it('round-trips JSON literals without changing Action identity, inputs or retry consent', () => {
+    const input = {
+      url: { kind: 'literal', value: 'https://example.test/first' },
+      body: { kind: 'literal', value: ['first', { n: 1 }] },
+      reference: { kind: 'input', name: 'token' },
+    };
+    const at = (action: object) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'action', id: 'send', actionId: 'webhooks.call', input, ...action,
+    }] });
+    const original = at({});
+    const changed = at({ input: { ...input, body: { kind: 'literal', value: { next: [1, null] } } } });
+    const delta = compareWorkflowRunDefinitionRevisionV1(original, changed);
+    expect(delta).toMatchObject({ kind: 'settings', steps: [{ kind: 'action', blockId: 'send',
+      literalInputs: { body: { next: [1, null] } } }] });
+    if (delta.kind !== 'settings') throw new Error('Expected the literal edit');
+    expect(projectWorkflowRunDefinitionRevisionV1(original, delta.steps)).toEqual(changed);
+    for (const edit of [
+      { input: { ...input, extra: { kind: 'literal', value: 1 } } },
+      { input: { url: input.url, body: input.body } },
+      { input: { ...input, reference: { kind: 'literal', value: 'token' } } },
+      { input: { ...input, body: { kind: 'input', name: 'token' } } },
+      { input: { ...input, reference: { kind: 'input', name: 'elsewhere' } } },
+      { actionId: 'session.stop' },
+      { retry: { maxAttempts: 2, allowSideEffects: true } },
+    ]) expect(compareWorkflowRunDefinitionRevisionV1(original, at(edit))).toEqual({ kind: 'unsupported_change' });
+    for (const extra of [{ input: { body: 'Something else' } }, { actionId: 'session.stop' }]) {
+      expect(WorkflowRunRevisionV1Schema.safeParse({ requestDigest: 'a'.repeat(43), materializedLeaves: [],
+        settings: [{ kind: 'action', blockId: 'send', ...extra }] }).success).toBe(false);
+    }
+  });
+
+  it('round-trips an Action timeout without rewriting its input or retry settings', () => {
     const at = (action: object) => WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{
       kind: 'action', id: 'send', actionId: 'session.message.send',
       input: { sessionId: { kind: 'literal', value: 'lead' }, message: { kind: 'literal', value: 'Done' } }, ...action,
@@ -76,15 +107,5 @@ describe('accepted Workflow Run settings revisions', () => {
     const original = at({});
     expect(compareWorkflowRunDefinitionRevisionV1(original, at({ timeoutMs: 60_000 }))).toEqual({ kind: 'settings',
       steps: [{ kind: 'action', blockId: 'send', timeoutMs: 60_000, maxAttempts: undefined }] });
-    for (const changed of [
-      { input: { sessionId: { kind: 'literal', value: 'lead' }, message: { kind: 'literal', value: 'Something else' } } },
-      { input: { sessionId: { kind: 'literal', value: 'somebody-else' }, message: { kind: 'literal', value: 'Done' } } },
-      { actionId: 'session.stop', input: { sessionId: { kind: 'literal', value: 'lead' } } },
-    ]) expect(compareWorkflowRunDefinitionRevisionV1(original, at(changed))).toEqual({ kind: 'unsupported_change' });
-    // The stored edit has no place for either.
-    for (const extra of [{ input: { message: 'Something else' } }, { actionId: 'session.stop' }]) {
-      expect(WorkflowRunRevisionV1Schema.safeParse({ requestDigest: 'a'.repeat(43), materializedLeaves: [],
-        settings: [{ kind: 'action', blockId: 'send', ...extra }] }).success).toBe(false);
-    }
   });
 });

@@ -1079,7 +1079,7 @@ function matchesWorkflowInputValue(input: WorkflowInputDefinition, value: unknow
 
 /** Check only authored facts; future bindings are validated when their values exist. */
 function validateLeafInputContract(
-  state: WalkState,
+  state: Pick<WalkState, 'definition' | 'allowOutsideServiceRecording' | 'issues' | 'workflowDefaults'>,
   leaf: Extract<WorkflowLeafV1, { kind: 'action' | 'workflow' }>,
   path: string,
 ): void {
@@ -1172,6 +1172,15 @@ function validateLeafInputContract(
         `Input "${input.name}" does not match its declared values.`, leaf.id));
     }
   }
+}
+
+/** Revalidate the authored Action input when a revision keeps every binding and its scope intact. */
+export function validateWorkflowActionLiteralInputV1(
+  definition: WorkflowDefinitionV1, leaf: Extract<WorkflowLeafV1, { kind: 'action' }>,
+): readonly WorkflowValidationIssue[] {
+  const issues: WorkflowValidationIssue[] = [];
+  validateLeafInputContract({ definition, workflowDefaults: definition.defaults, issues }, leaf, joinPath('/blocks', leaf.id));
+  return issues;
 }
 
 function buildScopeLevel(

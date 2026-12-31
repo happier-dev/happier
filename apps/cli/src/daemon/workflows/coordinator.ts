@@ -4370,7 +4370,8 @@ async function executePublishedLeaf(
       try {
         if (selectedBlock.kind === 'step') await executeStepBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, supplementalInputValues);
         else if (selectedBlock.kind === 'code') await executeCodeBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal);
-        else if (selectedBlock.kind === 'action') await executeActionBlock(selectedBlock, scope, frame, selectedContext, parentKey, memberOrdinal, recovery, alertNotice);
+        else if (selectedBlock.kind === 'action') await executeActionBlock(selectedBlock, scope, frame, selectedContext,
+          parentKey, memberOrdinal, recovery, alertNotice, settings?.kind === 'action' ? settings.literalInputs : undefined);
         else throw new Error('workflow_step_kind_mismatch');
         return;
       } catch (error) {
@@ -4871,6 +4872,7 @@ function createActionDeadline(timeoutMs: number, parent: AbortSignal | undefined
 async function executeActionBlock(
   leaf: WorkflowActionLeafV1, scope: WorkflowInvocationPath['scope'], frame: Frame,
   context: ExecutionContext, parentKey?: string, memberOrdinal = '0', recovery?: WorkflowAlertRecovery, alertNotice?: WorkflowAlertNotice,
+  editedLiterals?: Readonly<Record<string, WorkflowJsonValue>>,
 ): Promise<WorkflowJsonValue> {
   let row = await context.deps.store.readCurrent({ runId: context.runId, blockId: leaf.id, scope, memberOrdinal,
     ...(parentKey ? { parentKey } : {}) });
@@ -5116,7 +5118,8 @@ async function executeActionBlock(
     // A start whose Preset completed the input at admission keeps that input; only what was still open resolves now.
     const completedByPreset = frozen.admittedPresetSecretBindingsV1 !== undefined && Object.hasOwn(leaf.input, 'profileId');
     for (const [field, authoredBinding] of authoredFields) {
-      if (completedByPreset && !hasUnresolvedWorkflowValueV1(frozen.actionInput?.[field])) continue;
+      if (completedByPreset && (!editedLiterals || !Object.hasOwn(editedLiterals, field))
+        && !hasUnresolvedWorkflowValueV1(frozen.actionInput?.[field])) continue;
       // Frozen Review graphs required this result before prepare stopped writing it.
       const binding = actionId === REVIEW_START_ACTION_ID_V1 && field === 'newRoundCostConsent'
         && authoredBinding.kind === 'result' && authoredBinding.path?.length === 1 && authoredBinding.path[0] === field
