@@ -19,7 +19,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import { createSessionDataKeyCipher } from '../../../../cli/src/api/encryption';
 import { openResourceDataKeyEnvelope } from '../../../../cli/src/api/encryption/resourceDataKey';
-import { readRestrictedSessionBirthCarrier } from '../../../../cli/src/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep } from '../../../../cli/src/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { callSocketRpc } from '@happier-dev/sync-client';
 
 import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
@@ -96,8 +96,8 @@ export async function birthPressedWorkflowStepSession(input: Readonly<{
     if (carrier && requesterEncryption && openedKey) {
         expect(openWorkflowStepSessionOwnerFactsV1({ ...requesterEncryption, sessionId,
             sessionDataKey: openedKey, ownerMetadata })).toMatchObject({ sessionId });
-        await carrier.workflowStep?.publishKey?.(sessionId);
     }
+    await readRestrictedSessionWorkflowStep(child)?.publish?.(sessionId);
 
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const detailUrl = `/v2/sessions/${sessionId}`;
