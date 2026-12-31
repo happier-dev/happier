@@ -498,11 +498,14 @@ COPY --from=server-runtime --chown=node:node /repo/packages/peer-transport /repo
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-sdk /repo/packages/plugin-sdk
 COPY --from=server-runtime --chown=node:node /repo/packages/plugin-ui /repo/packages/plugin-ui
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/analytics-views /repo/packages/plugins/analytics-views
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/antigravity /repo/packages/plugins/antigravity
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-discord /repo/packages/plugins/channel-discord
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-email /repo/packages/plugins/channel-email
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-slack /repo/packages/plugins/channel-slack
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channel-telegram /repo/packages/plugins/channel-telegram
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/channels /repo/packages/plugins/channels
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/claude /repo/packages/plugins/claude
+COPY --from=server-runtime --chown=node:node /repo/packages/plugins/codex /repo/packages/plugins/codex
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/cursor /repo/packages/plugins/cursor
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/database-workbench /repo/packages/plugins/database-workbench
 COPY --from=server-runtime --chown=node:node /repo/packages/plugins/deploy-cloudflare /repo/packages/plugins/deploy-cloudflare
