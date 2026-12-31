@@ -2369,6 +2369,15 @@ describe('Environment Telemetry capability views', () => {
     const detail = detailWith({ metrics: true, appLlmCost: false, exceptions: false, events: true });
     const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true }, transport));
     const reads = (id: string) => calls.filter(call => call.actionId === id).length;
+    const expectPreviousBreakdownReads = () => {
+      const overview = calls.findLast(call => call.actionId === TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
+      const { since } = TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(overview?.input);
+      // The overview carries the current lists. Each displayed card reads only the preceding window for its deltas.
+      const listEnds = calls
+        .filter(call => call.actionId === TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .map(call => TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).until);
+      expect(listEnds).toEqual([since, since, since, since]);
+    };
     try {
       await settle();
       await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
@@ -2387,7 +2396,7 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => transport.invalidate());
       await settle();
       expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(2);
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
+      expectPreviousBreakdownReads();
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
       const offlineNotice = 'project-deployments.telemetry.product.offline';
@@ -2452,7 +2461,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(direct.findByTestId('project-deployments.telemetry.product.trend')).toBeTruthy();
       expect(reads(TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toBe(1);
-      expect(reads(TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)).toBe(0);
+      expectPreviousBreakdownReads();
       expect(reads(TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)).toBe(0);
     } finally { await direct.unmount(); }
   });
@@ -3146,6 +3155,10 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it('reads Hosted Product Analytics through the selected Home without a collector Machine', async () => {
+    const now = Date.UTC(2026, 11, 28, 12, 30);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now);
+    onTestFinished(() => { vi.useRealTimers(); });
     router.module.router.setParams({
       productFilters: JSON.stringify([{ dimension: 'page', operator: 'is', value: '/pricing?from=campaign' }]),
     });
@@ -3185,7 +3198,7 @@ describe('Environment Telemetry capability views', () => {
     const analytics = createSqliteAnalyticsStore(fixture.db, (changedPartition) => {
       if (publishCommitted && changedPartition === partition) receiveBatch();
     });
-    const eventAt = Math.max(now - 60_000, Math.floor(now / 86_400_000) * 86_400_000);
+    const eventAt = now - 60_000;
     const event = (id: string, actorId: string) => ({
       id, actorId, at: eventAt, name: '$pageview', path: '/pricing?from=campaign',
     });
@@ -3379,9 +3392,13 @@ describe('Environment Telemetry capability views', () => {
           expect(screen.findByTestId(`project-deployments.telemetry.product.${row}`)).not.toBeNull();
         }
       });
-      expect(hostedCalls.filter(c => c.operation !== 'retention').map(c => c.operation).sort()).toEqual(['funnel', 'overview']);
-      expect(hostedCalls.find(c => c.operation === 'overview')?.input.serverId).toBe(homeIdentity);
-      expect(hostedCalls.find(c => c.operation === 'overview')?.input.filters).toEqual([
+      expect(hostedCalls.filter(call => call.operation !== 'retention' && call.operation !== 'breakdown')
+        .map(call => call.operation).sort()).toEqual(['funnel', 'overview']);
+      const overview = hostedCalls.find(call => call.operation === 'overview')?.input;
+      const listEnds = hostedCalls.filter(call => call.operation === 'breakdown').map(call => call.input.until);
+      expect(listEnds).toEqual([overview?.since, overview?.since, overview?.since, overview?.since]);
+      expect(overview?.serverId).toBe(homeIdentity);
+      expect(overview?.filters).toEqual([
         { kind: 'path', operator: 'is', value: '/pricing?from=campaign' },
       ]);
       expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();
@@ -3420,17 +3437,18 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => {
         invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
       });
-      await screen.pressByTestIdAsync(`${testId}.trend.tag.${previous.id}`);
+      // These close releases share the newest release's tag on the full-day chart.
+      const chooseRelease = async (id: string) => {
+        await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
+        await screen.pressByTestIdAsync(`${testId}.trend.release.${id}`);
+      };
+      await chooseRelease(previous.id);
       expect(router.spies.push).toHaveBeenLastCalledWith({ pathname: '/deployments/[projectSourceId]', params: {
         serverId, projectSourceId: hostedDetail.environment.projectSourceId,
         deploymentEnvironment: hostedDetail.environment.id, deployment: previous.id,
       } });
-      const chooseServingRelease = async () => {
-        await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
-        await screen.pressByTestIdAsync(`${testId}.trend.release.${receipt.id}`);
-      };
       exposePrevious = false;
-      await chooseServingRelease();
+      await chooseRelease(receipt.id);
       await waitForHomeGovernance(() => {
         const refusalCodes = screen.findAll(node => node.props.testID === `${testId}.impact-failed`
           && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);
@@ -3442,7 +3460,7 @@ describe('Environment Telemetry capability views', () => {
       expect(comparisonEnvironmentReads).toBeGreaterThan(beforeComparisonEnvironmentReads);
       await screen.pressByTestIdAsync(`${testId}.inconclusive-action`);
       exposePrevious = true;
-      await chooseServingRelease();
+      await chooseRelease(receipt.id);
       await waitForHomeGovernance(() => {
         const failures = screen.findAll(node => node.props.testID === `${testId}.impact-failed`
           && typeof node.props.diagnosticCode === 'string').map(node => node.props.diagnosticCode);

@@ -49,6 +49,9 @@ vi.mock('expo-router', () => router.module);
 vi.mock('@/utils/web/radixCjs', async () =>
   (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock(),
 );
+vi.mock('@/utils/web/reactDomCjs', async () =>
+  (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock(),
+);
 vi.mock('@/components/ui/popover', async (importOriginal) =>
   (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(
     importOriginal,
