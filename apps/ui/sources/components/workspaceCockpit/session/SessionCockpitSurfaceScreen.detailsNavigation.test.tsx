@@ -1111,17 +1111,24 @@ it.each([
     const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const { createSessionFileDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
     let pane!: ReturnType<typeof useAppPaneScope>;
     let focus!: React.Dispatch<React.SetStateAction<boolean>>;
     function Scene() {
         const [focused, setFocused] = React.useState(initiallyFocused);
         focus = setFocused;
         pane = useAppPaneScope('session:s1');
-        return <Focus.Provider value={focused}><SessionCockpitSurfaceScreen catalog={mountedCatalog}
-            sessionId="s1" scopeId="session:s1" surface="tabs"
-            routeServerId={hydrated ? undefined : fixture.scope.serverId}
-            routeHydrationState={hydrated ? { kind: 'available', sessionId: 's1', serverId: fixture.scope.serverId } : undefined}
-            safeAreaPadding={safeAreaPadding} /></Focus.Provider>;
+        return (
+            <Focus.Provider value={focused}>
+                <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive={focused}>
+                    <SessionCockpitSurfaceScreen catalog={mountedCatalog}
+                        sessionId="s1" scopeId="session:s1" surface="tabs"
+                        routeServerId={hydrated ? undefined : fixture.scope.serverId}
+                        routeHydrationState={hydrated ? { kind: 'available', sessionId: 's1', serverId: fixture.scope.serverId } : undefined}
+                        safeAreaPadding={safeAreaPadding} />
+                </PluginSurfaceFocusEligibilityProvider>
+            </Focus.Provider>
+        );
     }
     const screen = await fixture.render(<MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>
         <Scene />

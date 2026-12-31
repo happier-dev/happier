@@ -86,7 +86,7 @@ import { PaneHeaderActions } from '@/components/appShell/panes/PaneHeaderActions
 import { getRightSidebarTabLabel } from '@/components/appShell/rightSidebar/rightSidebarTabRegistry';
 import { DetailNavigationItemsContext } from '@/components/appShell/rightSidebar/useDetailNavigationItems';
 import { AppRightSidebarTabSurface } from '@/components/appShell/rightSidebar/appRightSidebarTabs';
-import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     selectPluginDestinationSurfacePlacements,
     selectPluginRightSidebarTabPlacements,
@@ -111,8 +111,6 @@ import { SessionServicesSurfaceScreen } from './SessionServicesSurfaceScreen';
 import { useSessionCockpitSurfaceNavigation } from './SessionCockpitSurfaceNavigation';
 import { PhoneWorkingCapsule } from '@/components/sessions/composer/phoneAsk/PhoneWorkingCapsule';
 import { PageBottomBarSeatProvider } from '@/components/ui/layout/useFloatingChromeClearance';
-import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
-import { usePhoneComposerDock } from '@/components/sessions/composer/phoneAsk/phoneComposerDock';
 import { resolveSessionCockpitComposerRenderer } from './sessionCockpitComposerRenderer';
 import { useWorkspaceFileOpener } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
@@ -224,11 +222,8 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
     const isPresented = sceneFocused && routePresented;
     const pane = useAppPaneScope(props.scopeId, selectCockpitPaneFacts);
     const surfaceNavigation = useSessionCockpitSurfaceNavigation();
-    // Phone Ask (P5 D-4): the Session screen keeps the one composer and seats it in the Ask sheet over the File page.
-    const phoneAsk = usePhoneAskSheet();
-    const phoneComposerDocked = usePhoneComposerDock();
-    const phoneAskComposerHost = phoneAsk !== null && props.surface === 'chat';
-    const askSheetOpen = phoneAskComposerHost && phoneAsk?.phase === 'open';
+    // Use the navigator's scene presentation for Session activity, including Phone Ask and docking.
+    const scenePresented = useLayoutPresentationActive();
     const renderPhoneAskComposer = resolveSessionCockpitComposerRenderer(props.surface);
     const enclosingNavigation = usePluginSurfaceDestinationNavigationBinding();
     const openDetailsTabCount = useDetailsTabCount(props.scopeId);
@@ -751,7 +746,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
                 jumpToSeqAtOrBefore={props.jumpToSeqAtOrBefore}
                 jumpToMessageId={props.jumpToMessageId}
                 initialAttachmentDrafts={props.initialAttachmentDrafts}
-                surfaceSceneActive={cockpit ? sceneFocused || askSheetOpen || phoneComposerDocked : true}
+                surfaceSceneActive={scenePresented}
                 routeAnchorOverride={cockpit ? Platform.OS === 'web' ? undefined : true : 'surface'}
                 contentOverride={contentOverride}
                 headerAccessory={pageStrip}
@@ -765,14 +760,12 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             />
         </PluginSurfaceDestinationNavigationBindingProvider>
     ), [
-        askSheetOpen,
-        phoneComposerDocked,
         navigationPublication,
         pageStrip,
         renderPhoneAskComposer,
         headerSafeAreaTopMode,
         cockpit,
-        sceneFocused,
+        scenePresented,
         props.initialAttachmentDrafts,
         props.jumpToSeq,
         props.jumpToSeqAtOrBefore,
