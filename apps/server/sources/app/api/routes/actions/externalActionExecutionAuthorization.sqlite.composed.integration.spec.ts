@@ -6733,10 +6733,13 @@ describe("external Action execution authorization", () => {
         });
 
         it.each([
-            ['plain', 'terminal', 'full'], ['classic E2EE', 'terminal', 'full'], ['plain', 'terminal', 'restricted'],
+            ['plain', 'terminal', 'full', 'full'],
+            ['classic E2EE', 'terminal', 'full', 'full'],
+            ['plain', 'terminal', 'restricted', 'full'],
             // The owner signed in to this Machine's CLI with their recovery key or password.
-            ['classic E2EE', 'account', 'full'],
-        ] as const)('seals the Session to the registered installation of a %s custodian with a %s sign-in and lends only what is picked (%s access)', async (custodianMode, installedSignInKind, accessClass) => {
+            ['classic E2EE', 'account', 'full', 'full'],
+            ['post-quantum E2EE', 'terminal', 'full', 'restricted'],
+        ] as const)('seals the Session to the registered installation of a %s custodian with a %s sign-in and lends only what is picked (%s access, %s installation)', async (custodianMode, installedSignInKind, accessClass, installationClass) => {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
             const { deriveRestrictedSpawnSessionCreationTagV1, sealRestrictedSpawnSessionDataKeyV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
@@ -6767,20 +6770,45 @@ describe("external Action execution authorization", () => {
                 expect((await shared.readMachine(fixture.account.id)).access).not.toHaveProperty('sessionStart');
 
                 const outdated = (await shared.mint(spawnAction, shared.spawnInput)).response;
-                expect(outdated.statusCode, outdated.body).toBe(409);
-                expect(outdated.json()).toMatchObject({ code: 'target_unavailable', failureCause: { errorCode: 'daemon_upgrade_required' } });
+                expect(outdated.statusCode, 'Home requires the installation key').toBe(409);
+                const outdatedReason = outdated.json();
+                expect(outdatedReason.code === 'target_unavailable' && outdatedReason.failureCause?.errorCode === 'daemon_upgrade_required',
+                    'missing installation key refusal').toBe(true);
                 expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
 
                 await shared.registerInstallationKey();
+                if (installationClass === 'restricted') {
+                    const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+                    const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+                    const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+                    // The Restricted receiver needs the custodian's binding. The Full grant stays in place.
+                    const recoverySecret = new Uint8Array(32).fill(17 + 12);
+                    const installationBinding = await signMachineInstallationBindingV1({ recoverySecret, randomBytes,
+                        accountMlDsa65Pk: encodeProtocolBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+                        payload: { v: 1, homeId, accountId: fixture.account.id, machineId, installationId,
+                            installationEd25519Pk: encodeProtocolBase64(fixture.keyPair.publicKey, 'base64url'),
+                            installationXWingPk: encodeProtocolBase64(shared.installation.publicKey, 'base64url') } });
+                    if (!installationBinding) throw new Error('Expected the custodian-signed installation');
+                    await db.machine.update({ where: { id: machineId }, data: { accessClass: installationClass, installationBinding } });
+                }
                 const { response: started, bearer } = await shared.mint(spawnAction, shared.spawnInput);
-                expect(started.statusCode, started.body).toBe(200);
-                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
-                expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
-                    restrictedTarget: true, restrictedSessionSpawnCodec: true });
+                expect(started.statusCode, 'Home admits the Session start').toBe(200);
+                const parsed = ExternalActionExecutionAuthorizationV1Schema.safeParse(started.json());
+                if (!parsed.success) throw new Error('Unexpected Home authorization shape');
+                const authorization = parsed.data;
+                expect(authorization.binding.accountId === requester.accountId, 'requester Account').toBe(true);
+                expect(authorization.binding.custodianAccountId === fixture.account.id, 'custodian Account').toBe(true);
+                expect(authorization.binding.restrictedTarget, 'Restricted Session placement').toBe(true);
+                expect(authorization.binding.restrictedSessionSpawnCodec, 'scoped Session birth').toBe(true);
                 // The person's sign-in travels only with Full access on both sides, and only the Home's mint says so.
-                expect(authorization.binding.sealsRequesterSignIn).toBe(accessClass === 'full' ? true : undefined);
-                await expect(auth.mintExternalActionExecutionAuthorization({ ...authorization.binding, sealsRequesterSignIn: true } as never))
-                    .rejects.toMatchObject({ code: 'invalid_envelope' });
+                expect(authorization.binding.sealsRequesterSignIn).toBe(accessClass === 'full' && installationClass === 'full' ? true : undefined);
+                const forgedSeal = await auth.mintExternalActionExecutionAuthorization({ ...authorization.binding, sealsRequesterSignIn: true } as never)
+                    .then(() => false, (error: unknown) => error instanceof Error && 'code' in error && error.code === 'invalid_envelope');
+                expect(forgedSeal, 'Home refuses a caller-supplied sign-in seal').toBe(true);
+                if (installationClass === 'restricted') {
+                    expect(authorization.installationRecipient?.accessClass).toBe('restricted');
+                    return;
+                }
                 // Their Agent isn't the person: its start there is sealed the same way and leaves the sign-in at home.
                 const byAgent = (await shared.mint(spawnAction, shared.spawnInput, { startsWithoutSignIn: true })).response;
                 expect(byAgent.statusCode, byAgent.body).toBe(200);

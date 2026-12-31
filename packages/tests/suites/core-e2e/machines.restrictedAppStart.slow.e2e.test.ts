@@ -1,6 +1,6 @@
 import { installationXWingFixture } from '../../../protocol/src/machines/identity/installationRecipientV1.testkit';
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,12 +8,16 @@ import { expect, it, onTestFinished } from 'vitest';
 import { connectUiActionClient, installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import { readOtherComputerSignIn } from '@happier-dev/protocol/auth/authToken';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationRequestV1Schema,
   ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
@@ -23,7 +27,7 @@ import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { PromptDocArtifactHeaderV1Schema, PromptDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/promptDocV2';
 import { SKILL_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
-import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
@@ -34,9 +38,10 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organizationPolicy/readOrganizationPolicyFile';
-import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { decodeJwtPayload, readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { readPrivateOwnerFile } from '../../../../apps/cli/src/daemon/privateBearerFile';
+import { CustodySchema, requesterSessionCredentialPath } from '../../../../apps/cli/src/daemon/sessionEncryption/requesterSessionCustody';
 import { selectOwnAgentKey, SYNTHETIC_CREDENTIAL_MARKER } from '../../src/testkit/ownAgentKey';
 import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { asRecord } from '../../src/testkit/connectedServicesRecovery';
@@ -75,21 +80,99 @@ function findSealedAuthorization(value: unknown): unknown {
   return undefined;
 }
 
-/** Whether a socket message is a person's read of an operation whose sealed field holds only a one-use transport key. It opens
- *  that field the way the receiving Machine does, with that Machine's own installation keys. It opens only as the strict
- *  managed codec, whose shape has no place for a sign-in, and the opened packet must hold none of the given sign-in either. */
-async function isOperationReadTransportKey(message: string, machines: readonly EnrolledMachine[], serverIdentityId: string, signIn: string) {
-  const authorization = ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, '')));
-  if (!authorization.success || authorization.data.binding.requesterOperationRead !== true) return false;
-  const recipient = machines.find(enrolled => enrolled.target.machineId === authorization.data.binding.machineId);
-  if (!recipient) return false;
-  const { xWingSeed, ...identity } = JSON.parse(await readFile(join(recipient.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed?: string };
+async function readPacketRecipient(machine: EnrolledMachine, serverIdentityId: string) {
+  const { xWingSeed, ...identity } = JSON.parse(await readFile(join(machine.homeDir, 'installation-identity.json'), 'utf8')) as { xWingSeed?: string };
   const installation = MachineInstallationIdentityV1Schema.parse(identity);
-  const opened = openManagedControllerActionCodecV1({ authorization: authorization.data, machineId: recipient.target.machineId,
-    installationId: installation.installationId, serverIdentityId, installationXWing: installationXWingFixture(decodeBase64(installation.privateKey, 'base64url')),
-    includeInvocation: true, ...(xWingSeed ? { installationXWing: {
-      recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11() } } : {}) });
-  return opened !== null && !JSON.stringify(opened).includes(signIn);
+  const installationXWing = xWingSeed ? {
+    recipient: await createXWingDraft11Recipient(decodeBase64(xWingSeed, 'base64url')), kem: await loadXWingDraft11(),
+  } : installationXWingFixture(decodeBase64(installation.privateKey, 'base64url'));
+  return { machineId: machine.target.machineId, installationId: installation.installationId, serverIdentityId, installationXWing };
+}
+
+function readSealedAction(message: string) {
+  return ExternalActionExecutionAuthorizationV1Schema.safeParse(findSealedAuthorization(message.replace(/^\d+/u, ''))).data;
+}
+
+type ForbiddenValue = Readonly<{ kind: string; text: string }>;
+
+function assertNoAccountValues(text: string, values: readonly ForbiddenValue[], place: string) {
+  for (const value of values) expect(text.includes(value.text), `${place}: ${value.kind}`).toBe(false);
+}
+
+/** Scan the fixture Machine only. Never follow symlinks or retain file contents. */
+async function scanMachineHome(root: string, values: readonly ForbiddenValue[]): Promise<void> {
+  const overlap = Math.max(...values.map(value => value.text.length)) - 1;
+  for (const entry of await readdir(root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw new Error('Cannot list the fixture Machine home');
+  })) {
+    assertNoAccountValues(entry.name, values, 'Machine home filename');
+    const path = join(root, entry.name);
+    if (entry.isDirectory()) await scanMachineHome(path, values);
+    if (!entry.isFile()) continue;
+    const stream = createReadStream(path, { encoding: 'latin1' });
+    let tail = '';
+    try {
+      for await (const chunk of stream) {
+        const text = tail + chunk;
+        assertNoAccountValues(text, values, 'Machine home file');
+        tail = text.slice(-overlap);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      if (error instanceof Error && error.message.startsWith('Machine home file: ')) throw error;
+      throw new Error('Cannot scan a fixture Machine home file');
+    }
+  }
+}
+
+/** Add a boundary observation to this case's fake vendor only. The shim writes boolean findings and the channel.
+ *  It checks JWTs in memory by Account subject, including all computer-bound sign-ins of that Account. */
+async function observeVendorCustody(shim: Awaited<ReturnType<typeof createIsolatedFakeClaudeControlShim>>, memberAccountId: string) {
+  const reportPath = `${shim.logPath}.custody`;
+  const source = String.raw`
+import { appendFileSync as appendCustodyObservation } from 'node:fs';
+const memberAccountId = ${JSON.stringify(memberAccountId)};
+function inspectVendorInput(place, text) {
+  const custodyPath = /HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE|requester-session-credentials/iu.test(text);
+  const accountSignIn = [...text.matchAll(/[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/gu)].some(([candidate]) => {
+    try {
+      return JSON.parse(Buffer.from(candidate.split('.')[1], 'base64url').toString('utf8')).sub === memberAccountId;
+    } catch { return false; }
+  });
+  appendCustodyObservation(${JSON.stringify(reportPath)}, JSON.stringify({ place, custodyPath, accountSignIn, runPrompt: text.includes('Report ready.') }) + '\n');
+  if (accountSignIn || custodyPath) process.exit(1); // Stop before the fake vendor can log the supplied input.
+}
+inspectVendorInput('environment', Object.entries(process.env).flat().join('\n'));
+inspectVendorInput('arguments', process.argv.join('\n'));
+const originalStdinEmit = process.stdin.emit;
+let stdinTail = '';
+process.stdin.emit = function(event, ...args) {
+  if (event === 'data') {
+    stdinTail += args[0].toString();
+    const lines = stdinTail.split('\n');
+    stdinTail = lines.pop() ?? '';
+    for (const line of lines) inspectVendorInput('stdin', line);
+  }
+  if (event === 'end' && stdinTail) inspectVendorInput('stdin', stdinTail);
+  return originalStdinEmit.call(this, event, ...args);
+};
+`;
+  await writeFile(shim.executablePath, source + await readFile(shim.executablePath, 'utf8'));
+  return async (action: string) => {
+    const report = await readFile(reportPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return '';
+      throw new Error('Cannot read the fake Agent custody observations');
+    });
+    const observations = report.trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as {
+      place: 'environment' | 'arguments' | 'stdin'; custodyPath: boolean; accountSignIn: boolean; runPrompt: boolean;
+    });
+    for (const { place, custodyPath, accountSignIn } of observations) {
+      expect(accountSignIn, `${action} Claude ${place}: member Account sign-in`).toBe(false);
+      expect(custodyPath, `${action} Claude ${place}: requester custody path`).toBe(false);
+    }
+    return observations;
+  };
 }
 
 /** A Team member and the Machine another member shares with them, on one real Home. */
@@ -99,19 +182,21 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   selectAgentKey?: boolean;
   openCode?: boolean;
   lockedQuietReportMinutes?: number;
+  observeSignInCustody?: boolean;
 }> = {}) {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
   onTestFinished(() => workspace.cleanup());
-  const fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite',
+  const fixture = await startTeamSetupFFixture({ testDir, dbProvider: options.observeSignInCustody ? 'postgres' : 'sqlite',
     serverEnv: { ...AUTOMATIONS, ...(options.plain ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}) },
     observeActionRequests: true, advertiseRequestObservationEndpoint: true, captureUpgradedMessages: true, captureRequestBody: request => request.method === 'POST' && ACTION_PATH.test(request.path),
-    captureResponseBody: request => request.path === START_MINT,
+    captureResponseBody: request => request.path === START_MINT
+      || options.observeSignInCustody === true && request.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
     beforeHttpRequest: request => { if (request.path === START_MINT) onStartMint(); } });
   onTestFinished(() => fixture.stop());
   const permissionPath = join(workspace.path, 'approved.txt');
-  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: true,
+  const vendor = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: !options.observeSignInCustody,
     ...(options.permissionPrompt ? { scenario: 'permission-redirect-write', permissionWritePath: permissionPath } : {}) });
 
   type Person = Awaited<ReturnType<typeof fixture.createAccount>>;
@@ -122,7 +207,7 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   };
   const accept = async (pending: ReturnType<Person['executeAsPerson']>, label: string) => {
     const settled = await pending;
-    if (!settled.ok) throw new Error(`${label} refused: ${JSON.stringify(settled)}`);
+    if (!settled.ok) throw new Error(`${label} refused: ${options.observeSignInCustody ? settled.errorCode : JSON.stringify(settled)}`);
     return settled.result;
   };
 
@@ -781,51 +866,107 @@ it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended,
   expect(processes).toHaveLength(3);
 });
 
-it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {
-  const { fixture, owner, member, machine, accept, shareFull, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads } =
-    await shareMachineWithMember();
+it("works on another person's Machine with only the sign-in made for that Machine", async () => {
+  const { fixture, owner, member, machine, accept, shareFull, start, takeSentActions, socketMessages, carriesSignIn, testDir, operationReads, vendor, accountIdOf, grantMachine } =
+    await shareMachineWithMember(undefined, { observeSignInCustody: true });
+  const readVendorCustody = await observeVendorCustody(vendor, accountIdOf(member));
   // A Machine paired the ordinary way: its owner never signed its keys.
   const registration = JSON.parse(await readFile(join(machine.homeDir, 'servers', machine.cliServerId, 'machine-registration.json'), 'utf8')) as {
     confirmedByServer?: boolean; installationBindingByMachineId?: Record<string, unknown> };
   expect([registration.confirmedByServer, registration.installationBindingByMachineId?.[machine.target.machineId]]).toEqual([true, undefined]);
-  // Full access, so the encryption is the only reason left to refuse.
+  const foreignRecipient = await readPacketRecipient(machine, fixture.serverId);
+  const proxy = fixture.requestProxy!;
+  const memberAccount = accountIdOf(member);
+  const accountValues: ForbiddenValue[] = [
+    ...[member.auth.token, member.credentials.token, member.uiCredentials.token, member.terminal.token].map(text => ({ kind: 'device sign-in', text })),
+    ...(['base64', 'base64url'] as const).flatMap(encoding => [
+      { kind: 'recovery secret', text: encodeBase64(member.auth.accountSigningSeed, encoding) },
+      { kind: 'content root', text: encodeBase64(deriveAccountContentRootV2(member.auth.accountSigningSeed), encoding) },
+      { kind: 'private Account key', text: encodeBase64(member.auth.accountMachineKey, encoding) },
+      { kind: 'private Account signing key', text: encodeBase64(deriveAccountSigningSeedV2(member.auth.accountSigningSeed), encoding) },
+      { kind: 'private Account X-Wing seed', text: encodeBase64(deriveAccountXWingSeedV1(deriveAccountContentRootV2(member.auth.accountSigningSeed)), encoding) },
+    ]),
+  ];
+  const minted = new Set<string>();
+  const takeRequests = () => {
+    for (const request of proxy.entries()) {
+      if (request.path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 || request.statusCode !== 200) continue;
+      if (!request.responseBody?.complete) throw new Error('Home did not capture its Machine sign-in response');
+      const token = AccountSignInForOtherComputerOutputSchema.safeParse(JSON.parse(request.responseBody.text)).data?.token;
+      if (!token) throw new Error('Home Machine sign-in response has an unexpected shape');
+      minted.add(token);
+      const bearer = request.headers.authorization;
+      if (typeof bearer === 'string' && bearer.startsWith('Bearer ')) {
+        const token = bearer.slice(7);
+        if (!readOtherComputerSignIn(decodeJwtPayload(token))) accountValues.push({ kind: 'device sign-in', text: token });
+      }
+    }
+    for (const request of proxy.entries()) {
+      if (ACTION_PATH.test(request.path) && request.body?.complete) {
+        assertNoAccountValues(request.body.text, accountValues, `${request.path.split('/').at(-1)} request body`);
+      }
+    }
+    return takeSentActions();
+  };
   await shareFull();
-  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Session start'));
-  if (started.type !== 'success') throw new Error(`Session start failed: ${JSON.stringify(started)}`);
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Session start').finally(() => readVendorCustody('session.spawn_new')));
+  if (started.type !== 'success') throw new Error(`Session start failed: ${started.type}`);
   const { sessionId } = started;
-  // The start itself proves that both observers see what is sent: its sealed packet travels in the sign-in's field.
-  expect(takeSentActions()).toContainEqual({ actionId: 'session.spawn_new', carriesSignIn: false });
-  expect(socketMessages().filter(message => /requesterAccountContext/u.test(message)).length).toBeGreaterThan(0);
+  // Both observations must see this start before its sealed contents are checked below.
+  expect(takeRequests(), 'session.spawn_new: Home request observed').toContainEqual({ actionId: 'session.spawn_new', carriesSignIn: false });
+  expect(socketMessages().filter(message => /requesterAccountContext/u.test(message)).length, 'session.spawn_new: socket packet observed').toBeGreaterThan(0);
+
+  // The host's private file is the handoff to the Happier runner.
+  const custodyPath = requesterSessionCredentialPath({ happyHomeDir: machine.homeDir, sessionId,
+    attribution: { serverId: machine.cliServerId } });
+  const custodyText = await readPrivateOwnerFile(custodyPath).catch(() => '');
+  expect(Boolean(custodyText), 'session.spawn_new: private Happier runner custody file').toBe(true);
+  assertNoAccountValues(custodyText, accountValues, 'session.spawn_new runner custody file');
+  const held = CustodySchema.safeParse(JSON.parse(custodyText)).data;
+  expect(Boolean(held), 'session.spawn_new: runner custody record shape').toBe(true);
+  expect(held?.attribution.accountId === memberAccount && held?.sessionId === sessionId,
+    'session.spawn_new: runner custody attribution').toBe(true);
+  expect(Boolean(held?.credentials.encryption ?? held?.credentials.rotatedContent), 'session.spawn_new: runner custody private Account material').toBe(false);
+  const heldSignIn = held?.credentials.token;
+  expect(heldSignIn !== undefined && minted.has(heldSignIn), 'session.spawn_new: runner custody Home-issued sign-in').toBe(true);
+  expect(heldSignIn !== undefined && readOtherComputerSignIn(decodeJwtPayload(heldSignIn))?.machineId === machine.target.machineId,
+    'session.spawn_new: runner custody Machine binding').toBe(true);
+
+  console.info('R36G_STAGE session.spawn_new: runner custody contains only the Home-issued Machine sign-in');
 
   // Ordinary text needs nothing from that Machine: the Home keeps it for the Session, and its Agent answers.
   await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'hello' }), 'Text');
-  await fixture.assertSessionAgentOutput(member, sessionId);
+  await fixture.assertSessionAgentOutput(member, sessionId).finally(() => readVendorCustody('session.message.send'));
+  expect(new Set((await readVendorCustody('session.message.send')).map(({ place }) => place)), 'foreign Claude launch and input were observed').toEqual(new Set(['environment', 'arguments', 'stdin']));
 
-  // Every other kind of work on that Machine is refused.
   const workflowRunId = randomUUID();
-  const refused = {
-    'execution.run.start': await member.executeAsPerson('execution.run.start', { sessionId, intent: 'delegate',
-      backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Report ready.', permissionMode: 'read_only',
-      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }),
-    'workflow.run.start': await member.executeAsPerson('workflow.run.start', { runId: workflowRunId, executionTarget: { kind: 'session' },
-      source: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
-        { kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] } } },
-    { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } }),
-  };
-  console.info('REFUSED work', JSON.stringify(refused).slice(0, 2000));
-  expect(refused).toMatchObject({
-    // The Machine decides once, before any Account read, that this Session starts no Run, and says where the person can.
-    'execution.run.start': { ok: false, errorCode: 'execution_run_not_allowed', error: expect.stringMatching(/your own Machine/u),
-      details: { executionRunStart: { runCreation: 'noRunCreated' } } },
-    // Refused, but its typed cause doesn't reach the person yet (blocker 4 follow-up).
-    'workflow.run.start': { ok: false },
-  });
-  // And no Workflow Run exists for it, for the member or for the Machine's owner, whose Account an inline Run admitted here would belong to.
-  for (const person of [member, owner]) {
-    const workflowRun = await person.executeAsPerson('workflow.run.get', { runId: workflowRunId });
-    expect(workflowRun, JSON.stringify(workflowRun)).toMatchObject({ ok: false, errorCode: 'run_not_found' });
+  const execution = await member.executeAsPerson('execution.run.start', { sessionId, intent: 'delegate',
+    backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Report ready.', permissionMode: 'read_only',
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }).finally(() => readVendorCustody('execution.run.start'));
+  expect(execution.ok, `execution.run.start: ${execution.ok ? 'started' : execution.errorCode}`).toBe(true);
+  const runId = execution.ok && ExecutionRunStartResponseSchema.safeParse(execution.result).data?.runId;
+  if (!runId) throw new Error('execution.run.start: member did not receive a Run id');
+  const readRun = await member.executeAsPerson('execution.run.get', { sessionId, runId });
+  expect(readRun.ok, 'execution.run.get: member can read the started Run').toBe(true);
+  await waitFor(async () => (await readVendorCustody('execution.run.start')).some(({ runPrompt }) => runPrompt),
+    { failFast: true, timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'execution.run.start: the foreign Agent received the Run prompt' });
+  console.info('R36G_STAGE execution.run.start: member read the Run and vendor inputs were checked');
+  const workflow = await member.executeAsPerson('workflow.run.start', { runId: workflowRunId, executionTarget: { kind: 'session' },
+    source: { kind: 'inline', definition: { version: 1, inputs: [], blocks: [
+      { kind: 'action', id: 'list', actionId: 'machines.list', input: {} }] } } },
+  { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
+    project: { machineId: machine.target.machineId, directory: machine.workspaceDir } } });
+  expect(workflow.ok, `workflow.run.start: ${workflow.ok ? 'started' : workflow.errorCode}`).toBe(true);
+  const memberWorkflow = await member.executeAsPerson('workflow.run.get', { runId: workflowRunId });
+  expect(memberWorkflow.ok, 'workflow.run.get: member owns the Workflow Run').toBe(true);
+  if (memberWorkflow.ok) {
+    const run = WorkflowRunGetResultV1Schema.safeParse(memberWorkflow.result).data?.run;
+    expect(run?.ownerAccountId === memberAccount, 'workflow.run.get: owner Account').toBe(true);
   }
+  const ownerWorkflow = await owner.executeAsPerson('workflow.run.get', { runId: workflowRunId });
+  expect(ownerWorkflow.ok ? 'ok' : ownerWorkflow.errorCode, 'workflow.run.get: Machine owner').toBe('run_not_found');
+  console.info('R36G_STAGE workflow.run.get: member owns the Workflow Run, Machine owner receives run_not_found');
+  await scanMachineHome(machine.homeDir, accountValues);
 
   const outcomes: string[] = [];
   const record = (label: string, result: Readonly<{ ok: boolean; errorCode?: string }>) =>
@@ -833,16 +974,16 @@ it('uses a Session on another person\'s Machine without ever handing over a post
   // The member's own Agent on their own Machine asks for the same Session.
   const ownAgentDir = join(testDir, 'member-agent');
   await mkdir(ownAgentDir, { recursive: true });
-  const ownAgent = await createIsolatedFakeClaudeControlShim({ testDir: ownAgentDir, captureEnvironmentKeys: [], logFullStdin: true });
+  const ownAgent = await createIsolatedFakeClaudeControlShim({ testDir: ownAgentDir, captureEnvironmentKeys: [], logFullStdin: false });
   const own = await fixture.enrollDaemon(member, { env: { ...AUTOMATIONS, HAPPIER_CLAUDE_PATH: ownAgent.executablePath } });
   // Starting a Session on their own Machine takes the member's sign-in to their own installation, which is not a handover.
   // Set that one start aside, and check every Action and socket message before and after it.
-  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId)).toEqual([]);
+  takeRequests();
   // Socket messages are grouped by stream, not time, so the own start's messages are what it added, counted as a multiset.
   const beforeOwnStart = new Map<string, number>();
   for (const message of socketMessages()) beforeOwnStart.set(message, (beforeOwnStart.get(message) ?? 0) + 1);
   const ownSession = await fixture.assertKnownGoodSessionControl(member, own);
-  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId)).toEqual(['session.spawn_new']);
+  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId), 'Own Session start: sign-in Action').toEqual(['session.spawn_new']);
   const ownStartMessages = socketMessages().filter(message => {
     const seen = beforeOwnStart.get(message) ?? 0;
     if (seen === 0) return true;
@@ -851,11 +992,12 @@ it('uses a Session on another person\'s Machine without ever handing over a post
   });
   // That sign-in went to the member's own Machine, and none of it to the owner's.
   const ownStartSignIns = ownStartMessages.filter(carriesSignIn);
-  expect(ownStartSignIns.length).toBeGreaterThan(0);
+  expect(ownStartSignIns.length, 'Own Session start: sign-in observed').toBeGreaterThan(0);
   for (const message of ownStartSignIns) {
-    expect(message.includes(own.target.machineId), message.slice(0, 200)).toBe(true);
-    expect(message.includes(machine.target.machineId), message.slice(0, 200)).toBe(false);
+    expect(readSealedAction(message)?.binding.machineId === own.target.machineId, 'Own Session start: receiving Machine').toBe(true);
+    expect(message.includes(machine.target.machineId), 'Own Session start: foreign Machine').toBe(false);
   }
+  console.info('R36G_STAGE session.spawn_new: member’s own sign-in stayed on their own Machine');
   for (const [actionId, input] of [['execution.run.list', { sessionId }], ['session.message.send', { sessionId, message: 'from my Agent' }]] as const) {
     record(`Agent ${actionId}`, await fixture.executeSessionMcpAction(member,
       { sessionId: ownSession.sessionId, logPath: ownAgent.logPath }, actionId, input, { waitForTerminal: false }));
@@ -880,25 +1022,70 @@ it('uses a Session on another person\'s Machine without ever handing over a post
   record('session.delete', await member.executeAsPerson('session.delete', { sessionId }));
 
   expect(outcomes, outcomes.join('\n')).toContain('session.message.send: ok');
-  expect(takeSentActions().filter(action => action.carriesSignIn).map(action => action.actionId), outcomes.join('\n')).toEqual([]);
+  expect(outcomes, 'session.message.send: later member Action').toContain('session.message.send: ok');
+  takeRequests();
+  await readVendorCustody('session.delete');
   const delivered = [...socketMessages()];
   for (const message of ownStartMessages) {
     const index = delivered.indexOf(message);
-    expect(index).toBeGreaterThanOrEqual(0);
+    expect(index, 'Own Session start: recorded message').toBeGreaterThanOrEqual(0);
     delivered.splice(index, 1);
   }
-  // Each operation read the member's app sent leaves one message in that field, which the receiving Machine opens as a transport
-  // key and nothing else. Anything else in that field is a sign-in.
-  const signIns: string[] = [];
+  const ownRecipient = await readPacketRecipient(own, fixture.serverId);
   let openedReads = 0;
-  for (const message of delivered.filter(carriesSignIn)) {
-    if (await isOperationReadTransportKey(message, [machine, own], fixture.serverId, member.credentials.token)) openedReads += 1;
-    else signIns.push(message.slice(0, 200));
+  let foreignSignIns = 0;
+  for (const message of delivered) {
+    const authorization = readSealedAction(message);
+    const action = authorization?.binding.actionId ?? 'Socket message';
+    assertNoAccountValues(message, accountValues, `${action} wire payload`);
+    if (!authorization?.requesterAccountContext) continue;
+    expect([machine.target.machineId, own.target.machineId].includes(authorization.binding.machineId),
+      `${action}: receiving Machine is enrolled in the fixture`).toBe(true);
+    const recipient = authorization.binding.machineId === own.target.machineId ? ownRecipient : foreignRecipient;
+    const open = { ...recipient, authorization, includeInvocation: true as const };
+    const managed = openManagedControllerActionCodecV1(open);
+    const requester = managed ? null : openExternalActionRequesterAccountContextV1({ ...open, purpose: { kind: 'external_action' } });
+    expect(Boolean(managed ?? requester), `${action}: opened requester packet`).toBe(true);
+    assertNoAccountValues(JSON.stringify(managed ?? requester), accountValues, `${action} opened packet`);
+    if (authorization.binding.requesterOperationRead === true) {
+      expect(Boolean(managed && !managed.restrictedSessionBirth?.credentials), `${action}: operation read transport key`).toBe(true);
+      openedReads += 1;
+      continue;
+    }
+    const token = managed?.restrictedSessionBirth?.credentials?.token ?? requester?.credentials.token;
+    expect(Boolean(requester?.secretAnswer), `${action}: unrequested saved secret`).toBe(false);
+    if (!token) continue; // The strict managed codec carries no credential outside a Session birth.
+    expect(readAccountIdFromToken(token) === memberAccount, `${action}: requester sign-in Account`).toBe(true);
+    expect(recipient === foreignRecipient && readOtherComputerSignIn(decodeJwtPayload(token))?.machineId === recipient.machineId,
+      `${action}: requester sign-in Machine binding`).toBe(true);
+    expect(minted.has(token), `${action}: Home-issued Machine sign-in`).toBe(true);
+    foreignSignIns += 1;
   }
-  const context = [...outcomes, `own Machine ${own.target.machineId}`, `owner's Machine ${machine.target.machineId}`,
-    `operation reads sent ${operationReads()}, opened ${openedReads}`].join('\n');
-  expect(signIns, context).toEqual([]);
-  expect(openedReads, context).toBe(operationReads());
+  expect(foreignSignIns, 'Computer-bound sign-ins in foreign daemon RPC').toBeGreaterThan(0);
+  expect(openedReads, 'Operation reads opened on their recipient Machines').toBe(operationReads());
+  await scanMachineHome(machine.homeDir, accountValues);
+  console.info('R36G_STAGE full: foreign RPC, Happier runner file, vendor Agent and later Actions checked');
+
+  await grantMachine('restricted');
+  const before = new Set(socketMessages());
+  await start(); // Inspect the packet independently of the Action outcome.
+  const packets = socketMessages().filter(message => !before.has(message)).flatMap(message => {
+    assertNoAccountValues(message, accountValues, `Restricted grant session.spawn_new wire payload`);
+    const authorization = readSealedAction(message);
+    return authorization?.binding.actionId === 'session.spawn_new' && authorization.binding.machineId === machine.target.machineId
+      ? [authorization] : [];
+  });
+  const action = `Restricted grant session.spawn_new`;
+  expect(packets.length, `${action}: delivered packet`).toBeGreaterThan(0);
+  for (const authorization of packets) {
+    expect(authorization.binding.sealsRequesterSignIn, `${action}: signed sign-in seal`).toBeUndefined();
+    const opened = openManagedControllerActionCodecV1({ ...foreignRecipient, authorization, includeInvocation: true });
+    if (!opened) throw new Error(`${action}: could not open packet`);
+    expect(Boolean(opened?.restrictedSessionBirth?.credentials), `${action}: Account sign-in`).toBe(false);
+    assertNoAccountValues(JSON.stringify(opened), accountValues, `${action} opened packet`);
+  }
+  takeRequests();
+  console.info(`R36G_STAGE restricted grant: no signed seal and no credentials in the opened packet`);
 });
 
 it('runs the member\'s own Before check once, before the start reaches the Home, and signs that rule into it', async () => {
