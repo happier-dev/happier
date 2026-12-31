@@ -1244,6 +1244,9 @@ function UserTextBlock(props: {
     })
   ) : undefined, [canOpenWorkspaceFileLinks, renderPostedAttachment, sourceServerId, sourceSessionId]);
   const composerAttachments = useMessageComposerAttachments(props.message.meta, isStructuredOnly ? undefined : structuredReferenceProjection.inline, renderComposerAttachment);
+  // Almost no message carries a cut-out, so a row mounts one only when there is something to show.
+  const attachmentCutouts = composerAttachments.some(attachment => attachment.display?.content != null)
+    ? <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} /> : null;
   const openInlineComposerAttachment = React.useCallback((id: string) => {
     composerAttachments.find(attachment => attachment.instanceId === id)?.display?.onPress?.();
   }, [composerAttachments]);
@@ -1371,7 +1374,7 @@ function UserTextBlock(props: {
             cursorFocused={cursorFocused}
             style={styles.structuredUserMessageContent}
           >
-            <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
+            {attachmentCutouts}
             {structuredNode}
             <SessionMessageMedia
               sessionId={props.sessionId}
@@ -1499,14 +1502,14 @@ function UserTextBlock(props: {
         >
           {returnedAnswer ? (
           <>
-          <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
+          {attachmentCutouts}
           <ReturnedAnswerQuote message={props.message} answer={returnedAnswer} sessionId={props.sessionId} serverId={props.serverId}>
             {bubbleContent}
           </ReturnedAnswerQuote>
           </>
           ) : (
           <View style={styles.userMessageBubbleAligner}>
-          <ComposerAttachmentCutouts messageId={props.message.id} attachments={composerAttachments} />
+          {attachmentCutouts}
           {inlineComposition && (attachmentsMeta || sessionMediaMeta || committedHomePictures) ? (
             <SessionMessagePicturesRow
               testID={`transcript-message-pictures:${props.message.id}`}
