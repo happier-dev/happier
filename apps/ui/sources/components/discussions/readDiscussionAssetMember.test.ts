@@ -103,7 +103,7 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
             { key: 'installed', serverUrl: 'https://posted-pack-installed.test', accountId, accountMode: 'plain', currentAccount: true },
         ],
         route: async request => request.home === 'installed' && request.path === `/v1/artifacts/${privatePackId}`
-            ? await artifacts.handle(request.path, { method: request.method, headers: request.headers, signal: request.signal }) ?? undefined
+            ? await artifacts.handle(request.url.pathname + request.url.search, { method: request.method, headers: request.headers, signal: request.signal }) ?? undefined
             : new Response(null, { status: 404 }),
     });
     onTestFinished(homes.dispose);
@@ -145,6 +145,70 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     await expect(readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }])).resolves.toEqual([exactMember, null]);
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     publication = 503;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
+    publication = 403;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
+    publication = 404;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
+    expect(publicReads).toEqual([
+        publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath.replace('/versions/1/', '/versions/2/'),
+        publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath,
+    ]);
+});
+
+it('uses the addressed background Home’s exact installed copy during a catalogue outage', async () => {
+    const accountId = 'installed-pack-reader';
+    const otherAccountId = 'without-installed-pack';
+    const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+    const pack = { kind: 'asset', version: '1', itemType: 'sticker',
+        items: [{ id: 'shared', label: 'Shared', mediaType: 'image/png', contentBase64: pngPrefix }] };
+    const header = { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Installed stickers', storeCopy: { lineage: {
+        source: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, itemId: publicPackId, version: pack.version },
+        baseContentHash: hashRegistryCopyContentV1(pack),
+    } } };
+    artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: privatePackId, title: header.title,
+        isDecrypted: true, header, rawHeader: header, body: JSON.stringify(pack), headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' }, accountId));
+    const homes = await serveAccountHomes({
+        homes: [
+            { key: 'installed', serverUrl: 'https://posted-pack-installed.test', accountId, accountMode: 'plain', currentAccount: true },
+            { key: 'other', serverUrl: 'https://posted-pack-other.test', accountId: otherAccountId, accountMode: 'plain', currentAccount: true },
+        ],
+        route: async request => request.home === 'installed' && request.path.startsWith('/v1/artifacts')
+            ? await artifacts.handle(request.url.pathname + request.url.search, { method: request.method, headers: request.headers, body: JSON.stringify(request.body), signal: request.signal }) ?? undefined
+            : new Response(null, { status: 404 }),
+    });
+    onTestFinished(homes.dispose);
+    const scope = { serverId: homes.homes.installed!.id, accountId };
+    const packId = makeRegistryPublishedAssetPackIdV1(header.storeCopy.lineage.source)!;
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    const publicReads: string[] = [];
+    let publication: number | 'offline' = 200;
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
+        publicReads.push(url.pathname);
+        if (publication === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
+        if (publication !== 200) return Promise.resolve(new Response(null, { status: publication }));
+        if (url.pathname !== publicMemberPath) {
+            return Promise.resolve(new Response(null, { status: 404 }));
+        }
+        return Promise.resolve(new Response(Uint8Array.from(Buffer.from(pngPrefix, 'base64')), {
+            headers: { 'content-type': 'image/png' },
+        }));
+    });
+    const sticker = { kind: 'pack_asset' as const, packId, assetId: 'shared', version: '1', label: 'Shared' };
+    const otherScope = { serverId: homes.homes.other!.id, accountId: otherAccountId };
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    expect(getStorage().getState().settingsScope).toEqual(otherScope);
+    const exactMember = { mediaType: 'image/png', bytes: Uint8Array.from(Buffer.from(pngPrefix, 'base64')) };
+    await expect(readDiscussionAssetMembers(scope, [sticker, sticker])).resolves.toEqual([exactMember, exactMember]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([exactMember]);
+    publication = 503;
+    await expect(readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }])).resolves.toEqual([exactMember, null]);
+    await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
     publication = 403;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
