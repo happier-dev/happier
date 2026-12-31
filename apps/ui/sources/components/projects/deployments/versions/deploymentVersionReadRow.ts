@@ -12,7 +12,7 @@ const comparisonMeasures = ({ goal, furtherGoals, limits }: Pick<NonNullable<Dep
 export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableItemV1, serving: DeploymentVersionServingV1,
     draft: DeploymentVersionDraftV1 | null, privateContentFailure?: DeploymentArtifactReadFailureV1, supportsSteps?: true): DeploymentVersionReadRowV1 {
     const { content: _content, serving: _serving, changedByName, keptOnPurpose, audience, offFor, latestPublication,
-        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, ...environment } = row;
+        countedClosePending, countedCloseRefusal, countedCloseUnavailable, countedPlan, countedResults, askedBy, ...environment } = row;
     const { rules, versions, originalVersionId, test } = serving;
     const summaries = audience !== undefined && offFor !== undefined
         ? { audience, offFor } : projectDeploymentVersionAudiencesV1(serving, new Map());
@@ -63,7 +63,7 @@ export function projectDeploymentVersionReadRow(row: DeploymentVersionReadableIt
     return {
         title: draft?.title ?? null,
         sentence: draft?.sentence ?? null,
-        environment: { ...environment, serving, off: rules.every(rule => rule.off), test: projectedTest,
+        environment: { ...environment, askedBy: askedBy ?? [], serving, off: rules.every(rule => rule.off), test: projectedTest,
             ...(supportsSteps ? { supportsSteps } : {}),
             ...(draft?.links === undefined ? {} : { links: draft.links }),
             ...(privateContentFailure ? { privateContentFailure } : {}),

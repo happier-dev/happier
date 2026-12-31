@@ -6527,6 +6527,7 @@ model DeploymentVersion {
     createdByAccountId String?
     createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
     lastAskedOnDay String?
+    askedByMask Int @default(0)
     keptOnPurpose Boolean @default(false)
     history DeploymentVersionHistory[]
     createdAt DateTime @default(now())

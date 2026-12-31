@@ -273,7 +273,7 @@ function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
 export async function readDeploymentVersionPublications(tx: Pick<Tx, 'deploymentVersion'>, environmentId: string, origin: string | undefined) {
     const rows = await tx.deploymentVersion.findMany({
         where: { environmentId, environment: { deletedAt: null } },
-        select: { key: true, revision: true, serving: true, lastAskedOnDay: true }, orderBy: { key: 'asc' },
+        select: { key: true, revision: true, serving: true, lastAskedOnDay: true, askedByMask: true }, orderBy: { key: 'asc' },
     });
     return rows.flatMap(row => {
         const serving = DeploymentVersionServingV1Schema.safeParse(row.serving);

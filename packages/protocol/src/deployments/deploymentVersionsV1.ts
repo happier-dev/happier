@@ -302,6 +302,7 @@ export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['as
 export const DeploymentVersionListInputV1Schema = z.object({
     serverId: identifier, projectSourceId: identifier, includeAskable: z.literal(true).optional(),
     includeCountedDetails: z.literal(true).optional(), includeSteps: z.literal(true).optional(),
+    includeAskedBy: z.literal(true).optional(),
 }).strict();
 
 export const DeploymentVersionAudienceViewV1Schema = z.object({
@@ -361,12 +362,16 @@ export const DeploymentVersionCountedCloseRefusalV1Schema = z.enum([
 ]);
 export type DeploymentVersionCountedCloseRefusalV1 = z.infer<typeof DeploymentVersionCountedCloseRefusalV1Schema>;
 
+export const DeploymentVersionAskerV1Schema = z.enum(['website', 'phone', 'server']);
+export type DeploymentVersionAskerV1 = z.infer<typeof DeploymentVersionAskerV1Schema>;
+
 export const DeploymentVersionReadableItemV1Schema = z.object({
     ...deploymentVersionListAddress, mayChange: z.literal(true),
     revision, serving: DeploymentVersionServingV1Schema.nullable(), content: contentRef.nullable(),
     changedAtMs: time,
     latestPublication: z.object({ revision, accountId: identifier.nullable(), publishedAtMs: time }).strict().nullable().optional(),
     lastAskedOnDay: z.string().nullable(),
+    askedBy: z.array(DeploymentVersionAskerV1Schema).optional(),
     changedByName: z.string().nullable().optional(), keptOnPurpose: z.boolean().optional(),
     audience: DeploymentVersionAudienceViewV1Schema.optional(), offFor: DeploymentVersionAudienceViewV1Schema.nullable().optional(),
     countedPlan: DeploymentVersionHostedCountedPlanV1Schema.optional(),

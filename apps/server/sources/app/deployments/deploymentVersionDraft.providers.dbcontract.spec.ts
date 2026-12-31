@@ -22,6 +22,8 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createDeploymentEnvironmentPrincipalRows } from './deploymentEnvironmentDeployers';
+import { readDeploymentVersionPublications } from './deploymentReadService';
+import { answerDeploymentVersions } from './deploymentVersionService';
 
 const serverId = `srv_${'a'.repeat(32)}`;
 
@@ -74,6 +76,18 @@ describe('Deployment version draft saves through Home', () => {
                 },
             }] });
         }, { authentication: 'real' });
+
+        const row = () => db.deploymentVersion.findFirstOrThrow({ where: { environmentId: environment.id },
+            select: { askedByMask: true, lastAskedOnDay: true, revision: true } });
+        const ask = async (day: string, kind?: 'website' | 'server') => answerDeploymentVersions(environment.id,
+            await readDeploymentVersionPublications(db, environment.id, undefined), { path: '/', consent: 'refused', pins: [] },
+            Date.parse(`${day}T12:00:00Z`), undefined, kind);
+        await ask('2026-05-14', 'website');
+        expect(await row()).toEqual({ askedByMask: 1, lastAskedOnDay: '2026-05-14', revision: 4 });
+        await ask('2026-05-14', 'server');
+        expect(await row()).toEqual({ askedByMask: 5, lastAskedOnDay: '2026-05-14', revision: 4 });
+        await ask('2026-05-15');
+        expect(await row()).toEqual({ askedByMask: 5, lastAskedOnDay: '2026-05-15', revision: 4 });
     });
 
     it.each([

@@ -103,7 +103,7 @@ export type DeploymentVersionView = Readonly<DeploymentVersionPrivateFields & {
     /** Somebody said that it stays in the code. */
     keptOnPurpose: boolean;
     /** The kinds of app that ask for it; empty while none is known. */
-    askedBy?: readonly ('website' | 'phone' | 'server')[];
+    askedBy: Readonly<NonNullable<DeploymentVersionReadableItemV1['askedBy']>>;
     /** The day an app last asked for the revision served now; null when none was seen. */
     lastAskedOnDay: string | null;
     /** Today's answer to who may deploy to this Environment. */

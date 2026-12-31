@@ -4,6 +4,8 @@ import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { cancelHostedDeploymentVersionCloseInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 
+export const deploymentVersionObservationReset = { lastAskedOnDay: null, askedByMask: 0 } as const;
+
 export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     sourceEnvironmentId: string; environmentId: string; actorAccountId: string; preview: boolean; now: Date;
     pageFiles: DeploymentWriteEffect<Map<string, string>>;
@@ -81,7 +83,7 @@ export async function endDeploymentVersionsInTx(tx: Tx, environmentId: string, a
         if (row.steps === null && serving.test === test && parsed.data.rules.every(rule => rule.off)) continue;
         const revision = row.revision + 1;
         const write = await tx.deploymentVersion.updateMany({ where: { id: row.id, revision: row.revision },
-            data: { serving, revision, lastAskedOnDay: null, countedPlan: prismaRuntime.DbNull, steps: prismaRuntime.DbNull } });
+            data: { serving, revision, ...deploymentVersionObservationReset, countedPlan: prismaRuntime.DbNull, steps: prismaRuntime.DbNull } });
         if (write.count !== 1) throw new TransactionReplayRequiredError('deployment-version-revision-changed');
         if (row.countedPlan !== null && test) {
             await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,

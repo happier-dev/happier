@@ -312,7 +312,8 @@ details; this list is the overview.
 - **Visitor tests and feature flags: the Home reads what it has to hand out.** It decides per visitor which
   version of a page or app they get, often while your computers are off. So it can read the published values,
   the rules (named people, group ids and shares), the names your app gives its groups, the test's dates, and
-  who published when. This holds for encrypted Accounts too. A change's title, its description and drafts you
+  who published when. The Home can also read which kinds of app asked for a flag.
+  This holds for encrypted Accounts too. A change's title, its description and drafts you
   haven't published stay in a sealed Artifact. The Home can't read the name of an encrypted Domain, so the
   person who publishes names the allowed address.
   To count a test on its end date, the Home also keeps the event and property names of the goal and the limits,

@@ -40,7 +40,7 @@ export function createVisitorVersion(input: Partial<DeploymentVersionView> = {})
 function createBareVersion(input: Partial<DeploymentVersionView>): Omit<DeploymentVersionView, 'serving'> {
     return { key: 'basket-button', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, off: false,
         choices: BASKET_WORDS, audience: { us: false, people: [], groups: [], share: 0 }, offFor: null, changedByName: null, oneVersionId: null, keptOnPurpose: false, test: null, changedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR, publishedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR,
-        lastAskedOnDay: '2026-05-14', mayChange: true, ...input };
+        lastAskedOnDay: '2026-05-14', askedBy: [], mayChange: true, ...input };
 }
 
 /** A flag whose last step went from `before` to where it stands now. */

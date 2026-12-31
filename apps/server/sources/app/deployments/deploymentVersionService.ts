@@ -34,11 +34,11 @@ import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
     DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
-    DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema,
-    type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
+    DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema, DeploymentVersionAskerV1Schema,
+    type DeploymentVersionAskerV1, type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
     type DeploymentVersionHistoryInputV1Schema, type DeploymentVersionStepHistoryKindV1, type DeploymentVersionStoredStepsV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { activeDeploymentVersionTest, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
+import { activeDeploymentVersionTest, deploymentVersionObservationReset, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
 import { changeDeploymentVersionSteps, projectDeploymentVersionSteps,
     retainsDeploymentVersionSteps } from './deploymentVersionSteps';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
@@ -71,6 +71,9 @@ export type DeploymentVersionChange =
 
 type HostedCountedPlan = z.infer<typeof hostedCountedPlan>;
 type VersionTest = NonNullable<DeploymentVersionServingV1['test']>;
+
+// These bit assignments are persisted. The protocol enum supplies the read order.
+const deploymentVersionAskerBits = { website: 1, phone: 2, server: 4 } satisfies Record<DeploymentVersionAskerV1, number>;
 
 function startOperandsDigest(input: z.infer<typeof DeploymentVersionStartInputV1Schema>): string {
     return createHash('sha256').update(createCanonicalJsonSigningInput(JSON.parse(JSON.stringify(input)))).digest('hex');
@@ -492,7 +495,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     }
     const publishes = change.kind !== 'save' || !!change.input.serving;
     const data = { ...(serving ? { serving } : {}), revision, countedPlan, countedResults, steps: steps === null ? prismaRuntime.DbNull : steps, ...preparedContent?.content,
-        ...(publishes ? { lastAskedOnDay: null } : {}),
+        ...(publishes ? deploymentVersionObservationReset : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
     let versionId: string;
     if (!previous) {
@@ -724,7 +727,7 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     return { accountIds, apply: async () => {
         const applied = await updateDeploymentVersionInTx(tx, row, {
             revision, serving: next, countedPlan: prismaRuntime.DbNull, countedResults: [...history, settledReading],
-            ...(choice.kind === 'keep' ? { lastAskedOnDay: null } : {}),
+            ...(choice.kind === 'keep' ? deploymentVersionObservationReset : {}),
             ...(clearsSteps ? { steps: prismaRuntime.DbNull } : {}),
         });
         if (!applied) return;
@@ -813,6 +816,8 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
             content: contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null
                 ? { artifactId: contentArtifactId, headerVersion: contentHeaderVersion, bodyVersion: contentBodyVersion } : null,
             changedAtMs: row.updatedAt.getTime(), lastAskedOnDay: row.lastAskedOnDay,
+            ...(input.includeAskedBy ? { askedBy: DeploymentVersionAskerV1Schema.options.filter(kind =>
+                (row.askedByMask & deploymentVersionAskerBits[kind]) !== 0) } : {}),
             ...(countedPlan ? { countedPlan } : {}),
             ...(steps ? { steps } : {}),
             ...(countedResults ? { countedResults: input.includeCountedDetails
@@ -837,10 +842,12 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
 
 export async function answerDeploymentVersions(environmentId: string,
     rows: Awaited<ReturnType<typeof readDeploymentVersionPublications>>,
-    input: DeploymentVersionAnswerInputV1, nowMs = Date.now(), audience?: DeploymentVersionDecisionAudienceV1): Promise<DeploymentVersionAnswerV1> {
+    input: DeploymentVersionAnswerInputV1, nowMs = Date.now(), audience?: DeploymentVersionDecisionAudienceV1,
+    askedBy?: DeploymentVersionAskerV1): Promise<DeploymentVersionAnswerV1> {
     const visitorId = !audience?.team && input.consent === 'allowed' && rows.length ? input.visitorId ?? randomUUID() : undefined;
     const visitor = { ...input, visitorId };
     const day = new Date(nowMs).toISOString().slice(0, 10);
+    const askerBit = askedBy ? deploymentVersionAskerBits[askedBy] : 0;
     const versions: DeploymentVersionAnswerV1['versions'] = [];
     const due: { key: string; revision: number }[] = [];
     for (const row of rows) {
@@ -848,12 +855,14 @@ export async function answerDeploymentVersions(environmentId: string,
         if (!decision) continue;
         const { key, revision, versionId, value, assignment, retainedPin } = decision;
         versions.push({ key, revision, versionId, value, ...(assignment ? { assignment } : {}), ...(retainedPin ? { retainedPin } : {}) });
-        if (row.lastAskedOnDay === null || row.lastAskedOnDay < day) due.push(row);
+        if (row.lastAskedOnDay === null || row.lastAskedOnDay < day || (row.askedByMask & askerBit) !== askerBit) due.push(row);
     }
-    const chunks = portableQueryChunks({ values: due, bindingsPerValue: 2, fixedBindings: 3 });
+    const chunks = portableQueryChunks({ values: due, bindingsPerValue: 2, fixedBindings: 7 });
     if (chunks.length) {
         const { sql, identifier } = storageSql();
         const lastAsked = identifier('lastAskedOnDay');
+        const askerMask = identifier('askedByMask');
+        const dayIsDue = sql.sql`(${lastAsked} IS NULL OR ${lastAsked} < ${day})`;
         const keyColumn = identifier('key');
         const revisionColumn = identifier('revision');
         for (const chunk of chunks) {
@@ -861,9 +870,10 @@ export async function answerDeploymentVersions(environmentId: string,
             try {
                 await db.$executeRaw(sql.sql`
                     UPDATE ${identifier('DeploymentVersion')}
-                    SET ${lastAsked} = ${day}
+                    SET ${lastAsked} = CASE WHEN ${dayIsDue} THEN ${day} ELSE ${lastAsked} END,
+                        ${askerMask} = ${askerMask} | ${askerBit}
                     WHERE ${identifier('environmentId')} = ${environmentId}
-                      AND (${lastAsked} IS NULL OR ${lastAsked} < ${day})
+                      AND (${dayIsDue} OR (${askerMask} & ${askerBit}) <> ${askerBit})
                       AND (${sql.join(matches, ' OR ')})
                 `);
             } catch {

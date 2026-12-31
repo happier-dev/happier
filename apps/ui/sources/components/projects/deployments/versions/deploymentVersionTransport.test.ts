@@ -574,7 +574,7 @@ describe('the Deployment Changes Home read', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['current', 'older'] as const)('moves the audience line through the %s Home', async generation => {
+    it.each(['current', 'steps-only', 'older'] as const)('reopens observations and moves the audience line through the %s Home', async generation => {
         const accountId = 'rollout-writer';
         const projectSourceId = 'rollout-project';
         const environmentId = 'rollout-environment';
@@ -609,12 +609,13 @@ describe('the Deployment Changes Home read', () => {
         const writePath = pathFor(deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1));
         homes.answer(serverId, readPath, { select: input => {
             const parsed = DeploymentVersionListInputV1Schema.parse(input);
-            if (generation === 'older' && parsed.includeSteps) return refused;
+            if ((generation !== 'current' && parsed.includeAskedBy) || (generation === 'older' && parsed.includeSteps)) return refused;
             return { body: DeploymentVersionListResultV1Schema.parse({
                 ...(parsed.includeSteps ? { supportsSteps: true } : {}),
                 items: [{ environmentId, environmentName: 'Preview', production: false, key, revision,
                     serving: { ...serving, rules: row.rules }, content: null, changedAtMs: revision, lastAskedOnDay: null,
-                    mayChange: true, ...(parsed.includeSteps && row.steps ? { steps: row.steps } : {}) }],
+                    mayChange: true, ...(parsed.includeSteps && row.steps ? { steps: row.steps } : {}),
+                    ...(parsed.includeAskedBy ? { askedBy: ['website', 'server'] } : {}) }],
             }) };
         } });
         homes.answer(serverId, historyPath, { select: input => {
@@ -653,7 +654,8 @@ describe('the Deployment Changes Home read', () => {
             expect({
                 list: homes.requestsFor(readPath)[0]?.input,
                 history: homes.requestsFor(historyPath)[0]?.input,
-            }).toMatchObject({ list: { includeSteps: true }, history: { includeSteps: true } });
+            }).toMatchObject({ list: { includeSteps: true, includeAskedBy: true }, history: { includeSteps: true } });
+            expect(version()?.askedBy).toEqual(generation === 'current' ? ['website', 'server'] : []);
             expect(page.getCurrent().history).toMatchObject({ status: 'ready', code: null });
             const { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls } = await import('./deploymentVersionAudienceRules');
             const address = () => ({ environmentId, key, expectedRevision: revision });
@@ -667,8 +669,8 @@ describe('the Deployment Changes Home read', () => {
             if (generation === 'older') {
                 expect(version()?.supportsSteps).toBeUndefined();
                 expect(page.getCurrent().history.items[0]?.stepKind).toBeUndefined();
-                expect(homes.requestsFor(readPath)[1]?.input).toMatchObject({ includeCountedDetails: true, includeAskable: true });
-                expect(homes.requestsFor(readPath)[1]?.input).not.toHaveProperty('includeSteps');
+                expect(homes.requestsFor(readPath)[2]?.input).toMatchObject({ includeCountedDetails: true, includeAskable: true });
+                expect(homes.requestsFor(readPath)[2]?.input).not.toHaveProperty('includeSteps');
                 expect(homes.requestsFor(historyPath)[1]?.input).not.toHaveProperty('includeSteps');
                 const rules = [team, rule(10)];
                 await change(move(10), { rules }, { rules });

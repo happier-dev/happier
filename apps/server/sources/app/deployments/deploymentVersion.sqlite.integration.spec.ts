@@ -993,6 +993,13 @@ describe('Deployment wording versions through the Home', () => {
             };
             const write = (id: DeploymentVersionWriteActionIdV1, input: object, bearer?: string) =>
                 action(id, { environmentId: environment.id, key, ...input }, bearer);
+            const reopenFlag = async (includeAskedBy = true) => {
+                const listed = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                    projectSourceId: source.source.id, ...(includeAskedBy ? { includeAskedBy: true } : {}),
+                });
+                expect(listed.statusCode, listed.body).toBe(200);
+                return listed.json().items.find((item: { key?: string }) => item.key === key);
+            };
             const answer = (input: object = {}, requestOrigin?: string, bearer?: string) => app.inject({
                 method: 'POST', url: `${base}/answer`, headers: { ...(requestOrigin ? { origin: requestOrigin } : {}), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
                 payload: { path: '/', consent: 'allowed', pins: [], ...input },
@@ -1085,23 +1092,41 @@ describe('Deployment wording versions through the Home', () => {
                 statements.length = 0;
                 observe = true;
                 try {
-                    const response = await answer({ consent: 'refused' });
+                    const response = await app.inject({
+                        method: 'POST', url: `${base}/answer`,
+                        headers: { 'user-agent': 'unrecognized-client' },
+                        payload: { path: '/', consent: 'refused', pins: [] },
+                    });
                     expect(response.statusCode, response.body).toBe(200);
                 } finally {
                     observe = false;
                 }
                 return statements.filter(sql => /^(?:UPDATE|BEGIN)/iu.test(sql.trim()));
             };
+            const total = async () => Number((await db.$queryRaw<[{ rows: bigint }]>`SELECT total_changes() AS rows`)[0].rows);
+            const askAsWebsite = () => answer({ consent: 'refused' }, origin);
+            const askTogetherAsWebsite = async () => {
+                const responses = await Promise.all(Array.from({ length: 12 }, askAsWebsite));
+                for (const response of responses) expect(response.statusCode, response.body).toBe(200);
+            };
             expect(await askAndCount()).toHaveLength(1);
             const observed = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key } } });
             expect(observed.lastAskedOnDay).toMatch(/^\d{4}-\d{2}-\d{2}$/);
             expect(await askAndCount()).toEqual([]);
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: [], lastAskedOnDay: observed.lastAskedOnDay });
 
-            const browser = await answer({}, origin);
+            const beforeWebsite = await total();
+            await askTogetherAsWebsite();
+            expect.soft((await total()) - beforeWebsite).toBe(1);
+            const browser = await askAsWebsite();
             expect(browser.statusCode, browser.body).toBe(200);
+            expect.soft((await total()) - beforeWebsite).toBe(1);
             expect(browser.headers['access-control-allow-origin']).toBe(origin);
             expect(browser.headers['access-control-allow-credentials']).toBeUndefined();
             expect(browser.body).not.toContain('Private');
+            expect(browser.body).not.toContain('askedBy');
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: ['website'], lastAskedOnDay: observed.lastAskedOnDay, revision: 2 });
+            expect(await reopenFlag(false)).not.toHaveProperty('askedBy');
 
             const startedServing = DeploymentVersionServingV1Schema.parse(observed.serving);
             if (!startedServing.test) throw new Error('Expected the started visitor test');
@@ -1146,6 +1171,10 @@ describe('Deployment wording versions through the Home', () => {
             const humanWords = { title: 'Edited while the agent worked', sentence: 'The current goal', choices: [] };
             const human = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: 2, draft: humanWords });
             expect(human.statusCode, human.body).toBe(200);
+            const afterHumanEdit = await total();
+            await askTogetherAsWebsite();
+            expect((await total()) - afterHumanEdit).toBe(0);
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: ['website'], revision: human.json().revision });
             const links = { session: { id: 'build-session' } };
             const stale = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
                 expectedRevision: 2, draft: { title: 'Stale title', sentence: null, choices: [], links },
@@ -1200,6 +1229,10 @@ describe('Deployment wording versions through the Home', () => {
                 { id: 'all', kind: 'everyone', off: false, versionId: 'a' },
             ] });
             expect(targeted.statusCode, targeted.body).toBe(200);
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: [], lastAskedOnDay: null });
+            const beforeFirstAsk = await total();
+            await askTogetherAsWebsite();
+            expect((await total()) - beforeFirstAsk).toBe(1);
             const mint = async (accountId: string, environmentId: string) => (await auth.createApiToken({
                 accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, 'Flag answers'),
                 grant: buildApiTokenDeploymentVersionAnswerGrantV1(environmentId),
@@ -1219,7 +1252,45 @@ describe('Deployment wording versions through the Home', () => {
             const trusted = await answer(visit, undefined, appToken);
             expect(trusted.statusCode, trusted.body).toBe(200);
             expect(trusted.json()).toMatchObject({ versions: [{ key, versionId: 'b' }] });
-            expect(trusted.body).not.toMatch(/subscribed|Paid plan|person-a|reason/);
+            expect(trusted.body).not.toMatch(/subscribed|Paid plan|person-a|reason|askedBy/);
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: ['website', 'server'], lastAskedOnDay: observed.lastAskedOnDay });
+
+            statements.length = 0;
+            observe = true;
+            try {
+                expect((await answer({ consent: 'refused' }, origin)).statusCode).toBe(200);
+                expect((await answer(visit, undefined, appToken)).statusCode).toBe(200);
+            } finally {
+                observe = false;
+            }
+            expect(statements.filter(sql => /^UPDATE\s+["`]DeploymentVersion["`]/iu.test(sql.trim()))).toEqual([]);
+
+            const otherSource = await inTx(tx => createProjectSourceInTx(tx, outsider.id, {
+                serverId, requestKey: randomUUID(), name: 'Other visitors', audience: [], repository,
+            }));
+            if (!otherSource.ok) throw new Error('Expected the other Project Source');
+            const otherEnvironment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: otherSource.source.id, createdByAccountId: outsider.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const otherSaved = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                environmentId: otherEnvironment.id, key, expectedRevision: null, serving: { ...plainVersion, allowedOrigins: [] },
+            }, outsiderToken);
+            expect(otherSaved.statusCode, otherSaved.body).toBe(200);
+            const otherAnswerPath = `/v1/deployments/environments/${otherEnvironment.id}/versions/answer`;
+            const requestOther = (bearer: string) => app.inject({
+                method: 'POST', url: otherAnswerPath, headers: { authorization: `Bearer ${bearer}` },
+                payload: { path: '/', pins: [], ...visit },
+            });
+            expect((await requestOther(appToken)).statusCode).toBe(403);
+            const otherList = () => action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                projectSourceId: otherSource.source.id, includeAskedBy: true,
+            }, outsiderToken);
+            expect.soft((await otherList()).json().items).toMatchObject([{ key, askedBy: [], lastAskedOnDay: null }]);
+            expect((await requestOther(await mint(outsider.id, otherEnvironment.id))).statusCode).toBe(200);
+            expect.soft((await otherList()).json().items).toMatchObject([{ key, askedBy: ['server'] }]);
+            expect.soft(await reopenFlag()).toMatchObject({ askedBy: ['website', 'server'] });
             expect((await answer({ ...visit, audience: { ...visit.audience, personId: 'person-b' } }, undefined, appToken))
                 .json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
             for (const bearer of [ownerToken, undefined]) {
@@ -1241,7 +1312,6 @@ describe('Deployment wording versions through the Home', () => {
                 ruleRevision: targeted.json().revision, ranAtMs: expect.any(Number) });
             expect((await read('explanation', { key, path: '/' }, outsiderToken)).statusCode).toBe(403);
             expect((await read('audience-choices', {}, outsiderToken)).statusCode).toBe(403);
-            const total = async () => Number((await db.$queryRaw<[{ rows: bigint }]>`SELECT total_changes() AS rows`)[0].rows);
             const template = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key } } });
             const { id: _id, key: _key, ...seed } = template;
             for (const size of [2, 20]) {
@@ -1270,7 +1340,9 @@ describe('Deployment wording versions through the Home', () => {
                     serving: { ...updated, allowedOrigins: [] } });
                 expect(removedOrigin.statusCode, removedOrigin.body).toBe(200);
             }
-            const restricted = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id }, readerToken);
+            const restricted = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                projectSourceId: source.source.id, includeAskedBy: true,
+            }, readerToken);
             expect.soft(restricted.statusCode).toBe(200);
             expect.soft(restricted.json().items).toEqual([{ mayChange: false, environmentId: environment.id }]);
             const access = await app.inject({ method: 'POST', url: '/v1/deployments/environments/access',

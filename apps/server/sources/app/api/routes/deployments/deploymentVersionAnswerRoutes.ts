@@ -142,6 +142,6 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
             }
         }
         return reply.code(200).send(await answerDeploymentVersions(environmentId,
-            rows, { ...parsed.data, consent }, Date.now(), audience));
+            rows, { ...parsed.data, consent }, Date.now(), audience, trusted.success ? 'server' : origin ? 'website' : undefined));
     });
 }

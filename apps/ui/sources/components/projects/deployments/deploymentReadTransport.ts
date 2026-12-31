@@ -828,7 +828,12 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
             };
             const counted = { ...askable, includeCountedDetails: true };
-            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...counted, includeSteps: true }, actionOptions)
+            const withSteps = { ...counted, includeSteps: true };
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...withSteps, includeAskedBy: true }, actionOptions)
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, withSteps, actionOptions);
+                })
                 .catch((error: unknown) => {
                     retryOlderHome(error);
                     return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, counted, actionOptions);
