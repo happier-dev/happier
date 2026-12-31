@@ -7,13 +7,13 @@ import { t } from '@/text';
 import { Icon } from '@/components/ui/icons/Icon';
 
 export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedServiceDetailActionsGroup(props: Readonly<{
-  serviceId?: string | null;
   supportsOauth: boolean;
   oauthAddActionModes?: ReadonlyArray<'device' | 'paste' | 'browser'>;
   oauthAddActionTitle?: string;
   oauthPasteSubtitle?: string;
   supportsToken: boolean;
   tokenKind: 'access-token' | 'api-key' | 'setup-token' | null;
+  connectTokenSubtitleKey?: 'connectedServices.detail.connectOpenAiApiKeySubtitle';
   tokenSetupUrl?: string | null;
   onAddOauthProfile: (method: 'device' | 'paste' | 'browser' | null) => void;
   onImportNativeLogin?: () => void;
@@ -46,12 +46,12 @@ export const ConnectedServiceDetailActionsGroup = React.memo(function ConnectedS
                 : t('connectedServices.detail.connectApiKeyTitle')
           }
           subtitle={
-            props.tokenKind === 'setup-token'
-              ? t('connectedServices.detail.connectSetupTokenSubtitle')
-              : props.tokenKind === 'access-token'
-                ? t('connectedServices.detail.connectAccessTokenSubtitle')
-                : props.serviceId === 'openai'
-                  ? t('connectedServices.detail.connectOpenAiApiKeySubtitle')
+            props.connectTokenSubtitleKey
+              ? t(props.connectTokenSubtitleKey)
+              : props.tokenKind === 'setup-token'
+                ? t('connectedServices.detail.connectSetupTokenSubtitle')
+                : props.tokenKind === 'access-token'
+                  ? t('connectedServices.detail.connectAccessTokenSubtitle')
                   : t('connectedServices.detail.connectApiKeySubtitle')
           }
           icon={<Icon name="key" size={20} color={theme.colors.accent.blue} />}

@@ -16,6 +16,9 @@ export type ConnectedServiceRegistryEntry = Readonly<{
   oauthAddActionTitleKey?: 'connectedServices.detail.signInWithGoogle';
   supportsToken?: boolean;
   tokenKind?: 'access-token' | 'api-key' | 'setup-token';
+  connectTokenSubtitleKey?: 'connectedServices.detail.connectOpenAiApiKeySubtitle';
+  tokenPromptBodyKey?: 'connectedServices.detail.prompts.openAiApiKeyBody';
+  tokenPromptPlaceholderKey?: 'connectedServices.detail.prompts.openAiApiKeyPlaceholder';
   tokenSetupUrl?: string;
 }>;
 
@@ -40,6 +43,9 @@ export const CONNECTED_SERVICES_REGISTRY: readonly ConnectedServiceRegistryEntry
     supportsOauth: false,
     supportsToken: true,
     tokenKind: 'api-key',
+    connectTokenSubtitleKey: 'connectedServices.detail.connectOpenAiApiKeySubtitle',
+    tokenPromptBodyKey: 'connectedServices.detail.prompts.openAiApiKeyBody',
+    tokenPromptPlaceholderKey: 'connectedServices.detail.prompts.openAiApiKeyPlaceholder',
   },
   {
     serviceId: 'anthropic',

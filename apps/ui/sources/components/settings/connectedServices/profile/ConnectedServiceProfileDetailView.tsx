@@ -296,7 +296,10 @@ export const ConnectedServiceProfileDetailView = React.memo(function ConnectedSe
 
   const handleReplaceToken = async () => {
     if (kind !== 'token') return;
-    const tokenValue = await promptConnectedServiceTokenValue(entry?.tokenKind ?? null, serviceId);
+    const tokenValue = await promptConnectedServiceTokenValue(entry?.tokenKind ?? null, {
+      bodyKey: entry?.tokenPromptBodyKey,
+      placeholderKey: entry?.tokenPromptPlaceholderKey,
+    });
     if (!tokenValue) return;
     const credentials = ensureCredentials();
     const now = Date.now();
