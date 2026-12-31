@@ -18,16 +18,20 @@ export {
   isHappierSessionTitleInstructionEchoV1,
 } from './sessionTitleInstructionsV1.js';
 
-export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
-  # Options
-
-  You have a way to give a user a easy way to answer your questions if you know possible answers. To provide this, you need to output in your final response an XML:
-
+const RESPONSE_OPTIONS_XML = trimIdent(`
   <options>
       <option>Option 1</option>
       ...
       <option>Option N</option>
   </options>
+`);
+
+export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
+  # Options
+
+  You have a way to give a user a easy way to answer your questions if you know possible answers. To provide this, you need to output in your final response an XML:
+
+  ${RESPONSE_OPTIONS_XML.replaceAll('\n', '\n  ')}
 
   You must output this in the very end of your response, not inside of any other text. Do not wrap it into a codeblock. Always dedicate "<options>" and "</options>" to a dedicated line. Never output anything like "custom", user always have an option to send a custom message. Do not enumerate options in both text and options block.
   Always prefer to use the options mode to the text mode. Try to keep options minimal, better to clarify in a next steps.
@@ -36,6 +40,17 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
 
   When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you have, you must use the options mode.
 `);
+
+function buildNativeQuestionGuidance(nativeQuestionTool: string): string {
+  return trimIdent(`
+    # Asking the user
+
+    If the \`${nativeQuestionTool}\` tool is available and you need a decision before you can proceed, including in plan mode, ask with that tool and wait for the answer. Ask once and keep the choices few.
+
+    Use response buttons in your final reply for optional next steps, or to offer known choices if the question tool is unavailable.
+  `) + '\n\n' + RESPONSE_OPTIONS_XML + '\n\n'
+    + 'Put the options block at the very end of your response, outside any code block. Put each options tag on its own line. Keep the options few and avoid repeating them in prose. The user can always reply in their own words.';
+}
 
 export const HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1 = trimIdent(`
   # Attachments
@@ -72,6 +87,7 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1 = trimIdent(`
 export function buildHappierBaseSystemPromptV1(args?: Readonly<{
   settings?: Record<string, unknown> | null | undefined;
   sessionTitleToolAvailable?: boolean;
+  nativeQuestionTool?: string;
   sessionMetadata?: unknown;
 }>): string {
   const blocks: string[] = [];
@@ -83,7 +99,9 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<{
     blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1);
   }
   if (isCodingPromptResponseOptionsEnabled(args?.settings)) {
-    blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
+    blocks.push(args?.nativeQuestionTool
+      ? buildNativeQuestionGuidance(args.nativeQuestionTool)
+      : HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
   }
   const behavior = resolveCodingPromptBehaviorV1(args?.settings);
   if (behavior.planStepsGuidance) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_V1);

@@ -15,6 +15,7 @@ import {
   type SessionTranscriptObservationV1,
 } from '@happier-dev/protocol';
 
+import { publishStructuredQuestionAnswersV1Capability } from '@/agent/questions/publishStructuredQuestionAnswersV1Capability';
 import { OutgoingMessageQueue } from '@/backends/claude/utils/OutgoingMessageQueue';
 import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import {
@@ -2942,7 +2943,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     vi.mocked(axios.post).mockRejectedValue({ response: { status: 404 } });
     const deliveredEvents: string[] = [];
     const agentStateUpdates: unknown[] = [];
-    const questionCapability = { capabilities: { structuredQuestionAnswersV1Supported: true } };
+    const questionCapability = publishStructuredQuestionAnswersV1Capability({});
     let sessionTurnMutationAttempts = 0;
     const { logger } = await import('@/ui/logger');
     const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});

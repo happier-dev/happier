@@ -1,8 +1,8 @@
 import { Socket } from "socket.io";
 import { db } from "@/storage/db";
-import { canApprovePermissions } from "@/app/share/accessControl";
+import { canApprovePermissions, canSendMessages } from "@/app/share/accessControl";
 import { log } from "@/utils/logging/log";
-import { isDelegatedSessionApprovalRpcMethod } from '@happier-dev/protocol/rpc';
+import { resolveDelegatedSessionRpcAccess } from '@happier-dev/protocol/rpc';
 
 export type RpcCallTargetResolution =
     | {
@@ -21,14 +21,14 @@ export async function resolveRpcCallTarget(params: {
 }): Promise<RpcCallTargetResolution> {
     const { callerUserId, method, allRpcListeners } = params;
 
-    // Delegated permission approvals are allowed only for the protocol-owned approval method family.
-    // All other RPC methods are restricted to "same-user" forwarding.
+    // The protocol registry defines which session RPCs can cross accounts and their required grants.
     let targetUserId = callerUserId;
     let targetSocket: Socket | undefined = undefined;
 
     const lastColon = method.lastIndexOf(':');
     const suffix = lastColon >= 0 ? method.slice(lastColon + 1) : '';
-    if (isDelegatedSessionApprovalRpcMethod(suffix)) {
+    const access = resolveDelegatedSessionRpcAccess(suffix);
+    if (access) {
         const sessionId = lastColon >= 0 ? method.slice(0, lastColon) : '';
         if (sessionId) {
             const session = await db.session.findUnique({
@@ -37,7 +37,9 @@ export async function resolveRpcCallTarget(params: {
             });
             const ownerId = session?.accountId;
             if (ownerId && ownerId !== callerUserId) {
-                const allowed = await canApprovePermissions(callerUserId, sessionId);
+                const allowed = access === 'send_messages'
+                    ? await canSendMessages(callerUserId, sessionId)
+                    : await canApprovePermissions(callerUserId, sessionId);
                 if (!allowed) {
                     return { type: "forbidden" };
                 }
@@ -45,7 +47,7 @@ export async function resolveRpcCallTarget(params: {
                 const ownerListeners = allRpcListeners.get(ownerId);
                 targetSocket = ownerListeners?.get(method);
                 if (targetSocket) {
-                    log({ module: 'websocket-rpc' }, `Delegated permission RPC: ${callerUserId} -> ${ownerId} (${sessionId})`);
+                    log({ module: 'websocket-rpc' }, `Delegated session RPC: ${callerUserId} -> ${ownerId} (${sessionId})`);
                 }
             }
         }

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { logger } from '@/ui/logger';
+import { publishStructuredQuestionAnswersV1Capability } from '@/agent/questions/publishStructuredQuestionAnswersV1Capability';
 import { deepEqual } from '@/utils/deterministicJson';
 import { extractShellCommand, isAskUserQuestionToolName, type StructuredQuestionLike, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol';
 import { normalizeLegacyStructuredQuestionAnswers, normalizeStructuredQuestionAnswersV1 } from '@/agent/questions/normalizeStructuredQuestionAnswersV1';
@@ -29,6 +30,7 @@ import type { Session } from '../../session';
 import type { SessionHookData } from '../../utils/startHookServer';
 import type { ClaudeScreenState } from '../tuiControls/screenState';
 import type { PermissionRpcPayload } from '../../utils/permissionRpc';
+import type { StructuredQuestionResponseScope } from '@/agent/permissions/sessionPermissionRpcRouter';
 import type { PermissionRpcConsumerOutcome } from '../../utils/permissionRpcRouter';
 import type {
   ClaudeUnifiedDialogId,
@@ -203,7 +205,7 @@ export class ClaudeUnifiedDialogChoiceBroker {
     this.activated = true;
     this.session.getOrCreatePermissionRpcRouter().registerConsumer({
       name: 'claude-unified-dialog-choice',
-      tryHandlePermissionRpc: (payload) => this.tryHandlePermissionRpc(payload),
+      tryHandlePermissionRpc: (payload, scope) => this.tryHandlePermissionRpc(payload, scope),
     });
   }
 
@@ -533,12 +535,11 @@ export class ClaudeUnifiedDialogChoiceBroker {
       publishRequest: (params) => this.requestStore.publishRequest({
         ...params,
         notifyPush: !isPrivateGenericDialogToolInput(params.toolInput),
-        updateState: (state) => ({
+        updateState: (state) => publishStructuredQuestionAnswersV1Capability({
           ...state,
           capabilities: {
             ...(state.capabilities && typeof state.capabilities === 'object' ? state.capabilities : {}),
             askUserQuestionAnswersInPermission: true,
-            structuredQuestionAnswersV1Supported: true,
           },
         }),
       }),
@@ -567,11 +568,17 @@ export class ClaudeUnifiedDialogChoiceBroker {
 
   private async tryHandlePermissionRpc(
     payload: PermissionRpcPayload,
+    scope: StructuredQuestionResponseScope,
   ): Promise<PermissionRpcConsumerOutcome> {
     const requestId = typeof payload?.id === 'string' ? payload.id : '';
     if (!requestId) return false;
     const context = this.permissionCoordinator.getResponseContext(requestId, payload.occurrenceId);
     if (!isDialogChoiceContext(context)) return false;
+    const pending = this.pendingChoice?.requestId === requestId ? this.pendingChoice : null;
+    const dialogId = pending?.dialogId ?? readDialogId(context.toolInput);
+    if (scope === 'user_question' && (pending?.dialogId !== 'ask_user_question' || context.status !== 'live')) {
+      return false;
+    }
     if (context.status !== 'live') {
       void this.completeSourceOwnedCancellation(requestId, 'claude_unified_dialog_choice_no_live_waiter').catch(() => {
         logger.infoFile('[claude-unified-dialog-choice] Cancellation settlement admission failed');
@@ -589,9 +596,6 @@ export class ClaudeUnifiedDialogChoiceBroker {
       return true;
     }
 
-    const dialogId = this.pendingChoice?.requestId === requestId
-      ? this.pendingChoice.dialogId
-      : readDialogId(context.toolInput);
     const options = this.pendingChoice?.requestId === requestId && this.pendingOptions.length > 0
       ? this.pendingOptions
       : readOptionsFromToolInput(context.toolInput);

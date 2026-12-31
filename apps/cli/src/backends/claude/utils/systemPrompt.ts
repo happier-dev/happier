@@ -1,6 +1,6 @@
-import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol';
+import { buildHappierBaseSystemPromptV1, buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol';
 
-import { resolveCodingProviderBehaviorBlocks } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
+import { resolveCodingProviderBehaviorBlocks, resolveCodingProviderNativeQuestionTool } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
 
 /**
  * Claude-specific supplemental provider-behavior prompt blocks.
@@ -16,4 +16,11 @@ export function getClaudeSystemPrompt(): string {
 // Backwards-compatible export name, but evaluated at call time (not module init).
 export function systemPrompt(): string {
   return getClaudeSystemPrompt();
+}
+
+export function getClaudeFallbackSystemPrompt(): string {
+  const base = buildHappierBaseSystemPromptV1({
+    nativeQuestionTool: resolveCodingProviderNativeQuestionTool('claude'),
+  });
+  return [base, getClaudeSystemPrompt()].filter(Boolean).join('\n\n');
 }

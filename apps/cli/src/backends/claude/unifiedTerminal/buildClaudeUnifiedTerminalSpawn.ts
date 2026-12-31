@@ -11,10 +11,9 @@ import {
 
 import type { CommandInvocation } from '@happier-dev/cli-common/process';
 import { resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
-import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 
 import { resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '../utils/permissionMode';
-import { getClaudeSystemPrompt } from '../utils/systemPrompt';
+import { getClaudeFallbackSystemPrompt } from '../utils/systemPrompt';
 import { isClaudeCliJavaScriptFile, resolveClaudeCliPath } from '../utils/resolveClaudeCliPath';
 import { ensureClaudeJsRuntimeExecutable } from '../utils/ensureClaudeJsRuntimeExecutable';
 import { buildClaudeSubprocessEnv } from '../spawn/buildClaudeSubprocessEnv';
@@ -141,13 +140,6 @@ type ClaudeUnifiedTerminalSpawnInput<Mode extends EnhancedMode = EnhancedMode> =
   terminalEnvKeys?: readonly string[] | undefined;
   deps?: Partial<ClaudeUnifiedTerminalSpawnDeps> | undefined;
 }>;
-
-function resolveFallbackSystemPrompt(): string {
-  const providerBlocks = getClaudeSystemPrompt();
-  return providerBlocks.trim().length > 0
-    ? `${HAPPIER_BASE_SYSTEM_PROMPT_V1}\n\n${providerBlocks}`
-    : HAPPIER_BASE_SYSTEM_PROMPT_V1;
-}
 
 const managedClaudeArgFlagsWithValue = new Set([
   '--model',
@@ -281,7 +273,7 @@ function buildClaudeArgs<Mode extends EnhancedMode>(
   }
   args.push(
     '--append-system-prompt',
-    [systemPromptText || resolveFallbackSystemPrompt(), appendSystemPrompt].filter(Boolean).join('\n\n'),
+    [systemPromptText || getClaudeFallbackSystemPrompt(), appendSystemPrompt].filter(Boolean).join('\n\n'),
   );
   appendClaudeArgsWithoutManagedPromptAndSpawnMode(args, input.claudeArgs);
   args.push(...terminalOptions.extraArgs);

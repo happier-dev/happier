@@ -214,6 +214,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                         location={null}
                         sessionId={sessionId}
                         metadata={metadata}
+                        canSendMessages={transcriptInteraction.canSendMessages}
                         canApprovePermissions={transcriptInteraction.permissionDisabledReason === 'inactive'
                             ? true
                             : transcriptInteraction.canApprovePermissions}

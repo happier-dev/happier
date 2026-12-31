@@ -20,6 +20,7 @@ export const UserActionPromptCard = React.memo(function UserActionPromptCard(pro
     sessionId: string;
     metadata: Metadata | null;
     canApprovePermissions: boolean;
+    canSendMessages?: boolean;
     disabledReason?: 'public' | 'readOnly' | 'notGranted' | 'inactive';
     chrome?: 'card' | 'inline';
 }) {
@@ -81,7 +82,7 @@ export const UserActionPromptCard = React.memo(function UserActionPromptCard(pro
                     messages={[]}
                     sessionId={props.sessionId}
                     interaction={{
-                        canSendMessages: false,
+                        canSendMessages: props.canSendMessages === true,
                         canApprovePermissions: props.canApprovePermissions,
                         permissionDisabledReason: props.disabledReason,
                     }}

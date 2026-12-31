@@ -13,6 +13,7 @@ describe('forwardedRpcTargetResponse', () => {
     it.each([
         SESSION_RPC_METHODS.SESSION_PERMISSION_RESPOND_LEGACY,
         SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1,
+        SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1,
     ])('converts allowlisted public failures for %s to the outer RPC failure', (suffix) => {
         expect(forwardedRpcTargetResponse({ method: `session-1:${suffix}`, targetResponse: publicFailure })).toEqual({
             ok: false,
