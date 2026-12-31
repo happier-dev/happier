@@ -2373,12 +2373,14 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       // A Task by itself, not a job or a part of one: its menu is the one the page's own head draws.
       const taskPersonId = props.exactRead?.taskFields?.assigneeIds?.[0];
+      const reopenSessionId = task.askForChange?.offered ? task.askForChange.sessionId : undefined;
+      const reopenAgentName = reopenSessionId === undefined ? undefined : linkedSessionStates.get(reopenSessionId)?.state?.agent?.displayName;
       const ordinaryTask = isTask && job.model === null && (!isInternalTaskReferenceV1(row.entryRef) || task.relations.subTasks === null);
       return <TriageTaskTopScope task={task} review={taskReview} own={ordinaryTask && job.path.length === 0 && isInternalTaskReferenceV1(row.entryRef) && !hasAsk}
         running={activeClaim === undefined || personTop === null || pause !== undefined ? undefined : personTop}
         unstarted={taskStart === 'first' && (taskReview?.state === 'unstarted' || taskReview?.state === 'backlog') && taskReview.hasEarlierWork !== true && linkedSessionIds.length === 0}
         readyForReview={startedTaskGroup === 'ready_for_review'} narrow={props.pushed === true}
-        agentName={returnedAgent?.displayName} assigneeName={taskPersonId === undefined || taskPersonId === context.accountScope?.accountId ? undefined : task.assigneeNames?.get(taskPersonId) ?? undefined}
+        agentName={returnedAgent?.displayName} reopenAgentName={reopenAgentName} assigneeName={taskPersonId === undefined || taskPersonId === context.accountScope?.accountId ? undefined : task.assigneeNames?.get(taskPersonId) ?? undefined}
         acceptedBy={taskAcceptedBy} mergeFailure={ownMerge === undefined ? null : mergeFailure}
         agentMark={returnedAgent?.brand === undefined ? null : <BrandMark pluginId={returnedAgent.brand.pluginId} size="small" externallyLabelled />}>{(top) => {
       const openedFromDiscussion = props.headActionPlace !== undefined && task.linkedDiscussion !== undefined;

@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} tasca s’hi basa. Continua acabada, i el que ha començat segueix.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tasques s’hi basen. Continuen acabades, i el que ha començat segueix.",
   "plugins.triage.tasks.reopen.below": "El que va tornar continua a sota.",
+  "plugins.triage.tasks.reopen.notSent": "S’ha tornat a obrir, però no s’han enviat les teves paraules. Torna-ho a provar.",
+  "plugins.triage.tasks.reopen.notSentReason": "S’ha tornat a obrir, però no s’han enviat les teves paraules. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "No s’ha tornat a obrir. Torna-ho a provar.",
   "plugins.triage.tasks.reopen.notOpenedReason": "No s’ha tornat a obrir. {reason}",
   "plugins.triage.tasks.reopen.unsure": "No és clar si s’ha tornat a obrir. Mira’n l’estat abans de tornar-ho a provar.",

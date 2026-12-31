@@ -57,7 +57,7 @@ export type TriageTaskTopV1 = Readonly<{
  * The one decision about a Task's top. Beside a list the card stands over the Task's properties, on a phone under them,
  * so the page's head and its story both draw from this.
  */
-export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, acceptedBy, mergeFailure, narrow, children }: Readonly<{
+export function TriageTaskTopScope({ task, review, own, unstarted, running, readyForReview, agentName, agentMark, assigneeName, reopenAgentName, acceptedBy, mergeFailure, narrow, children }: Readonly<{
   task: TriageEditTaskPlacementV1;
   review: InternalTaskDetailDataV1 | null;
   /** Neither a job, nor a part of one, nor given to a person. */
@@ -71,6 +71,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
   agentMark: React.ReactNode;
   /** The other person this Task belongs to. */
   assigneeName?: string | undefined;
+  reopenAgentName?: string | undefined;
   acceptedBy: React.ComponentProps<typeof TriageTaskReturned>['acceptedBy'];
   mergeFailure: React.ComponentProps<typeof TriageTaskReturned>['mergeFailure'];
   narrow: boolean;
@@ -85,7 +86,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
     || (review?.state === 'completed' && hasResult) ? 'returned'
     : own && running !== undefined && review?.state === 'started' ? 'running'
       : ask.reopened !== null ? 'returned' : own && unstarted && quotes.length > 0 ? 'quotes' : null;
-  const reopenFor = hasResult ? agentName : assigneeName;
+  const reopenFor = task.askForChange?.offered && task.askForChange.recipient === 'agent' ? reopenAgentName : assigneeName;
   const reopen = <TriageTaskReopen ask={ask} name={reopenFor} around={undefined} cameBack={hasResult} />;
   const card = !own ? null : kind === 'reopen' ? reopen : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} narrow={narrow} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.

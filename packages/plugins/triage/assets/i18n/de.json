@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} Aufgabe baut darauf auf. Sie bleibt erledigt, und was begonnen hat, läuft weiter.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} Aufgaben bauen darauf auf. Sie bleiben erledigt, und was begonnen hat, läuft weiter.",
   "plugins.triage.tasks.reopen.below": "Was zurückkam, steht weiter unten.",
+  "plugins.triage.tasks.reopen.notSent": "Die Aufgabe ist wieder offen, aber deine Nachricht wurde nicht gesendet. Versuch es noch einmal.",
+  "plugins.triage.tasks.reopen.notSentReason": "Die Aufgabe ist wieder offen, aber deine Nachricht wurde nicht gesendet. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "Sie wurde nicht wieder geöffnet. Versuch es noch einmal.",
   "plugins.triage.tasks.reopen.notOpenedReason": "Sie wurde nicht wieder geöffnet. {reason}",
   "plugins.triage.tasks.reopen.unsure": "Es ist nicht klar, ob sie wieder geöffnet wurde. Sieh dir ihren Status an, bevor du es noch einmal versuchst.",

@@ -790,6 +790,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} task was built on it. It stays done, and what has begun goes on.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tasks were built on it. They stay done, and what has begun goes on.",
   "plugins.triage.tasks.reopen.below": "What came back stays below.",
+  "plugins.triage.tasks.reopen.notSent": "It’s open again, but your words weren’t sent. Try again.",
+  "plugins.triage.tasks.reopen.notSentReason": "It’s open again, but your words weren’t sent. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "It wasn’t opened again. Try again.",
   "plugins.triage.tasks.reopen.notOpenedReason": "It wasn’t opened again. {reason}",
   "plugins.triage.tasks.reopen.unsure": "It isn’t clear whether it was opened again. Look at its status before you try again.",

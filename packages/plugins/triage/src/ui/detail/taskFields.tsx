@@ -53,7 +53,7 @@ import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import {
   createTriageTaskChangeRequestV1, readTriageTaskChangeRequestOfferV1,
-  type TriageTaskChangeRequestControlV1, type TriageTaskChangeRequestEntryV1,
+  type TriageTaskChangeRequestControlV1, type TriageTaskChangeRequestEntryV1, type TriageTaskChangeRequestOfferV1,
 } from './taskChangeRequest.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '../../actions/taskOriginProtocol.js';
 import type { TaskExecutableParticipant, TriageCreatedTask } from './taskCreatedParticipant.js';
@@ -1235,7 +1235,7 @@ export function TriageEditTaskScope(props: Readonly<{
   startedTaskReadyForReview?: boolean;
   stoppedWord?: string;
   taskVersion?: number;
-  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance'>;
+  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'state' | 'claim' | 'earlierResult' | 'acceptance' | 'assignedAgent'>;
   changeRequest?: Readonly<{ entry: TriageTaskChangeRequestEntryV1; anchorTask: TriageTaskChangeRequestEntryV1['entryRef']; task: Readonly<{ taskId: string; ownerAccountId?: string; completedAt?: number }> }>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
@@ -1277,6 +1277,9 @@ export function TriageEditTaskScope(props: Readonly<{
   const snapshot = selected?.observation.snapshot;
   const changeRequestPress = React.useRef<Readonly<{
     version: number; kind: 'returned' | 'finished'; recipient: 'agent' | 'person'; taskId: string; send: ReturnType<typeof createTriageTaskChangeRequestV1>;
+  }> | null>(null);
+  const [reopenRetry, setReopenRetry] = React.useState<Readonly<{
+    offer: TriageTaskChangeRequestOfferV1; edition: string;
   }> | null>(null);
   const [editingDraft, setEditingDraft] = React.useState<TaskEditRead & Readonly<{ writes: readonly TaskWrittenField[] }> | null>(null);
   const editing = editingDraft !== null;
@@ -1696,25 +1699,48 @@ export function TriageEditTaskScope(props: Readonly<{
     : { label: text('plugins.triage.tasks.complete', 'Mark as done'), disabled: statusDisabled, action: workflow.action<string>(doneTransition) };
   const changeRequest = props.changeRequest;
   const returned = reportDetail?.earlierResult;
-  const edition = readTriageTaskChangeRequestOfferV1(changeRequest !== undefined && !props.disabled,
+  const personAssigned = (props.taskFields?.assigneeIds?.length ?? 0) > 0;
+  const shownVersion = props.taskVersion;
+  const canAskForChange = changeRequest !== undefined && !props.disabled;
+  // Words that were refused go out again only on the version their own press left behind. Its take carries that version,
+  // so the Task's owner refuses it after any other change; a newer version read here withdraws it before.
+  const retryPassed = reopenRetry !== null && shownVersion !== undefined && shownVersion > reopenRetry.offer.version;
+  React.useEffect(() => {
+    if (retryPassed) setReopenRetry(null);
+  }, [retryPassed]);
+  const retry = retryPassed ? null : reopenRetry;
+  const retryOffer = canAskForChange ? retry?.offer ?? null : null;
+  // Only a Session the Task's own answer links is one this person may be led to.
+  const assignedSessionId = props.linkedSessionIds?.find(id => id === reportDetail?.assignedAgent?.sessionId);
+  const edition = retryOffer ?? readTriageTaskChangeRequestOfferV1(canAskForChange,
     complete !== null || (reportDetail?.state === 'ready_for_review' && reportDetail.claim === undefined
-      && acceptance?.returnVersion === returned?.version), returned, props.taskVersion,
-    reportDetail?.state === 'completed' ? changeRequest?.task : undefined);
+      && acceptance?.returnVersion === returned?.version), returned, shownVersion,
+    reportDetail?.state === 'completed' && retry === null ? changeRequest?.task : undefined,
+    { person: personAssigned, ...(assignedSessionId === undefined ? {} : { sessionId: assignedSessionId }) });
+  const editionKey = retryOffer !== null && retry !== null ? retry.edition : edition === null ? ''
+    : `${edition.kind}:${edition.attempt?.sessionId ?? ''}:${edition.attempt?.runId ?? ''}:${edition.kind === 'finished' ? edition.completedAt ?? '' : returned?.version ?? ''}`;
   const askForChange: TriageTaskChangeRequestControlV1 = edition === null || changeRequest === undefined
-    ? { offered: false }
+    ? { offered: false, ...(canAskForChange && reportDetail !== undefined && shownVersion !== undefined ? { moved: true as const } : {}) }
     : { offered: true, kind: edition.kind, recipient: edition.recipient,
-      edition: `${edition.kind}:${edition.attempt?.sessionId ?? ''}:${edition.attempt?.runId ?? ''}:${returned?.version ?? ''}`, async send(words) {
+      ...(edition.attempt === undefined ? {} : { sessionId: edition.attempt.sessionId }),
+      ...(retryOffer === null ? {} : { discardRetry: () => setReopenRetry(null) }),
+      edition: editionKey,
+      async send(words) {
       const taskId = edition.taskId ?? changeRequest.anchorTask.entryId;
       let press = changeRequestPress.current;
       if (press?.version !== edition.version || press.kind !== edition.kind || press.recipient !== edition.recipient
         || press.taskId !== taskId) {
         press = { version: edition.version, kind: edition.kind, recipient: edition.recipient, taskId,
-          send: createTriageTaskChangeRequestV1(host, { ...edition, ...changeRequest }) };
+          send: createTriageTaskChangeRequestV1(host, { ...edition, ...changeRequest }, retryOffer !== null) };
         changeRequestPress.current = press;
       }
       const result = await press.send(words);
       // The answer, a newer result and a Task given back are all a new version of it.
-      if (result.kind !== 'composerOpened') await props.onApplied().catch(() => undefined);
+      if (result.kind !== 'composerOpened' || edition.kind === 'finished') await props.onApplied().catch(() => undefined);
+      if (edition.kind === 'finished') {
+        setReopenRetry(result.kind !== 'refused' || result.retryVersion === undefined ? null
+          : { offer: { ...edition, version: result.retryVersion }, edition: editionKey });
+      }
       if (result.kind !== 'sent' || result.undo === undefined) return result;
       const undo = result.undo;
       return { ...result, undo: async () => {

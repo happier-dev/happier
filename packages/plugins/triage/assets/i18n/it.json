@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} attività si basa su questa. Resta completata, e ciò che è iniziato continua.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} attività si basano su questa. Restano completate, e ciò che è iniziato continua.",
   "plugins.triage.tasks.reopen.below": "Ciò che è tornato resta qui sotto.",
+  "plugins.triage.tasks.reopen.notSent": "L’attività è di nuovo aperta, ma il tuo messaggio non è stato inviato. Riprova.",
+  "plugins.triage.tasks.reopen.notSentReason": "L’attività è di nuovo aperta, ma il tuo messaggio non è stato inviato. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "Non è stata riaperta. Riprova.",
   "plugins.triage.tasks.reopen.notOpenedReason": "Non è stata riaperta. {reason}",
   "plugins.triage.tasks.reopen.unsure": "Non è chiaro se sia stata riaperta. Guarda il suo stato prima di riprovare.",

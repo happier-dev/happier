@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} tâche s’appuie dessus. Elle reste terminée, et ce qui a commencé continue.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tâches s’appuient dessus. Elles restent terminées, et ce qui a commencé continue.",
   "plugins.triage.tasks.reopen.below": "Ce qui est revenu reste ci-dessous.",
+  "plugins.triage.tasks.reopen.notSent": "La tâche est de nouveau ouverte, mais ton message n’a pas été envoyé. Réessaie.",
+  "plugins.triage.tasks.reopen.notSentReason": "La tâche est de nouveau ouverte, mais ton message n’a pas été envoyé. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "Elle n’a pas été rouverte. Réessayez.",
   "plugins.triage.tasks.reopen.notOpenedReason": "Elle n’a pas été rouverte. {reason}",
   "plugins.triage.tasks.reopen.unsure": "On ne sait pas si elle a été rouverte. Regardez son statut avant de réessayer.",

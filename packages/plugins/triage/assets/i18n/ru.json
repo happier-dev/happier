@@ -791,6 +791,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "На этом построено задач: {count}. Она остаётся готовой, а начатое продолжается.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "На этом построено задач: {count}. Они остаются готовыми, а начатое продолжается.",
   "plugins.triage.tasks.reopen.below": "То, что вернулось, остаётся ниже.",
+  "plugins.triage.tasks.reopen.notSent": "Задача снова открыта, но ваше сообщение не отправлено. Попробуйте ещё раз.",
+  "plugins.triage.tasks.reopen.notSentReason": "Задача снова открыта, но ваше сообщение не отправлено. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "Задача не открыта снова. Попробуйте ещё раз.",
   "plugins.triage.tasks.reopen.notOpenedReason": "Задача не открыта снова. {reason}",
   "plugins.triage.tasks.reopen.unsure": "Неясно, открыта ли задача снова. Посмотрите её статус, прежде чем пробовать ещё раз.",

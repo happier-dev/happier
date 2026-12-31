@@ -29,33 +29,50 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
   // The Session takes the Task before it reads the words: what the person answers stays in view until that is settled.
   const [sending, setSending] = React.useState<ReturnedCardShown | null>(null);
   const [opening, setOpening] = React.useState(false);
+  const openingPress = React.useRef(false);
   const [reopened, setReopened] = React.useState<TriageReopenedV1 | null>(null);
-  const close = () => { setAbout(null); setAnswer(null); };
+  const close = () => {
+    if (openingPress.current) return;
+    offer?.discardRetry?.();
+    setAbout(null);
+    setAnswer(null);
+  };
   const start = () => { setAbout(offer); setAnswer(null); };
+  const reopening = about?.kind === 'finished';
+  // The Task is no longer the one the words were about: they stay, and the next press is about what stands there now.
+  const moved = reopening && !opening && (offer === null ? control?.offered === false && control.moved === true : offer.edition !== about.edition);
+  // Without a version to send on again the refusal is the last thing this press can say.
+  const settled = answer !== null && answer !== 'changed' && answer.opened === true && answer.retryVersion === undefined;
   return {
-    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer, sending, close, start,
+    offered: offer?.kind === 'returned', open: about?.kind === 'returned', words, setWords, answer: moved && !settled ? 'changed' : answer, sending, close, start,
     /** A finished Task is opened again with what is missing. */
     reopen: offer?.kind !== 'finished' ? null : { press: about === null ? start : close },
-    reopening: about?.kind === 'finished', opening,
+    reopening, opening, canReopen: offer?.kind === 'finished', retryingReopen: offer?.discardRetry !== undefined,
     /** What it was opened again with, until its work comes back or it is done again. */
     reopened: offer === null ? reopened : null,
     /** Undo answers once: afterwards the line stays without it, or goes with the Task that is done again. */
     settleUndo: (undone: boolean) => setReopened(current => undone || current === null ? null : { words: current.words, recipient: current.recipient }),
     async send(shown?: ReturnedCardShown) {
-      if (offer === null) return;
-      if (offer.edition !== about?.edition) {
+      if (offer === null || openingPress.current) return;
+      if (reopening && offer.kind !== 'finished') return;
+      // What a finished Task moved to is on screen already, with the name the words go to now.
+      if (reopening) setAbout(offer);
+      else if (offer.edition !== about?.edition) {
         setAbout(offer);
         setAnswer('changed');
         return;
       }
       setAnswer(null);
       const reopens = offer.kind === 'finished';
+      if (reopens) openingPress.current = true;
       const said = words.trim();
       setSending(shown ?? null);
       setOpening(reopens);
-      const result = await offer.send(said);
-      setSending(null);
-      setOpening(false);
+      const result = await offer.send(said).finally(() => {
+        if (reopens) openingPress.current = false;
+        setSending(null);
+        setOpening(false);
+      });
       if (result.kind === 'changed' || result.kind === 'refused') {
         setAnswer(result.kind === 'refused' ? result : 'changed');
         return;
@@ -66,7 +83,7 @@ export function useAskForChange(control: TriageTaskChangeRequestControlV1 | unde
       const toPerson = reopens && offer.recipient === 'person';
       // The Task is with the Session by now and the card has gone, so the App says it.
       const left = result.kind === 'uncertain'
-        ? toPerson ? text('plugins.triage.tasks.reopen.unsure', 'It isn’t clear whether it was opened again. Look at its status before you try again.')
+        ? reopens && result.opened !== true ? text('plugins.triage.tasks.reopen.unsure', 'It isn’t clear whether it was opened again. Look at its status before you try again.')
           : text('plugins.triage.tasks.returned.unsure', 'It isn’t clear whether it arrived. Look in the session before you send it again.')
         : result.kind === 'sent' && result.activityFailure !== undefined
           ? toPerson ? text('plugins.triage.tasks.reopen.noteMissing', 'It’s open again. Only your words in Activity are missing.')

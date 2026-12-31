@@ -23,7 +23,7 @@ function boundary(result: unknown = { ...delivery, delivery: 'accepted' }, optio
     const openNewSession = vi.fn(async (_seed: unknown) => {});
     const withdraw = vi.fn(async () => options?.withdrawal ?? { outcome: 'removed' });
     const transition = vi.fn(async (input: unknown) => typeof options?.transition === 'function'
-        ? options.transition(input) : options?.transition ?? { status: 'applied' });
+        ? options.transition(input) : options?.transition ?? { status: 'applied', todo: { version: 13 } });
     const host = {
         executeAction: async (action: unknown, input: unknown) => action === 'discussion.post' ? post(input)
             : action === 'session.pending.withdraw' ? withdraw(input)
@@ -103,17 +103,17 @@ describe('asking for a change on the returned Task edition', () => {
         await expect(createTriageTaskChangeRequestV1(host, offer)('Change it')).resolves.toEqual({ kind: 'sent' });
     });
 
-    it('withdraws a waiting agent message before restoring the completed Task', async () => {
+    it('withdraws a waiting agent message before releasing the open Task', async () => {
         const { host, withdraw, transition } = boundary({ ...delivery, delivery: 'accepted', deliveryResult: { status: 'accepted', localId: 'message-1' },
-            taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } });
+            taskClaim: { attempt, version: 14, beforeTake: { takeKey: 'task', state: 'unstarted' } } });
         const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
         expect(result).toMatchObject({ kind: 'sent', undo: expect.any(Function) });
         if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
         await expect(result.undo()).resolves.toEqual({ kind: 'undone' });
         expect(withdraw).toHaveBeenCalledExactlyOnceWith({ sessionId: 'original', localId: 'message-1' });
-        expect(transition).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-            taskId: 'task', expectedVersion: 12, state: 'unstarted',
-            claim: { kind: 'release', attemptBinding: attempt, beforeTake: { takeKey: 'task', state: 'ready_for_review' } },
+        expect(transition).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            taskId: 'task', expectedVersion: 14, state: 'unstarted',
+            claim: { kind: 'release', attemptBinding: attempt, beforeTake: { takeKey: 'task', state: 'unstarted' } },
         }));
     });
 
@@ -121,22 +121,23 @@ describe('asking for a change on the returned Task edition', () => {
         [{ outcome: 'already_delivered' }, 'too_late'],
         [{ outcome: 'delivery_unknown' }, 'uncertain'],
     ] as const)('does not restore the Task when withdrawal answers %s', async (withdrawal, kind) => {
-        const { host, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, { withdrawal });
+        const { host, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 14, beforeTake: { takeKey: 'task', state: 'unstarted' } } }, { withdrawal });
         const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
         if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
         await expect(result.undo()).resolves.toMatchObject({ kind });
-        expect(transition).not.toHaveBeenCalled();
+        expect(transition).toHaveBeenCalledTimes(1);
     });
 
     it('reports a refused give-back when the Task changed after the message was sent', async () => {
-        const { host, withdraw, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, {
-            transition: { status: 'refused', reason: 'task_version_conflict' },
+        const { host, withdraw, transition } = boundary({ ...delivery, delivery: 'accepted', taskClaim: { attempt, version: 14, beforeTake: { takeKey: 'task', state: 'unstarted' } } }, {
+            transition: vi.fn().mockResolvedValueOnce({ status: 'applied', todo: { version: 13 } })
+                .mockResolvedValueOnce({ status: 'refused', reason: 'task_version_conflict' }),
         });
         const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
         if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
         await expect(result.undo()).resolves.toEqual({ kind: 'refused', reason: 'task_version_conflict' });
         expect(withdraw).toHaveBeenCalledTimes(1);
-        expect(transition).toHaveBeenCalledTimes(1);
+        expect(transition).toHaveBeenCalledTimes(2);
     });
 
     it('does not claim Undo when the delivery answer is lost', async () => {
@@ -227,15 +228,16 @@ describe('asking for a change on the returned Task edition', () => {
 
     it('retries a lost give-back reply after the waiting message was withdrawn', async () => {
         const transition = vi.fn()
+            .mockResolvedValueOnce({ status: 'applied', todo: { version: 13 } })
             .mockResolvedValueOnce({ status: 'outcomeUnknown' })
             .mockResolvedValueOnce({ status: 'applied' });
         const { host, withdraw } = boundary({ ...delivery, delivery: 'accepted', deliveryResult: { status: 'accepted', localId: 'message-1' },
-            taskClaim: { attempt, version: 12, beforeTake: { takeKey: 'task', state: 'ready_for_review' } } }, { transition });
+            taskClaim: { attempt, version: 14, beforeTake: { takeKey: 'task', state: 'unstarted' } } }, { transition });
         const result = await createTriageTaskChangeRequestV1(host, { ...offer, kind: 'finished', recipient: 'agent', taskId: 'task' })('Change it');
         if (result.kind !== 'sent' || result.undo === undefined) throw new Error('Expected Undo');
         await expect(result.undo()).resolves.toEqual({ kind: 'uncertain' });
         await expect(result.undo()).resolves.toEqual({ kind: 'undone' });
         expect(withdraw).toHaveBeenCalledTimes(1);
-        expect(transition).toHaveBeenCalledTimes(2);
+        expect(transition).toHaveBeenCalledTimes(3);
     });
 });

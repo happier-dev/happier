@@ -348,7 +348,7 @@ function FinishedTask({ sent, outcome, result = true, assigneeName }: Readonly<{
   const task = { ...placement(true), askForChange: state !== 'completed' ? { offered: false as const }
     : { offered: true as const, kind: 'finished' as const, recipient: result ? 'agent' as const : 'person' as const, edition: 'first', send } };
   const review = { state, ...(result ? { earlierResult: { by: { sessionId: 'lead' }, version: 3, report: 'Both emails are written.' } } : {}) };
-  return <TriageTaskTopScope task={task} review={review} own unstarted={false} readyForReview={false} agentName={result ? 'Codex' : undefined}
+  return <TriageTaskTopScope task={task} review={review} own unstarted={false} readyForReview={false} agentName={result ? 'Codex' : undefined} reopenAgentName={result ? 'Codex' : undefined}
     agentMark={null} {...(assigneeName === undefined ? {} : { assigneeName })} acceptedBy={undefined} mergeFailure={null} narrow={false}>
     {top => <>{top.ask.reopen === null ? null : <Button title="Open again" onPress={top.ask.reopen.press} />}{top.card}
       <TriageTaskStory task={task} top={top} entryRef={HAPPIER_TASK} notes={null} renderAgentStep={() => null} review={review} returnedBy="Codex" /></>}

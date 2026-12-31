@@ -32,14 +32,22 @@ function ReopenForm({ ask, name }: Readonly<{ ask: TriageAskForChangeV1; name: s
         {ask.answer === null ? null : ask.answer === 'changed'
           ? <Status tone="warning" label={text('plugins.triage.tasks.returned.changed', 'It changed while you were reading. Look at it again first.')} />
           : <ActionFailureDetails code={ask.answer.reason} message={ask.answer.message} requestId={ask.answer.failure?.requestId} inline={{
-            fallback: text('plugins.triage.tasks.reopen.notOpened', 'It wasn’t opened again. Try again.'),
-            withReason: reason => text('plugins.triage.tasks.reopen.notOpenedReason', 'It wasn’t opened again. {reason}', { reason }),
+            ...(ask.answer.opened !== true ? {
+              fallback: text('plugins.triage.tasks.reopen.notOpened', 'It wasn’t opened again. Try again.'),
+              withReason: reason => text('plugins.triage.tasks.reopen.notOpenedReason', 'It wasn’t opened again. {reason}', { reason }),
+            } : {
+              fallback: text('plugins.triage.tasks.reopen.notSent', 'It’s open again, but your words weren’t sent. Try again.'),
+              withReason: reason => text('plugins.triage.tasks.reopen.notSentReason', 'It’s open again, but your words weren’t sent. {reason}', { reason }),
+            }),
           }} />}
         <Row gap="small" align="center" justify="flex-end" wrap>
           <Button variant="plain" title={text('plugins.triage.surface.actions.cancel', 'Cancel')} disabled={ask.opening} onPress={ask.close} />
-          <Button variant="primary" busy={ask.opening} disabled={ask.words.trim() === '' || ask.opening} onPress={() => { void ask.send(); }}
-            title={name === undefined ? text('plugins.triage.tasks.reopen.plain', 'Open it again')
-              : text('plugins.triage.tasks.reopen.for', 'Open it again for {name}', { name })} />
+          <Button variant="primary" busy={ask.opening} disabled={ask.words.trim() === '' || ask.opening || !ask.canReopen} onPress={() => { void ask.send(); }}
+            title={ask.retryingReopen
+              ? name === undefined ? text('plugins.triage.tasks.returned.sendBack', 'Send it back')
+                : text('plugins.triage.tasks.returned.sendTo', 'Send it to {agent}', { agent: name })
+              : name === undefined ? text('plugins.triage.tasks.reopen.plain', 'Open it again')
+                : text('plugins.triage.tasks.reopen.for', 'Open it again for {name}', { name })} />
         </Row>
       </Stack>
     </Surface>

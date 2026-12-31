@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "{count} tarea se basa en ella. Sigue terminada, y lo que ha empezado continúa.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "{count} tareas se basan en ella. Siguen terminadas, y lo que ha empezado continúa.",
   "plugins.triage.tasks.reopen.below": "Lo que volvió sigue abajo.",
+  "plugins.triage.tasks.reopen.notSent": "La tarea se ha reabierto, pero tu mensaje no se ha enviado. Inténtalo de nuevo.",
+  "plugins.triage.tasks.reopen.notSentReason": "La tarea se ha reabierto, pero tu mensaje no se ha enviado. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "No se ha reabierto. Inténtalo de nuevo.",
   "plugins.triage.tasks.reopen.notOpenedReason": "No se ha reabierto. {reason}",
   "plugins.triage.tasks.reopen.unsure": "No está claro si se ha reabierto. Mira su estado antes de volver a intentarlo.",

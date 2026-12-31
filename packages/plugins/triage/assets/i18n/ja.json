@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "これをもとにしたタスクが{count}件あります。完了のままで、始まった作業は続きます。",
   "plugins.triage.tasks.reopen.builtOnIt.other": "これをもとにしたタスクが{count}件あります。完了のままで、始まった作業は続きます。",
   "plugins.triage.tasks.reopen.below": "戻ってきた結果は下に残ります。",
+  "plugins.triage.tasks.reopen.notSent": "タスクは再開しましたが、メッセージは送信されませんでした。もう一度お試しください。",
+  "plugins.triage.tasks.reopen.notSentReason": "タスクは再開しましたが、メッセージは送信されませんでした。{reason}",
   "plugins.triage.tasks.reopen.notOpened": "再開できませんでした。もう一度お試しください。",
   "plugins.triage.tasks.reopen.notOpenedReason": "再開できませんでした。{reason}",
   "plugins.triage.tasks.reopen.unsure": "再開されたかどうかはっきりしません。もう一度試す前に状態を確認してください。",

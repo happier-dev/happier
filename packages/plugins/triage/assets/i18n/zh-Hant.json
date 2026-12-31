@@ -789,6 +789,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "有 {count} 個任務以它為基礎。它仍為已完成，已開始的會繼續。",
   "plugins.triage.tasks.reopen.builtOnIt.other": "有 {count} 個任務以它為基礎。它們仍為已完成，已開始的會繼續。",
   "plugins.triage.tasks.reopen.below": "返回的結果仍在下方。",
+  "plugins.triage.tasks.reopen.notSent": "任務已重新開啟，但你的話沒有傳送。請再試一次。",
+  "plugins.triage.tasks.reopen.notSentReason": "任務已重新開啟，但你的話沒有傳送。{reason}",
   "plugins.triage.tasks.reopen.notOpened": "沒有重新開啟。請再試一次。",
   "plugins.triage.tasks.reopen.notOpenedReason": "沒有重新開啟。{reason}",
   "plugins.triage.tasks.reopen.unsure": "不清楚是否已重新開啟。再試之前請先查看它的狀態。",

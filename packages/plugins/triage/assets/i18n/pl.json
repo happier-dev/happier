@@ -791,6 +791,8 @@
   "plugins.triage.tasks.reopen.builtOnIt.one": "Oparte na tym zadania: {count}. Pozostaje ukończone, a to, co zaczęte, trwa dalej.",
   "plugins.triage.tasks.reopen.builtOnIt.other": "Oparte na tym zadania: {count}. Pozostają ukończone, a to, co zaczęte, trwa dalej.",
   "plugins.triage.tasks.reopen.below": "To, co wróciło, jest nadal poniżej.",
+  "plugins.triage.tasks.reopen.notSent": "Zadanie jest znów otwarte, ale twoja wiadomość nie została wysłana. Spróbuj jeszcze raz.",
+  "plugins.triage.tasks.reopen.notSentReason": "Zadanie jest znów otwarte, ale twoja wiadomość nie została wysłana. {reason}",
   "plugins.triage.tasks.reopen.notOpened": "Nie otwarto ponownie. Spróbuj jeszcze raz.",
   "plugins.triage.tasks.reopen.notOpenedReason": "Nie otwarto ponownie. {reason}",
   "plugins.triage.tasks.reopen.unsure": "Nie wiadomo, czy zadanie otwarto ponownie. Sprawdź jego stan, zanim spróbujesz jeszcze raz.",
