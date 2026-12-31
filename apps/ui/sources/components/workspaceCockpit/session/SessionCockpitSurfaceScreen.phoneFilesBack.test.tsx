@@ -95,7 +95,7 @@ function isPresented(nodes: readonly ReactTestInstance[]): boolean {
     });
 }
 
-it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
+it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-file', 'chat-reopen', 'message-link', 'file-chat-file', 'split-files', 'board-retained-files', 'board-explicit-files'] as const)('preserves the opened Session surface and its Back destination (%s)', async (entry) => {
     const { Platform } = await import('react-native');
     const platform = Platform.OS;
     Object.assign(Platform, { OS: 'web' });
@@ -478,6 +478,22 @@ it.each(['clean', 'file', 'retained', 'retained-pane-pressure', 'stash', 'chat-f
                 await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
                 expect(isPresented(screen.findAllHostsByTestId(fileRowTestId))).toBe(false);
                 if (jumpSeq === '7') await openFiles();
+            }
+            return;
+        }
+
+        if (entry === 'file-chat-file') {
+            // The file's tab stays in the strip while the chat is read; opening the file again shows the file.
+            for (let visit = 0; visit < 2; visit++) {
+                await screen.pressByTestIdAsync('session-cockpit-tab-chat');
+                await settle();
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(true));
+                await openFiles();
+                await screen.pressByTestIdAsync(fileRowTestId);
+                await settle();
+                expect(window.location.pathname).toBe('/session/s1/details');
+                await vi.waitFor(() => expect(isPresented(screen.findAllHostsByTestId('file-details-header'))).toBe(true));
+                expect(isPresented(screen.findAllHostsByTestId('session-cockpit-scene:chat'))).toBe(false);
             }
             return;
         }

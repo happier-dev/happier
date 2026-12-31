@@ -609,6 +609,20 @@ const SessionCockpitNavigatorInitialSurfaceBridge = React.memo((props: BottomTab
     const messageAddress = useDestinationParamsSelector(readMessageAddress);
     useSessionCockpitRouteProjection(props.cockpit, props.sessionId, activeSurface, props.terminalTabAvailable);
 
+    // Another page chosen from a Details page opens at the Session, and this one stays behind in its own tab.
+    // Coming back to it asks for its page again, not for the scene it was left from.
+    const focus = useDestinationFocusSignal();
+    const showDetails = React.useRef<(() => void) | null>(null);
+    showDetails.current = props.cockpit && presentsDetails && activeSurface !== 'tabs' ? () => props.navigation.navigate('tabs') : null;
+    React.useEffect(() => {
+        let focused = focus.get();
+        return focus.subscribe(() => {
+            const returned = !focused && focus.get();
+            focused = focus.get();
+            if (returned) showDetails.current?.();
+        });
+    }, [focus]);
+
     // The navigator is also Chat's stable parent on wide screens. Save its
     // actual phone state (including Back history), temporarily present Chat,
     // and restore that state when the surrounding cockpit returns.
