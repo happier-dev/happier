@@ -1,3 +1,5 @@
+import { SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from './actionIds.js';
+import { ScmRepositoryFilesPullRequestInputV1Schema, ScmRepositoryFilesPullRequestActionResultV1Schema } from '../scm/repositoryFilesPullRequest.js';
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
 import { ScmRepositoryDiscoverRequestSchema, ScmRepositoryDiscoverResponseSchema } from '../scm/repositoryDiscovery.js';
 
@@ -1134,6 +1136,7 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
   ScmActionSpecDefinition<'scm.stash.drop', typeof stash.ScmStashDropRequestSchema, typeof stash.ScmStashDropResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.list', typeof ScmPullRequestListRequestSchema, typeof ScmPullRequestListResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.get', typeof SessionScmPullRequestGetInputSchema, typeof ScmPullRequestGetResponseSchema>,
+  ScmActionSpecDefinition<typeof SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, typeof ScmRepositoryFilesPullRequestInputV1Schema, typeof ScmRepositoryFilesPullRequestActionResultV1Schema>,
   ScmActionSpecDefinition<'scm.pullRequest.openOrReuse', typeof ScmPullRequestOpenOrReuseRequestSchema, typeof ScmPullRequestOpenOrReuseResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.openCompose', typeof ScmPullRequestOpenComposeRequestSchema, typeof ScmPullRequestOpenComposeResponseSchema>,
   ScmActionSpecDefinition<'scm.pullRequest.checkout', typeof ScmPullRequestCheckoutRequestSchema, typeof ScmPullRequestCheckoutResponseSchema>,
@@ -1407,6 +1410,34 @@ const SCM_GIT_ACTION_SPECS_REMOTE_AND_REVIEW: readonly [
         { path: 'prReference.number', title: 'Pull request number', widget: 'text' },
         { path: 'prReference.url', title: 'Pull request URL', widget: 'text' },
         { path: 'prReference.headBranch', title: 'Head branch', widget: 'text' },
+      ],
+    },
+  }),
+  defineScmActionSpec({
+    id: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
+    title: 'Open pull request for files',
+    description: 'Commit the supplied files on a new branch and open a pull request.',
+    safety: 'danger',
+    approval: { result: 'optional', flow: 'deferred' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    workspaceWrite: true,
+    placements: [],
+    bindings: { rpcMethod: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 },
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
+    sideEffectClass: 'external', changesAccount: false, hostingCredentials: true,
+    inputSchema: ScmRepositoryFilesPullRequestInputV1Schema,
+    outputSchema: ScmRepositoryFilesPullRequestActionResultV1Schema,
+    inputHints: {
+      title: 'Open pull request for files',
+      description: 'Provide the exact file contents and base commit. Use a partial result to continue.',
+      fields: [
+        { path: 'cwd', title: 'Repository directory', widget: 'text' },
+        { path: 'baseCommit', title: 'Base commit', widget: 'text' },
+        { path: 'baseBranch', title: 'Base branch', widget: 'text' },
+        { path: 'branchName', title: 'New branch', widget: 'text' },
+        { path: 'title', title: 'Pull request title', widget: 'text' },
+        { path: 'files', title: 'Files to commit', widget: 'json' },
+        { path: 'continuation', title: 'Previous partial result', widget: 'json' },
       ],
     },
   }),
@@ -2379,6 +2410,11 @@ function declaresGitIdentity(schema: z.core.$ZodType): boolean {
     case 'lazy': return declaresGitIdentity((schema as z.core.$ZodLazy)._zod.innerType);
     default: return false;
   }
+}
+
+/** The result contract declared by the Action that owns this RPC method. */
+export function getScmRpcOutputSchema(method: string): z.core.$ZodType | undefined {
+  return findScmRpcSpec(method)?.outputSchema;
 }
 
 function findScmRpcSpec(method: string) {

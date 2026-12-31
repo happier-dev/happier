@@ -1187,6 +1187,7 @@ const en = {
         scm_stash_drop: "Delete stash",
         scm_pullRequest_list: "List pull requests",
         scm_pullRequest_get: "Get pull request",
+        scm_pullRequest_openForFiles: "Open pull request for files",
         scm_pullRequest_openOrReuse: "Open or reuse pull request",
         scm_pullRequest_openCompose: "Open pull-request compose URL",
         scm_pullRequest_prepareWorktree: "Prepare pull-request worktree",

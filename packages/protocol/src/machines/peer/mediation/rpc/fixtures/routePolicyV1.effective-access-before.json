@@ -704,6 +704,7 @@
   ["daemon.sessionHandoff.commit.v2","custodian_only"],
   ["daemon.sessionHandoff.abort.v2","custodian_only"],
   ["scm.pullRequest.openOrReuse","use"],
+  ["scm.pullRequest.openForFiles","use"],
   ["scm.hostingRepository.publish","use"],
   ["bugreport.uploadArtifact","use"],
   ["transcript.import","use"],

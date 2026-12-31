@@ -1171,6 +1171,7 @@ export const pl = {
     scm_stash_drop: "Usuń schowek Git",
     scm_pullRequest_list: "Wyświetl pull requesty",
     scm_pullRequest_get: "Odczytaj pull request",
+    scm_pullRequest_openForFiles: "Otwórz pull request dla plików",
     scm_pullRequest_openOrReuse: "Otwórz nowy lub użyj istniejącego pull requesta",
     scm_pullRequest_openCompose: "Otwórz adres tworzenia pull requesta",
     scm_pullRequest_prepareWorktree: "Przygotuj worktree pull requesta",

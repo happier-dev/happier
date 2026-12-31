@@ -1171,6 +1171,7 @@ export const ca = {
     scm_stash_drop: "Suprimeix els canvis desats temporalment",
     scm_pullRequest_list: "Llista les sol·licituds de fusió",
     scm_pullRequest_get: "Consulta una sol·licitud de fusió",
+    scm_pullRequest_openForFiles: "Obre una sol·licitud de fusió per als fitxers",
     scm_pullRequest_openOrReuse: "Obre o reutilitza una sol·licitud de fusió",
     scm_pullRequest_openCompose: "Obre l'URL per redactar una sol·licitud de fusió",
     scm_pullRequest_prepareWorktree: "Prepara l'arbre de treball de la sol·licitud de fusió",

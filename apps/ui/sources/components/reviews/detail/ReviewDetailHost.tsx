@@ -175,6 +175,7 @@ import { ReviewTryItShortcuts } from '../tryIt/ReviewTryItShortcuts';
 import { readFindingTryItSteps, saysWhatWasTried, useReviewTryIt } from '../tryIt/useReviewTryIt';
 import { ReviewTryItAdded } from '../tryIt/ReviewTryItAdded';
 import { useAddedTryItExpectations, type RunningTester } from '../tryIt/useAddedTryItExpectations';
+import { useHowToTryOffer } from '../howToTry/useHowToTryOffer';
 import { ReviewPagePluginContent } from '../plugins/ReviewPluginContent';
 import type { PluginReviewPageSelection } from '@/components/plugins/pages/pluginPageRoute';
 
@@ -1353,6 +1354,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [binding, capture, record, round, tryIt.testers]);
   const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => openKeepTests({ onlyKey, preferredReviewerId, attempt }), [openKeepTests]);
   const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
+  const triedReports = React.useMemo(() => tryIt.testers.map(tester => tester.report), [tryIt.testers]);
+  const howToTry = useHowToTryOffer({ enabled: activeTab === 'qa' && triedReports.length > 0, reports: triedReports, canEdit, lifetime: binding,
+    machineId: capture?.target.machineId ?? null, directory: capture?.input.cwd ?? null });
   const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
     commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
   const tryItRounds = React.useMemo(() => record && round ? { current: round.ordinal, earlier: record.rounds.filter(item => item.ordinal < round.ordinal).map(item => ({
@@ -2045,7 +2049,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         <ReviewTryItReport key={round.ordinal} title={record.title || t('detailsSurface.review.title')} testers={tryIt.testers} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode} rounds={tryItRounds} again={tryItAgain} compare={tryItCompare} opensCompare={props.comparing} linkTo={linkToTryItStep}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
-          onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
+          onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} howToTry={howToTry} />
       </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}

@@ -339,6 +339,7 @@ export const EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1 = 'sessions.external.
 export const EXTERNAL_SESSION_LINK_ENSURE_ACTION_ID_V1 = 'sessions.external.link.ensure' as const;
 export const EXTERNAL_SESSION_CANDIDATE_DELETE_ACTION_ID_V1 = 'sessions.external.candidate.delete' as const;
 export const SCM_REMOTE_PUSH_ACTION_ID_V1 = 'scm.remote.push' as const;
+export const SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 = 'scm.pullRequest.openForFiles' as const;
 export const SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1 = 'scm.pullRequest.openOrReuse' as const;
 /** Native publication results whose reported facts can be read by Prepare. */
 export function isScmPublicationActionIdV1(actionId: string): actionId is
@@ -1670,6 +1671,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'scm.pullRequest.list',
     'scm.pullRequest.get',
     SCM_PULL_REQUEST_OPEN_OR_REUSE_ACTION_ID_V1,
+    SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1,
     'scm.pullRequest.openCompose',
     'scm.pullRequest.checkout',
     'scm.pullRequest.prepareWorktree',

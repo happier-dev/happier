@@ -1171,6 +1171,7 @@ export const es = {
     scm_stash_drop: "Eliminar cambios guardados temporalmente",
     scm_pullRequest_list: "Listar solicitudes de incorporación",
     scm_pullRequest_get: "Consultar solicitud de incorporación",
+    scm_pullRequest_openForFiles: "Abrir una solicitud de incorporación para los archivos",
     scm_pullRequest_openOrReuse: "Abrir o reutilizar solicitud de incorporación",
     scm_pullRequest_openCompose: "Abrir URL para redactar solicitud de incorporación",
     scm_pullRequest_prepareWorktree: "Preparar árbol de trabajo de la solicitud de incorporación",

@@ -66,6 +66,7 @@ export function reviewTryItStepAddressKeyV1(address: ReviewTryItStepAddressV1): 
 }
 
 export const ReviewTryItModelReportV1Schema = lazyZodSchema(() => z.strictObject({
+  howToTry: z.optional(z.string()),
   scenarios: z.array(z.strictObject({
     scenarioId: Id, title: Id,
     steps: z.array(z.strictObject({
@@ -192,6 +193,8 @@ export type ReviewTryItComparisonStartV1 = z.infer<typeof ReviewTryItComparisonS
 /** One tester's result in one round, kept with that reviewer's outcome. */
 export const ReviewTryItReportV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
+  /** Setup instructions from this tester, cleared by the report writer before storage. */
+  howToTry: z.optional(Id),
   /** Names captured for this run, independent of later renames or removals. */
   appName: z.optional(Id),
   signInName: z.optional(Id),

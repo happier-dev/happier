@@ -96,7 +96,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'walkthrough' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab} tabsTrailing={tab === 'qa' && !phone ? <ReviewTryItShortcuts testID="review-try-it:shortcuts" /> : null}>
     {tab === 'qa' && props.scene.startsWith('qa-adding') ? <AddingScene missed={props.scene === 'qa-adding-missed'} /> : tab === 'qa' ? <ReviewTryItReport key={ordinal} title="Add saved filters" testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
-      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
+      code={second ? { ...CODE, commit: 'a5c09e2' } : CODE} rounds={second ? ROUNDS : undefined} again={several ? AGAIN_3 : AGAIN} compare={comparison?.compare} linkTo={LINK} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} howToTry={HOW_TO_TRY} /> : null}
   </ReviewDetailView></NavigationTitleChromeProvider>
     {phone ? <PagePinnedBarHost slot={pinnedBar} testID="review-detail:pinned-bar" /> : null}
   </View></PagePinnedBarSlotContext.Provider>;
@@ -112,6 +112,7 @@ function AddingScene(props: Readonly<{ missed: boolean }>) {
 }
 
 const noop = () => undefined;
+const HOW_TO_TRY: ReviewTryItReportProps['howToTry'] = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open: noop };
 const MENU: React.ComponentProps<typeof ReviewDetailView>['menu'] = [{ id: 'new-round', title: t('reviewWalkthrough.detail.newRound'), onSelect: noop }];
 const NO_ROUNDS: React.ComponentProps<typeof ReviewDetailView>['rounds'] = [];
 const META: React.ComponentProps<typeof ReviewDetailView>['meta'] = [{ key: 'subject', text: 'This session' }, { key: 'commit', text: '9c1e4b2', mono: true }, { key: 'round', text: 'Round 1' }];

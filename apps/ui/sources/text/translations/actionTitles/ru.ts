@@ -1171,6 +1171,7 @@ export const ru = {
     scm_stash_drop: "Удалить отложенные изменения",
     scm_pullRequest_list: "Показать пул-реквесты",
     scm_pullRequest_get: "Получить пул-реквест",
+    scm_pullRequest_openForFiles: "Открыть пул-реквест для файлов",
     scm_pullRequest_openOrReuse: "Открыть или использовать существующий пул-реквест",
     scm_pullRequest_openCompose: "Открыть страницу создания пул-реквеста",
     scm_pullRequest_prepareWorktree: "Подготовить рабочее дерево пул-реквеста",

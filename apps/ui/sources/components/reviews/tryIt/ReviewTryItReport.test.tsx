@@ -506,6 +506,24 @@ it('offers to keep everything once nothing is left to decide, and not before', a
   await broke.unmount();
 });
 
+it('offers to keep how the app was tried once everything worked, and says why somebody can not', async () => {
+  const open = vi.fn();
+  const howToTry = { app: 'Ledger', folder: '.agents/skills/try-ledger', reason: null, open };
+  const passed = [tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed' }))];
+  const worked = await renderScreen(<ReviewTryItReport {...props(passed, { howToTry })} />);
+  expect(worked.getTextContent()).toContain('.agents/skills/try-ledger');
+  await worked.pressByTestIdAsync('review-try-it:how-to-try:open');
+  expect(open).toHaveBeenCalledOnce();
+  await worked.unmount();
+  const refused = await renderScreen(<ReviewTryItReport {...props(passed, { howToTry: { ...howToTry, reason: 'MacBook Pro is offline', open: null } })} />);
+  expect(refused.getTextContent()).toContain('MacBook Pro is offline');
+  expect(refused.findHostByTestId('review-try-it:how-to-try:open')).toBeNull();
+  await refused.unmount();
+  const broke = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { howToTry })} />);
+  expect(broke.findHostByTestId('review-try-it:how-to-try')).toBeNull();
+  await broke.unmount();
+});
+
 const again = (overrides: Partial<NonNullable<Props['again']>> = {}): NonNullable<Props['again']> =>
   ({ round: 2, code: { commit: 'a5c09e2'.padEnd(40, '0') }, starting: false, start: vi.fn(async () => ({ ok: true as const })), ...overrides });
 

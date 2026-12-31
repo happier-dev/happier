@@ -5,7 +5,6 @@ import { ACTION_ID_FAMILIES_V1, WORKFLOW_ACTION_IDS_V1, REVIEW_IMPORT_ACTION_ID_
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
 import { TEAM_CREDENTIAL_ACTION_IDS_V1 } from '../teams/credentials/actionIdsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
-import { isSessionFollowActionIdV1 } from '../sessions/follow/actions.js';
 import { MACHINE_POOL_ACTION_IDS_V1 } from '../machines/pools/actionsV1.js';
 import { EPHEMERAL_RUNNER_ACTION_IDS_V1 } from '../ephemeralRunner/actionIdsV1.js';
 import { isRemoteHostActionIdV1, isRemoteHostDeviceLocalActionIdV1 } from '../remoteHosts/remoteHostActionIdsV1.js';
@@ -24,6 +23,7 @@ const browserAutomationActionIds: ReadonlySet<string> = new Set(ACTION_ID_FAMILI
 const workflowActionIds: readonly string[] = WORKFLOW_ACTION_IDS_V1;
 const teamCredentialActionIds: readonly string[] = TEAM_CREDENTIAL_ACTION_IDS_V1;
 const teamActionIds: readonly string[] = TEAM_ACTION_IDS_V1;
+const sessionFollowActionIds: readonly string[] = ACTION_ID_FAMILIES_V1.session_follow;
 const machinePoolActionIds: readonly string[] = MACHINE_POOL_ACTION_IDS_V1;
 const ephemeralRunnerActionIds: readonly string[] = EPHEMERAL_RUNNER_ACTION_IDS_V1;
 
@@ -65,6 +65,7 @@ export function getActionNewWorkFeatureId(
     case 'scm.conflict.acceptSide': case 'scm.conflict.markResolved': case 'scm.worktree.create':
     case 'scm.remote.add': case 'scm.remote.setUrl': case 'scm.remote.fetch': case 'scm.remote.pull':
     case 'scm.remote.push': case 'scm.remote.publish': case 'scm.stash.create': case 'scm.stash.apply': case 'scm.stash.pop':
+    case 'scm.pullRequest.openForFiles':
     case 'scm.pullRequest.openOrReuse': case 'scm.pullRequest.checkout': case 'scm.pullRequest.prepareWorktree':
     case 'scm.reviewWorkspace.materializePrepared': case 'scm.pullRequest.runStacked':
     case 'scm.repository.clone': case 'scm.repository.init': case 'scm.hostingRepository.publish':
@@ -153,7 +154,7 @@ export function getActionRequiredServerFeatureId(
   // Team governance depends on Teams. Saved Secret resources are Account-owned;
   // only an operation's actual Team audience depends on the Team service gate.
   if (teamActionIds.includes(actionId)) return 'teams';
-  if (isSessionFollowActionIdV1(actionId)) return 'sessions.following';
+  if (sessionFollowActionIds.includes(actionId)) return 'sessions.following';
   if (isSessionAccessActionId(actionId)) {
     // The public-link intents are served by the public-share routes, whose
     // availability owner is `sharing.public`; the grant, context and

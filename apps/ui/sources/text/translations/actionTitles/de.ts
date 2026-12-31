@@ -1171,6 +1171,7 @@ export const de = {
     scm_stash_drop: "Stash löschen",
     scm_pullRequest_list: "Pull Requests auflisten",
     scm_pullRequest_get: "Pull Request abrufen",
+    scm_pullRequest_openForFiles: "Pull Request für Dateien öffnen",
     scm_pullRequest_openOrReuse: "Pull Request öffnen oder wiederverwenden",
     scm_pullRequest_openCompose: "URL zum Erstellen eines Pull Requests öffnen",
     scm_pullRequest_prepareWorktree: "Pull-Request-Worktree vorbereiten",

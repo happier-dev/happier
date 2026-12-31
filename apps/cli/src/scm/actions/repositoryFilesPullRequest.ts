@@ -4,7 +4,7 @@ import type { ScmActionId } from '@happier-dev/protocol';
 import { ScmFileAtRevisionRequestSchema, ScmFileAtRevisionResponseSchema } from '@happier-dev/protocol/scm/fileAtRevision';
 import { ScmWorktreeCreateResponseSchema, ScmWorktreeRemoveResponseSchema,
   SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm/worktrees';
-import { ScmCommitCreateResponseSchema } from '@happier-dev/protocol/scm';
+import { parseScmPatchPaths, ScmCommitCreateResponseSchema, ScmDiffCommitResponseSchema, ScmLogListResponseSchema } from '@happier-dev/protocol/scm';
 import { ScmPullRequestOpenOrReuseResponseSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { FilesystemMutationOutputSchema, FilesystemWriteFileOutputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
@@ -106,7 +106,8 @@ export async function prepareRepositoryFilesPullRequest<TContent extends string 
 
 /** SCM owns the worktree, scoped commit, push and PR. The caller owns admission and review. */
 export async function openRepositoryFilesPullRequest(review: RepositoryFilesPullRequestReview,
-  host: RepositoryFilesPullRequestHost, continuation?: RepositoryFilesPullRequestPartial): Promise<RepositoryFilesPullRequestResult> {
+  host: RepositoryFilesPullRequestHost, continuation?: Pick<RepositoryFilesPullRequestPartial, 'worktree' | 'headCommit' | 'writtenPaths' | 'pullRequest'>,
+  options?: Readonly<{ requireFreshWorktree: true; reportLeftover(path: string): void }>): Promise<RepositoryFilesPullRequestResult> {
   let worktree: Worktree | undefined;
   let headCommit = continuation?.headCommit;
   let pullRequest = continuation?.pullRequest;
@@ -123,6 +124,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
       if (!created.success) return partial(created.errorCode ?? 'COMMAND_FAILED');
       worktree = { path: created.worktreePath, branchName: created.branchName };
       reused = created.reused;
+      if (options?.requireFreshWorktree && reused && !continuation) return partial('CONFLICTING_WORKTREE');
       // A public continuation cannot grant an arbitrary filesystem destination.
       if (continuation?.worktree && (continuation.worktree.path !== worktree.path
         || continuation.worktree.branchName !== worktree.branchName)) return partial('CONFLICTING_WORKTREE');
@@ -130,8 +132,10 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     if (headCommit) {
       const status = ScmStatusSnapshotResponseSchema.parse(await host.executeScm('scm.status.snapshot', { cwd: worktree.path }));
       if (!status.success || status.snapshot?.branch.headOid !== headCommit) return partial('COMMIT_HEAD_CHANGED');
-      const captured = await prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host);
-      if (captured.files.some(file => file.before !== file.content)) return partial('FILE_CHANGED');
+      if (!options) {
+        const captured = await prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host);
+        if (captured.files.some(file => file.before !== file.content)) return partial('FILE_CHANGED');
+      }
     }
     if (!headCommit) {
       stage = 'write';
@@ -215,6 +219,25 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
     }
     if (!pullRequest) {
       stage = 'pullRequest';
+      // A caller-supplied continuation attests no effects on its own. Check the
+      // published commit against the exact base and files approved for this Action.
+      if (options) {
+        const [history, changes, captured] = await Promise.all([
+          host.executeScm('scm.log.list', { cwd: worktree.path, limit: 1, revisionRange: {
+            kind: 'revisionRange', baseOid: review.baseCommit, headOid: headCommit,
+          } }).then(value => ScmLogListResponseSchema.parse(value)),
+          host.executeScm('scm.diff.commit', { cwd: worktree.path, commit: headCommit })
+            .then(value => ScmDiffCommitResponseSchema.parse(value)),
+          prepareRepositoryFilesPullRequest({ ...review, cwd: worktree.path, baseCommit: headCommit }, host),
+        ]);
+        if (!history.success || history.revisionRange?.graphRelation !== 'forward'
+          || !history.revisionRange.historyComplete || history.revisionRange.totalCount !== 1
+          || history.entries?.[0]?.sha !== headCommit) return partial('COMMIT_HEAD_CHANGED');
+        const approved = new Set(review.files.map(file => file.path));
+        const changed = parseScmPatchPaths(changes.diff ?? '');
+        if (!changes.success || changed.length === 0 || changed.some(path => !approved.has(path))
+          || captured.files.some(file => file.before !== file.content)) return partial('FILE_CHANGED');
+      }
       // openOrReuse already owns branch publication and exact head/base reuse.
       const opened = ScmPullRequestOpenOrReuseResponseSchema.parse(await host.executeScm('scm.pullRequest.openOrReuse', {
         cwd: worktree.path, base: review.baseBranch, head: worktree.branchName, title: review.title,
@@ -229,6 +252,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
         cwd: review.cwd, worktreePath: worktree.path, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
       }));
       if (!removed.success) {
+        options?.reportLeftover(worktree.path);
         logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
           step: 'scm_worktree_remove',
           failureCause: projectActionFailureCauseV1(
@@ -238,6 +262,7 @@ export async function openRepositoryFilesPullRequest(review: RepositoryFilesPull
         });
       }
     } catch (error) {
+      options?.reportLeftover(worktree.path);
       logger.warnLocalFile('[SCM] Repository files pull request worktree cleanup failed', {
         step: 'scm_worktree_remove',
         failureCause: projectActionFailureCauseV1(error, 'scm.pull_request.cleanup'),

@@ -28,7 +28,7 @@ afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixtu
 const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
   targetId: 'desktop', occurrence: 1, attempt: 1 });
 
-async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; workflow?: boolean; onlyNotCovered?: string }>) {
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string; access?: 'view'; checkout?: boolean; howToTry?: string; workflow?: boolean; onlyNotCovered?: string }>) {
   const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
     findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
     finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
@@ -37,10 +37,11 @@ async function open(reviewId: string, options: Readonly<{ tester?: boolean; fail
       : Response.json({}, { status: 404 }) });
   const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
-    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' },
+      ...(options.checkout ? { comparisonCapture: { target: { kind: 'machine', machineId: 'laptop' }, input: { cwd: '/work/ledger', comparisonId: 'c'.repeat(64), source: { kind: 'workingTree' } } } } : {}), runs: options.workflow ? [{ kind: 'workflow', runId: '11111111-1111-4111-8111-111111111111' }] : [],
       ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
       reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: options.onlyNotCovered ? { v: 1, targets: [], scenarios: [], recordings: [], steps: [], notCovered: [options.onlyNotCovered] }
-        : buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }) }) }] }] }),
+        : { ...buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }), howToTry: options.howToTry } }) }] }] }),
     ownerAccountId: 'alice', access: options.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
@@ -77,6 +78,29 @@ it('opens one sheet for all that was tried', async () => {
     expect(props).toMatchObject({ reviewId: 'qa-keep-all', roundOrdinal: 1 });
     expect(props.onlyKey).toBeUndefined();
   } finally { show.mockRestore(); await screen.unmount(); }
+});
+
+it.each([['the owner', undefined, true, true], ['a reader', 'view', true, false], ['the owner of a round without a folder', undefined, false, false]] as const)('offers how to try the repository to %s only where it can be saved', async (_who, access, checkout, offered) => {
+  const show = vi.spyOn(Modal, 'show').mockReturnValue('sheet');
+  const screen = await open(`qa-how-${access}-${checkout}`, { story: 'passed', access, checkout, howToTry: 'Start with pnpm dev.' });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:how-to-try')).not.toBeNull());
+    if (!offered) { expect(screen.findHostByTestId('review-try-it:how-to-try:open')).toBeNull(); return; }
+    await screen.pressByTestIdAsync('review-try-it:how-to-try:open');
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    expect((show.mock.calls[0]![0] as unknown as { props: Record<string, unknown> }).props).toMatchObject({ checkout: { machineId: 'laptop', directory: '/work/ledger' } });
+  } finally { show.mockRestore(); await screen.unmount(); }
+});
+
+it('does not offer a file for an older passing report with no tester instructions', async () => {
+  const screen = await open('qa-no-how-to-try', { story: 'passed', checkout: true });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    expect(screen.findHostByTestId('review-try-it:how-to-try')).toBeNull();
+  } finally { await screen.unmount(); }
 });
 
 it('calls a tester that could not start a tester', async () => {

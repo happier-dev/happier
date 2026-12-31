@@ -36,6 +36,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { joinList } from '@/utils/text/joinList';
 
+import type { HowToTryOffer } from '../howToTry/useHowToTryOffer';
 import { nudgeTryIt, ReviewTryItPlayer, ReviewTryItTurnedPlayer, tryItTargetLabel, useTryItRecordingMedia, type TryItTrackPart } from './ReviewTryItPlayer';
 import { hasTryItFailures, ReviewTryItAgainPanel, type TryItAgain } from './ReviewTryItAgain';
 import { FillTryItBigView, useTryItBigView } from './ReviewTryItBigView';
@@ -100,6 +101,8 @@ export type ReviewTryItReportProps = Readonly<{
   linkTo?: (selection: TryItSelection, compare: boolean) => string;
   /** Keeps everything the round tried, once nothing of it needs a decision. */
   onKeepAll?: () => void;
+  /** Keeps how the app was tried as a skill of its repository, where the round has such an offer. */
+  howToTry?: HowToTryOffer | null;
 }>;
 
 /**
@@ -362,17 +365,22 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     </FillTryItBigView>}
     <TryItFacts tester={tester} testers={testers} target={target} host={host} code={code} finishedAt={step.carriedFrom ? triedIn?.finishedAt ?? null : tester.finishedAt} serverId={props.lifetime?.scope.serverId} narrow={stacked} />
     <TryItNotCovered testers={props.reported} />
-    {props.onKeepAll && expectations.length > 1 && expectations.every(item => item.verdict === 'passed') ? <TryItKeepAll onPress={props.onKeepAll} /> : null}
+    {expectations.every(item => item.verdict === 'passed') ? <TryItKeep onKeepAll={expectations.length > 1 ? props.onKeepAll : undefined} howToTry={props.howToTry ?? null} /> : null}
   </View>;
 }
 
 /** Lab `report/passed`: with nothing left to decide, the steps are worth keeping. */
-function TryItKeepAll(props: Readonly<{ onPress: () => void }>) {
+function TryItKeep({ howToTry, onKeepAll }: Readonly<{ onKeepAll: (() => void) | undefined; howToTry: HowToTryOffer | null }>) {
   const { theme } = useUnistyles();
+  if (!onKeepAll && !howToTry) return null;
   return <ItemGroup surface="sheet" title={t('reviewTests.keep')} testID="review-try-it:keep">
-    <Item mode="info" title={t('reviewTests.title', { count: 2 })} subtitle={t('reviewTests.openAllLine')} subtitleLines={0} showDivider={false}
+    {onKeepAll ? <Item mode="info" title={t('reviewTests.title', { count: 2 })} subtitle={t('reviewTests.openAllLine')} subtitleLines={0} showDivider={howToTry !== null}
       icon={<Icon name="file-code" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-      rightElement={<RoundButton size="small" display="secondary" testID="review-try-it:keep-all" title={t('reviewTests.openAll')} onPress={props.onPress} />} />
+      rightElement={<RoundButton size="small" display="secondary" testID="review-try-it:keep-all" title={t('reviewTests.openAll')} onPress={onKeepAll} />} /> : null}
+    {howToTry ? <Item mode="info" title={t('reviewTests.howToTry.title')} subtitleLines={0} showDivider={false} testID="review-try-it:how-to-try"
+      subtitle={howToTry.reason ?? <>{t('reviewTests.howToTry.offer', { app: howToTry.app })}{howToTry.folder ? <> · <Text variant="meta" style={styles.keepPath}>{howToTry.folder}</Text></> : null}</>}
+      icon={<Icon name="books" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+      rightElement={howToTry.open ? <RoundButton size="small" display="secondary" testID="review-try-it:how-to-try:open" title={t('reviewTests.howToTry.review')} onPress={howToTry.open} /> : undefined} /> : null}
   </ItemGroup>;
 }
 
@@ -576,6 +584,7 @@ const TryItNotCovered = React.memo(function TryItNotCovered(props: Readonly<{ te
 
 const styles = StyleSheet.create(theme => ({
   report: { gap: theme.space.s12 },
+  keepPath: { ...Typography.mono(), color: theme.colors.text.secondary },
   againOpen: { backgroundColor: theme.colors.surface.selected },
   leadRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
   lead: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.headingOpticalInsetPx },

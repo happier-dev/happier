@@ -588,6 +588,7 @@ export const RPC_METHODS = {
   SCM_STASH_SHOW: 'scm.stash.show',
   SCM_PULL_REQUEST_LIST: 'scm.pullRequest.list',
   SCM_PULL_REQUEST_GET: 'scm.pullRequest.get',
+  SCM_PULL_REQUEST_OPEN_FOR_FILES: 'scm.pullRequest.openForFiles',
   SCM_PULL_REQUEST_OPEN_OR_REUSE: 'scm.pullRequest.openOrReuse',
   SCM_PULL_REQUEST_OPEN_COMPOSE: 'scm.pullRequest.openCompose',
   SCM_PULL_REQUEST_CHECKOUT: 'scm.pullRequest.checkout',

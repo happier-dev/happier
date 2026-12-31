@@ -35,6 +35,7 @@ import { registeredTriageActionHandler } from '../../../../../packages/plugins/t
 import axios from 'axios';
 import { createSocketRpcAbortError } from '@happier-dev/sync-client';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import { registerTranscriptSecret, TRANSCRIPT_SECRET_REDACTED } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -4079,6 +4080,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     { paths: ['src/App.vue'], url: undefined, skip: /no app address/i },
   ])('settles the habit after capturing $paths with address $url', async ({ paths, url, skip, signInMissing }) => {
     const prompts: string[] = [];
+    const startCommand = 'pnpm dev --port 5173';
+    const keyValue = 'fixture-ledger-key-that-must-be-masked';
+    onTestFinished(registerTranscriptSecret(keyValue));
     const tester = { kind: 'model', launch: { executionTarget: { serverId: 'home', machineId: workspace.machineId },
       directory: { kind: 'path', path: workspace.directory }, agentTarget, permissionMode: 'yolo' } };
     const h = harness({
@@ -4105,7 +4109,9 @@ describe('built-ins through accepted materialization and native leaf adapters', 
           tryIt: { scenarios: [{ scenarioId: 'app', title: 'App', steps: [
             { stepId: 'open', title: 'Open the app', targetId: 'laptop', requestIds: [],
               ...(signInMissing ? { verdict: 'could_not_do', reason: 'No usable sign-in' } : { verdict: 'passed' }) },
-          ] }], notCovered: [] } };
+          ] }], notCovered: [], ...(!signInMissing ? {
+            howToTry: `Started with ${startCommand}. Signed in with LEDGER_TEST_PASSWORD. Used key ${keyValue}.`,
+          } : {}) } };
       },
     });
     const definition = reviewComposition.bindReviewWorkflowTurnScopeV1(builtin('review-and-converge'),
@@ -4129,6 +4135,14 @@ describe('built-ins through accepted materialization and native leaf adapters', 
       expect(prompts[0]).toContain(url);
       expect(prompts[0]).toMatch(/nobody is waiting/i);
       const outcome = round?.reviewerOutcomes?.find(item => item.reviewerId === 'step-2-reviewer-1');
+      if (signInMissing) {
+        expect(outcome?.tryIt).not.toHaveProperty('howToTry');
+      } else {
+        expect(outcome?.tryIt?.howToTry).toEqual(
+          `Started with ${startCommand}. Signed in with LEDGER_TEST_PASSWORD. Used key ${TRANSCRIPT_SECRET_REDACTED}.`,
+        );
+        expect(JSON.stringify(outcome?.tryIt)).not.toContain(keyValue);
+      }
       expect(outcome?.tryIt?.steps).toMatchObject(signInMissing
         ? [{ verdict: 'could_not_do', reason: 'No usable sign-in' }]
         : [{ verdict: 'passed' }]);

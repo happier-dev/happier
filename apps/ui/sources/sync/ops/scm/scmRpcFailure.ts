@@ -1,5 +1,5 @@
 import { createScmOperationUnknownOutcome, SCM_OPERATION_ERROR_CODES, ScmOperationErrorCodeSchema, ScmOperationOutcomeSchema, ScmCommitPublicationSchema, ScmCommitHookContentChangesSchema, type ScmOperationErrorCode, type ScmOperationOutcome, type ScmOperationReconciliation } from '@happier-dev/protocol/scm';
-import { getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
+import { getScmRpcOutputSchema, getScmRpcSideEffectClass } from '@happier-dev/protocol/actions/scmGitActionSpecs';
 import { isRpcMachineAdmissionUnavailableError, isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isRpcSessionMachineControlUnavailableError, readMachineRpcFailureReply, readRpcErrorCode, type RpcErrorCarrier } from '@happier-dev/protocol/rpcErrors';
 import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -8,6 +8,7 @@ import { isMachineRpcTimeoutError } from '@/sync/runtime/orchestration/serverSco
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectMachineDaemonRpcFailure } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { log } from '@/log';
+import { safeParse } from 'zod/mini';
 
 const SCM_UNSUPPORTED_RESPONSE_ERROR = 'SCM_UNSUPPORTED_RESPONSE_ERROR';
 // Reuse the existing safe SCM failure copy; exception identity belongs only in diagnostics.
@@ -161,8 +162,13 @@ export function scmFallbackError(error: unknown, context: ScmRpcFailureContext):
     return finish({ success: false, error: SCM_READ_FAILURE_MESSAGE, errorCode: SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED });
 }
 
-export function assertScmResponse<T extends { success: boolean; error?: string; errorCode?: string }>(value: unknown): T {
+export function assertScmResponse<T extends { success: boolean; error?: string; errorCode?: string }>(value: unknown, method?: string): T {
     if (!value || typeof value !== 'object' || typeof (value as { success?: unknown }).success !== 'boolean') {
+        const schema = method === undefined ? undefined : getScmRpcOutputSchema(method);
+        if (schema) {
+            const declared = safeParse(schema, value);
+            if (declared.success) return declared.data as T;
+        }
         // The daemon refused before source control ran; its reply keeps its own cause.
         throw readMachineRpcFailureReply(value) ?? new Error(SCM_UNSUPPORTED_RESPONSE_ERROR);
     }

@@ -1171,6 +1171,7 @@ export const zhHans = {
     scm_stash_drop: "删除储藏",
     scm_pullRequest_list: "列出拉取请求",
     scm_pullRequest_get: "获取拉取请求",
+    scm_pullRequest_openForFiles: "为文件创建拉取请求",
     scm_pullRequest_openOrReuse: "创建或复用拉取请求",
     scm_pullRequest_openCompose: "打开拉取请求创建页面",
     scm_pullRequest_prepareWorktree: "准备拉取请求工作树",

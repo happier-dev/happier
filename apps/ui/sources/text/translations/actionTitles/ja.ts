@@ -1171,6 +1171,7 @@ export const ja = {
     scm_stash_drop: "スタッシュを削除",
     scm_pullRequest_list: "プルリクエストの一覧を表示",
     scm_pullRequest_get: "プルリクエストを取得",
+    scm_pullRequest_openForFiles: "ファイルのプルリクエストを作成",
     scm_pullRequest_openOrReuse: "プルリクエストを作成または再利用",
     scm_pullRequest_openCompose: "プルリクエストの作成 URL を開く",
     scm_pullRequest_prepareWorktree: "プルリクエストのワークツリーを準備",

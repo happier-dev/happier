@@ -1,3 +1,5 @@
+import { SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ScmRepositoryFilesPullRequestActionResultV1Schema } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
 import { describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { readFile, rm, writeFile } from 'node:fs/promises';
@@ -16,6 +18,49 @@ import { createGithubForgeHttpFixture } from '@/testkit/scm/githubForgeHttp';
 import { createLocalGitForgeHostConfig, createLocalGitForgeTransport } from '@/testkit/scm/localGitForgeTransport';
 import { createBareGitRemoteFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { logger } from '@/ui/logger';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { repositoryFilesPullRequestGitIdentity, repositoryFilesPullRequestProposal } from '../../../../../packages/protocol/src/scm/repositoryFilesPullRequest.testkit';
+
+it('opens the pull request from the App wire request through the registered SCM handler', async () => {
+  const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'app-files-pr-' });
+  const remote = createBareGitRemoteFixture('app-files-pr-remote-');
+  const url = 'https://github.com/acme/ledger.git';
+  const forge = createGithubForgeHttpFixture({ nameWithOwner: 'acme/ledger', cloneUrl: url });
+  const hostConfig = await createLocalGitForgeHostConfig({ url, remotePath: remote.remotePath });
+  vi.stubEnv('GIT_CONFIG_GLOBAL', hostConfig.path);
+  const registry = createDeploymentGitRegistry({ resolveScmHostingProviderRegistry: async () => forge.hosting },
+    createLocalGitForgeTransport({ url, remotePath: remote.remotePath }));
+  try {
+    runScmExecutable(git.rootPath, 'git', ['remote', 'add', 'origin', url]);
+    runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
+    runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
+    // Keep Git's repository-specified author precedence out of this requester-identity case.
+    runScmExecutable(git.rootPath, 'git', ['config', '--local', '--unset', 'user.name']);
+    runScmExecutable(git.rootPath, 'git', ['config', '--local', '--unset', 'user.email']);
+    const handlers = new Map<string, RpcHandler>();
+    const registrar: RpcHandlerRegistrar = { registerHandler(method, handler) { handlers.set(method, handler); } };
+    const { registerScmHandlers } = await import('@/rpc/handlers/scm');
+    registerScmHandlers(registrar, git.rootPath, { registry });
+    const handle = handlers.get(RPC_METHODS.SCM_PULL_REQUEST_OPEN_FOR_FILES)!;
+    const result = await handle({
+      ...repositoryFilesPullRequestProposal, cwd: git.rootPath, baseCommit: git.headCommit, baseBranch: git.branchName,
+      gitIdentity: repositoryFilesPullRequestGitIdentity, outcomeVersion: 1,
+    });
+    expect(result).toMatchObject({ kind: 'pullRequest', branchName: repositoryFilesPullRequestProposal.branchName });
+    const ref = `refs/heads/${repositoryFilesPullRequestProposal.branchName}`;
+    expect(runScmExecutable(remote.remotePath, 'git', ['log', '-1', '--format=%an <%ae>', ref]))
+      .toBe(`${repositoryFilesPullRequestGitIdentity.name} <${repositoryFilesPullRequestGitIdentity.email}>`);
+    const file = repositoryFilesPullRequestProposal.files[0]!;
+    expect(runScmExecutable(remote.remotePath, 'git', ['show', `${ref}:${file.path}`])).toBe(file.content.trimEnd());
+    expect(runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD'])).toBe(git.headCommit);
+  } finally {
+    vi.unstubAllEnvs();
+    await hostConfig.cleanup();
+    await rm(git.rootPath, { recursive: true, force: true });
+    await rm(remote.remotePath, { recursive: true, force: true });
+  }
+});
 
 it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized files from an owned worktree (%s)', async mode => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-crlf-' });
@@ -77,7 +122,7 @@ it.each(['fresh', 'retry', 'edited'] as const)('publishes checkout-normalized fi
   }
 });
 
-it('retains a typed HTTPS push refusal after committing the reviewed files', async () => {
+it.each(['deployment', 'action'] as const)('retains a typed HTTPS push refusal after committing the reviewed files (%s)', async mode => {
   const git = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'definition-pr-denied-' });
   const remote = createBareGitRemoteFixture('definition-pr-denied-remote-');
   const url = 'https://github.com/octocat/Hello-World.git';
@@ -100,14 +145,23 @@ it('retains a typed HTTPS push refusal after committing the reviewed files', asy
     runScmExecutable(git.rootPath, 'git', ['remote', 'add', 'origin', url]);
     runScmExecutable(git.rootPath, 'git', ['push', remote.remotePath, `${git.branchName}:${git.branchName}`]);
     runScmExecutable(git.rootPath, 'git', ['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${git.branchName}`]);
+    const request = { cwd: git.rootPath, baseCommit: git.headCommit, baseBranch: git.branchName,
+      branchName: 'happier/move-denied', title: 'Move definition',
+      files: [{ path: git.trackedPath, content: 'services: {app: {image: nginx}}\n' }] };
+    const runAction = async (input: unknown) => ScmRepositoryFilesPullRequestActionResultV1Schema.parse(
+      await executeScmActionOperation({ actionId: SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1, input, registry, workingDirectory: git.rootPath }));
     const host = createAdmittedCheckoutRepositoryFiles({ root: git.rootPath, context: {}, registry });
-    const review = await prepareRepositoryFilesPullRequest({ cwd: git.rootPath, baseCommit: git.headCommit,
-      baseBranch: git.branchName, branchName: 'happier/move-denied', title: 'Move definition',
-      files: [{ path: git.trackedPath, content: 'services: {app: {image: nginx}}\n' }] }, host);
-    const result = await openRepositoryFilesPullRequest(review, host);
+    const result = mode === 'action'
+      ? await runAction(request)
+      : await openRepositoryFilesPullRequest(await prepareRepositoryFilesPullRequest(request, host), host);
     expect(deniedRequests).toBeGreaterThan(0);
     expect(result).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
       headCommit: expect.stringMatching(/^[a-f0-9]{40,64}$/) });
+    if (mode === 'action' && 'kind' in result && result.kind === 'partial') {
+      const resumed = await runAction({ ...request, continuation: result });
+      expect(resumed).toMatchObject({ kind: 'partial', stage: 'pullRequest', errorCode: 'REMOTE_AUTH_REQUIRED',
+        headCommit: result.headCommit, worktree: result.worktree });
+    }
     expect(runScmExecutable(git.rootPath, 'git', ['rev-parse', 'HEAD'])).toBe(git.headCommit);
     expect(runScmExecutable(remote.remotePath, 'git', ['for-each-ref', '--format=%(refname)', 'refs/heads/happier/'])).toBe('');
   } finally {

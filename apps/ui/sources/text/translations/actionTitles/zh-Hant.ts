@@ -1171,6 +1171,7 @@ export const zhHant = {
     scm_stash_drop: "刪除暫存變更",
     scm_pullRequest_list: "列出拉取請求",
     scm_pullRequest_get: "取得拉取請求",
+    scm_pullRequest_openForFiles: "為檔案建立拉取請求",
     scm_pullRequest_openOrReuse: "建立或沿用拉取請求",
     scm_pullRequest_openCompose: "開啟拉取請求撰寫網址",
     scm_pullRequest_prepareWorktree: "準備拉取請求工作樹",

@@ -1,3 +1,8 @@
+import { SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ScmRepositoryFilesPullRequestInputV1 } from '@happier-dev/protocol/scm/repositoryFilesPullRequest';
+import { openRepositoryFilesPullRequest, prepareRepositoryFilesPullRequest, type RepositoryFilesPullRequestHost } from './repositoryFilesPullRequest';
+import { writeFileForRpc } from '@/rpc/handlers/fileSystem/writeFileForRpc';
+import { executeFilesystemMutationAction } from '@/rpc/handlers/fileSystem/pathMutationHandlers';
 import { relative, resolve } from 'node:path';
 import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -1211,6 +1216,44 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 runWithBackend: async ({ context, selection }) => selection.backend.pullRequestOpenCompose
                     ? await selection.backend.pullRequestOpenCompose({ context, request })
                     : notRepositoryResponse<ScmPullRequestOpenComposeResponse>(),
+            });
+        }
+        case SCM_PULL_REQUEST_OPEN_FOR_FILES_ACTION_ID_V1: {
+            const { continuation, ...request } = params.input as ScmRepositoryFilesPullRequestInputV1;
+            return runMutation(async () => {
+                const accessPolicy = params.accessPolicy ?? resolveFilesystemAccessPolicy();
+                const approvedPath = resolveCwd(request.cwd, params.workingDirectory, accessPolicy);
+                if (!approvedPath.ok) return { kind: 'partial', stage: 'worktree', errorCode: SCM_OPERATION_ERROR_CODES.INVALID_PATH };
+                const filesystem = {
+                    workingDirectory: approvedPath.cwd,
+                    accessPolicy,
+                    getAdditionalAllowedReadDirs: () => [],
+                    getAdditionalAllowedWriteDirs: () => [],
+                };
+                const host: RepositoryFilesPullRequestHost = {
+                    executeScm: (actionId, input) => {
+                        params.signal?.throwIfAborted();
+                        return executeScmActionOperation({ ...params, actionId, input, runMutation: undefined, rpcCompatibility: undefined });
+                    },
+                    writeFile: input => {
+                        params.signal?.throwIfAborted();
+                        return writeFileForRpc(input, filesystem);
+                    },
+                    deleteFile: input => executeFilesystemMutationAction({
+                        ...filesystem, signal: params.signal, actionId: 'daemon.filesystem.delete', input,
+                    }),
+                };
+                let reviewed;
+                try {
+                    reviewed = await prepareRepositoryFilesPullRequest({ ...request, cwd: approvedPath.cwd }, host);
+                } catch (error) {
+                    return { kind: 'partial', stage: 'worktree', errorCode: readActionErrorCodeV1(error) ?? 'COMMAND_FAILED' };
+                }
+                let leftoverWorktreePath: string | undefined;
+                const opened = await openRepositoryFilesPullRequest(reviewed, host, continuation, {
+                    requireFreshWorktree: true, reportLeftover: path => { leftoverWorktreePath = path; },
+                });
+                return opened.kind === 'pullRequest' && leftoverWorktreePath ? { ...opened, leftoverWorktreePath } : opened;
             });
         }
         case 'scm.pullRequest.openOrReuse': {

@@ -1,5 +1,5 @@
 import {
-  normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelReportV1Schema, ReviewTryItModelStepRefV1Schema,
+  normalizeReviewTryItStepAddressV1, reviewTryItStepAddressKeyV1, ReviewTryItModelStepRefV1Schema,
   type ReviewTryItActionV1, type ReviewTryItAddedExpectationV1, type ReviewTryItInputV1, type ReviewTryItRecordingV1,
   reviewTryItExpectationKeyV1, type ReviewTryItRetryExpectationV1,
   type ReviewTryItReportV1, type ReviewTryItStepRefV1, type ReviewTryItStepResultV1, type ReviewTryItTargetV1,
@@ -11,6 +11,7 @@ import type { BrowserAutomationReviewEvidence } from '../browser/automation/serv
 import { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { redactTranscriptSecrets } from '@/api/session/client/transport/transcriptSecretRedaction';
+import { normalizeReviewTryItModelReport } from '@/agent/reviews/normalize/normalizeStrictJsonReviewOutput';
 
 export type ReviewTryItViewFacts = Readonly<{
   machineName?: string;
@@ -54,7 +55,9 @@ export function joinReviewTryItReport(input: Readonly<{
   added?: readonly ReviewTryItAddedExpectationV1[] | null;
 }>): Readonly<{ tryIt: ReviewTryItReportV1; evidence: ReadonlyMap<string, ReviewTryItStepRefV1> }> {
   const { round, reviewerId, machineId, tryIt, answer, views } = input;
-  const model = ReviewTryItModelReportV1Schema.safeParse(answer?.tryIt);
+  const model = normalizeReviewTryItModelReport(answer?.tryIt);
+  const setup = model.success ? model.data.howToTry : undefined;
+  const howToTry = setup === undefined ? undefined : redactTranscriptSecrets(setup).trim();
   const targets = tryIt.targets.map(({ viewport: _requested, ...target }) => {
     const observed = views.get(target.targetId)?.viewport;
     return { ...target, ...(machineId ? { machineId } : {}), ...(observed ? { viewport: observed } : {}) };
@@ -174,6 +177,7 @@ export function joinReviewTryItReport(input: Readonly<{
   const hasWithheldNavigation = steps.some(step => step.actions.some(action =>
     action.withheldOperand?.protection === 'unobserved' && readBrowserVoiceActionBindingV1(action.actionId)?.kind === 'navigate'));
   const report: ReviewTryItReportV1 = { v: 1, targets, recordings, notCovered, steps,
+    ...(howToTry ? { howToTry } : {}),
     ...(tryIt.app.name ? { appName: tryIt.app.name } : {}),
     ...(tryIt.signIn?.name ? { signInName: tryIt.signIn.name } : {}),
     ...(machineName ? { machineName } : {}),

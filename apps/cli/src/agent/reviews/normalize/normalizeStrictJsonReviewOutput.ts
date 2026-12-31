@@ -5,6 +5,7 @@ import { ReviewAssumptionSchema } from '@happier-dev/protocol/reviews/ReviewAssu
 import { ReviewFindingSchema, ReviewFindingTestEvidenceV1Schema } from '@happier-dev/protocol/reviews/ReviewFinding';
 import { ReviewQuestionSchema } from '@happier-dev/protocol/reviews/ReviewQuestion';
 import { ReviewQualityV1Schema } from '@happier-dev/protocol/reviews/reviewPublicationEvidence';
+import { ReviewTryItModelReportV1Schema } from '@happier-dev/protocol/reviews/reviewTryItV1';
 import { ReviewCommentProposalsV1Schema } from '@happier-dev/protocol/reviews/comments/proposals';
 import { ReviewFindingsV2Schema } from '@happier-dev/protocol/messages/structured/reviewFindingsV2';
 import { firstMarkdownProse } from '@happier-dev/protocol/messages/markdownPlainText';
@@ -26,6 +27,10 @@ function decodeReviewModelValue(value: unknown, schema: z.core.$ZodType) {
   // Retained Review output includes opaque extension fields outside the native prompt contract.
   const portable = zodSchemaToJsonSchemaObject(schema, { target: 'draft-7', unrepresentable: 'any' });
   return decodeNativeOutputOptionalNulls(value, portable);
+}
+
+export function normalizeReviewTryItModelReport(value: unknown) {
+  return ReviewTryItModelReportV1Schema.safeParse(decodeReviewModelValue(value, ReviewTryItModelReportV1Schema));
 }
 
 /**

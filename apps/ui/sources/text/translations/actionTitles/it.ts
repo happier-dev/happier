@@ -1171,6 +1171,7 @@ export const it = {
     scm_stash_drop: "Elimina uno stash",
     scm_pullRequest_list: "Elenca le pull request",
     scm_pullRequest_get: "Leggi una pull request",
+    scm_pullRequest_openForFiles: "Apri una pull request per i file",
     scm_pullRequest_openOrReuse: "Apri o riutilizza una pull request",
     scm_pullRequest_openCompose: "Apri l'URL di creazione della pull request",
     scm_pullRequest_prepareWorktree: "Prepara il worktree della pull request",
