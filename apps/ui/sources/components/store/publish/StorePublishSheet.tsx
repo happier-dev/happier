@@ -302,14 +302,11 @@ export function StorePublishSheet(
   const license = existingListing?.license ?? (listingSlug ? '' : storePublishLicenceName(draft));
   const listingStatus = existingListing?.status;
   const publicDraft = !listingSlug || listingStatus === 'live';
-  const isDesign = publication.registryKind === 'designTemplate' || publication.registryKind === 'designSystem';
-  const nextVersionPrefix = isDesign && expectedWorkflowVersion
-    ? `${t('capabilities.store.community.mine.versionLabel', { version: String(BigInt(expectedWorkflowVersion) + 1n) })} · `
-    : '';
+  // Unchanged content keeps its version, so only the receipt names one.
   const versionNotice = listingStatus === 'restricted'
-    ? `${nextVersionPrefix}${t('capabilities.store.community.publish.restrictedVersionNotice')}`
+    ? t('capabilities.store.community.publish.restrictedVersionNotice')
     : listingStatus === 'withdrawn' ? t('capabilities.store.community.publish.errors.listing_unavailable')
-    : listingStatus === 'live' ? `${nextVersionPrefix}${t('capabilities.store.community.publish.newVersionNotice', { name: title })}` : null;
+    : listingStatus === 'live' ? t('capabilities.store.community.publish.publicNoticeAs', { name: byline }) : null;
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',

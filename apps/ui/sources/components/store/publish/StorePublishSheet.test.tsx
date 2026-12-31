@@ -193,7 +193,10 @@ describe('Publish to Store', () => {
     }
   });
 
-  it('publishes a changed repository Design as the next version of its owned listing', async () => {
+  it.each([
+    { content: 'changed', version: '7' },
+    { content: 'unchanged', version: '6' },
+  ])('names the version of a republished Design only once the Store returned it ($content content)', async ({ version }) => {
     const indexUrl = 'https://home.example.test';
     const slug = 'line-icons';
     const versions: ServedHomeRequest[] = [];
@@ -207,7 +210,7 @@ describe('Publish to Store', () => {
           : { publicByline: 'Public Creator' });
         if (request.path === '/v1/community-index/listings/line-icons/versions') {
           versions.push(request);
-          return Response.json({ slug, version: '7', status: 'live' }, { status: 201 });
+          return Response.json({ slug, version, status: 'live' }, { status: 201 });
         }
         if (request.path === '/v1/community-index/listings') return Response.json({ error: 'slug_taken' }, { status: 409 });
       },
@@ -222,13 +225,13 @@ describe('Publish to Store', () => {
     try {
       await vi.waitFor(() => {
         expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false);
-        const version = t('capabilities.store.community.mine.versionLabel', { version: '7' });
-        const notice = t('capabilities.store.community.publish.newVersionNotice', { name: 'Line Icons' });
-        expect(screen.findByTestId('store.publish.notice')?.props.children).toBe(`${version} · ${notice}`);
+        expect(screen.findByTestId('store.publish.notice')?.props.children)
+          .toBe(t('capabilities.store.community.publish.publicNoticeAs', { name: 'Public Creator' }));
       });
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(screen.findByTestId('store.publish.result')).not.toBeNull());
       expect(versions.map(request => request.body)).toEqual([{ version: '1', payload, expectedWorkflowVersion: '6' }]);
+      expect(screen.getTextContent()).toContain(`v${version}`);
     } finally {
       await screen.unmount();
     }
@@ -270,10 +273,10 @@ describe('Publish to Store', () => {
     const screen = await renderScreen(<ModalProvider />);
     try {
       await vi.waitFor(() => expect(screen.getTextContent()).toContain('Public Creator'));
-      // Published before: the button and the notice say this is its next version, not a new listing.
+      // Published before: the button says so. Which version it becomes is only known once the Store answers.
       expect(screen.getTextContent()).toContain('Publish new version');
       expect(screen.findByTestId('store.publish.notice')?.props.children)
-        .toBe('This becomes a new version of “Release notes”. It is public and not encrypted.');
+        .toBe(t('capabilities.store.community.publish.publicNoticeAs', { name: 'Public Creator' }));
       await screen.pressByTestIdAsync('store.publish.primary');
       await vi.waitFor(() => expect(posts).toHaveLength(1));
       expect(posts[0]?.body).toEqual({ version: '2', payload, expectedWorkflowVersion: '4' });
