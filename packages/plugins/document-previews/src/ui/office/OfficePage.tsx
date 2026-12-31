@@ -258,7 +258,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             : missingFonts.length > 0 ? <p className="office-note" data-testid="office-missing-fonts">{file.format === 'docx' ? <OfficeGlyph name="info" size={16} /> : null}<span>{missingFonts.length === 1
                 ? copy('officePage.font', { font: missingFonts[0]! })
                 : copy('officePage.fonts', { fonts: new Intl.ListFormat(locale).format(missingFonts) })}</span></p> : null}
-        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={narrow || !hostedHead} inPlace={fieldInPlace === true} /> : null}
+        {typing && hasTypingSeat(typed) ? <OfficeTypingSeat typing={typing} state={typed} narrow={narrow} localControls={narrow || !hostedHead} inPlace={file.format === 'docx'} /> : null}
         <div role="status" className="office-said">{said ? <p key={said.turn} className="office-done" data-testid={said.kept ? 'office-kept' : 'office-said'} data-kept={said.kept} data-stays={said.stays || undefined}
             onAnimationEnd={() => { if (!said.stays) setSaid(null); }}>{said.text}</p> : null}</div>
         {review ? <OfficeChangeCard readOnly={computerAway} key={review.change?.changeId} review={review}

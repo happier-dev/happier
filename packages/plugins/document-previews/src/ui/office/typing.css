@@ -9,7 +9,7 @@
     background: #fff; color: #17191d; color-scheme: light; font: 14px/1 system-ui, sans-serif; font-variant-numeric: tabular-nums; resize: none;
 }
 .office-typing-in-place[data-input=number] { text-align: right; }
-.office-typing-in-place[data-input=lines] { padding: 4px 8px; font-size: 15px; line-height: 1.5; field-sizing: content; overflow: hidden; overflow-wrap: anywhere; }
+.office-typing-in-place[data-input=lines] { padding: 4px 8px; font-size: 15px; line-height: 1.5; field-sizing: content; overflow: hidden; overflow-wrap: anywhere; text-rendering: geometricPrecision; }
 
 .office-typing-notice {
     flex: none; display: flex; align-items: center; gap: 10px; margin: 6px 14px; padding: 12px 14px; border-radius: 12px;

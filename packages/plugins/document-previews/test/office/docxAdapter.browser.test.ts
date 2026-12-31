@@ -298,7 +298,11 @@ test('a changed paragraph is followed by its earlier words, and the rest of the 
         // In the letter's own typeface, also when another one stands in for it.
         const [drawn, earlier] = await Promise.all([page.locator('.layout-page-mirror .layout-run-text', { hasText: 'We are closed' }).first(), before.locator('p')]
             .map(words => words.evaluate(element => getComputedStyle(element).fontFamily)));
-        expect(earlier).toBe(drawn);
+        expect(earlier!.split(',')[0]).toBe(drawn!.split(',')[0]);
+        await expect.poll(() => before.locator('p').evaluate(words => {
+            const families = getComputedStyle(words).fontFamily.split(',').map(family => family.trim().replace(/"/gu, ''));
+            return [...document.fonts].some(face => face.status === 'loaded' && families.includes(face.family));
+        })).toBe(true);
         const changed = page.locator('.office-docx-mark[data-paragraph="2"]').last();
         const [now, was, pushed] = await Promise.all([changed.boundingBox(), before.boundingBox(), next.boundingBox()]);
         expect(was!.y).toBeGreaterThanOrEqual(now!.y + now!.height);
@@ -336,7 +340,6 @@ test('on a phone a change comes into view with its earlier words, and what is po
 
         // The lowest line is pointed at, and the bar comes over it.
         const frame = (await word.boundingBox())!;
-        await page.evaluate(() => window.word.adapter.mark([]));
         await page.mouse.click(frame.x + 60, frame.y + frame.height - 12);
         await expect.poll(() => page.evaluate(() => window.word.selection?.place.format)).toBe('docx');
         await word.evaluate((element, height) => { element.style.height = `${height}px`; }, frame.height - 64);

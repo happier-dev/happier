@@ -145,6 +145,8 @@
     .office-change-rows { max-height: 56vh; }
     .office-change-rows button { min-height: 44px; padding: 8px 12px; font-size: 14px; line-height: 20px; }
     .office-card-answers > * { flex: 1; }
+    /* As tall as a finger, as at the foot of the App's own sheets. */
+    :is(.office-card-answers, .office-typing-row) > button { min-height: 44px !important; }
 }
 @keyframes office-done { 0%, 100% { opacity: 0; } 8%, 88% { opacity: 1; } }
 @keyframes office-rise { from { opacity: 0; translate: 0 90%; } }

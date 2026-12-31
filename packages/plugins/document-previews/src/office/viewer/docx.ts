@@ -116,6 +116,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
     let edition: AbortController | undefined;
     let disposed = false;
     let selection: OfficeSelection | null = null;
+    /** Names the typeface that stands in for a missing one, for words the page itself draws. */
+    let standIn = (families: string, _bold: boolean, _italic: boolean) => families;
     let screenPage: Awaited<ReturnType<typeof wordScreenPage>> = null;
     let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
         sessionId: null, place: null, marks: [],
@@ -127,10 +129,12 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
         layerListeners.add(listener);
         return () => { layerListeners.delete(listener); };
     }
-    /** Brings what is pointed at, or else the change that waits, into view. What is longer than the page stays where any of it shows. */
+    /** What the page speaks of: the paragraph somebody pressed, or the change that came after that. */
+    let spoken: 'place' | 'change' = 'place';
+    /** Brings that into view. What is longer than the page stays where any of it shows. */
     function reveal() {
         const scroll = active?.element.querySelector<HTMLElement>(scrollSelector);
-        const parts = scroll && [layers.place ? '.office-docx-place' : '[data-current=true]:is(.office-docx-mark, .office-docx-before)'].flatMap(part => [...scroll.querySelectorAll(part)]);
+        const parts = scroll && [spoken === 'place' ? '.office-docx-place' : '[data-current=true]:is(.office-docx-mark, .office-docx-before)'].flatMap(part => [...scroll.querySelectorAll(part)]);
         if (!scroll || !parts?.length) return;
         const frame = scroll.getBoundingClientRect();
         const boxes = parts.map(part => part.getBoundingClientRect());
@@ -169,7 +173,9 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 const paragraph = Number(element.dataset.paragraph);
                 const located = geometry.getAnchorGeometry(paragraphAnchor({ paragraph }, sessionId));
                 const first = located.ok ? located.rects[0] : undefined;
-                element.style.fontFamily = first && drawnWords(geometry, paragraph, first.pageIndex)?.style.fontFamily || looks.get(paragraph)?.fontFamily || '';
+                const look = looks.get(paragraph);
+                const family = first && drawnWords(geometry, paragraph, first.pageIndex)?.style.fontFamily || look?.fontFamily;
+                element.style.fontFamily = family ? standIn(family, false, false) : '';
                 return { paragraph, sessionId, height: Math.ceil(element.offsetHeight / zoom) + beforeGap };
             });
             if (JSON.stringify(spaces) !== JSON.stringify(context.state)) void context.run(current => { current.setState(spaces); });
@@ -223,24 +229,33 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                 const last = selected.rects.filter(fragment => fragment.pageIndex === first.pageIndex).at(-1) ?? first;
                 rect = { x: page.x + left + dx, y: first.y + dy, width: page.width - left - right, height: last.y + last.height - first.y };
             }
+            const fontFamily = run?.style.fontFamily || format.fontFamily;
+            const weight = fontWeight === 'bold' ? 700 : fontWeight && fontWeight !== 'normal' ? Number(fontWeight) : format.fontWeight;
+            const italic = run?.style.fontStyle ? run.style.fontStyle === 'italic' : format.italic;
             const look: OfficeTextLook = {
                 ...format,
-                fontFamily: run?.style.fontFamily || format.fontFamily,
+                fontFamily: fontFamily && standIn(fontFamily, (weight ?? 400) >= 600, italic === true),
                 color: run?.style.color || format.color,
                 fontSize: fontSize === undefined ? undefined : fontSize * zoom,
-                fontWeight: fontWeight === 'bold' ? 700 : fontWeight && fontWeight !== 'normal' ? Number(fontWeight) : format.fontWeight,
-                italic: run?.style.fontStyle ? run.style.fontStyle === 'italic' : format.italic,
+                fontWeight: weight,
+                italic,
                 direction: run?.dir === 'rtl' || run?.dir === 'ltr' ? run.dir : format.direction,
                 lineHeight: format.lineHeight === undefined ? undefined : format.lineHeight * zoom,
                 rect,
             };
             publish({ kind: 'paragraph', place, rects, look, ...(paragraphName && { paragraph: paragraphName }) });
         });
+        // Pressed, and again when it grows under what is typed.
+        const tall = selected?.ok ? selected.rects.reduce((sum, rect) => sum + rect.height, 0) : 0;
+        useLayoutEffect(() => { if (tall && spoken === 'place') reveal(); }, [place?.paragraph, tall]);
         const waiting = current ? marks.find(mark => mark.kind === 'change' && mark.current) : undefined;
         const waitingAt = waiting?.place.paragraph;
         // Once when the change is marked, and again when its words from before have their room.
         const withBefore = context.state.some(space => space.paragraph === waitingAt && space.sessionId === sessionId);
-        useLayoutEffect(() => { if (waitingAt !== undefined && !layers.place) reveal(); }, [waitingAt, withBefore]);
+        useLayoutEffect(() => {
+            spoken = waitingAt === undefined ? 'place' : 'change';
+            if (waitingAt !== undefined) reveal();
+        }, [waitingAt, withBefore]);
         if (!current || !sessionId) return null;
         const changed = marks.filter(mark => mark.kind === 'change' && (mark.beforeText ?? mark.before));
         return [changed.length > 0 && !markLooks ? null : createElement(Befores, {
@@ -300,8 +315,8 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             const previousPlace = layers.place;
             api = undefined;
             publish(null);
-            const [{ DocxEditor, defineDocxPlugin }, fonts] = await Promise.all([
-                import('@betteroffice/docx-react'), import('@betteroffice/fonts'),
+            const [{ DocxEditor, defineDocxPlugin }, fonts, { canRenderFont }, { reportWordFonts, wordStandIns }] = await Promise.all([
+                import('@betteroffice/docx-react'), import('@betteroffice/fonts'), import('@betteroffice/docx/utils'), import('./wordFonts.js'),
                 import('@betteroffice/docx-react/styles.css'), startupFiles(container),
             ]);
             opening.throwIfAborted();
@@ -312,6 +327,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             // Drawn for white like a sheet (office.css); a letter with a picture stays light.
             container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('word/media/'));
             fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
+            standIn = wordStandIns(fonts, canRenderFont, () => { if (!disposed) updateLayers({ ...layers }); });
             // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
             const element = container.ownerDocument.createElement('div');
             Object.assign(element.style, { position: 'absolute', inset: phone ? `0 -${viewerSide}px` : '0' });
@@ -333,6 +349,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
             async function select(paraId?: string | null) {
                 const instance = api;
                 if (!instance || opening.aborted) return;
+                if (paraId === undefined) spoken = 'place';
                 const revision = ++latestRead;
                 const id = paraId === undefined ? (await instance.readSelectionInfo())?.paraId : paraId;
                 const paragraph = id ? docxParagraphIndex(id) : null;
@@ -407,8 +424,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                                     if (!opening.aborted) publish(null);
                                 });
                                 if (onMissingFonts) {
-                                    void import('./wordFonts.js').then(({ reportWordFonts }) =>
-                                        reportWordFonts(instance, fonts, opening, onMissingFonts)).catch(() => {
+                                    void reportWordFonts(instance, fonts, opening, onMissingFonts).catch(() => {
                                         // Font inventory is supplementary to the opened document.
                                     });
                                 }

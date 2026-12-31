@@ -24,15 +24,15 @@
 .office-docx-before::before { content: ''; position: absolute; top: calc(-1px - var(--w-gap)); bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
 .office-docx-before[data-current=true]::before { opacity: 1; }
 .office-docx-before small { display: block; font: 500 12px/16px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; }
-.office-docx-before p { margin: 0; line-height: 1.4; white-space: pre-line; overflow-wrap: break-word; }
+/* Lines break where the drawn letter breaks them: letters stand at their own widths, not on whole pixels. */
+.office-docx-before p { text-rendering: geometricPrecision; margin: 0; line-height: 1.4; white-space: pre-line; overflow-wrap: break-word; }
 
 /* On a phone the paper is the whole screen. */
 @media (max-width: 480px) {
-    .office-page[data-format=docx] .office-viewer { background: var(--w-paper); }
+    .office-page[data-format=docx], .office-page[data-format=docx] .office-viewer { background: var(--w-paper); }
     /* The bar stands under the letter, so the letter ends above it. */
-    .office-page[data-format=docx] .office-document { background: var(--w-paper); }
-    .office-page[data-format=docx] .office-document:has(.office-selection-seat) .office-viewer { bottom: 64px; }
-    .office-page[data-format=docx] .office-typing-seat { border-top: 0; background: var(--w-paper); }
+    .office-page[data-format=docx] .office-document:has(.office-selection-seat[data-shown]) .office-viewer { bottom: 64px; }
+    .office-page[data-format=docx] .office-typing-seat { border-top: 0; background: none; }
     .office-viewer .docx-editor__scroll-container { scrollbar-gutter: auto !important; scrollbar-width: none !important; }
     .office-viewer .docx-editor__scroll-container div:has(> .docx-plugin-overlays) { padding-top: 0 !important; }
     .office-viewer .docx-editor__scroll-container canvas { box-shadow: none !important; }

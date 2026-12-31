@@ -63,7 +63,7 @@ export function OfficeSelectionBar({ place, actions = [], status, adding, onAdd,
     }] : [];
     // A phone's bar has no room for the place and a word about it; the frame in the file still shows the place.
     const said = narrow && status ? status : null;
-    return <div className="office-selection-seat">
+    return <div className="office-selection-seat" data-shown={place !== null || undefined}>
         <HappierSelectionActionBar testID="office-selection-bar" visible={place !== null} label={said ?? place ?? ''} labelTestID={said ? 'office-selection-status' : narrow ? undefined : placeTestID}
             status={said ? null : status} statusTestID="office-selection-status" host={host} accessibilityLabel={copy('officePage.selection')}
             colors={{ foreground: colors.text, background: colorScheme === 'dark' ? colors.elevatedSurface : colors.surface, primary: { background: colors.text, foreground: colors.canvas } }}

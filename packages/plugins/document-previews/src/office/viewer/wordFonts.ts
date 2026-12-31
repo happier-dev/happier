@@ -7,6 +7,36 @@ import type { CreateOfficeAdapter } from './adapter.js';
 const eastAsian = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Bopomofo}]/u;
 const complex = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 
+type Fonts = typeof import('@betteroffice/fonts');
+
+/** The bundled typeface the viewer draws with where this one isn't on the computer. */
+function compatibleFace(fonts: Fonts, wanted: string, bold: boolean, italic: boolean) {
+    return fonts.resolveBundledFamilyFace(wanted, bold, italic) ?? fonts.resolveMetricCompatFace(wanted, bold, italic);
+}
+
+/**
+ * The viewer paints with its own copies of the typefaces, which the page's own words don't know. This names the stand-in
+ * behind the wanted typeface and brings it to the page; `loaded` is called once it is there.
+ */
+export function wordStandIns(fonts: Fonts, canRenderFont: (family: string) => boolean, loaded: () => void) {
+    const asked = new Set<string>();
+    const here = new Map<string, boolean>();
+    return (families: string, bold: boolean, italic: boolean): string => {
+        const [first = '', ...rest] = families.split(',');
+        const wanted = first.trim().replace(/^["']|["']$/gu, '');
+        if (wanted && !here.has(wanted)) here.set(wanted, canRenderFont(wanted));
+        if (here.get(wanted) !== false) return families;
+        const face = compatibleFace(fonts, wanted, bold, italic) ?? fonts.resolveLastResortFace(wanted, bold, italic, 'word');
+        const key = `${face.family}|${face.weight}|${face.style}`;
+        if (!asked.has(key)) {
+            asked.add(key);
+            // Without it the words stand in the browser's own typeface, as they are.
+            void fonts.registerBundledFontFace(face).then(loaded, () => undefined);
+        }
+        return [first, `"${face.family}"`, ...rest].join(', ');
+    };
+}
+
 export function wordBodyFonts(document: Document): ReadonlySet<string> {
     const styles = createStyleResolver(document.package.styles);
     const families = new Set<string>();
@@ -69,7 +99,7 @@ export function wordBodyFonts(document: Document): ReadonlySet<string> {
 
 export async function reportWordFonts(
     instance: DocxEditorRef,
-    fonts: typeof import('@betteroffice/fonts'),
+    fonts: Fonts,
     signal: AbortSignal,
     onMissingFonts: NonNullable<Parameters<CreateOfficeAdapter>[1]['onMissingFonts']>,
 ) {
@@ -77,7 +107,7 @@ export async function reportWordFonts(
     signal.throwIfAborted();
     const substitutions = await Promise.all([...wordBodyFonts(document)].map(async wanted => {
         if (canRenderFont(wanted)) return null;
-        const compatible = fonts.resolveBundledFamilyFace(wanted, false, false) ?? fonts.resolveMetricCompatFace(wanted, false, false);
+        const compatible = compatibleFace(fonts, wanted, false, false);
         const shown = compatible && await fonts.bundledFaceInstalled(compatible) ? compatible.family
             : fonts.resolveLastResortFace(wanted, false, false, 'word').family;
         return shown.toLowerCase() === wanted.toLowerCase() ? null : { wanted, shown };
