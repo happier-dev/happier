@@ -7079,7 +7079,7 @@ describe('installed deployment storage and target composition', () => {
                                 createdAt: 1, updatedAt: 1, workflowDefinitionId: null, scopeSessionId: null, executionRecipe: input.executionRecipe,
                                 assignments: input.assignments?.map(row => ({ ...row, enabled: row.enabled ?? true, priority: row.priority ?? 0, updatedAt: 1 })),
                                 triggers: input.triggers.map(row => {
-                                    if (row.trigger.kind !== 'pluginEvent') throw new Error('expected_event');
+                                    if (row.trigger.kind !== 'pluginEvent' || 'homeViewCheck' in row.trigger) throw new Error('expected_event');
                                     const sourceSelectorId = 'sourceSelectorId' in row.trigger ? row.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000002');
                                     const triggerDefinitionEnvelope = 'triggerDefinitionEnvelope' in row.trigger ? row.trigger.triggerDefinitionEnvelope
                                         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, automationId: input.automationId,

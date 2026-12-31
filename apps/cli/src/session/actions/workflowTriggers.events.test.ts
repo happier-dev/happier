@@ -83,7 +83,7 @@ describe('configured Event source writer consistency', () => {
       data: readEventDeclarations(body) ?? { automations: [...rows.values()], nextCursor: null } }));
     const storedTrigger = (automationId: string, triggerId: string, revision: number,
       trigger: ReturnType<typeof AutomationDefinitionCreateRequestSchema.parse>['triggers'][number]['trigger']) => {
-      if (trigger.kind !== 'pluginEvent') throw new Error('Expected Event fixture');
+      if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) throw new Error('Expected Machine Event fixture');
       const selector = 'sourceSelectorId' in trigger ? trigger.sourceSelectorId : binding.sourceSelectorId;
       const envelope = 'triggerDefinitionEnvelope' in trigger ? trigger.triggerDefinitionEnvelope
         : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',

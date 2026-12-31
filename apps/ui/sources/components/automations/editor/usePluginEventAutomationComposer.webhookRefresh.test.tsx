@@ -948,7 +948,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         if (scenario === 'retained source') {
             const set = sets[0]!;
             const row = automation.creates[0]!.triggers[0]!;
-            if (row.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in row.trigger) {
+            if (row.trigger.kind !== 'pluginEvent' || !('sourceInstanceId' in row.trigger)) {
                 throw new Error('Expected the saved plain Event trigger');
             }
             for (const method of ['GET', 'PUT']) {

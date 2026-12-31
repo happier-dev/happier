@@ -867,7 +867,9 @@ describe('Workflow approved operation private custody', () => {
       list: async () => ({ automations: [], nextCursor: null }), listDetails: async () => ({ automations: [], nextCursor: null }),
       create: async request => {
         const selected = request.triggers[0];
-        if (!selected || selected.trigger.kind !== 'pluginEvent') throw new Error('Expected Event');
+        if (!selected || selected.trigger.kind !== 'pluginEvent' || 'homeViewCheck' in selected.trigger) {
+            throw new Error('Expected a Machine Event');
+        }
         const sourceSelectorId = 'sourceSelectorId' in selected.trigger ? selected.trigger.sourceSelectorId : AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
         const triggerDefinitionEnvelope = 'triggerDefinitionEnvelope' in selected.trigger ? selected.trigger.triggerDefinitionEnvelope
           : sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain', binding: { v: 1, automationId: request.automationId,
