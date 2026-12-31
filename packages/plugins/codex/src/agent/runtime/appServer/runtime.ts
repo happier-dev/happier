@@ -3718,7 +3718,9 @@ export function createCodexAppServerRuntime(
     const nextNativeModelProvider = trimStringValue(readRecord(response)?.modelProvider);
     if (currentNativeModelProvider !== nextNativeModelProvider) invalidatePromptCacheEvidence();
     currentNativeModelProvider = nextNativeModelProvider;
-    currentServiceTier = readServiceTier(response) ?? (hasServiceTierOverride ? currentServiceTier : null);
+    if (!hasServiceTierOverride) {
+      currentServiceTier = readServiceTier(response);
+    }
     if (params.initialProviderBinding) {
       publishCurrentModel(observedModelId);
     } else if (modelsBinding) {
@@ -3966,9 +3968,7 @@ export function createCodexAppServerRuntime(
           : {}),
         ...(currentModelId ? { model: currentModelId } : {}),
         ...(effectiveReasoningEffort ? { effort: effectiveReasoningEffort } : {}),
-        ...(hasServiceTierOverride
-          ? (currentServiceTier === 'fast' ? { serviceTier: 'fast' } : { serviceTier: null })
-          : {}),
+        ...buildThreadServiceTierParams(currentServiceTier, hasServiceTierOverride),
         ...(collaborationModePayload
           ? {
               collaborationMode: {

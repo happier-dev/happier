@@ -1267,6 +1267,89 @@ describe('native Codex attachment preparation', () => {
     });
   });
 
+  it.each([
+    { chosen: 'standard', reported: 'priority', wire: null, shown: 'standard' },
+    { chosen: 'fast', reported: 'default', wire: 'fast', shown: 'fast' },
+    { chosen: 'fast', reported: null, wire: 'fast', shown: 'fast' },
+    { chosen: null, reported: 'priority', wire: undefined, shown: 'fast' },
+  ])('keeps Speed $chosen when resume reports $reported', async ({ chosen, reported, wire, shown }) => {
+    let readModels: AgentSessionModelsSource['read'] | undefined;
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession('retained-thread');
+      try {
+        await session.prepareTerminalPresentation?.();
+        await session.send({
+          inputIds: ['retained-speed'],
+          input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'retained-speed' },
+        });
+        for (const method of ['thread/resume', 'turn/start']) {
+          const params = requests.find(request => request.method === method)?.params;
+          expect.soft(params).toBeDefined();
+          if (wire === undefined) expect.soft(params).not.toHaveProperty('serviceTier');
+          else expect.soft(params).toHaveProperty('serviceTier', wire);
+        }
+        expect(readModels?.().models?.find(({ id }) => id === 'fixture-model')
+          ?.modelOptions?.find(({ id }) => id === 'service_tier')?.currentValue).toBe(shown);
+      } finally {
+        await session.dispose();
+      }
+    }, {
+      configuration: { options: chosen ? { service_tier: { value: chosen, updatedAtMs: 1 } } : {} },
+      threadResumeModel: 'fixture-model',
+      threadResumeServiceTier: reported,
+      models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } },
+      modelListResponse: { data: [{ id: 'fixture-model', isDefault: true, additionalSpeedTiers: ['fast'] }] },
+    });
+  });
+
+  it('applies a Speed-only update to the next turn and retains Standard through model changes', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      const watch = session.watch(event => events.push(event));
+      let turnNumber = 0;
+      const send = async (id: string, model: string, serviceTier: string | null) => {
+        await expect(session.send({
+          inputIds: [id], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: id },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        expect(requests.findLast(({ method }) => method === 'turn/start')?.params)
+          .toMatchObject({ model, serviceTier });
+        emitNotification('turn/completed', {
+          threadId: 'fresh-thread', turn: { id: `provider-turn-${++turnNumber}`, status: 'completed' },
+        });
+        await vi.waitFor(() => expect(events).toContainEqual(
+          expect.objectContaining({ kind: 'turn-complete', turnId: id }),
+        ));
+      };
+      const unchanged = { value: null, updatedAtMs: 0 };
+      try {
+        await send('fast', 'fixture-model', 'fast');
+        await expect(session.updateConfiguration?.({
+          mode: unchanged, model: unchanged, permissionIntent: unchanged,
+          options: { service_tier: { value: 'standard', updatedAtMs: 2 } },
+        })).resolves.toMatchObject({ status: 'applied' });
+        await send('standard', 'fixture-model', null);
+        for (const [model, updatedAtMs] of [['fixture-mini', 3], ['fixture-model', 4]] as const) {
+          await expect(session.updateConfiguration?.({
+            mode: unchanged, model: { value: model, updatedAtMs }, permissionIntent: unchanged, options: {},
+          })).resolves.toMatchObject({ status: 'applied' });
+          await send('standard-' + model, model, null);
+        }
+      } finally {
+        watch.dispose();
+        await session.dispose();
+      }
+    }, {
+      configuration: { model: { value: 'fixture-model', updatedAtMs: 1 }, options: { service_tier: { value: 'fast', updatedAtMs: 1 } } },
+      threadStartModel: 'fixture-model',
+      modelListResponse: { data: [
+        { id: 'fixture-model', isDefault: true, additionalSpeedTiers: ['fast'] },
+        { id: 'fixture-mini' },
+      ] },
+    });
+  });
+
   it('publishes the observed native Thinking value before the first Default turn', async () => {
     let readModels: AgentSessionModelsSource['read'] | undefined;
     await withFixture(async ({ openConfiguredSession, requests }) => {

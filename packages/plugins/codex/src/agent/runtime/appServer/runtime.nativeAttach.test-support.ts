@@ -150,6 +150,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadStartModel?: string;
   threadForkedFromId?: string;
   threadResumeModel?: string;
+  threadResumeServiceTier?: string | null;
   reportResumedCollaborationMode?: boolean;
   turnStartModel?: string;
   clientStartFailure?: Error;
@@ -412,6 +413,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           loadedGoalServers.add(webSockets);
           result = { thread: { id: params.threadId, turns, forkedFromId: options.threadForkedFromId ?? null }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
             ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }),
+            ...(options.threadResumeServiceTier === undefined ? {} : { serviceTier: options.threadResumeServiceTier }),
             ...(options.reportResumedCollaborationMode ? { collaborationMode: collaborationModes.get(params.threadId) ?? null } : {}) };
         }
       } else if (message.method === 'turn/interrupt') {
