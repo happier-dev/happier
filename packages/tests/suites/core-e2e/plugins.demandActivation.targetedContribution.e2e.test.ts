@@ -316,10 +316,6 @@ describe('core e2e: plugin demand activation through the real daemon boundary', 
       HAPPIER_WEBAPP_URL: server.baseUrl,
       HAPPIER_DISABLE_CAFFEINATE: '1',
       HAPPIER_VARIANT: 'dev',
-      // This journey owns plugin lifecycle/currentness, not validation of the
-      // separately covered isolated node_modules copier. The supported overlay
-      // keeps the real daemon boundary runnable on the current dev-stack bytes.
-      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
     };
     daemon = await startTestDaemon({
       testDir,
