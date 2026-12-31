@@ -747,7 +747,7 @@ it.each(['manager', 'deployer', 'reader'] as const)(
         expect(setup).toBeUndefined();
         return;
       }
-      if (!setup) throw new Error('Expected the Environment Push starter');
+      if (!setup || setup.hosted) throw new Error('Expected the Environment Push starter with a computer');
       const eventRef = { pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId, localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 };
       const request = buildDeploymentPushRequest(setup, { kind: 'pluginEvent', enabled: true, eventRef,
         sourceInstanceId: 'github:repository:123', sourceContractVersion: 1, sourceConfig: {},
