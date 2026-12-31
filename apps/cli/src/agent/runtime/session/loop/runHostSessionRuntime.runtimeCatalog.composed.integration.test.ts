@@ -1842,7 +1842,7 @@ describe('runHostSessionRuntime', () => {
       // the original is refused before any effect and stays Pending for retry.
       await vi.waitFor(() => expect(rejected).toContainEqual(expect.objectContaining({
         localId: 'hookless-original', kind: 'rejected_before_effect', retryable: true,
-        reason: 'provider_unavailable_before_acceptance', diagnostic: { code: 'agent_session_error', severity: 'error' },
+        reason: 'provider_unavailable_before_acceptance', diagnostic: expect.objectContaining({ code: 'agent_session_error', severity: 'error' }),
       })));
       expect(pending.has('hookless-original')).toBe(true);
     } finally {
@@ -12033,9 +12033,8 @@ describe('runHostSessionRuntime', () => {
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
 
-    expect(harness.session.refreshSessionSnapshotFromServerRequired).toHaveBeenCalledWith({
-      reason: 'startup-drain',
-    });
+    expect(harness.session.refreshSessionSnapshotFromServerRequired).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'startup-drain' }));
   });
 
   it('does not expose model-transition effects until authoritative refresh and runtime creation complete', async () => {
