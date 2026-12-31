@@ -127,7 +127,7 @@ export async function findActivePluginWebhookRouteV1(opaqueRouteId: string): Pro
         : StoredPrivateWebhookBindingV1Schema.safeParse(route.privateBrokerCredential);
     const active = stored?.data?.active ? stored.data : undefined;
     const endpoint = route.accountEndpoint;
-    const eventPermissions = active && "endpoint" in active.reference && endpoint
+    const eventPermissions = active && "endpoint" in active.reference && endpoint?.accountId
         && endpoint.enabled && !endpoint.revokedAt && !endpoint.releasedAt
         && endpoint.id === active.reference.endpoint.endpointId
         ? await projectEnabledPermissions(active.eventPermissions, endpoint.accountId) : undefined;

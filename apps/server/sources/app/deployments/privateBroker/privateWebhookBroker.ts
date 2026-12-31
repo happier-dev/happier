@@ -50,7 +50,7 @@ export async function readPrivateWebhookVerifierEntry(store: Pick<Store, 'readEn
 export async function readSharedGitHubWebhookVerifierEntry(store: Pick<Store, 'readEntries'>,
     reference: Pick<SharedGitHubWebhookVerifierReferenceV1, 'homeId' | 'brokerId' | 'entryDigest'>) {
     const [row] = await store.readEntries([reference.entryDigest]);
-    if (!row || row.withdrawn || !('owner' in row.scope) || row.scope.owner.kind !== 'home'
+    if (!row || row.withdrawn || !('owner' in row.scope) || row.scope.owner?.kind !== 'home' || !('service' in row.scope.ref)
         || row.scope.homeId !== reference.homeId || row.scope.brokerId !== reference.brokerId
         || buildQualifiedPluginContributionKey(row.scope.ref.service) !== buildQualifiedPluginContributionKey(GITHUB_APP_BROKER_SERVICE_V1)
         || !GITHUB_MANAGED_APP_BROKER_MODES[GITHUB_APP_BROKER_SERVICE_V1.localId].some(mode => mode === row.scope.authenticationModeId)) {

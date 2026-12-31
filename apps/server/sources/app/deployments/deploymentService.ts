@@ -556,7 +556,8 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         }
         rollbackSource = source;
     }
-    let hostedAdmission = hosted && 'hostedCredential' in input && input.hostedCredential
+    let hostedAdmission: Awaited<ReturnType<typeof admitHostedDeploymentInTx>>
+        | Awaited<ReturnType<typeof createRefusedBrokerHostedDeploymentInTx>> = hosted && 'hostedCredential' in input && input.hostedCredential
         ? await admitHostedDeploymentInTx(tx, actorAccountId, { ...input, actionOperationId, hostedCredential: input.hostedCredential },
             loaded, link, rollbackSource, authentication, authoredIntentDigest, brokerJob ?? brokerEffect, admittedBrokerPush) : null;
     let hostedAdmissionRefused = false;
@@ -1168,7 +1169,7 @@ export async function claimHostedDeploymentInTx(tx: Tx, input: Readonly<{ deploy
         expectedRevision: row.revision, actionOperationId: row.actionOperationId,
     }, { acceptedExecution: null, isController: true });
     if (!result.ok) return null;
-    const claimedReceipt = receipt.brokerPush
+    const claimedReceipt: HostedDeploymentReceipt = receipt.brokerPush && receipt.operation.role === 'deploy'
         ? { ...receipt, operation: { ...receipt.operation, operands: {
             ...receipt.operation.operands, expectedTargetLinkRevision: row.targetLink.revision,
         } } }

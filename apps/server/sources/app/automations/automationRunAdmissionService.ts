@@ -1923,7 +1923,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
             const reportRecipe = workflowRecipes.get(automationId);
             if (reportRecipe?.reportOnly && automations.some(row => row.id === automationId && row.scopeSessionId !== null)) {
                 const content = ManagedMachinePresetStoredContentV1Schema.safeParse(result.presetContent.content);
-                const first = reportRecipe.workflow.t === 'plain' && reportRecipe.workflow.v.inlineDefinition?.blocks[0];
+                const first = reportRecipe.workflow.t === 'plain'
+                    && AutomationStoredWorkflowDefinitionV2ReadSchema.safeParse(reportRecipe.workflow.v).data?.inlineDefinition?.blocks[0];
                 if (controller || result.preset.owner.kind !== 'account' || result.preset.owner.accountId !== params.accountId
                     || !first || first.kind !== 'step' || !first.reportFile
                     || content.data?.t !== 'plain' || content.data.v.funding?.kind !== 'home'

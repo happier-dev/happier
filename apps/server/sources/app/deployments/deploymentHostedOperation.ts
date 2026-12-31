@@ -174,7 +174,8 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         }
     } else if (brokerPush) {
         const signedPrincipal = brokerPush.claim.credentialPrincipal;
-        const signedHostedCredential = signedPrincipal.target.kind === 'hosted' ? signedPrincipal.target.hostedCredential : null;
+        const signedHostedCredential = signedPrincipal?.kind === 'account' && signedPrincipal.target.kind === 'hosted'
+            ? signedPrincipal.target.hostedCredential : null;
         if (!requiresPrivateBrokerDeploymentCustodyV1(link.pluginId, link.targetKind)
             || principal.target.kind !== 'hosted' || signedHostedCredential === null
             || principal.target.hostedCredential.resourceId !== signedHostedCredential.resourceId
@@ -270,6 +271,8 @@ export async function createRefusedBrokerHostedDeploymentInTx(tx: Tx, requesterA
     link: HostedTarget & RetainedDeploymentArtifactContentReferenceV1 & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
     brokerPush: BrokerHostedPushAdmissionV1, failure: Readonly<{ error: string }>, authoredIntentDigest?: string,
 ) {
+    // A push names its branch and commit itself: neither a rollback nor content prepared on a computer.
+    if ('deploymentId' in input || 'contentArtifactId' in input) return null;
     const targetState = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link);
     if (!targetState.ok) return null;
     const { claim, principal, target } = targetState;

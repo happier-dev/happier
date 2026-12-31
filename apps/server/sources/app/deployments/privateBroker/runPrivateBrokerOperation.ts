@@ -44,14 +44,13 @@ export async function runPrivateBrokerOperation<T extends { ok: true }>(input: R
     request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string };
     digest: string;
     success: z.ZodMiniType<T>;
-    standing?: Parameters<BrokerStore['consume']>[2];
     signal: AbortSignal;
     run: (envelope: PrivateBrokerCredentialEnvelopeV1 | null) => Promise<unknown>;
 }>): Promise<T | z.output<typeof ActionExecuteFailureSchema>> {
     return runConsumedPrivateBrokerOperation({
         ...input,
         operationId: input.request.operationId,
-        consume: () => input.store.consume(input.request, input.digest, input.standing),
+        consume: () => input.store.consume(input.request, input.digest),
         readOutcome: () => input.store.readOutcome(input.request.operationId),
         run: consumed => input.run(consumed.envelope),
     });

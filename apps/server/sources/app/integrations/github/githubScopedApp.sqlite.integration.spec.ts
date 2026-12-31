@@ -92,7 +92,7 @@ it.each([
     const database = await createBrokerTestDatabase();
     const wrapping = await createXWingDraft11Recipient(randomBytes(32));
     const key = { keyId: 'github-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
-    const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     const clientSecret = 'github-private-client';
     const providerToken = 'github-private-installation-token';
     const calls: string[] = [];
