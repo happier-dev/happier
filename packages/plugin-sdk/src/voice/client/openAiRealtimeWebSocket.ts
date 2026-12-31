@@ -136,12 +136,14 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
   };
   const sendBufferedEvents = async (events: Iterable<VoiceRealtimeJsonValue>, signal: AbortSignal): Promise<void> => {
     for (const event of events) {
+      // React Native may leave bufferedAmount at zero during PCM replay.
+      const nativePcm = input.platform !== 'web' && record(event)?.type === 'input_audio_buffer.append';
       for (;;) {
         if (signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-        if (sendEvent(event, true)) break;
-        // WebSocket exposes bufferedAmount but has no drain event. Let the
-        // socket run before asking for capacity again on this finite replay.
-        await yieldToEventLoop();
+        const sent = sendEvent(event, true);
+        // Give the socket time to drain or let native Cancel reach the abort check.
+        if (!sent || nativePcm) await yieldToEventLoop();
+        if (sent) break;
       }
     }
   };

@@ -320,9 +320,10 @@ describe('createBundledHostedConversationService', () => {
   it.each([
     { seconds: 3 },
     { seconds: 12 },
+    { seconds: 3, upstreamFailureAfterFinish: true },
     { seconds: 120, slow: true },
     { seconds: 120, cancel: true },
-  ])('replays $seconds seconds of kept Dictation over a real socket (slow: $slow, cancel: $cancel)', async ({ seconds, slow, cancel }) => {
+  ])('replays $seconds seconds of kept Dictation over a real socket (slow: $slow, cancel: $cancel, upstream failure after Finish: $upstreamFailureAfterFinish)', async ({ seconds, slow, cancel, upstreamFailureAfterFinish }) => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await once(server, 'listening');
     const address = server.address();
@@ -351,17 +352,23 @@ describe('createBundledHostedConversationService', () => {
       socket.on('message', data => {
         const event = JSON.parse(String(data)) as { type: string; audio?: string };
         if (event.type === 'input_audio_buffer.append') {
-          if (first) socket.close(1011);
-          else {
+          if (first && !upstreamFailureAfterFinish) socket.close(1011);
+          if (!first) {
             received.push(Buffer.from(event.audio!, 'base64'));
             if (cancel && !cancellation) cancellation = voiceDictationController.discard('composer');
           }
         }
         if (event.type === 'input_audio_buffer.commit') {
-          commits += 1;
-          socket.send(JSON.stringify({
-            type: 'conversation.item.input_audio_transcription.completed', transcript: 'Recovered words',
-          }));
+          if (first && upstreamFailureAfterFinish) {
+            socket.send(JSON.stringify({
+              type: 'conversation.item.input_audio_transcription.failed', error: { code: 'voice_stt_failed' },
+            }));
+          } else {
+            commits += 1;
+            socket.send(JSON.stringify({
+              type: 'conversation.item.input_audio_transcription.completed', transcript: 'Recovered words',
+            }));
+          }
         }
       });
     });
@@ -378,7 +385,7 @@ describe('createBundledHostedConversationService', () => {
       const target = { controlId: 'composer', transcriptionSessionId: null };
       await expect(voiceDictationController.toggle(target)).resolves.toEqual({ kind: 'started' });
       audio.emitInput(new Float32Array(480).fill(0.25));
-      await dropped.promise;
+      if (!upstreamFailureAfterFinish) await dropped.promise;
       const frame = new Float32Array(480).fill(0.5);
       const totalFrames = seconds * 50;
       for (let i = 1; i < totalFrames; i += 1) {
@@ -386,9 +393,11 @@ describe('createBundledHostedConversationService', () => {
         await setImmediate();
       }
       await expect(voiceDictationController.toggle(target)).resolves.toEqual({ kind: 'cancelled' });
-      expect(voiceDictationController.getSnapshot()).toMatchObject({
-        status: 'idle', failure: { reason: 'server_unreachable', canRetry: true },
-      });
+      await vi.waitFor(() => expect(voiceDictationController.getSnapshot()).toMatchObject({
+        status: 'idle', failure: {
+          reason: upstreamFailureAfterFinish ? 'transcription_failed' : 'server_unreachable', canRetry: true,
+        },
+      }));
 
       const result = await voiceDictationController.retry('composer');
       if (cancel) {

@@ -655,27 +655,30 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         // Keep the same turn and endpoint window across single-utterance recognizers.
         const canRearm = rearmAfterFinal && !nextHandle.recognizerStopRequested && !nextHandle.desiredMuted;
         const hasNewFinal = nextHandle.finalSegments.length > segmentCountAtRecognizerStart;
-        if (canRearm && hasNewFinal && !nextHandle.latestInterimText) {
+        let terminalReason: string | undefined;
+        if (canRearm && nextHandle.finalSegments.length > 0 && !nextHandle.latestInterimText) {
           try {
             startCapture();
+            if (!hasNewFinal) {
+              // A silent continuation may have cancelled the previous endpoint.
+              scheduleTranscriptEndpoint(committedTranscript(), true);
+            }
             return;
           } catch {
-            // The committed words can still reach the existing endpoint.
+            terminalReason = 'device_stt_finalization_failed';
           }
         }
         nextHandle.acceptsRecognizerEvents = false;
         let shouldPublishTerminalFailure = false;
         try {
           if (!nextHandle.terminalResult) {
-            nextHandle.terminalResult = resolveTerminalResult();
+            nextHandle.terminalResult = resolveTerminalResult(terminalReason);
             shouldPublishTerminalFailure = 'error' in nextHandle.terminalResult;
           }
           const result = nextHandle.terminalResult;
           if ('error' in result || !result.finalText) {
             resolveSpeechCandidateFalseAlarm();
-          } else if (canRearm && !hasNewFinal) {
-            // A silent continuation may have cancelled the previous endpoint.
-            scheduleTranscriptEndpoint(result.finalText, true);
+
           }
         } catch {
           // Observer failures cannot strand the provider-owned native lease.
@@ -704,7 +707,7 @@ export function createDeviceSttController(deps: CreateDeviceSttControllerDeps): 
         const result = resolveTerminalResult(reason);
         if (rearmAfterFinal && !nextHandle.recognizerStopRequested && 'finalText' in result && result.finalText
           && isEmptyRecognitionTerminalReason(reason)) {
-          // A silent continuation still leaves the earlier final and its endpoint window.
+          // Let end rearm the recognizer while the turn is still open.
           return;
         }
         nextHandle.acceptsRecognizerEvents = false;

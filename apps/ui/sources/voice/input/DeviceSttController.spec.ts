@@ -454,6 +454,48 @@ describe('createDeviceSttController', () => {
     }
   });
 
+  it.each(['no-speech', 'restart-throws'] as const)('never returns only the earlier Hold words after %s', async (interruption) => {
+    platformOsMock.value = 'web';
+    const { createDeviceSttController } = await import('./DeviceSttController');
+    const sink = createSink();
+    const controller = createDeviceSttController({ getSettings: () => baseSettings(false) });
+    let listening = false;
+    start.mockImplementation(() => { listening = true; });
+    stop.mockImplementation(() => {
+      listening = false;
+      listeners.end?.({});
+    });
+    try {
+      await controller.start({ micSession: createMicSession(), sink, capturePurpose: 'conversation' });
+      listeners.result?.({ results: [{ transcript: 'Cedar' }], isFinal: true });
+      listening = false;
+      if (interruption === 'restart-throws') {
+        start.mockImplementationOnce(() => { throw new Error('recognizer restart refused'); });
+      }
+      listeners.end?.({});
+      if (interruption === 'no-speech') {
+        listening = false;
+        listeners.error?.({ error: 'no-speech' });
+        listeners.end?.({});
+      }
+      if (listening) listeners.result?.({ results: [{ transcript: 'no, Willow' }], isFinal: true });
+
+      if (interruption === 'restart-throws') {
+        await expect(controller.stop()).resolves.toMatchObject({
+          error: { reason: 'device_stt_finalization_failed' }, settledText: 'Cedar',
+        });
+        expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'device_stt_finalization_failed' }));
+      } else {
+        await expect(controller.stop()).resolves.toEqual({ finalText: 'Cedar no, Willow' });
+        expect(sink.onError).not.toHaveBeenCalled();
+      }
+    } finally {
+      await controller.stop();
+      start.mockReset();
+      stop.mockReset();
+    }
+  });
+
   it.each(['nomatch', 'no-speech'] as const)('commits the previous final once when rearmed speech ends with %s', async (outcome) => {
     platformOsMock.value = 'web';
     vi.useFakeTimers();
@@ -483,6 +525,7 @@ describe('createDeviceSttController', () => {
     listeners.end?.({});
     await vi.advanceTimersByTimeAsync(600);
     expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    stop.mockImplementationOnce(() => listeners.end?.({}));
     await expect(controller.stop()).resolves.toEqual({ finalText: 'open Cedar' });
     expect(sink.onFinal).toHaveBeenCalledExactlyOnceWith('open Cedar');
     expect(sink.onError).not.toHaveBeenCalled();
@@ -509,6 +552,7 @@ describe('createDeviceSttController', () => {
     expect(onEndpointSignal).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(onEndpointSignal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ transcript: 'open Cedar' }));
+    stop.mockImplementationOnce(() => listeners.end?.({}));
     await controller.stop();
   });
 

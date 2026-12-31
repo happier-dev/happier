@@ -52,14 +52,14 @@ export function createHostedDictationCapture(deps: Readonly<{
         let partial = '';
         let stopped: Promise<void> | null = null;
         let finalSettled = false;
-        let networkLostReason: string | null = null;
+        let interruptionReason: string | null = null;
         let recordingBytes = replay?.bytes ?? 0;
         let recordingTooLarge = false;
         const recordingChunks: Uint8Array[] = replay ? [...replay.chunks] : [];
         let settleFinal: (result: { text: string | null } | { error: Error }) => void;
         const final = new Promise<{ text: string | null } | { error: Error }>(resolve => { settleFinal = resolve; });
         /** What was said is still here and wasn't written down yet. */
-        const recordingKept = () => recordingChunks.length > 0 && (replay !== null || networkLostReason !== null);
+        const recordingKept = () => recordingChunks.length > 0 && (replay !== null || interruptionReason !== null);
         const settle = (result: { text: string | null } | { error: Error }) => {
             if (finalSettled) return;
             finalSettled = true;
@@ -71,10 +71,10 @@ export function createHostedDictationCapture(deps: Readonly<{
             const typed = classifyVoiceMachineError(error);
             deps.onError({ controlSessionId: sessionId, kind: typed.kind, reason: typed.reason, recordingKept: recordingKept() });
         };
-        const markNetworkLost = (reason = SERVER_UNREACHABLE_ERROR_CODE): void => {
-            if (networkLostReason !== null || signal.aborted) return;
-            networkLostReason = recordingTooLarge ? 'transcription_failed' : reason;
-            if (replay || commitRequested || recordingTooLarge) fail(failure(networkLostReason));
+        const markInterrupted = (reason: string = SERVER_UNREACHABLE_ERROR_CODE): void => {
+            if (interruptionReason !== null || signal.aborted) return;
+            interruptionReason = recordingTooLarge ? 'transcription_failed' : reason;
+            if (replay || commitRequested || recordingTooLarge) fail(failure(interruptionReason));
         };
         const pcm = createDaemonSpeechPcmCapture({
             micSession: mic,
@@ -88,7 +88,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                     const nextBytes = recordingBytes + bytes.byteLength;
                     if (nextBytes > deps.maxRecordingBytes) {
                         recordingTooLarge = true;
-                        if (networkLostReason !== null) fail(failure(networkLostReason));
+                        if (interruptionReason !== null) fail(failure(interruptionReason));
                         else recordingChunks.length = 0;
                     } else {
                         recordingChunks.push(bytes.slice());
@@ -96,11 +96,11 @@ export function createHostedDictationCapture(deps: Readonly<{
                     }
                 }
                 receivedAudio = true;
-                if (!driver || networkLostReason !== null) return;
+                if (!driver || interruptionReason !== null) return;
                 try {
                     driver.sendAudioChunk(encodePcm16LeBytesBase64(bytes));
                 } catch {
-                    markNetworkLost();
+                    markInterrupted();
                 }
             },
             onError: error => fail(failure(error.reason)),
@@ -204,6 +204,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                                 case 'error': {
                                     const code = record(event.error).code;
                                     if (commitRequested && code === 'input_audio_buffer_commit_empty') settle({ text: null });
+                                    else if (commitRequested && code === 'voice_stt_failed') markInterrupted('transcription_failed');
                                     else fail(failure(isHostedVoiceStopCause(code) ? code : 'transcription_failed'));
                                     break;
                                 }
@@ -211,7 +212,7 @@ export function createHostedDictationCapture(deps: Readonly<{
                         },
                         onRemoteClose: reason => {
                             if (isHostedVoiceStopCause(reason)) fail(failure(reason));
-                            else markNetworkLost();
+                            else markInterrupted();
                         },
                     }).catch(error => { throw classifyHostedVoiceHandshakeError(error); });
                     if (!replay) await pcm.start();
@@ -232,11 +233,11 @@ export function createHostedDictationCapture(deps: Readonly<{
             async finish() {
                 if (signal.aborted) return null;
                 if (!replay) await pcm.finish();
-                if (networkLostReason !== null) {
-                    fail(failure(networkLostReason));
+                if (interruptionReason !== null) {
+                    fail(failure(interruptionReason));
                 }
                 if ((receivedAudio || (replay && recordingChunks.length > 0))
-                    && driver && !signal.aborted && !finalSettled && networkLostReason === null) {
+                    && driver && !signal.aborted && !finalSettled && interruptionReason === null) {
                     try {
                         if (replay) {
                             await driver.sendBufferedEvents(replayEvents(), signal);
@@ -245,14 +246,14 @@ export function createHostedDictationCapture(deps: Readonly<{
                             await driver.sendControl({ type: 'input_audio_buffer.commit' });
                         }
                     } catch {
-                        markNetworkLost();
+                        markInterrupted();
                     }
                 } else {
                     if (!finalSettled) settle({ text: null });
                 }
                 const outcome = await final;
                 if ('error' in outcome) {
-                    if (networkLostReason !== null) return null;
+                    if (interruptionReason !== null) return null;
                     throw outcome.error;
                 }
                 if (outcome.text !== null) retainedRecording = null;
