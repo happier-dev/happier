@@ -249,7 +249,7 @@ function useCrewNeeds(crew: NewSessionMissing['crew']): Need[] {
         const { kind, need } = entry;
         const id = `${kind}.${need.key}`;
         const account = 'serviceId' in need ? need : null;
-        const label = t(account ? 'botTemplateRecipient.connect' : 'machineAgents.setUp');
+        const label = account ? t('botTemplateRecipient.connect') : t('machineAgents.setUp');
         return {
             id, name: need.name,
             mark: size => <SetupNeedMark size={size} kind={account ? 'account' : kind === 'software' ? 'software' : 'mcp'}
