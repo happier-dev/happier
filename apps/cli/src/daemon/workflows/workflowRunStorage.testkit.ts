@@ -151,6 +151,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
   let revision = 0;
   let custodyState: WorkflowRunSummaryV1['workflowCustodyState'] = 'pending';
   let originDeliveryAckRevision = params.originDeliveryAckRevision ?? null;
+  let origin = params.origin;
   let waitAttempts = 0;
   let keyCensus = params.keyCensus ?? createPlainWorkflowRunKeyCensusFixture(params);
   const retainAdmissionKeys = (operation: WorkflowRunStorageTestkitOperation) => {
@@ -170,7 +171,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null,
     finishedAt: isTerminalAutomationRunStateV3(state) ? now : null,
     id: params.runId,
-    origin: params.origin,
+    origin,
     state,
     ...(errorCode === undefined ? {} : { errorCode }),
     revision,
@@ -275,6 +276,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           acceptedEnvelope = String(operation.acceptedEnvelope);
           sourceArtifactId = typeof operation.sourceArtifactId === 'string' ? operation.sourceArtifactId : null;
           hasCleanup = typeof operation.hasCleanup === 'boolean' ? operation.hasCleanup : undefined;
+          // The Home keeps the Session named here on the Run and says it in every later summary.
+          if (typeof operation.originSessionId === 'string') origin = { ...origin, originSessionId: operation.originSessionId };
           revision += 1;
         }
         return { disposition, acceptedEnvelope, run: summary(), ...(disposition === 'created' ? { keyCensus } : {}) };
@@ -578,7 +581,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
           ...index,
           parentRevision: revision,
           ...(frontierCommitted ? { frontierCommitted: {
-            originSessionId: params.origin.originSessionId ?? null, attentionRequired: requiresAttention(),
+            originSessionId: origin.originSessionId ?? null, attentionRequired: requiresAttention(),
           } } : {}),
           ...(rootProgressCommitted ? { rootProgressCommitted } : {}),
         };
