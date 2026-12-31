@@ -37,7 +37,7 @@ export function readWaitingMessagesForNewSession(
     const retained = queue?.discarded.filter(isRetainedContinuationRefusal) ?? [];
     for (const message of [...(queue?.messages ?? []), ...retained]) {
         const content = resolvePendingMessageContentPresentation(message);
-        if (content.isHostInput || content.sentByAgent || isAcceptedLocalPendingProjection(message)
+        if (content.isHostInput || content.sentByAgent || content.workerUpdate || isAcceptedLocalPendingProjection(message)
             || !isPendingMessageReturnableTo(message, viewer)) continue;
         const next = appendMessage(document, message);
         if (next === null) { someStay = true; continue; }

@@ -169,6 +169,7 @@ import { SessionAskRecord } from '@/components/sessions/transcript/askRecord/Ses
 import { isSessionMessageInvocationAnchor, presentsAsSessionAskRecord } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
 import { Typography } from '@/constants/Typography';
 import { SessionMessageAccountByline } from './SessionMessageAccountByline';
+import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import type { ToolViewDisplaySettings } from '@/components/tools/shell/views/toolViewDisplaySettings';
 import { TranscriptTurnChangesCard } from '@/components/sessions/files/turnChanges/TranscriptTurnChangesCard';
 import { deriveToolMessageDisplay } from '@/components/sessions/transcript/toolCalls/deriveToolMessageDisplay';
@@ -849,7 +850,8 @@ function RenderBlock(props: {
             {props.message.reactionWithdrawn === true ? <Text>{t('committedMessageActions.reactionRemoved')}</Text> : null}
           </>} />;
       }
-      if (props.isHostFollowInput && !props.returnedAnswer) {
+      // What a worker brought back is drawn as its card, never as the line written for the Agent.
+      if (props.isHostFollowInput && !props.returnedAnswer && !readWorkerUpdateInput(props.message)) {
         if (isHostOnboardingInputMeta(props.message.meta)) {
           return <HostOnboardingNotice message={props.message} sessionId={props.sessionId} serverId={props.serverId}
             canSendMessages={props.interaction.canSendMessages === true} />;

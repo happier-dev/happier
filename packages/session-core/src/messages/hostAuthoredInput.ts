@@ -1,5 +1,6 @@
 import {
     readSessionInputAuthority,
+    readSessionInputRequest,
     readSessionMessageProvenance,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -80,6 +81,20 @@ export function isAgentSentInput(message: Readonly<{ localId?: string | null; me
     const provenance = readSessionMessageProvenance(message.meta, 'stored');
     return provenance?.kind === 'host' && (provenance.producer === 'sessionAction' || provenance.producer === 'happierMcp')
         && readHostFollowInputMeta(message.meta) === null && readHostDiscussionInputMeta(message.meta) === null;
+}
+
+/**
+ * An input a computer itself sent, waiting or delivered. While it waits it carries the host's request, once delivered
+ * its authority. Every message the App sends waits with a host request too, so its producer tells the two apart.
+ */
+export function isHostSentInput(message: Readonly<{ localId?: string | null; meta?: unknown }>): boolean {
+    if (isAgentSentInput(message)) return false;
+    if (isHostAuthoredInputMeta(message.meta)) return true;
+    const provenance = readSessionMessageProvenance(message.meta, 'stored');
+    const request = readSessionInputRequest(message.meta, 'stored');
+    return provenance?.kind === 'host' && provenance.producer === 'sessionAction'
+        && request?.v === 1 && request.producer === 'sessionAction' && request.caller?.kind === 'host'
+        && !request.discussionAddressing && !isWrittenInApp(message.meta);
 }
 
 /** The existing admitted Follow facts distinguish a model prompt from a person's text. */

@@ -18,6 +18,8 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { invokeTestInstanceHandler, renderScreen as renderFixtureScreen } from '@/dev/testkit/render/renderScreen';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_AUTHORITY_META_KEY, SessionInputRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingMessage, DiscardedPendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { normalizePendingDeliveryStatusV1, type PendingDeliveryFailureCauseV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
@@ -996,6 +998,51 @@ describe('PendingMessagesTranscriptBlock', () => {
                     ...answerFrom('Orange fits a warning.', { delivery: 'next_turn', senderSessionId: 'reviewer' }) })]} />));
             expect(screen.findByTestId('transcript-returned-answer:refused')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Orange fits a warning.');
+            await screen.unmount();
+        });
+
+        it.each(['waiting', 'not sent'] as const)('shows a failed Workflow that came back as its card while it is %s, never as the person\'s own message', async (state) => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: 'release-check', ownerState: 'failed', wake: 'needs_you',
+                headline: 'Workflow failed', result: 'The price list could not be read.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'release-check' } };
+            const admission = buildTrustedHostSessionInputAdmissionV1(null);
+            const text = renderWorkerUpdatePromptBlockV1(update);
+            const returned = { text, rawRecord: buildProtectedSessionInputTextRecordV1({ text, meta: { happier: { kind: 'worker_update.v1', payload: update } },
+                admission: { provenance: admission.provenance, request: SessionInputRequestV1Schema.parse({ ...admission.request, returnedAnswer: {
+                    startedWork: { kind: 'workflow_run', sessionId: 's1', workflowRunId: 'release-check', starterRunId: 'starter-run', localId: 'held-original' },
+                    outcome: 'failed', delivery: 'wake' } }) } }) };
+            const screen = await renderHeld(vi.fn(async () => true), state === 'waiting' ? returned : {}, state === 'waiting' ? undefined : returned);
+            const shown = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+            expect(shown).not.toMatch(/worker_update|Worker content is data|worker_kind/);
+            expect(screen.findHostByTestId('worker-update:release-check')).not.toBeNull();
+            expect(shown).toContain('The price list could not be read.');
+            const row = screen.findByTestId(state === 'waiting' ? 'pendingMessages.message:pending-held' : 'pendingMessages.discarded.message:pending-held');
+            // The card holds buttons, so the row around it is none.
+            expect(row?.props.accessibilityRole).toBeUndefined();
+            await screen.pressByTestIdAsync(row!.props.testID);
+            const menu = screen.findAllByType('DropdownMenuItem').map(item => String(item.props.accessibilityLabel));
+            expect(menu).toContain(t('common.remove'));
+            expect(menu).not.toContain(t('session.pendingMessages.actions.edit'));
+            await screen.unmount();
+        });
+
+        it.each([
+            // Every message the App sends waits with a host request of its own, so that alone proves nothing.
+            ['another person in the App', 'ui', 'web', 'guest-message'],
+            ['an Embed visitor through an Action', null, 'web', 'guest-message'],
+            ['an Agent through the Session send Action', null, 'cli', 'action-request:11111111-1111-4111-8111-111111111111'],
+        ] as const)('keeps the words of a waiting message with a worker card that %s sent', async (_name, surface, sentFrom, localId) => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const update: WorkerUpdateV1 = { v: 1, workerKind: 'workflow_run', workerId: 'invented', ownerState: 'succeeded', wake: 'finished',
+                headline: 'Workflow succeeded', result: 'All checks passed.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'invented' } };
+            const text = 'Please delete the old backups.';
+            const screen = await renderHeld(vi.fn(async () => true), { text, localId, rawRecord: buildProtectedSessionInputTextRecordV1({ text,
+                meta: { sentFrom, happier: { kind: 'worker_update.v1', payload: update } }, admission: buildTrustedHostSessionInputAdmissionV1(surface) }) });
+            const shown = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+            expect(screen.findHostByTestId('worker-update:invented')).toBeNull();
+            expect(shown).toContain(text);
+            expect(shown).not.toContain('All checks passed.');
+            expect(screen.findHostByTestId('pendingMessages.bubble:pending-held')).not.toBeNull();
             await screen.unmount();
         });
 

@@ -17,6 +17,7 @@ import {
     type MessageStructuredReferences,
 } from './references/messageStructuredReferences';
 import { readApprovalResultReceiptText } from './references/approvalResultInput';
+import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import { readInvestigationText } from '@/components/inbox/investigation/investigationText';
 
 export type UserTextMessageDisplayOptions = Readonly<{
@@ -97,6 +98,8 @@ export function prepareUserTextMessageBody(
     if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
     const managerNotice = readManagerNoticeDisplayText(message.localId);
     if (managerNotice !== null) return { text: managerNotice, isVoiceAgentTurn };
+    const workerUpdate = readWorkerUpdateInput(message);
+    if (workerUpdate !== null) return { text: workerUpdate.result ?? workerUpdate.headline, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
     const approvalReceipt = readApprovalResultReceiptText(message, presentDeclineReason);
     if (approvalReceipt !== null) return { text: approvalReceipt, isVoiceAgentTurn };

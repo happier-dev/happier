@@ -25,6 +25,8 @@ import {
     DeclarativeStructuredMessageRenderer,
     type StructuredMessageActionSelection,
 } from './DeclarativeStructuredMessageRenderer';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import { readMessageHappierMetaEnvelope } from './happierMetaEnvelope';
 import { projectReviewToolMessage } from '@/components/sessions/reviews/messages/projectReviewToolMessage';
 import type { StructuredMessageRendererParams } from './structuredMessageRegistry';
@@ -82,6 +84,8 @@ function resolveStructuredMessagePresentation(message: Message, debugInformation
     if (isUnavailableStructuredTranscriptRecord(message, debugInformationEnabled)) return { kind: 'unavailable' as const };
     const envelope = readMessageHappierMetaEnvelope(message);
     if (!envelope || NON_STRUCTURED_HAPPIER_META_KINDS.has(envelope.kind)) return null;
+    // Only the host's own input is a worker's return; a message that merely says so stays its sender's.
+    if (envelope.kind === WORKER_UPDATE_META_KIND_V1 && (message.kind !== 'user-text' || !readWorkerUpdateInput(message))) return null;
     const entry = findBuiltInStructuredMessageEntry(envelope.kind);
     if (!entry) return { kind: 'unavailable' as const };
     const parsed = entry.schema.safeParse(envelope.payload);

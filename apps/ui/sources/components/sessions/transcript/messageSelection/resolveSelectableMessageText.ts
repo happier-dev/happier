@@ -3,6 +3,7 @@ import type { Message } from "@happier-dev/session-core/messages";
 import { readStreamSegmentMetaV1 } from "@happier-dev/session-core/reducer";
 
 import type { TranscriptSelectableMessageText } from './_types';
+import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 
 export { stripLegacyAttachmentsBlock, unwrapLegacyThinkingWrapper } from '../messageDisplayText';
 
@@ -29,7 +30,7 @@ export function resolveSelectableMessageText(input: {
     const { message } = input;
 
     if (message.kind === 'user-text') {
-        const text = input.isStructuredOnly && !message.admittedReactionWake
+        const text = input.isStructuredOnly && !message.admittedReactionWake && !readWorkerUpdateInput(message)
             ? readableMessageText(message.text, message.meta)
             : prepareTranscriptMessageBody(message, input).text;
         if (text == null) return null;

@@ -8,7 +8,8 @@ import { FileReviewNoteLine, projectFileReviewNoteText } from '@/components/sess
 
 import { ReviewCommentsMessageCard, projectReviewCommentsFindText } from '@/components/sessions/reviews/messages/ReviewCommentsMessageCard';
 import type { ExecutionRunCompletionV1 } from '@happier-dev/protocol/execution/runs/completionInputV1';
-import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WorkerUpdateV1Schema, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { ParticipantMessageV1Schema } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { SessionSummaryShardV1Schema } from '@happier-dev/protocol/messages/structured/sessionSummaryShardV1';
 import { SessionSynopsisV1Schema } from '@happier-dev/protocol/messages/structured/sessionSynopsisV1';
@@ -49,6 +50,7 @@ export type StructuredMessageKind =
     | 'plan_output.v1'
     | 'delegate_output.v1'
     | 'execution_run_completion.v1'
+    | typeof WORKER_UPDATE_META_KIND_V1
     | 'voice_agent_turn.v1'
     | 'conversation_turn.v1'
     | 'session_synopsis.v1'
@@ -224,6 +226,13 @@ const structuredMessageRegistryEntries: readonly (StructuredMessageRegistryEntry
         // Retained 0.2 rows have no effective-engine fact; do not infer one from the current lead.
         render: (payload, params) => <WorkerUpdateCard update={legacyCompletionUpdate(payload, params.sessionId)} serverId={params.serverId} navigationEnabled={params.interaction.permissionDisabledReason !== 'public'} />,
         projectFindText: (payload, params) => projectWorkerUpdateFindText(legacyCompletionUpdate(payload, params.sessionId ?? ''), { canInspect: payload.canInspect && params.canNavigate === true }),
+    },
+    {
+        // What an Agent's Session, Workflow or Run brought back, on the input that wakes the Agent with it.
+        kind: WORKER_UPDATE_META_KIND_V1,
+        schema: WorkerUpdateV1Schema,
+        render: (payload, params) => <WorkerUpdateCard update={payload} serverId={params.serverId} at={params.message.createdAt} navigationEnabled={params.interaction.permissionDisabledReason !== 'public'} />,
+        projectFindText: (payload, params) => projectWorkerUpdateFindText(payload, { at: params.message.createdAt, canInspect: payload.canInspect && params.canNavigate === true }),
     },
     {
         ...STRUCTURED_TOOL_RESULT_CARDS.scmDiffSummary,

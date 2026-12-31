@@ -229,6 +229,8 @@ describe('session input admission metadata', () => {
     const attachment = { happier: { kind: 'attachments.v1', payload: { attachments: [] } } };
     expect(withParticipantRecipientV1(comments, recipient)).toEqual(comments);
     expect(withParticipantRecipientV1(attachment, recipient)).toEqual(attachment);
+    const workerUpdate = { happier: { kind: 'worker_update.v1', payload: { v: 1 } } };
+    expect(withParticipantRecipientV1(workerUpdate, recipient)).toEqual(workerUpdate);
     expect(() => withParticipantRecipientV1(comments, { kind: 'agent_team_member', teamId: 'team', memberId: 'member' })).toThrow();
     expect(() => withParticipantRecipientV1({ happier: { kind: 'unsupported.v1' } }, recipient)).toThrow();
   });

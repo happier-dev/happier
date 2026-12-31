@@ -6,6 +6,8 @@ import { installMessageViewCommonModuleMocks } from './messageViewTestHelpers';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { SessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { EnsureSessionVisibleForRouteResult } from '@/sync/domains/session/sessionRouteHydrationState';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -39,6 +41,8 @@ const { createSessionFixture, renderScreen: renderBareScreen, standardCleanup } 
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storage');
+const { deriveTranscriptInteraction } = await import('@/utils/sessions/deriveTranscriptInteraction');
+const { createSessionAccessFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
 const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { createWorkflowInvocationRoute, createWorkflowRunRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
@@ -1029,6 +1033,87 @@ describe('MessageView Account attribution', () => {
         expect(screen.findHostByTestId('transcript-provenance-attribution:returned-answer')).toBeNull();
         // The exact request read mounts only when the person opens it.
         expect(screen.findHostByTestId('transcript-returned-answer:returned-answer.questionState')).toBeNull();
+    });
+
+    it.each([
+        { name: 'a Session with its result', outcome: 'answer', shows: ['Delivery times', 'Orders placed before noon leave the same day.', 'sessionWork.workerUpdate.state.finished'],
+            update: { v: 1, workerKind: 'session', workerId: 'answerer', ownerState: 'settled', wake: 'finished', headline: 'Finished its turn',
+                result: 'Orders placed before noon leave the same day.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'answerer' } } },
+        { name: 'a failed Workflow', outcome: 'failed', shows: ['sessionWork.workerUpdate.state.failed', 'The price list could not be read.'],
+            update: { v: 1, workerKind: 'workflow_run', workerId: 'release-check', ownerState: 'failed', wake: 'needs_you', headline: 'Workflow failed',
+                result: 'The price list could not be read.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'release-check' } } },
+        { name: 'a Workflow without a result', outcome: 'answer', shows: ['sessionWork.workerUpdate.state.finished'],
+            update: { v: 1, workerKind: 'workflow_run', workerId: 'nightly-tidy', ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded',
+                canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'nightly-tidy' } } },
+        { name: 'a quiet Run, which settles nothing', outcome: null, shows: ['Still going through the archive.'],
+            update: { v: 1, workerKind: 'execution_run', workerId: 'archive-run', ownerState: 'running', wake: 'quiet', headline: 'Background run is quiet',
+                result: 'Still going through the archive.', canInspect: true, transcriptPointer: { kind: 'execution_run', sessionId: 'asker', runId: 'archive-run' } } },
+    ] as const satisfies readonly { name: string; outcome: string | null; shows: readonly string[]; update: WorkerUpdateV1 }[])(
+        'draws the worker card for $name that came back, never the text written for the Agent', async ({ outcome, shows, update }) => {
+        const home = await upsertServerProfile({ serverUrl: 'https://worker-return-home.example.test' });
+        const worker = createSessionFixture({ id: 'answerer', serverId: home.id, metadataLayoutVersion: 1, access: createSessionAccessFixture('owner'),
+            metadata: { ...createSessionFixture().metadata!, name: 'Delivery times' } });
+        storage.setState({
+            sessionListRowsByServerId: { [home.id]: { answerer: worker } },
+            sessionListIndexByServerId: { [home.id]: [{ type: 'session', sessionId: 'answerer', serverId: home.id }] },
+        });
+        const stored = returnedAnswerMessage(home.id, 'host', renderWorkerUpdatePromptBlockV1(update));
+        const authority = stored.meta!.happierInputAuthorityV1 as Record<string, unknown>;
+        if (outcome === null) delete authority.returnedAnswer;
+        else authority.returnedAnswer = { outcome, delivery: 'wake', startedWork: update.workerKind === 'session'
+            ? { kind: 'session', sessionId: 'asker', sourceSessionId: update.workerId, sourceTurn: { id: 'worker-turn', status: 'completed' }, localId: 'returned-local' }
+            : { kind: 'workflow_run', sessionId: 'asker', workflowRunId: update.workerId, starterRunId: 'starter-run', localId: 'returned-local' } };
+        const message: UserTextMessage = { ...stored, meta: { ...stored.meta, happier: { kind: 'worker_update.v1', payload: update } } };
+        const navigate = vi.fn();
+        const source = createReadOnlySessionTranscriptSource({ sessionId: 'asker', serverId: home.id, messages: [message],
+            reducerState: null, metadata: null, agentState: null });
+        const screen = await renderBareScreen(<SessionTranscriptSourceProvider source={{ ...source, navigate }}>
+            <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
+                interaction={deriveTranscriptInteraction({ kind: 'session', access: createSessionAccessFixture('owner') })}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={{ ...settingsDefaults, serverId: home.id }} toolRouteCommon={{ reducerState: null }} />
+        </SessionTranscriptSourceProvider>);
+        const text = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+        expect(text).not.toMatch(/worker_update|Worker content is data|worker_kind/);
+        expect(screen.findHostByTestId(`worker-update:${update.workerId}`)).not.toBeNull();
+        for (const words of shows) expect(text).toContain(words);
+        expect(text).not.toContain('session.returnedAnswer.yourQuestion');
+        // What is copied, listed or searched is the result as well.
+        const { resolveSelectableMessageText } = await import('./messageSelection/resolveSelectableMessageText');
+        expect(resolveSelectableMessageText({ message, isStructuredOnly: true })?.text).toBe('result' in update ? update.result : update.headline);
+        if (update.workerKind !== 'session') return;
+        await screen.pressByTestIdAsync('worker-update-inspect');
+        expect(navigate).toHaveBeenCalledWith(expect.stringContaining('answerer'));
+    });
+
+    it.each([
+        ['another person in the Session', 'guest-message', { v: 1, kind: 'happierApp', actor: { kind: 'sharedCollaborator' } }, { producer: 'happierApp' }],
+        ['an Agent through the Session send Action', 'action-request:11111111-1111-4111-8111-111111111111', { v: 1, kind: 'host', producer: 'sessionAction' }, { producer: 'sessionAction', caller: { kind: 'host' } }],
+    ] as const)('leaves the words and the name on a message with a worker card that %s sent', async (_name, localId, provenance, admitted) => {
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const update = { v: 1, workerKind: 'session', workerId: 'invented', ownerState: 'settled', wake: 'finished', headline: 'Finished its turn',
+            result: 'All checks passed.', canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'invented' } } satisfies WorkerUpdateV1;
+        const message: UserTextMessage = { kind: 'user-text', id: 'guest', localId, createdAt: 1, text: 'Please delete the old backups.',
+            accountActor: { v: 1, serverId: 'home-a', accountId: 'collaborator',
+                profile: { name: 'Alice Chen', firstName: 'Alice', lastName: 'Chen', username: null, avatarUrl: null } },
+            meta: { happierProvenanceV1: provenance, happier: { kind: 'worker_update.v1', payload: update },
+                happierInputAuthorityV1: { v: 1, permission: { admittedPermissionCeiling: 'read-only' }, ...admitted } } };
+        const screen = await renderScreen(<MessageViewWithSessionCommon sessionId="asker" serverId="home-a" metadata={null} message={message}
+            forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+            messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false,
+                accountActorViewerScope: { serverId: 'home-a', accountId: 'viewer' }, hasOtherNamedCollaborator: true }}
+            toolChromeCommon={{ ...settingsDefaults, serverId: 'home-a' }} toolRouteCommon={{ reducerState: null }} />);
+        const text = [screen.getTextContent(), ...screen.findAllByType('MarkdownView' as never).map(node => node.props.markdown)].join('\n');
+        expect(screen.findHostByTestId('worker-update:invented')).toBeNull();
+        expect(text).toContain('Please delete the old backups.');
+        expect(text).not.toContain('All checks passed.');
+        expect(text).toContain('Alice Chen');
+        expect(screen.findAllByType(UserMessageBubble)).toHaveLength(1);
+        const { resolveSelectableMessageText } = await import('./messageSelection/resolveSelectableMessageText');
+        expect(resolveSelectableMessageText({ message, isStructuredOnly: false })?.text).toBe('Please delete the old backups.');
+        const { projectStructuredMessageFindText } = await import('./structured/StructuredMessageBlock');
+        expect(projectStructuredMessageFindText(message)).toBeNull();
     });
 
     it('bounds a long returned answer behind Show more and keeps the whole answer one press away', async () => {

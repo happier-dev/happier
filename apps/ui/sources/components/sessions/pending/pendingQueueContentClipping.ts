@@ -125,11 +125,11 @@ export function clampsPendingMessageLines(presentation: PendingQueueMessagePrese
 }
 
 export function shouldClipPendingMessageText(
-    row: Pick<PendingMessagePresentation, 'isHostInput' | 'quotedAnswer' | 'visualState'>,
+    row: Pick<PendingMessagePresentation, 'isHostInput' | 'quotedAnswer' | 'workerUpdate' | 'visualState'>,
     index: number,
     text: string,
 ): boolean {
-    return !row.isHostInput && !row.quotedAnswer
+    return !row.isHostInput && !row.quotedAnswer && !row.workerUpdate
         // A message that wasn't sent folds also at the head: its reason and step stay in view under it.
         && (clampsPendingMessageLines(resolvePendingQueueMessagePresentation(index)) || pendingMessageNeedsPerson(row.visualState))
         && text.trim().length >= PENDING_MESSAGE_COLLAPSE_THRESHOLD_CHARS;

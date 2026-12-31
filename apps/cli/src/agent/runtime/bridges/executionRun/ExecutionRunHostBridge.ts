@@ -94,6 +94,7 @@ import {
 import { executionRunPermissionIntentV1, executionRunPermissionModeFromSessionModeV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { isVerifiedRunPersonInput, resolveWorkerReportHold } from '@/session/services/transcript/typedSender';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1, renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { isSessionProviderInputOutcomeTerminal, type DurableProviderInputAcceptanceV1, type SessionProviderInputOutcome } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -4708,6 +4709,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const result = await enqueue({
       localId: input.localId,
       text: renderWorkerUpdatePromptBlockV1(input.update),
+      meta: { happier: { kind: WORKER_UPDATE_META_KIND_V1, payload: input.update } },
       ...(runId ? { recipient: { kind: 'execution_run' as const, runId } } : {}),
       requestedAction,
       inputAdmission: returnedAnswer ? {

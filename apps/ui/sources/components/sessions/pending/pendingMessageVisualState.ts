@@ -25,6 +25,7 @@ import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/mess
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
 import { readPendingReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import { readWorkerUpdateInput } from '@/sync/domains/session/input/workerUpdateInput';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
@@ -168,6 +169,8 @@ export type PendingMessageContentPresentation = Readonly<{
     returnedAnswer: boolean;
     /** Another Session's answer: drawn as the quote it stays after delivery. The person's own answer keeps their bubble. */
     quotedAnswer: SessionInputReturnedAnswerV1 | null;
+    /** What a worker of the Agent brought back: drawn as the card it stays after delivery. */
+    workerUpdate: boolean;
     /** An Agent wrote it into this Session: an ordinary message whose byline names that Account's Agent. */
     sentByAgent: boolean;
 }>;
@@ -225,16 +228,18 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const answer = readPendingReturnedAnswer(message);
     const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
     const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
+    const workerUpdate = contentOpen && readWorkerUpdateInput({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake !== undefined || approvalResult
-            || (contentOpen && !quotedAnswer && isHostWrittenInput({ localId: message.localId, meta: message.rawRecord?.meta }, message.pendingHostFollowInput)),
+            || (contentOpen && !quotedAnswer && !workerUpdate && isHostWrittenInput({ localId: message.localId, meta: message.rawRecord?.meta }, message.pendingHostFollowInput)),
         sentByAgent,
         approvalResult,
-        returnedAnswer: answer?.outcome === 'answer' || quotedAnswer !== null,
+        returnedAnswer: answer?.outcome === 'answer' || quotedAnswer !== null || workerUpdate,
         quotedAnswer,
+        workerUpdate,
         reactionWake,
         hostOnboarding,
         followInput,

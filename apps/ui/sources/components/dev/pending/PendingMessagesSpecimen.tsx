@@ -15,6 +15,9 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { WORKER_UPDATE_META_KIND_V1 } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import {
   storage,
   useActiveServerAccountScope,
@@ -29,13 +32,13 @@ import type {
  * `queued`: two waiting messages. `held`: queued behind a withdrawn Machine grant. `stopped`: a person stopped
  * the Session and its message waits (menu: the way forward, then Remove). `notSent`: a message the Session refused
  * (a reset Team model connection). `blocked`: a message the Agent couldn't take now. `behindBlocked`: a message that waits behind one whose delivery is unclear. `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
- * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
+ * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `workerReturn` / `workerFailed` / `workerSilent`: a started Session or Workflow came back, with a result, failed, or without one. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
  * `signInNeeded` / `signInNeededTwice`: the Session needs its account signed in again, with the Session's step under the message; `longBlocked`: a long message folded so its step stays in view.
  * `collecting`: messages from other Sessions wait two minutes for a resting Session.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'firstRefused', 'firstUnknown', 'answer', 'approvalResult',
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'behindBlocked', 'signInNeeded', 'signInNeededTwice', 'longBlocked', 'firstRefused', 'firstUnknown', 'answer', 'workerReturn', 'workerFailed', 'workerSilent', 'approvalResult',
   'collecting', 'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
@@ -96,6 +99,22 @@ const ANSWER: readonly PendingMessage[] = [{
     [SESSION_INPUT_REQUEST_META_KEY]: { ...ANSWER_ADMISSION.request, returnedAnswer: { requestSessionId: 'dev-reviewer',
       requestLocalId: 'dev-question', outcome: 'answer', delivery: 'next_turn', senderSessionId: 'dev-reviewer' } } } },
 } as PendingMessage];
+
+const workerReturn = (update: WorkerUpdateV1): readonly PendingMessage[] => [{
+  ...queuedMessage(`dev-worker-${update.workerId}`, renderWorkerUpdatePromptBlockV1(update), Date.now() - 60_000),
+  rawRecord: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: ANSWER_ADMISSION.provenance,
+    [SESSION_INPUT_REQUEST_META_KEY]: ANSWER_ADMISSION.request,
+    happier: { kind: WORKER_UPDATE_META_KIND_V1, payload: update } } },
+} as PendingMessage];
+const WORKER_RETURNS = {
+  workerReturn: { v: 1, workerKind: 'session', workerId: 'delivery-times', ownerState: 'settled', wake: 'finished', headline: 'Delivery times',
+    result: 'Orders placed before noon leave the same day.\n\n- **Vienna:** one day\n- **Everywhere else:** two to three days\n\nThe shop page still says five days. I changed nothing there.',
+    engine: { agentId: 'claude' }, canInspect: true, transcriptPointer: { kind: 'session', sessionId: 'delivery-times' } },
+  workerFailed: { v: 1, workerKind: 'workflow_run', workerId: 'release-check', ownerState: 'failed', wake: 'needs_you', headline: 'Workflow failed',
+    result: 'The price list could not be read.', canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'release-check' } },
+  workerSilent: { v: 1, workerKind: 'workflow_run', workerId: 'nightly-tidy', ownerState: 'succeeded', wake: 'finished', headline: 'Workflow succeeded',
+    canInspect: true, transcriptPointer: { kind: 'workflow_run', runId: 'nightly-tidy' } },
+} satisfies Record<string, WorkerUpdateV1>;
 
 const APPROVAL_RESULT: readonly PendingMessage[] = [{
   ...queuedMessage('dev-approval-result', JSON.stringify({ actionId: 'machines.list', status: 'executed',
@@ -171,6 +190,7 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'signInNeededTwice') return SIGN_IN_NEEDED;
   if (scene === 'longBlocked') return LONG_BLOCKED;
   if (scene === 'answer') return ANSWER;
+  if (scene === 'workerReturn' || scene === 'workerFailed' || scene === 'workerSilent') return workerReturn(WORKER_RETURNS[scene]);
   if (scene === 'collecting') return COLLECTING;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
   if (scene === 'firstRefused') return firstMessage({ state: 'failed', draftId: null,

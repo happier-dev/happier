@@ -15,6 +15,7 @@ import {
   readProtectedPendingInputAdmission,
   settleSessionInputRequestV1,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveStartedSessionTurnReturnLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -157,6 +158,10 @@ it.each(['requester', 'lowered requester', 'other requester', 'stopped', 'stoppe
         if (pending?.content.t !== 'plain') throw new Error('Expected the Session Pending return');
         // Replay the Home boundary's stored content and authenticated receipt through the Session host's admission reader.
         const inputAdmissionReceipt = { v: 1, issuer: 'authenticatedMachine', startedWorkReturn: pending.startedWorkReturn };
+        // The Agent reads the same prompt text as before; the person's card reads the update beside it.
+        const update = { ...offer.update, meantFor: offer.starter };
+        expect(pending.content.v).toMatchObject({ content: { type: 'text', text: renderWorkerUpdatePromptBlockV1(update) },
+          meta: { happier: { kind: 'worker_update.v1', payload: update } } });
         const input = readProtectedPendingInputAdmission((pending.content.v as { meta?: unknown }).meta, inputAdmissionReceipt);
         if (input?.request.v !== 1) throw new Error('Expected a trusted Session input request');
         const authority = settleSessionInputRequestV1({ request: input.request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default' });
