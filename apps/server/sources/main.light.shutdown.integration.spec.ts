@@ -44,7 +44,7 @@ it.skipIf(process.platform === 'win32')('flushes a CPU profile when Stack stops 
         HAPPIER_SERVER_LOG_FORMAT: 'json',
     };
     const child = spawn(process.execPath, [
-        '--cpu-prof', `--cpu-prof-dir=${scratch}`, '--cpu-prof-interval=10000', '--disable-sigusr1',
+        '--conditions=happier-source', '--cpu-prof', `--cpu-prof-dir=${scratch}`, '--cpu-prof-interval=10000', '--disable-sigusr1',
         '--require', preload, '--import', require.resolve('tsx/esm'), join(serverDir, 'sources/main.light.ts'),
     ], { cwd: serverDir, env, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
