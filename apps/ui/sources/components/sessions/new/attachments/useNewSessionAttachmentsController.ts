@@ -38,6 +38,7 @@ import type { AttachmentDraft } from '@/components/sessions/attachments/attachme
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { attachRecoverableAttachmentDrafts } from '@/components/sessions/attachments/recoverableAttachmentDrafts';
 import { useWorkspaceReviewCommentDraftHandlers } from '@/components/workspaces/files/details/workspaceFileDetails/useWorkspaceReviewCommentDraftHandlers';
+import { assertAttachmentDraftSourcesAvailable, selectComposerAttachmentDrafts } from '@/components/sessions/attachments/attachmentDraftModel';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { insertComposerAttachmentReferences, removeMountedComposerAttachmentReferences } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -184,6 +185,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         : getActiveServerAccountScope();
     const removedFlowRef = React.useRef<string | null>(null);
     const attachmentDraftManager = useAttachmentDraftManager({
+        references: params.composerDocument?.structuredInputMentions,
         pictureEditAddress: () => {
             const document = params.composerDocument;
             const scope = draftScope;
@@ -198,7 +200,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             const document = params.composerDocument;
             const scope = draftScope;
             if (!document?.isCurrent() || !scope) return;
-            insertComposerAttachmentReferences({ ref: document.ref, scope, items: drafts.map(draft => ({ draft })) });
+            return insertComposerAttachmentReferences({ ref: document.ref, scope, items: drafts.map(draft => ({ draft })) }).status === 'applied';
         },
         onRemoveDraft: (attachmentId) => {
             const document = params.composerDocument;
@@ -353,10 +355,11 @@ export function useNewSessionAttachmentsController(params: Readonly<{
     const latestParamsRef = React.useRef(params);
     latestParamsRef.current = params;
     const handleSend = React.useCallback((options?: NewSessionAgentInputSendOptions) => {
+        const readStagedDrafts = () => selectComposerAttachmentDrafts(getDraftsSnapshot(), params.composerDocument?.structuredInputMentions);
         const automation = params.automationSubmit;
         if (automation) {
             if (automation.disabled || automation.pending) return;
-            const hasStagedAttachments = getDraftsSnapshot().length > 0 || hasReviewCommentDrafts;
+            const hasStagedAttachments = readStagedDrafts().length > 0 || hasReviewCommentDrafts;
             blurActiveElementOnWeb();
             deferOnWeb(() => {
                 if (latestParamsRef.current.automationSubmit?.submit !== automation.submit) return;
@@ -371,8 +374,8 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             params.requestMachineForSend();
             return;
         }
-        if ((!homePicturesAvailable && params.textOnlyReason && (getDraftsSnapshot().length > 0 || hasReviewCommentDrafts))
-            || (params.hostedByHome && !attachmentsUploadsEnabled && getDraftsSnapshot().length > 0)) {
+        if ((!homePicturesAvailable && params.textOnlyReason && (readStagedDrafts().length > 0 || hasReviewCommentDrafts))
+            || (params.hostedByHome && !attachmentsUploadsEnabled && readStagedDrafts().length > 0)) {
             Modal.alert(t('common.error'), params.textOnlyReason ?? t('files.transfers.uploadUnavailable'));
             return;
         }
@@ -398,7 +401,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         const templateSnapshotAtPress = params.firstMessageRequiresSession
             ? documentAtPress?.captureSubmissionSnapshot(options?.inputTextOverride)
             : undefined;
-        const draftSnapshot = await attachmentDraftManager.prepareDraftsForSubmit();
+        const loadedDrafts = await attachmentDraftManager.loadDraftsForSubmit();
         const latest = latestParamsRef.current;
         const composerDocument = documentAtPress ? latest.composerDocument : undefined;
         // Preparation can yield while the plugin projection refreshes. Borrow
@@ -413,6 +416,15 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             if (documentAtPress.isCurrent()) showComposerSubmissionUnavailable('document_changed');
             return;
         }
+        const composerSnapshot = composerDocument && (params.firstMessageRequiresSession
+            ? templateSnapshotAtPress
+            : composerDocument.captureSubmissionSnapshot(options?.inputTextOverride));
+        if (composerDocument && (!composerSnapshot || composerSnapshot.ref.kind !== 'newSession')) {
+            showComposerSubmissionUnavailable('snapshot_unavailable');
+            return;
+        }
+        const draftSnapshot = selectComposerAttachmentDrafts(loadedDrafts, composerSnapshot?.references);
+        assertAttachmentDraftSourcesAvailable(draftSnapshot);
         const hasAttachments = attachmentsUploadsEnabled && draftSnapshot.length > 0;
         // One freeze at Send for both launch targets. The ordinary Machine path
         // still settles while this owner is mounted and rebuilds from the live
@@ -648,17 +660,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
             });
         };
 
-        if (composerDocument) {
-            const composerSnapshot = params.firstMessageRequiresSession
-                ? templateSnapshotAtPress
-                : composerDocument.captureSubmissionSnapshot(options?.inputTextOverride);
-            if (!composerSnapshot || composerSnapshot.ref.kind !== 'newSession') {
-                // A mounted Composer document is the submission snapshot owner.
-                // Do not fall back to the legacy create path when its exact
-                // document has already become unavailable.
-                showComposerSubmissionUnavailable('snapshot_unavailable');
-                return;
-            }
+        if (composerDocument && composerSnapshot?.ref.kind === 'newSession') {
             let replayedStart = false;
             const submissionOwner = params.firstMessageRequiresSession && documentAtPress ? documentAtPress : composerDocument;
             await submitComposerSnapshot({
@@ -742,7 +744,7 @@ export function useNewSessionAttachmentsController(params: Readonly<{
         discoverableReviewCommentsScope,
         getDraftsSnapshot,
         attachmentDraftManager.retainDraftsForSubmit,
-        attachmentDraftManager.prepareDraftsForSubmit,
+        attachmentDraftManager.loadDraftsForSubmit,
         hasReviewCommentDrafts,
         homePicturesAvailable,
         includedReviewCommentDrafts,

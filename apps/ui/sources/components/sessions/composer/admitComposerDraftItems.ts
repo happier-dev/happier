@@ -42,8 +42,8 @@ export function admitComposerDraftItems(input: ComposerDraftAppendContent):
         : { drafts: [], skippedOversizeCount: 0 };
     if (admission.skippedOversizeCount > 0) return { status: 'invalidOperation', operationIndex: 0, reason: 'attachment_too_large' };
     let admittedIndex = 0;
-    const drafts = input.items.flatMap(item => item.kind === 'text' ? []
-        : [item.draft ? item.draft : admission.drafts[admittedIndex++]!]);
+    const drafts: AttachmentDraft[] = input.items.flatMap(item => item.kind === 'text' ? []
+        : [{ ...(item.draft ?? admission.drafts[admittedIndex++]!), inline: true as const }]);
     if (input.windowText) drafts.push(admission.drafts[admittedIndex]!);
     let draftIndex = 0;
     const items: ComposerAttachmentInsertionItem[] = input.items.map(item => item.kind === 'text'

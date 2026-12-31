@@ -2,12 +2,16 @@ import type { AttachmentUploadSource } from '@/sync/domains/attachments/attachme
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import type { AttachmentTargetUploadedDraftCheckpoint } from './uploadAttachmentDraftsToSession';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
+import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { parseMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 export type AttachmentDraftStatus = 'pending' | 'uploading' | 'uploaded' | 'error';
 
 export type AttachmentDraft = Readonly<{
     id: string;
     source: AttachmentUploadSource;
+    /** A local source whose attachment is authored by a chip in the composer document. */
+    inline?: true;
     /** Changes when the source bytes are replaced within the same picked occurrence. */
     sourceRevision?: string;
     /** Editable marks are local to this attachment occurrence, until Send or reload. */
@@ -27,6 +31,28 @@ export type AttachmentDraft = Readonly<{
     /** Exact cross-Session upload checkpoints; ordinary uploadedPath remains source-scoped. */
     targetUploadedCheckpoints?: readonly AttachmentTargetUploadedDraftCheckpoint[];
 }>;
+
+export type ComposerAttachmentReference = Readonly<{ ref?: string }>;
+
+export function readComposerAttachmentReferenceIds(references: readonly ComposerAttachmentReference[]): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const reference of references) {
+        const identity = reference.ref && parseMentionRefV1(reference.ref);
+        if (identity && identity.scheme === INLINE_REFERENCE_ATTACHMENT_SCHEME_V1) ids.add(identity.opaque);
+    }
+    return ids;
+}
+
+/** Raw custody survives draft replacement. Only the captured document can send an inline source. */
+export function selectComposerAttachmentDrafts(
+    drafts: readonly AttachmentDraft[],
+    references?: readonly ComposerAttachmentReference[],
+): readonly AttachmentDraft[] {
+    if (!references || !drafts.some(draft => draft.inline)) return drafts;
+    const ids = readComposerAttachmentReferenceIds(references);
+    const selected = drafts.filter(draft => !draft.inline || ids.has(draft.id));
+    return selected.length === drafts.length ? drafts : selected;
+}
 
 export function readAttachmentDraftSourceId(draft: AttachmentDraft): string {
     return draft.sourceRevision ?? draft.id;

@@ -69,6 +69,7 @@ import {
     type SessionAttachmentDraftScope,
 } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import { useNewSessionDockBlocksComposerFocus } from '@/components/sessions/new/navigation/newSessionEntry';
+import { selectComposerAttachmentDrafts } from '@/components/sessions/attachments/attachmentDraftModel';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { moveAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
@@ -519,7 +520,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         () => retainTransferDrafts && transferDraftScope ? readSessionAttachmentDrafts(transferDraftScope) : [],
         [retainTransferDrafts, transferDraftScope],
     );
+    const document = readParticipantDocument();
     const transferDraftManager = useAttachmentDraftManager({
+        references: document.mentions,
         pictureEditAddress: () => composerAccountLifetime?.isCurrent()
             ? { scope: composerAccountLifetime.scope, ref: composerRef } : null,
         enabled: attachmentsUploadsEnabled,
@@ -530,8 +533,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             sessionTarget: { ...composerAccountLifetime.scope, sessionId: props.sessionId }, config: attachmentsUploadConfig } } : {}),
         onPickedDrafts: (drafts) => {
             if (!composerAccountLifetime?.isCurrent()) return;
-            insertComposerAttachmentReferences({ ref: composerRef,
-                scope: composerAccountLifetime.scope, items: drafts.map(draft => ({ draft })) });
+            return insertComposerAttachmentReferences({ ref: composerRef,
+                scope: composerAccountLifetime.scope, items: drafts.map(draft => ({ draft })) }).status === 'applied';
         },
         onRemoveDraft: (attachmentId) => {
             if (!composerAccountLifetime?.isCurrent()) return;
@@ -730,7 +733,6 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         });
     }, [composerRef]);
 
-    const document = readParticipantDocument();
     const composerAttachmentViews = React.useMemo(() => document.attachments.map((attachment) => (
         composerAttachmentDraftToView(attachment, {
             entriesById: participantComposerAttachmentEntriesById,
@@ -769,8 +771,9 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         const preserveDraft = sendOptions?.preserveDraft === true;
         const currentDocument = readParticipantDocument();
         const typedText = sendOptions?.inputTextOverride ?? currentDocument.text;
+        const hasTransferAttachments = selectComposerAttachmentDrafts(transferDraftManager.getDraftsSnapshot(), currentDocument.mentions).length > 0;
         const liveComposerText = props.emptyInputText && !preserveDraft && !typedText.trim()
-            && currentDocument.attachments.length === 0 && !transferDraftManager.hasSendableAttachments
+            && currentDocument.attachments.length === 0 && !hasTransferAttachments
             ? props.emptyInputText : typedText;
         if (!preserveDraft && liveComposerText !== currentDocument.text) {
             updateParticipantComposerDocument({
@@ -799,7 +802,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             )),
         } : currentSnapshot;
         if (props.recipient && props.recipient.kind !== 'execution_run'
-            && (snapshot.attachments.length > 0 || !preserveDraft && transferDraftManager.hasSendableAttachments
+            && (snapshot.attachments.length > 0 || !preserveDraft && hasTransferAttachments
                 || hasUnsupportedParticipantTeamMessageContentV1(sendOptions?.structuredInputMetaOverrides))) {
             Modal.alert(t('common.error'), t('session.participants.unsupportedAttachmentsOrReviewComments'));
             return;
@@ -814,7 +817,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
             ? firstInput : null;
         const releaseAttachmentDrafts = preserveDraft ? undefined : transferDraftManager.retainDraftsForSubmit();
         // A detached Run has no Session upload drafts. Hold its captured text before yielding to another send.
-        const submittedTransferDrafts = preserveDraft || detachedRunComposer ? [] : await transferDraftManager.prepareDraftsForSubmit().catch(error => {
+        const submittedTransferDrafts = preserveDraft || detachedRunComposer ? [] : await transferDraftManager.prepareDraftsForSubmit(snapshot.references).catch(error => {
             releaseAttachmentDrafts?.();
             throw error;
         });
@@ -1096,7 +1099,8 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                         // Only the original input can retry under this id. A merged draft is a new send.
                         if (restored && draftIdentity.pendingLocalId === null
                             && !current.text.trim() && current.attachments.length === 0
-                            && transferDraftManager.getDraftsSnapshot().every(draft => submittedTransferDraftIds.has(draft.id))) {
+                            && selectComposerAttachmentDrafts(transferDraftManager.getDraftsSnapshot(), current.mentions)
+                                .every(draft => submittedTransferDraftIds.has(draft.id))) {
                             draftIdentity.pendingLocalId = submissionLocalId;
                             if (detachedRunComposer && props.executionRunRequestedAction) {
                                 props.onExecutionRunRequestedActionRestored?.(props.executionRunRequestedAction);
@@ -1152,7 +1156,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         refuseUnreachableRecipient,
         transferDraftManager.applyDraftPatch,
         transferDraftManager.getDraftsSnapshot,
-        transferDraftManager.hasSendableAttachments,
+        transferDraftManager.prepareDraftsForSubmit,
         transferDraftManager.removeSubmittedDrafts,
         transferDraftManager.replaceDrafts,
         updateParticipantComposerDocument,

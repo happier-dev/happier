@@ -520,6 +520,72 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
+    it('sends a tray-only first-turn file after a synced draft drops an earlier attachment chip', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const promptStore = createNewSessionPromptStore('');
+        const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
+        const canSubmitRef = { current: true };
+        const hook = await renderHook(() => {
+            const document = useNewSessionComposerDocument({
+                promptStore, persistedAttachments: [], composerAttachmentEntriesById: {},
+                scopeKey: 'server-a/account-a', canSubmitRef, isSubmitting: false,
+            });
+            const controller = useNewSessionAttachmentsController({
+                flowId: 'flow-attachment-replacement', isCreating: false, promptStore,
+                handleCreateSession, targetServerId: 'server-a', selectedMachineId: 'machine-a',
+                selectedProfileId: null, baseActionChips: [], composerDocument: document,
+            });
+            return { document, controller };
+        });
+        uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
+            success: true, path: '.happier/uploads/tray.txt', sizeBytes: 4, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: 'session-replacement', id: 'issued-tray' },
+        });
+
+        await act(async () => {
+            const { document, controller } = hook.getCurrent();
+            const [file] = controller.addWebFiles([new File(['old'], 'old.txt')], { inline: true });
+            const ref = buildMentionRefV1('attachment', file!.id);
+            const token = formatInlineReferenceTokenV1({ label: 'old.txt', ref });
+            promptStore.setPrompt(token);
+            document.onStructuredInputMentionsChange([{
+                kind: MENTION_KIND_V1.file, ref, tokenText: token, label: 'old.txt', start: 0, end: token.length,
+            }]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(hook.getCurrent().document.captureSubmissionSnapshot()?.references).toHaveLength(1);
+        await act(async () => {
+            promptStore.setPrompt('Use the tray file');
+            hook.getCurrent().document.onStructuredInputMentionsChange([]);
+            hook.getCurrent().controller.addWebFiles([new File(['tray'], 'tray.txt')]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+
+        await act(async () => {
+            hook.getCurrent().controller.handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        const creation = handleCreateSession.mock.calls[0]?.[0];
+        const afterCreated = creation?.afterCreated;
+        if (!afterCreated || !creation?.onAfterCreatedSettled) throw new Error('expected the first-turn follow-up');
+        await act(async () => {
+            const sessionTarget = { serverId: 'server-a', accountId: 'account-a', sessionId: 'session-replacement' };
+            await afterCreated({ sessionId: sessionTarget.sessionId, sessionTarget, effectiveSpawnServerId: sessionTarget.serverId,
+                launchAttempt: createLaunchAttempt() });
+            creation.onAfterCreatedSettled?.({ status: 'accepted', sessionId: sessionTarget.sessionId });
+        });
+        expect(uploadAttachmentDraftsToSessionSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+            file: expect.objectContaining({ kind: 'web', file: expect.objectContaining({ name: 'tray.txt' }) }),
+        }));
+        expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
+            initialMessageText: 'Use the tray file',
+            metaOverrides: { happierStructuredInputV1: { v: 1, sessionAttachments: [
+                { v: 1, sessionId: 'session-replacement', id: 'issued-tray' },
+            ] } },
+        }));
+        await hook.unmount();
+    });
+
     it('retains Temporary Computer settlement when a stale Machine selection remains', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();

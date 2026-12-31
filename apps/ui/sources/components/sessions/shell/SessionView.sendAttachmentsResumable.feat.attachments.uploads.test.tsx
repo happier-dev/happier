@@ -76,7 +76,7 @@ import { findTestInstanceByTypeWithProps, invokeTestInstanceHandler, renderScree
 import { COMPOSER_SOURCE_REF_PRIVATE_META_FIELD_V1, composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { MENTION_KIND_V1, buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
-import { clearSessionAttachmentDrafts, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { clearSessionAttachmentDrafts, readSessionAttachmentDrafts, writeSessionAttachmentDrafts } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
 import {
     clearSessionDraftValuesForSession,
     readSessionDraftValue,
@@ -1965,6 +1965,51 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 tree?.unmount();
             });
             pendingFireAndForget.length = 0;
+        }
+    });
+
+    it('sends only the new file after a synced draft drops an earlier attachment chip', async () => {
+        const { AttachmentFilePicker } = await import('@/components/sessions/attachments/AttachmentFilePicker');
+        const { getSessionDraftSnapshot, writeExistingSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+        const pickFile = (name: string) => {
+            const picker = findTestInstanceByTypeWithProps(screen.tree, AttachmentFilePicker, {});
+            if (!picker) throw new Error('Attachment picker did not mount');
+            invokeTestInstanceHandler(picker, 'onAttachmentsPicked', [
+                { kind: 'web', file: new File([name], name, { type: 'text/plain' }) },
+            ], 'AttachmentFilePicker');
+        };
+        try {
+            await act(async () => pickFile('removed-on-b.txt'));
+            expect(readComposerText(readInput())).toContain('removed-on-b.txt');
+            const original = getSessionDraftSnapshot(TEST_SERVER_ACCOUNT_SCOPE, { kind: 'session', sessionId: 's1' })?.document;
+            if (!original || !('composer' in original)) throw new Error('expected the original chip in the Session draft');
+            const replaceDraft = () => writeExistingSessionDraft({ scope: TEST_SERVER_ACCOUNT_SCOPE, sessionId: 's1',
+                patch: { text: 'Message from the other browser', mentions: [] } });
+            await act(async () => { replaceDraft(); });
+            expect(readComposerText(readInput())).toBe('Message from the other browser');
+            expect(readInput().props.attachmentRowItems).toEqual([]);
+            expect(readSessionAttachmentDrafts(mainAttachmentDraftScope(TEST_SERVER_ACCOUNT_SCOPE.serverId))).toHaveLength(1);
+            await act(async () => {
+                writeExistingSessionDraft({ scope: TEST_SERVER_ACCOUNT_SCOPE, sessionId: 's1',
+                    patch: { text: original.composer.text.value, mentions: original.composer.mentions.value } });
+            });
+            expect(readInput().props.attachmentRowItems).toHaveLength(1);
+            await act(async () => { replaceDraft(); });
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onChangeText', 'Read the new file', 'AgentInput');
+                pickFile('new-on-a.txt');
+            });
+            expect(readComposerText(readInput())).toContain('new-on-a.txt');
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(expectSingleRelayedSend().structuredInput?.sessionAttachments).toHaveLength(1);
+            expect(uploadSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
         }
     });
 

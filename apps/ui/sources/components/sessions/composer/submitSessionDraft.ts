@@ -26,6 +26,7 @@ import { captureSessionComposerMessageAttachments } from './sessionComposerMessa
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { readSessionComposerMessageAdmission, type AdmittedSessionComposerMessageResult } from './readSessionComposerMessageAdmission';
 import { readMissingComposerAttachmentReferenceIds } from './composerSubmissionCoordinator';
+import { selectComposerAttachmentDrafts } from '../attachments/attachmentDraftModel';
 
 export type SessionDraftSubmitResult = ActionExecuteFailure | Readonly<{ ok: true; result: AdmittedSessionComposerMessageResult }>;
 
@@ -131,9 +132,10 @@ async function submitRetainedSessionDraft(input: Parameters<typeof submitSession
         }
         const document = owner.read().document;
         const currentness = owner.captureCurrentness();
-        const drafts = getAttachmentDraftsSnapshotForKey(key);
+        const references = composerReferencesFromStructuredMentions({ text: document.text, mentions: document.structuredInputMentions });
+        const drafts = selectComposerAttachmentDrafts(getAttachmentDraftsSnapshotForKey(key), references);
         const missingAttachmentReferenceIds = readMissingComposerAttachmentReferenceIds(
-            composerReferencesFromStructuredMentions({ text: document.text, mentions: document.structuredInputMentions }),
+            references,
             [...document.composerAttachments.map(attachment => attachment.instanceId), ...drafts.map(draft => draft.id)],
         );
         if (missingAttachmentReferenceIds.length > 0) {

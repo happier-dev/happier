@@ -173,6 +173,9 @@ export function createRepositoryComposerDocumentOwner(input: Readonly<{
         if (documentChanged || revision !== observed.revision) {
             const document = documentChanged ? Object.freeze({
                 ...next.document,
+                structuredInputMentions: changes.structuredInputMentions
+                    ? next.document.structuredInputMentions
+                    : observed.document.structuredInputMentions,
                 composerAttachments: changes.composerAttachments
                     ? next.document.composerAttachments
                     : observed.document.composerAttachments,

@@ -383,7 +383,7 @@ describe('AgentInput (attachments drag overlay)', () => {
             rendered.dropSurface.dispatchEvent(createFileDragEvent('dragover', [file]));
             rendered.dropSurface.dispatchEvent(createFileDragEvent('drop', [file]));
         });
-        expect(onAttachmentsAdded).toHaveBeenCalledWith([file]);
+        expect(onAttachmentsAdded).toHaveBeenCalledWith([file], { inline: true });
     });
 
     it.each([
@@ -425,7 +425,7 @@ describe('AgentInput (attachments drag overlay)', () => {
             value: { files: [], items: [{ kind: 'file', getAsFile: () => file }], types: ['Files'] },
         });
         await act(async () => { rendered.dropSurface.dispatchEvent(event); });
-        expect(onAttachmentsAdded).toHaveBeenCalledWith([file]);
+        expect(onAttachmentsAdded).toHaveBeenCalledWith([file], { inline: true });
     });
 
     it('binds each dropped upload receipt at the composer caret', async () => {
@@ -460,7 +460,7 @@ describe('AgentInput (attachments drag overlay)', () => {
         }] } });
         await act(async () => { rendered.dropSurface.dispatchEvent(event); });
         expect(onAttachmentsAdded).toHaveBeenCalledWith([], { sources: [{ kind: 'folder', name: 'Design',
-            mimeType: 'inode/directory', entries: [], directories: [] }] });
+            mimeType: 'inode/directory', entries: [], directories: [] }], inline: true });
         expect(onChangeText.mock.calls.at(-1)?.[0].trim()).toBe('[Design](happier-ref:attachment:folder-draft)');
     });
 

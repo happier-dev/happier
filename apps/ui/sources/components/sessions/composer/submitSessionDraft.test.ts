@@ -906,7 +906,7 @@ describe('submitSessionDraft', () => {
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
     });
 
-    it('sends the whole unmounted draft once, retains issued uploads on failure, and clears only after accepted retry', async () => {
+    it('retries only the referenced files from an unmounted draft and settles them after acceptance', async () => {
         const scope = target();
         const ref = { kind: 'session', sessionId } as const;
         const owner = createExistingSessionComposerDocumentOwner({ scope, ref });
@@ -920,7 +920,7 @@ describe('submitSessionDraft', () => {
         const attempt = getOrCreateSessionMessagingDraftMutationAttempt({ scope, sessionId,
             currentness: captureSessionDraftCurrentness({ scope, address: ref }), intent: { kind: 'send', target: sessionId } });
         expect(attempt).not.toBeNull();
-        writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope), ['first', 'second'].map(id => ({ id, status: 'pending',
+        writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope), ['first', 'second', 'removed'].map(id => ({ id, inline: true, status: 'pending',
             source: { kind: 'memory', name: `${id}.png`, bytes: new Uint8Array([1, 2]), mimeType: 'image/png' },
             targetUploadedCheckpoints: [{ id, target: scope, executionTarget: { serverId, machineId: 'machine_1' },
                 messageLocalId: attempt!.localId, uploadedPath: `${id}.png`, uploadedSizeBytes: 2,
@@ -951,7 +951,7 @@ describe('submitSessionDraft', () => {
             imageInputs: uploads.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } });
         expect(projected.text).toBe('Existing words\n\n[Image #1] first note\n\n[Image #2] second note');
         expect(owner.read().document.text).toBe('');
-        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope))).toEqual([]);
+        expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(scope)).map(draft => draft.id)).toEqual(['removed']);
     });
 
     it.each([

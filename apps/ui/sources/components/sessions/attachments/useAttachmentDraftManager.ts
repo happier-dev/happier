@@ -8,7 +8,7 @@ import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { nativeReadClipboardImageAttachment } from '@/utils/files/nativeClipboardImageAttachment';
-import { assertAttachmentDraftSourcesAvailable, removeSubmittedAttachmentDrafts, type AttachmentDraft } from './attachmentDraftModel';
+import { assertAttachmentDraftSourcesAvailable, readAttachmentDraftSourceId, readComposerAttachmentReferenceIds, removeSubmittedAttachmentDrafts, selectComposerAttachmentDrafts, type AttachmentDraft, type ComposerAttachmentReference } from './attachmentDraftModel';
 import { areAttachmentDraftsLoadedForKey, flushAttachmentDraftsForKey, getAttachmentDraftsSnapshotForKey, patchAttachmentDraftForKey, settleAttachmentDraftsForKey,
     retainAttachmentDraftsForKey, subscribeAttachmentDraftsForKey, writeAttachmentDraftsForKey } from './attachmentDraftMemoryStore';
 import { admitAttachmentDraftSources, startEagerAttachmentDraftUploads, type AttachmentDraftEagerUploadTarget } from './attachmentDraftAdmission';
@@ -27,7 +27,10 @@ export function useAttachmentDraftManager(params: Readonly<{
     isCurrent?: () => boolean;
     eagerUpload?: AttachmentDraftEagerUploadTarget;
     /** Picked uploads mention the exact drafts admitted by this intake owner. */
-    onPickedDrafts?: (drafts: readonly AttachmentDraft[]) => void;
+    onPickedDrafts?: (drafts: readonly AttachmentDraft[]) => boolean | void;
+    references?: readonly ComposerAttachmentReference[];
+    /** Keep admitted rows visible after Send takes the matching chips out of the editor. */
+    submittedSourceIds?: ReadonlySet<string> | null;
     /** The mounted document owner removes exact chip occurrences in the same user action. */
     onRemoveDraft?: (id: string) => void;
     /** The mounted document supplies its existing scoped Action address for image edits. */
@@ -35,13 +38,15 @@ export function useAttachmentDraftManager(params: Readonly<{
 }>): Readonly<{
     filePickerRef: React.RefObject<AttachmentFilePickerHandle | null>;
     drafts: readonly AttachmentDraft[];
+    sendableDrafts: readonly AttachmentDraft[];
     /** This device's stored files are still being read, so `drafts` may not be complete. */
     draftsLoading: boolean;
     getDraftsSnapshot: () => readonly AttachmentDraft[];
     retainDraftsForSubmit: () => () => void;
     /** While a Send uploads, a file's x stops that Send and keeps the file; `signal` ends with `parent` too. */
     beginSendUpload: (parent?: AbortSignal) => Readonly<{ signal: AbortSignal; finish: () => void }>;
-    prepareDraftsForSubmit: () => Promise<readonly AttachmentDraft[]>;
+    loadDraftsForSubmit: () => Promise<readonly AttachmentDraft[]>;
+    prepareDraftsForSubmit: (references?: readonly ComposerAttachmentReference[]) => Promise<readonly AttachmentDraft[]>;
     /** Process-local mutation revision for compare-and-restore consumers. */
     getDraftRevisionSnapshot: () => number;
     hasSendableAttachments: boolean;
@@ -84,12 +89,15 @@ export function useAttachmentDraftManager(params: Readonly<{
         ? memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : [] : draftsRef.current, [memoryKey]);
     const getDraftRevisionSnapshot = React.useCallback(() => draftRevisionRef.current, []);
     const retainDraftsForSubmit = React.useCallback(() => memoryKey ? retainAttachmentDraftsForKey(memoryKey) : () => {}, [memoryKey]);
-    const prepareDraftsForSubmit = React.useCallback(async () => {
+    const loadDraftsForSubmit = React.useCallback(async () => {
         if (memoryKey) await flushAttachmentDraftsForKey(memoryKey);
-        const current = memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : draftsRef.current;
+        return memoryKey ? getAttachmentDraftsSnapshotForKey(memoryKey) : draftsRef.current;
+    }, [memoryKey]);
+    const prepareDraftsForSubmit = React.useCallback(async (references?: readonly ComposerAttachmentReference[]) => {
+        const current = selectComposerAttachmentDrafts(await loadDraftsForSubmit(), references);
         assertAttachmentDraftSourcesAvailable(current);
         return current;
-    }, [memoryKey]);
+    }, [loadDraftsForSubmit]);
 
     const commitDrafts = React.useCallback((updater: (previous: AttachmentDraft[]) => AttachmentDraft[]) => {
         if (!mounted.current || activeMemoryKey.current !== memoryKey) return;
@@ -112,6 +120,17 @@ export function useAttachmentDraftManager(params: Readonly<{
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
+
+    React.useEffect(() => {
+        if (!params.references || !drafts.some(draft => !draft.inline)) return;
+        const ids = readComposerAttachmentReferenceIds(params.references);
+        if (draftsRef.current.some(draft => !draft.inline && ids.has(draft.id))) {
+            // Older local records did not distinguish tray-only rows. Remember a real chip
+            // when we observe one, and keep the original bytes for undo or draft reconciliation.
+            commitDrafts(current => current.map(draft => !draft.inline && ids.has(draft.id)
+                ? { ...draft, inline: true } : draft));
+        }
+    }, [commitDrafts, drafts, params.references]);
 
     React.useEffect(() => {
         return () => {
@@ -161,13 +180,13 @@ export function useAttachmentDraftManager(params: Readonly<{
         return next;
     }, [isCurrent, params.enabled, params.imagesOnly, params.maxFileBytes]);
 
-    const addSources = React.useCallback((sources: readonly AttachmentUploadSource[]): readonly AttachmentDraft[] => {
-        const next = admitSources(sources);
-        if (next.length === 0) return [];
+    const stageSources = React.useCallback((added: readonly AttachmentDraft[], inline: boolean): readonly AttachmentDraft[] => {
+        if (added.length === 0) return [];
+        const next = inline ? added.map(draft => ({ ...draft, inline: true as const })) : added;
         commitDrafts((prev) => [...prev, ...next]);
         startEagerUploads(next);
         return next;
-    }, [admitSources, commitDrafts, startEagerUploads]);
+    }, [commitDrafts, startEagerUploads]);
 
     const pastedTextHistory = React.useCallback((position: number, before?: AttachmentDraft, after?: AttachmentDraft) =>
         (direction: 'undo' | 'redo'): readonly string[] => {
@@ -191,7 +210,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         const original = draftsRef.current[position];
         if (!original || (original.source.kind !== 'web' && original.source.kind !== 'memory')
             || original.source.pastedTextNumber === undefined) return null;
-        const replacement = source && admitSources([{ ...source, pastedTextNumber: original.source.pastedTextNumber }])[0];
+        const replacement = source && admitSources([{ ...source, pastedTextNumber: original.source.pastedTextNumber }]).map(draft => ({ ...draft, inline: true as const }))[0];
         if (source && !replacement) return null;
         return {
             replacementId: replacement?.id,
@@ -202,19 +221,22 @@ export function useAttachmentDraftManager(params: Readonly<{
     const addWebFiles = React.useCallback((files: readonly File[], options?: AddWebAttachmentsOptions) => {
         const sources = options?.sources ?? files.map((file) => ({ kind: 'web' as const, file }));
         const paste = options?.pastedText;
-        if (!paste) return addSources(sources);
+        if (!paste) return stageSources(admitSources(sources), options?.inline === true);
         const source = sources[0];
         if (!source || (source.kind !== 'web' && source.kind !== 'memory')) return [];
         const admitted = admitSources([{ ...source, pastedTextNumber: paste.number }]);
-        const draft = admitted[0];
-        if (draft) paste.bindHistory(pastedTextHistory(draftsRef.current.length, undefined, draft));
-        return admitted;
-    }, [addSources, admitSources, pastedTextHistory]);
+        const [draft] = admitted;
+        if (!draft) return [];
+        const inlineDraft = { ...draft, inline: true as const };
+        paste.bindHistory(pastedTextHistory(draftsRef.current.length, undefined, inlineDraft));
+        return [inlineDraft];
+    }, [admitSources, pastedTextHistory, stageSources]);
 
     const addPickedAttachments = React.useCallback((picked: readonly PickedAttachment[]) => {
-        const added = addSources(picked);
-        if (added.length > 0) onPickedDraftsRef.current?.(added);
-    }, [addSources]);
+        const added = admitSources(picked);
+        if (added.length === 0) return;
+        stageSources(added, onPickedDraftsRef.current?.(added) === true);
+    }, [admitSources, stageSources]);
 
     const pasteClipboardImage = React.useCallback(() => {
         const unavailable = () => Modal.alert(t('attachments.alerts.noClipboardImageTitle'), t('attachments.alerts.noClipboardImageBody'));
@@ -320,6 +342,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         sendUpload: typeof sendUpload;
         preparePastedTextEdit: typeof preparePastedTextEdit;
     }> | null>(null);
+    const sendableDrafts = React.useMemo(() => selectComposerAttachmentDrafts(drafts, params.references), [drafts, params.references]);
     const agentInputAttachments = React.useMemo<readonly AgentInputAttachment[]>(() => {
         void webPreviewUrlsVersion;
         const webUrls = webPreviewUrlsRef.current;
@@ -327,7 +350,10 @@ export function useAttachmentDraftManager(params: Readonly<{
         const previous = published?.getDraftsSnapshot === getDraftsSnapshot && published.replaceDrafts === replaceDrafts
             && published.removeDraft === removeDraft && published.sendUpload === sendUpload && published.preparePastedTextEdit === preparePastedTextEdit ? published.rows : null;
         const rows = new Map<string, Readonly<{ draft: AttachmentDraft; uri: string | undefined; item: AgentInputAttachment }>>();
-        const items = drafts.map((d) => {
+        const sendable = sendableDrafts === drafts ? null : new Set(sendableDrafts);
+        const visibleDrafts = sendable ? drafts.filter(draft => sendable.has(draft) || draft.status === 'uploading'
+            || params.submittedSourceIds?.has(readAttachmentDraftSourceId(draft))) : drafts;
+        const items = visibleDrafts.map((d) => {
             const uri = webUrls.get(d.id)?.url;
             const retained = previous?.get(d.id);
             const item = retained?.draft === d && retained.uri === uri ? retained.item : projectAttachmentDraftToAgentInputAttachment(d, {
@@ -344,7 +370,7 @@ export function useAttachmentDraftManager(params: Readonly<{
         });
         attachmentProjectionRef.current = { rows, getDraftsSnapshot, replaceDrafts, removeDraft, sendUpload, preparePastedTextEdit };
         return items;
-    }, [drafts, removeDraft, sendUpload, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts, preparePastedTextEdit]);
+    }, [drafts, removeDraft, sendUpload, webPreviewUrlsVersion, getDraftsSnapshot, replaceDrafts, preparePastedTextEdit, sendableDrafts, params.submittedSourceIds]);
 
     // Referential stability contract: memoized consumers (composer, transcript rows) receive
     // this manager or its callbacks as props; a fresh object per render would re-render them
@@ -356,9 +382,11 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot,
         retainDraftsForSubmit,
         beginSendUpload,
+        loadDraftsForSubmit,
         prepareDraftsForSubmit,
         getDraftRevisionSnapshot,
-        hasSendableAttachments: drafts.length > 0,
+        hasSendableAttachments: sendableDrafts.length > 0,
+        sendableDrafts,
         agentInputAttachments,
         addWebFiles,
         addPickedAttachments,
@@ -381,9 +409,11 @@ export function useAttachmentDraftManager(params: Readonly<{
         getDraftsSnapshot,
         retainDraftsForSubmit,
         beginSendUpload,
+        loadDraftsForSubmit,
         prepareDraftsForSubmit,
         removeDraft,
         removeSubmittedDrafts,
         replaceDrafts,
+        sendableDrafts,
     ]);
 }

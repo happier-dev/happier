@@ -1830,6 +1830,65 @@ describe('SessionParticipantComposer', () => {
         handlers.dispose();
     });
 
+    it('sends only the new participant file after a synced draft drops an earlier attachment chip', async () => {
+        useUniqueIdsAfterComposer();
+        const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        activeScopeState.value = scope;
+        const screen = await renderScreen(<SessionParticipantComposer sessionId="s1" serverId={scope.serverId} canSendMessages
+            recipient={{ kind: 'execution_run', runId: 'run_1' }}
+            initialLocalId="first-input-1" draftOccurrenceId="run-attachment-replacement" />);
+        try {
+            syncSubmitMessageSpy.mockImplementation(async (...args) => {
+                args[4]?.onOutboundHandoff?.({ persistence: 'pending', localId: 'first-input-1' });
+                return acceptedSubmission;
+            });
+            const setDocument = (text: string, reference?: NonNullable<ReturnType<typeof readComposerPresentationSnapshot>>['references'][number]) => {
+                const snapshot = readComposerPresentationSnapshot(participantComposerRef);
+                if (!snapshot) throw new Error('expected mounted participant composer target');
+                expect(applyComposerPresentationTransaction({
+                    ref: participantComposerRef,
+                    transaction: { expectedRevision: snapshot.revision, operations: [
+                        { kind: 'text.set', text },
+                        ...(reference ? [{ kind: 'reference.insert' as const, reference }] : []),
+                    ] },
+                }).status).toBe('applied');
+            };
+            await act(async () => {
+                const [file] = agentInputSpy.mock.lastCall?.[0].onAttachmentsAdded([new File(['old'], 'old.txt')], { inline: true });
+                const ref = buildMentionRefV1('attachment', file.id);
+                const token = formatInlineReferenceTokenV1({ label: 'old.txt', ref });
+                setDocument(token, { kind: MENTION_KIND_V1.file, ref, token, label: 'old.txt', start: 0, end: token.length });
+                await flushHookEffects({ cycles: 1, turns: 1 });
+            });
+            await act(async () => {
+                setDocument('Read the new file');
+            });
+            expect(readComposerPresentationSnapshot(participantComposerRef)).toMatchObject({ text: 'Read the new file', references: [] });
+            const file = new File(['new'], 'new.txt');
+            await act(async () => {
+                agentInputSpy.mock.lastCall?.[0].onAttachmentsAdded([file]);
+            });
+            expect(agentInputSpy.mock.lastCall?.[0].attachmentRowItems).toEqual([
+                expect.objectContaining({ label: file.name }),
+            ]);
+            await act(async () => {
+                await agentInputSpy.mock.lastCall?.[0].onSend();
+            });
+            await vi.waitFor(() => expect(syncSubmitMessageSpy).toHaveBeenCalledWith('s1', 'Read the new file', undefined, expect.objectContaining({
+                happierStructuredInputV1: expect.objectContaining({ sessionAttachments: [expect.objectContaining({ sessionId: 's1' })] }),
+            }), expect.anything()));
+            expect(modalAlertSpy).not.toHaveBeenCalled();
+            expect(sessionAttachmentsUploadFileSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                file: expect.objectContaining({ kind: 'web', file }),
+            }));
+        } finally {
+            await screen.unmount();
+            activeScopeState.value = null;
+            clearSessionAttachmentDrafts({ ...scope, sessionId: 's1', occurrenceId: 'run-attachment-replacement' });
+        }
+    });
+
     it('alerts and keeps the participant draft when an attachment is missing', async () => {
         const { SessionParticipantComposer } = await import('./SessionParticipantComposer');
         await renderScreen(<SessionParticipantComposer sessionId="s1" canSendMessages recipient={null} />);

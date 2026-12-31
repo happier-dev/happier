@@ -2776,7 +2776,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         } })), at, history);
     }, [insertReferencesInInput]);
     const handleFilesPastedToComposer = React.useCallback((files: readonly File[]) => {
-        mentionAddedUploads(props.onAttachmentsAdded?.(files), { kind: 'caret' });
+        mentionAddedUploads(props.onAttachmentsAdded?.(files, { inline: inputRef.current !== null }), { kind: 'caret' });
     }, [mentionAddedUploads, props.onAttachmentsAdded]);
     const attachmentIntakeScope = JSON.stringify([composerDropScope, composerRef ? composerRefV1Key(composerRef) : mountedComposerId]);
     const currentAttachmentIntakeScope = React.useRef(attachmentIntakeScope);
@@ -2817,7 +2817,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             Modal.alert(t('files.transfers.uploadFailed'));
             return;
         }
-        mentionAddedUploads(props.onAttachmentsAdded?.([], { sources: drop.sources }), { kind: 'offset', offset: drop.offset });
+        mentionAddedUploads(props.onAttachmentsAdded?.([], { sources: drop.sources, inline: inputRef.current !== null }), { kind: 'offset', offset: drop.offset });
     }, [attachmentIntakeScope, dictationEditable, mentionAddedUploads, props.onAttachmentsAdded, surfacePresented]);
     const handleFilesDroppedToComposer = React.useCallback(async (event: WebFileDragEvent, mention = true) => {
         const onAttachmentsAdded = props.onAttachmentsAdded;
@@ -2834,10 +2834,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const [dropped, point] = await Promise.all([entries, offset]);
         if (inputRef.current !== input || currentAttachmentIntakeScope.current !== attachmentIntakeScope) return;
         const sources = groupWebDroppedEntries(dropped, directories);
+        const inlineOptions = mention && input ? { inline: true } : undefined;
         const added = sources.some(source => source.kind === 'folder')
-            ? onAttachmentsAdded([], { sources })
-            : files.length > 0 ? onAttachmentsAdded(files)
-                : dropped.length > 0 ? onAttachmentsAdded(dropped.map(entry => entry.file)) : undefined;
+            ? onAttachmentsAdded([], { sources, ...inlineOptions })
+            : (files.length > 0 || dropped.length > 0)
+                ? onAttachmentsAdded(files.length > 0 ? files : dropped.map(entry => entry.file), inlineOptions)
+                : undefined;
         if (mention) mentionAddedUploads(added, typeof point === 'number' ? { kind: 'offset', offset: point } : { kind: 'caret' });
     }, [attachmentIntakeScope, mentionAddedUploads, props.onAttachmentsAdded]);
     const composerDropZoneHandlers = useWebFileDropZone({
