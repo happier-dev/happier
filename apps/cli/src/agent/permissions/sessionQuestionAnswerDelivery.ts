@@ -45,6 +45,26 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
     readAdmittedCause: (source: Readonly<{ sourceTurnId?: string; sourceInputId?: string }>) => Promise<ActionRequestAttributionV1 | undefined>;
     signal: AbortSignal;
 }>): () => void {
+    type Delivery = Parameters<typeof deliverSessionMessageReply>[0];
+    const deliver = async (target: z.infer<typeof QuestionResponseTarget>, delivery: Pick<Delivery,
+        'requestLocalId' | 'questionOccurrenceKey' | 'mode' | 'outcome' | 'requestKind'
+        | 'recipient' | 'message' | 'displayText' | 'answeredBy' | 'senderSessionId'>) => {
+        const credentials = await input.readCredentials();
+        if (!credentials || input.signal.aborted) return false;
+        const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
+            const actionRequestAttributionV1 = target.actionRequestAttributionV1 ?? await input.readAdmittedCause(target);
+            if (input.signal.aborted) return { ok: false } as const;
+            return deliverSessionMessageReply({
+                ...delivery, credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
+                ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+                ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
+                ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),
+                ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
+                signal: input.signal,
+            });
+        });
+        return result.ok && !('suppressed' in result && result.suppressed === true);
+    };
     return input.store.registerResponseTargetHandler('session_question_answer', async dispatch => {
         const target = QuestionResponseTarget.safeParse(dispatch.responseTarget);
         if (!target.success || target.data.sessionId !== input.sessionId) return false;
@@ -64,8 +84,6 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow) : undefined;
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
         const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
-        const credentials = await input.readCredentials();
-        if (!credentials || input.signal.aborted) return false;
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
         const reportsOccurrence = run ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
             kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
@@ -76,35 +94,36 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             turnId: typeof row.turnId === 'string' ? row.turnId : undefined,
             requestCreatedAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
         }) : undefined;
-        const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
-            const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
-                ?? await input.readAdmittedCause(target.data);
-            if (input.signal.aborted) return { ok: false } as const;
-            return deliverSessionMessageReply({
-                credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
-                requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
-                questionOccurrenceKey: occurrenceKey,
-                ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
-                ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
-                message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
-                    context: question.data, answers: answers.data,
-                    ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
-                    ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
-                ...(displayText ? { displayText } : {}),
-                ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {
-                    senderSessionId: actor.data.sessionId,
-                    answeredBy: { v: 1 as const, kind: 'happierSession' as const,
-                        sourceSessionId: actor.data.sessionId, via: 'action' as const },
-                } : actor?.success && actor.data.kind === 'person' && actor.data.accountId ? {
-                    answeredBy: { v: 1 as const, kind: 'happierApp' as const,
-                        actor: { kind: 'person' as const, accountId: actor.data.accountId } },
-                } : {}),
-                ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
-                ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),
-                ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}),
-                signal: input.signal,
-            });
+        return deliver(target.data, {
+            requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
+            questionOccurrenceKey: occurrenceKey,
+            ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
+            message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
+                context: question.data, answers: answers.data,
+                ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
+                ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
+            ...(displayText ? { displayText } : {}),
+            ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {
+                senderSessionId: actor.data.sessionId,
+                answeredBy: { v: 1 as const, kind: 'happierSession' as const,
+                    sourceSessionId: actor.data.sessionId, via: 'action' as const },
+            } : actor?.success && actor.data.kind === 'person' && actor.data.accountId ? {
+                answeredBy: { v: 1 as const, kind: 'happierApp' as const,
+                    actor: { kind: 'person' as const, accountId: actor.data.accountId } },
+            } : {}),
         });
-        return result.ok && !('suppressed' in result && result.suppressed === true);
+    }, {
+        onQuestionDeferred: async ({ requestId, responseTarget, request }) => {
+            const target = QuestionResponseTarget.safeParse(responseTarget);
+            if (!target.success || target.data.sessionId !== input.sessionId || !request.questionV1) return false;
+            return deliver(target.data, {
+                requestLocalId: requestId, requestKind: 'question_deferred',
+                questionOccurrenceKey: pendingRequestOccurrenceKey({ sessionId: input.sessionId, requestId,
+                    turnId: request.turnId, requestCreatedAt: request.createdAt }),
+                mode: request.questionV1.mode, outcome: 'pass', displayText: '',
+                message: JSON.stringify({ requestId, turnId: request.turnId, requestCreatedAt: request.createdAt,
+                    disposition: 'later', instruction: 'Keep this question open for the person, do not ask it again, and continue any independent work.' }),
+            });
+        },
     });
 }

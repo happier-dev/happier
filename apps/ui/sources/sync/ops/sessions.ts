@@ -1300,7 +1300,8 @@ export async function sessionRespondToUserAction(
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
-        ...(options?.retainNativeAnswer && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
+        ...(options?.retainNativeAnswer && !('disposition' in params && params.disposition === 'later')
+            && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
             ? { retainNativeAnswer: qualifyNativeAnswerRetention(
                 sessionId, options.scope ?? activeAccount?.scope ?? null,
                 options.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId,
@@ -1323,7 +1324,8 @@ export async function sessionRespondToUserAction(
             recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id })), { tag: 'sessionUserAction.workEvent' });
     }
     const retained = readRetainedSessionAnswer(result);
-    if (retained && !('disposition' in request.payload && request.payload.disposition === 'pass_up')) {
+    if (retained && !('disposition' in request.payload
+        && (request.payload.disposition === 'pass_up' || request.payload.disposition === 'later'))) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
             options?.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId);
     }

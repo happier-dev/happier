@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import { pendingRequestOccurrenceFacts, type PendingRequestOccurrence, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import type { AdviceSuggestion } from '@/components/questions/askSomebody/askSomebodyTypes';
@@ -192,7 +192,7 @@ function tellLeadDispositionKey(family: string, key: string): string {
 }
 
 export const PresentedQuestionRequest = React.createContext<Readonly<{
-    request: QuestionFormRequest;
+    request: QuestionFormRequest & Pick<SessionPendingRequest, 'deferred'>;
     presentation: QuestionPresentation;
     /** The foot holds a field for the person's own words; dismissing stands in the question's menu. */
     answersInFoot?: boolean;

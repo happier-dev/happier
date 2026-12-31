@@ -173,14 +173,21 @@ export type AgentStateRequestStoreUnsubscribe = () => void;
 type RunPermissionRequestIdentity = NonNullable<ReturnType<typeof readRunScopedExecutionPermissionRequestIdentity>>;
 export type ExecutionRunRequestTurn = Readonly<{ occurrenceId: string; turnId: string }>;
 type RunRequestRetirement = Readonly<{ turn?: ExecutionRunRequestTurn }>;
-export type AgentStateResponseTargetRegistration = Readonly<{ application?: 'beforeCompletion' }>;
+type AgentStateQuestionDeferralHandler = (dispatch: Readonly<{
+    requestId: string;
+    responseTarget: AgentStateRequestResponseTarget;
+    request: AgentStateRequestEntry;
+}>) => Promise<boolean>;
+export type AgentStateResponseTargetRegistration = Readonly<{
+    application?: 'beforeCompletion';
+    onQuestionDeferred?: AgentStateQuestionDeferralHandler;
+}>;
 
 /** Session-owned delivery registrations shared by permission store views. */
 export class AgentStateResponseTargetDispatcher {
     private readonly handlers = new Map<string, Readonly<{
         handler: AgentStateResponseTargetHandler;
-        application?: 'beforeCompletion';
-    }>>();
+    }> & AgentStateResponseTargetRegistration>();
 
     register(kind: string, handler: AgentStateResponseTargetHandler,
         options?: AgentStateResponseTargetRegistration): AgentStateRequestStoreUnsubscribe {
@@ -199,6 +206,10 @@ export class AgentStateResponseTargetDispatcher {
     readBeforeCompletionHandler(kind: string): AgentStateResponseTargetHandler | null {
         const registration = this.handlers.get(kind);
         return registration?.application === 'beforeCompletion' ? registration.handler : null;
+    }
+
+    readQuestionDeferralHandler(kind: string): AgentStateQuestionDeferralHandler | undefined {
+        return this.handlers.get(kind)?.onQuestionDeferred;
     }
 
     kinds(): IterableIterator<string> {
@@ -264,6 +275,7 @@ export type AgentStateOutstandingRequest = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     createdAt: number;
     mcpTool?: ResolvedMcpToolIdentityV1;
     /** Exact host turn that owns a source-mediated pending permission. */
@@ -981,6 +993,41 @@ export class AgentStateRequestStore {
             try { listener(request); }
             catch (error) { logger.debug(`${this.logPrefix} Run request observer failed (non-fatal)`, error); }
         }
+    }
+
+    /** Put away the owner-held occurrence after its Agent wake has been admitted. */
+    async deferQuestion(expected: AgentStateOutstandingRequest): Promise<'applied' | 'not_found' | 'delivery_unavailable' | 'save_unavailable'> {
+        const { requestId } = expected;
+        const readOccurrence = (state: AgentState | null | undefined) => {
+            const pending = state?.requests?.[requestId];
+            if (!pending || this.isSessionArchived() || pending.createdAt !== expected.createdAt
+                || pending.turnId !== expected.turnId || !deepEqual(pending.currentHandler, expected.currentHandler)
+                || isAgentStateRequestCoveredByCompletedRequests({ requestId, request: pending,
+                    completedRequests: state?.completedRequests, options: this.declaredRequestCoverage })) return null;
+            return pending;
+        };
+        const request = readOccurrence(this.target.readState());
+        if (!request) return 'not_found';
+        if (request.deferred) return 'applied';
+        const responseTarget = expected.responseTarget;
+        const notify = responseTarget && this.responseTargetDispatcher.readQuestionDeferralHandler(responseTarget.kind);
+        if (!notify || !responseTarget || !await notify({ requestId, responseTarget, request }).catch(() => false)) {
+            return 'delivery_unavailable';
+        }
+        let written = false;
+        try {
+            await this.target.updateState(state => {
+                const pending = readOccurrence(state);
+                written = pending !== null;
+                if (!pending || pending.deferred) return state;
+                const requests = cloneStringKeyedRecordToNullProto<AgentStateRequestEntry>(state.requests);
+                requests[requestId] = { ...pending, deferred: true };
+                return { ...state, requests };
+            });
+        } catch {
+            return 'save_unavailable';
+        }
+        return written ? 'applied' : 'not_found';
     }
 
     /** Change custody of the same live question without settling its answer or waiters. */
@@ -2451,6 +2498,7 @@ type AgentStateRequestMetadata = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     source?: string;
     turnId?: string;
     lifetime?: 'turn' | 'occurrence';
@@ -2547,7 +2595,7 @@ export function isSameAgentStateRequestOccurrence(left: unknown, right: unknown)
     if (!first || !second) return false;
     const identity = (record: Record<string, unknown>) => {
         // Retirement lifetime does not mint a new occurrence; older stored rows omit it.
-        const { currentHandler: _currentHandler, lifetime: _lifetime, ...metadata } = readAgentStateRequestMetadata(record);
+        const { currentHandler: _currentHandler, lifetime: _lifetime, deferred: _deferred, ...metadata } = readAgentStateRequestMetadata(record);
         // A local occurrence keeps raw input; both sides take the stored form before comparison.
         const stored: Record<string, unknown> = {
             tool: record.tool, arguments: record.arguments, createdAt: record.createdAt,
@@ -2587,6 +2635,7 @@ function readAgentStateRequestMetadata(entry: unknown): AgentStateRequestMetadat
         ...(question.success ? { questionV1: question.data } : {}),
         ...(questionKind.success ? { questionKind: questionKind.data } : {}),
         ...(handler.success ? { currentHandler: handler.data } : {}),
+        ...(record.deferred === true ? { deferred: true as const } : {}),
         ...(typeof record.source === 'string' ? { source: record.source } : {}),
         ...(turnId.success ? { turnId: turnId.data } : {}),
         ...(record.lifetime === 'turn' || record.lifetime === 'occurrence' ? { lifetime: record.lifetime } : {}),

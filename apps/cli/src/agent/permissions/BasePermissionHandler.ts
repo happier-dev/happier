@@ -45,7 +45,8 @@ import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionRemoteRespondInputV1Schema, SessionUserActionRemoteAnswerInputV1Schema, SessionPermissionRequestIdV1Schema, SESSION_PERMISSION_REMOTE_QUESTION_CHOICE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_QUESTION_TEXT_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_DETAIL_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TITLE_UTF8_BYTES, SESSION_PERMISSION_REMOTE_SUMMARY_TOOL_LABEL_UTF8_BYTES } from '@happier-dev/protocol/sessions/permissions/v1';
 import { SessionPermissionRemoteGrantRecordV1Schema, SessionPermissionRemoteSettlementRecordV1Schema, SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX, SESSION_REMOTE_PERMISSION_MEDIATION_ROWS_MAX } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
+import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, type SessionUserActionLaterRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
@@ -64,7 +65,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import type {
     PermissionRequestPushSender as PermissionRequestPushSenderFromSettings,
 } from '@/settings/notifications/permissionRequestPush';
-import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
+import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, isDurableAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
 import { admitManagerQuestionAnswer, isQuestionHandoverSession, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
 import { normalizeStructuredQuestionPermissionAnswers, readStructuredQuestionPermissionQuestions } from './structuredQuestionAnswers';
 import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
@@ -241,6 +242,9 @@ export type PermissionRespondRpcResult =
             | 'permission_actor_unattributable'
             | 'permission_response_invalid'
             | 'question_handover_taken_back'
+            | 'question_later_owner_required'
+            | 'question_later_delivery_unavailable'
+            | 'question_later_save_unavailable'
             | 'present_user_required';
         requestId: string;
         details?: { decision: PermissionResult['decision'] };
@@ -1835,7 +1839,7 @@ export abstract class BasePermissionHandler {
                 if (prior.source !== SESSION_NEEDS_YOU_REQUEST_SOURCE) {
                     return { ok: false, errorCode: 'question_request_conflict', requestId } as const;
                 }
-                if (existing?.questionV1?.mode === 'wait') {
+                if (existing?.questionV1?.mode === 'wait' && !existing.deferred) {
                     const yieldTurn = existing.turnId && this.session.prepareQuestionTurnYield?.(existing.turnId);
                     if (!yieldTurn || !await yieldTurn()) {
                         return { ok: false, errorCode: 'question_turn_yield_unavailable', requestId } as const;
@@ -2113,11 +2117,36 @@ export abstract class BasePermissionHandler {
         const isNonPersonCall = (rpcContext: RpcHandlerContext | undefined): boolean =>
             (rpcContext?.callerAuthority !== undefined && rpcContext.callerAuthority !== 'present_user')
             || (rpcContext?.localActionContext?.authority !== undefined && rpcContext.localActionContext.authority !== 'present_user');
+        const readPresentQuestionActor = (rpcContext: RpcHandlerContext | undefined) =>
+            rpcContext?.sessionActionOrigin || resolveVerifiedAutomationAttribution(rpcContext) || isNonPersonCall(rpcContext)
+                ? null : this.resolvePresentUserPermissionActor(rpcContext);
+        const handleQuestionLater = async (
+            change: SessionUserActionLaterRpcParamsV1, rpcContext: RpcHandlerContext | undefined,
+        ): Promise<PermissionRespondRpcResult> => {
+            const actor = readPresentQuestionActor(rpcContext);
+            if (actor?.relationship !== 'owner') return { ok: false, errorCode: 'question_later_owner_required', requestId: change.id };
+            return this.requestCoordinator.withResponseClaim(change.id, async () => {
+                const request = this.requestStore.readOutstandingRequest(change.id);
+                if (!request || request.source !== SESSION_NEEDS_YOU_REQUEST_SOURCE
+                    || !readSessionBotV1(this.session.getMetadataSnapshot()?.bot)
+                    || !isDurableAgentStructuredQuestionRequest(request)
+                    || request.currentHandler?.kind !== 'person' || readSessionQuestionHandoverV1(request.currentHandler)
+                    || request.createdAt !== change.requestCreatedAt || request.turnId !== change.turnId) {
+                    return { ok: false, errorCode: 'permission_request_not_found', requestId: change.id };
+                }
+                const outcome = await this.requestStore.deferQuestion(request);
+                switch (outcome) {
+                    case 'applied': return undefined;
+                    case 'not_found': return { ok: false, requestId: change.id, errorCode: 'permission_request_not_found' };
+                    case 'delivery_unavailable': return { ok: false, requestId: change.id, errorCode: 'question_later_delivery_unavailable' };
+                    case 'save_unavailable': return { ok: false, requestId: change.id, errorCode: 'question_later_save_unavailable' };
+                }
+            });
+        };
         const handleQuestionHandover = async (
             change: SessionUserActionHandoverRpcParamsV1, rpcContext: RpcHandlerContext | undefined,
         ): Promise<PermissionRespondRpcResult> => {
-            const actor = rpcContext?.sessionActionOrigin || resolveVerifiedAutomationAttribution(rpcContext) || isNonPersonCall(rpcContext)
-                ? null : this.resolvePresentUserPermissionActor(rpcContext);
+            const actor = readPresentQuestionActor(rpcContext);
             if (!actor) return questionAnswerRefusal(change.id, rpcContext, 'handover_needs_person');
             const outcome = await this.changeQuestionHandover(change, actor);
             if (outcome === 'applied') return undefined;
@@ -2252,9 +2281,13 @@ export abstract class BasePermissionHandler {
             (input, rpcContext) => {
                 const response = SessionUserActionAnswerRpcParamsV1Schema.safeParse(input);
                 if (!response.success) return invalidResponse(input);
-                if ('disposition' in response.data) return response.data.disposition === 'pass_up'
-                    ? handleManagerQuestionResponse(response.data.id, rpcContext, null, response.data.handoverLocalId)
-                    : handleQuestionHandover(response.data, rpcContext);
+                if ('disposition' in response.data) {
+                    switch (response.data.disposition) {
+                        case 'pass_up': return handleManagerQuestionResponse(response.data.id, rpcContext, null, response.data.handoverLocalId);
+                        case 'later': return handleQuestionLater(response.data, rpcContext);
+                        default: return handleQuestionHandover(response.data, rpcContext);
+                    }
+                }
                 return handleUserActionAnswer(response.data, rpcContext);
             },
         );
@@ -3949,6 +3982,7 @@ export abstract class BasePermissionHandler {
             return 'permission_request_not_found';
         }
         if ('disposition' in parsed.data) {
+            if (parsed.data.disposition === 'later') return 'permission_response_invalid';
             const changed = await this.changeQuestionHandover(parsed.data, actor);
             return changed === 'handover_recipient_ineligible' || changed === 'handover_owner_required' ? 'permission_response_invalid' : changed;
         }

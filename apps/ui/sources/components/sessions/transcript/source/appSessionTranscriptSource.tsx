@@ -461,7 +461,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,
             });
         },
-        usePendingUserActionRequest: (requestId: string | null) => {
+        usePendingUserActionRequest: (requestId: string | null, includeDeferredQuestions?: boolean) => {
             const normalizedSessionId = normalizeSessionId(sessionId);
             const staysOpen = useRequestsStayOpen();
             const activeServerId = useActiveServerSnapshot(Boolean(serverId) && requestId !== null).serverId;
@@ -487,12 +487,13 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
                     previousTranscript = transcript;
                     previousReadsTranscript = readTranscript;
                     const next = session
-                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null).userActionRequests.find(request => request.id === requestId) ?? null
+                        ? listPendingRequestListsFromSession(session, undefined, () => transcript ?? null, { includeDeferredQuestions })
+                            .userActionRequests.find(request => request.id === requestId) ?? null
                         : null;
                     if (!areSessionValuesDeepEqual(current, next)) current = next;
                     return current;
                 };
-            }, [activeServerId, requestId, staysOpen]);
+            }, [activeServerId, includeDeferredQuestions, requestId, staysOpen]);
             return useStorage(selector, {
                 sessions: requestId !== null ? [normalizedSessionId] : EMPTY_IDS,
                 sessionMessages: requestId !== null && readsTranscript ? [normalizedSessionId] : EMPTY_IDS,

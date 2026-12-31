@@ -50,6 +50,7 @@ export type SessionPendingRequest = Readonly<{
     questionV1?: SessionQuestionContextV1;
     questionKind?: SessionQuestionKindV1;
     currentHandler?: SessionQuestionHandlerV1;
+    deferred?: true;
     responseTarget?: SessionActionConfirmationsV1['requests'][string]['responseTarget'];
     tool: string;
     kind: AgentRequestKind;
@@ -181,6 +182,7 @@ function mergePendingRequestMetadata(
     return {
         ...preferred,
         ...(secondary.inSidechain ? { inSidechain: true } : {}),
+        ...(secondary.deferred ? { deferred: true } : {}),
         ...(secondary.nativeChoices ?? preferred.nativeChoices ? { nativeChoices: secondary.nativeChoices ?? preferred.nativeChoices } : {}),
         ...(secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability ? { nativeChoiceAvailability: secondary.nativeChoiceAvailability ?? preferred.nativeChoiceAvailability } : {}),
         ...(preferred.questionV1 ?? secondary.questionV1 ? { questionV1: preferred.questionV1 ?? secondary.questionV1 } : {}),
@@ -409,7 +411,7 @@ export function listPendingTranscriptRequests(
 type PendingAgentStateRequestFacts = Readonly<{
     requests?: Readonly<Record<string, Pick<NonNullable<AgentState['requests']>[string],
         'tool' | 'kind' | 'source' | 'arguments' | 'createdAt' | 'turnId' | 'sidechainId'
-        | 'questionV1' | 'questionKind' | 'currentHandler' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
+        | 'questionV1' | 'questionKind' | 'currentHandler' | 'deferred' | 'permissionSuggestions' | 'mcpTool'> & Readonly<{ nativeChoices?: NativePermissionChoicesV1 | null; nativeChoiceAvailability?: readonly NativePermissionChoiceAvailabilityV1[] }>>> | null;
     completedRequests?: Readonly<Record<string, unknown>> | null;
 }>;
 
@@ -452,6 +454,7 @@ function listPendingAgentStateRequests(
             ...(question.success ? { questionV1: question.data } : {}),
             ...(request.questionKind ? { questionKind: request.questionKind } : {}),
             ...(handler.success ? { currentHandler: handler.data } : {}),
+            ...('deferred' in request && request.deferred === true ? { deferred: true as const } : {}),
             ...('nativeChoices' in request && request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
             ...('nativeChoiceAvailability' in request && request.nativeChoiceAvailability ? { nativeChoiceAvailability: request.nativeChoiceAvailability } : {}),
             createdAt,
@@ -473,7 +476,7 @@ function derivePendingRequestFlagsFromRequests(requests: readonly SessionPending
     }
     return {
         hasPendingPermissionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'),
-        hasPendingUserActionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
+        hasPendingUserActionRequests: requests.some((request) => !request.deferred && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
     };
 }
 
@@ -515,7 +518,7 @@ function hasProjectedPendingRequestCounts(facts: PendingRequestFacts): boolean {
 }
 
 function hasPendingAgentRequests(facts: PendingRequestFacts): boolean {
-    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).length > 0
+    return listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).some(request => !request.deferred)
         || listPendingAgentStateRequests(facts.actionConfirmations).length > 0;
 }
 
@@ -541,6 +544,7 @@ function readProjectedPendingRequestObservedAt(facts: PendingRequestFacts): numb
 export function deriveLatestPendingAgentStateRequestObservedAt(agentState: AgentState | null | undefined): number | null {
     let latest: number | null = null;
     for (const request of Object.values(agentState?.requests ?? {})) {
+        if (request.deferred) continue;
         const createdAt = typeof request?.createdAt === 'number' && Number.isFinite(request.createdAt)
             ? Math.trunc(request.createdAt)
             : null;
@@ -580,13 +584,16 @@ export function shouldReadTranscriptForPendingRequestList(facts: PendingRequestF
     );
 }
 
+export type PendingQuestionListOptions = Readonly<{ includeDeferredQuestions?: boolean }>;
+
 export function listPendingRequests(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
     statesCache?: TranscriptRequestStatesCache,
+    options?: PendingQuestionListOptions,
 ): SessionPendingRequest[] {
     const sharedActionState = facts.actionConfirmations;
-    const isQuestionOpen = createPendingQuestionOpenPredicate(facts);
+    const isQuestionOpen = createPendingQuestionOpenPredicate(facts, options);
     const pendingAgentStateRequests = [
         ...listPendingAgentStateRequests(facts.agentState, facts.requestCoverage).filter(isQuestionOpen),
         ...listPendingAgentStateRequests(sharedActionState),
@@ -603,6 +610,7 @@ export function listPendingRequests(
         !messages
         && !statesCache?.states
         && !shouldReadTranscriptForPendingRequestList(facts)
+        && !pendingAgentStateRequests.some(request => request.deferred)
     ) {
         return [];
     }
@@ -640,12 +648,13 @@ function isPendingRequestCurrent(facts: PendingRequestFacts, request: SessionPen
 }
 
 /** When the ledger is withheld, a pending transcript question also needs projected question attention. */
-function createPendingQuestionOpenPredicate(facts: PendingRequestFacts): (request: SessionPendingRequest) => boolean {
+function createPendingQuestionOpenPredicate(facts: PendingRequestFacts, options?: PendingQuestionListOptions): (request: SessionPendingRequest) => boolean {
     let cancelledTurnIds: Set<string> | undefined;
     return request => {
         if (resolvePendingRequestAttentionReasonV1(request) !== 'user_action_required') return true;
         if (facts.archivedAt != null) return false;
         const current = facts.agentState?.requests?.[request.id];
+        if (current?.deferred && options?.includeDeferredQuestions !== true) return false;
         if (facts.agentState != null ? current === undefined : (facts.projected?.userActionCount ?? 0) <= 0) return false;
         const turnId = (current === undefined ? request.turnId : current.turnId)?.trim();
         if (!turnId) return true;
@@ -728,8 +737,9 @@ export function listPendingRequestLists(
     facts: PendingRequestFacts,
     messages?: ReadonlyArray<Message>,
     statesCache?: TranscriptRequestStatesCache,
+    options?: PendingQuestionListOptions,
 ): SessionPendingRequestLists {
-    const requests = listPendingRequests(facts, messages, statesCache);
+    const requests = listPendingRequests(facts, messages, statesCache, options);
     if (requests.length === 0) {
         return {
             permissionRequests: [],
@@ -811,6 +821,6 @@ export function derivePendingRequestFlags(
 
     return {
         hasPendingPermissionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'permission_required'),
-        hasPendingUserActionRequests: requests.some((request) => resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
+        hasPendingUserActionRequests: requests.some((request) => !request.deferred && resolvePendingRequestAttentionReasonV1(request) === 'user_action_required'),
     };
 }

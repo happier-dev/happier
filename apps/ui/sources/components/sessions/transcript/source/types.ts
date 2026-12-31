@@ -97,7 +97,7 @@ export type SessionTranscriptSource = Readonly<{
     /** Narrow subscription for one pending permission request; returns null when absent or not requested. */
     usePendingPermissionRequest?(requestId: string | null): SessionPendingRequestLists['permissionRequests'][number] | null;
     /** Narrow subscription for one pending user-action request; returns null when absent or not requested. */
-    usePendingUserActionRequest?(requestId: string | null): SessionPendingRequestLists['userActionRequests'][number] | null;
+    usePendingUserActionRequest?(requestId: string | null, includeDeferredQuestions?: boolean): SessionPendingRequestLists['userActionRequests'][number] | null;
     /** The kept answer, or 'loading' while the scoped queue cannot yet identify its request. */
     useWaitingAnswer?(request: Readonly<{ id: string; turnId?: string; createdAt?: number | null }> | null): WaitingSessionAnswer | null;
     /** The same fact for a list of waiting requests: the ids the Home keeps an answer for, by a stable reference. */

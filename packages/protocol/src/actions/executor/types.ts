@@ -3731,7 +3731,7 @@ export type ActionExecutorDeps = Readonly<{
     requestId?: string | null;
     turnId?: string;
     requestCreatedAt?: number;
-    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    disposition?: import('../../sessions/permissions/respondRpcParamsV1.js').SessionUserActionDispositionV1;
     handover?: SessionQuestionHandoverChangeV1;
     handoverLocalId?: string;
     answers: readonly Readonly<{ question: string; values: readonly string[]; freeText?: string; note?: string }>[];

@@ -42,6 +42,7 @@ const AgentStateObjectSchema = z.looseObject({
         questionV1: z.optional(SessionQuestionContextV1Schema),
         questionKind: z.catch(z.optional(SessionQuestionKindV1Schema), undefined),
         currentHandler: z.optional(SessionQuestionHandlerV1Schema),
+        deferred: z.optional(z.literal(true)),
         [SESSION_FOLLOW_RULE_EVIDENCE_META_KEY_V1]: z.optional(SessionFollowRuleSourceEvidenceV1Schema),
         replacedRequestCreatedAt: z.optional(z.number()),
         revisesPlanRequestId: z.catch(z.optional(z.string().check(z.minLength(1))), undefined),

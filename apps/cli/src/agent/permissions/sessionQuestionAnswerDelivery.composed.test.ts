@@ -23,6 +23,18 @@ import { fetchAndApplyPendingMessagesV2 } from '../../../../ui/sources/sync/engi
 import type { AgentState } from '@/api/types';
 import { AgentStateRequestStore } from './agentStateRequestStore';
 import { registerSessionQuestionAnswerDelivery } from './sessionQuestionAnswerDelivery';
+import { BasePermissionHandler } from './BasePermissionHandler';
+import { ServerBoundPermissionRpcHandlerManager } from './testkit/serverBoundPermissionRpcHandlerManager';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { buildSessionUserActionDispositionRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
+import { applyAgentStateRequestSettlement, buildAgentStateRequestSettlement } from '@/api/session/agentStateRequestSettlement';
+import { getActionSpec } from '@happier-dev/protocol/actions';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 type Delivery = Parameters<typeof registerSessionQuestionAnswerDelivery>[0];
 type Admission = Parameters<NonNullable<Delivery['machineAdmissionTransport']>>[0];
@@ -41,7 +53,7 @@ const context = { mode: 'wait', lasting: false } as const;
 afterEach(() => vi.restoreAllMocks());
 
 /** Answers the question through the real delivery; only Home's HTTP reads and the Machine's admission call are fixtures. */
-function setupAnswerTransport(mode: 'plain' | 'e2ee') {
+function setupAnswerTransport(mode: 'plain' | 'e2ee', readPending?: () => ReadonlyArray<Pick<Admission, 'localId' | 'content'>>) {
     const credentials: StoredCredentials = { token: 'token', encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const snapshot = mode === 'plain' ? null
         : createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret } });
@@ -50,6 +62,7 @@ function setupAnswerTransport(mode: 'plain' | 'e2ee') {
         credentials, accountEncryptionMode: mode, metadata, agentState: null,
         ...(mode === 'plain' ? { storedContentMode: 'plain' } : { storedContentMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy' }) });
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (readPending && url.endsWith(`/v2/sessions/${sessionId}/pending`)) return { status: 200, data: { pending: readPending() } };
         if (url.endsWith('/delivery-mutes')) return { status: 200, data: { scopes: [] } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode, version: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: snapshot ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint) : null,
@@ -217,6 +230,139 @@ it('delivers both occurrences of a reused question ID when the first acknowledge
         expect(attempts).toHaveLength(3);
     } finally {
         firstAcknowledgement.resolve();
+        store.dispose();
+    }
+});
+
+it.each(['plain', 'e2ee'] as const)('puts one Bot question away until explicitly opened (%s)', async mode => {
+    const admitted = new Map<string, Pick<Admission, 'localId' | 'content'>>();
+    const { credentials, open } = setupAnswerTransport(mode, () => [...admitted.values()]);
+    const rpc = new ServerBoundPermissionRpcHandlerManager(sessionId);
+    let state: AgentState = { requests: {}, completedRequests: {} };
+    let store!: AgentStateRequestStore;
+    const runtimeYields: string[] = [];
+    const signals = new AbortController();
+    let admit = false;
+    let save = true;
+    const holdPending = (pending: Pick<Admission, 'localId' | 'content'>) => {
+        if (admitted.has(pending.localId)) return false;
+        admitted.set(pending.localId, pending);
+        return true;
+    };
+    // Plain host input can go straight to Home. E2EE and returned answers use authenticated Machine admission.
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown) => {
+        expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
+        if (!admit) throw Object.assign(new Error('Home refused the input'), {
+            response: { status: 404, data: { error: 'session_input_target_unavailable' } },
+        });
+        const localId = body && typeof body === 'object' && 'localId' in body && readPendingLocalId(body.localId);
+        if (!localId || !body || typeof body !== 'object' || !('content' in body)) throw new Error('Pending input was malformed');
+        const content = SessionStoredMessageContentSchema.parse(body.content);
+        return { status: 200, data: { didWrite: holdPending({ localId, content }), message: { localId } } };
+    });
+    class Host extends BasePermissionHandler {
+        protected getLogPrefix() { return '[Bot question]'; }
+    }
+    new Host({
+        sessionId, rpcHandlerManager: rpc,
+        bindAgentStateRequestStore: (value: AgentStateRequestStore) => { store = value; },
+        getMetadataSnapshot: () => ({ bot: { kind: 'bot' } }),
+        getAgentStateSnapshot: () => state,
+        updateAgentState: (update: (value: AgentState) => AgentState) => {
+            if (!save) return Promise.reject(new Error('Home did not acknowledge the write'));
+            state = update(state);
+            return Promise.resolve();
+        },
+        updateAgentStateRequestSettlement: async (update: (value: AgentState) => AgentState) => {
+            state = applyAgentStateRequestSettlement(state, buildAgentStateRequestSettlement(state, update(state)));
+        },
+        getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+            features: {}, capabilities: { accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
+                currentProtocolVersion: 4, declarationTransport: 'http-header-and-socket-auth-v1' } },
+        }) }),
+        prepareQuestionTurnYield: (turnId: string) => async () => { runtimeYields.push(turnId); return true; },
+    } as never);
+    registerSessionQuestionAnswerDelivery({
+        store, sessionId, serverUrl: 'https://home.test', readCredentials: async () => credentials,
+        readAdmittedCause: async () => undefined, signal: signals.signal,
+        machineAdmissionTransport: async admission => {
+            if (!admit) return { status: 'rejected', code: 'session_input_target_unavailable' };
+            return { status: holdPending(admission) ? 'accepted' : 'alreadyAccepted', localId: admission.localId };
+        },
+    });
+    try {
+        const raise = rpc.handlers.get('session.needs_you.raise')!;
+        const respond = rpc.handlers.get('session.user_action.answer')!;
+        const asking = (requestId: string, sourceTurnId: string) => ({
+            signal: signals.signal, sessionActionOrigin: {
+                v: 1 as const, caller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+                sourceTurnId, sourceInputId: `input-${requestId}`, callerPermissionMode: 'default' as const, requestId,
+            },
+        });
+        const form = { type: 'decision', questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] };
+        expect(await raise({ ...form, mode: 'wait' }, asking('put-away', 'waiting-turn'))).toMatchObject({ ok: true });
+        expect(await raise({ ...form, mode: 'continue', assumption: 'Use revision 3' }, asking('still-asking', 'another-turn'))).toMatchObject({ ok: true });
+        const actor = (relationship: 'owner' | 'sharedApprover') => ({
+            signal: signals.signal, callerAuthority: 'present_user' as const, authorization: {
+                kind: 'session.permission.respond' as const, sessionId,
+                actor: { kind: 'accountUser' as const, accountId: 'ana', relationship },
+            },
+        });
+        const original = state.requests!['put-away']!;
+        const select = { id: 'put-away', turnId: 'waiting-turn', requestCreatedAt: original.createdAt };
+        const items = (includeDeferredQuestions = false) => listPendingRequests({
+            sessionId, active: true, agentState: AgentStateSchema.parse(JSON.parse(JSON.stringify(state))),
+            permissionRelationship: 'owner', actionConfirmations: null, presentationCompletedRequests: null, projected: null,
+        }, [], undefined, { includeDeferredQuestions });
+        expect(items().map(request => request.id)).toEqual(['put-away', 'still-asking']);
+        const rawLater = { ...select, disposition: 'later' };
+        expect(await respond(rawLater, actor('sharedApprover'))).toMatchObject({ ok: false, errorCode: 'question_later_owner_required' });
+        expect(await respond({ ...rawLater, requestCreatedAt: select.requestCreatedAt + 1 }, actor('owner')))
+            .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+
+        const action = getActionSpec(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1);
+        expect(action.inputSchema.safeParse({ sessionId, requestId: select.id, turnId: select.turnId,
+            requestCreatedAt: select.requestCreatedAt, disposition: 'later' }).success).toBe(true);
+        const later = buildSessionUserActionDispositionRpcParamsV1({ ...select, disposition: 'later' });
+        expect(await respond(later, actor('owner'))).toMatchObject({ ok: false, errorCode: 'question_later_delivery_unavailable' });
+        expect(items().map(request => request.id)).toEqual(['put-away', 'still-asking']);
+        admit = true;
+        save = false;
+        expect(await respond(later, actor('owner'))).toMatchObject({ ok: false, errorCode: 'question_later_save_unavailable' });
+        expect(items().map(request => request.id)).toEqual(['put-away', 'still-asking']);
+        save = true;
+        await expect(respond(later, actor('owner'))).resolves.toBeUndefined();
+        await expect(respond(later, actor('owner'))).resolves.toBeUndefined();
+        expect(await raise({ ...form, mode: 'wait' }, asking('put-away', 'waiting-turn'))).toMatchObject({ ok: true });
+
+        // A fresh read shows no nag, while the Bot list can deliberately open the original occurrence and form.
+        expect(items().map(request => request.id)).toEqual(['still-asking']);
+        expect(deriveActivitySummaryFromAgentState(state).pendingUserActionRequestCount).toBe(1);
+        expect(state.completedRequests).toEqual({});
+        const deferred = items(true).find(request => request.id === 'put-away')!;
+        expect(deferred).toMatchObject({ id: select.id, turnId: select.turnId, createdAt: select.requestCreatedAt,
+            deferred: true, arguments: { questions: [{ question: 'Which revision?' }] } });
+        expect(items(true).filter(request => request.id === deferred.id)).toHaveLength(1);
+        expect(runtimeYields).toEqual(['waiting-turn']);
+
+        const [notification] = [...admitted.values()];
+        expect(admitted.size).toBe(1);
+        const opened = open(notification!.content);
+        expect(notification!.content.t).toBe(mode === 'e2ee' ? 'encrypted' : 'plain');
+        expect(JSON.parse(opened.content.text)).toMatchObject({ requestId: deferred.id, disposition: 'later' });
+        expect(readSessionInputRequest(opened.meta, 'stored')).toMatchObject({ caller: { kind: 'host' } });
+        expect(readSessionInputRequest(opened.meta, 'stored')?.returnedAnswer).toBeUndefined();
+
+        await expect(respond({ id: deferred.id, turnId: deferred.turnId, requestCreatedAt: deferred.createdAt,
+            approved: true, answers: { revision: ['Revision 4'] } }, actor('owner'))).resolves.toBeUndefined();
+        await vi.waitFor(() => expect(admitted.size).toBe(2));
+        const [notice, answer] = [...admitted.values()];
+        expect(answer!.localId).not.toBe(notice!.localId);
+        expect(JSON.parse(open(answer!.content).content.text)).toMatchObject({ requestId: deferred.id, answers: { revision: ['Revision 4'] } });
+        expect(items(true).map(request => request.id)).toEqual(['still-asking']);
+        expect(runtimeYields).toEqual(['waiting-turn']);
+    } finally {
+        signals.abort();
         store.dispose();
     }
 });

@@ -541,8 +541,10 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             [toolCallId],
         ),
     );
+    const presentedQuestion = React.useContext(PresentedQuestionRequest);
     const pendingUserActionRequest = source.usePendingUserActionRequest
-        ? source.usePendingUserActionRequest(isRunning && executionRun === undefined ? toolCallId : null)
+        ? source.usePendingUserActionRequest(isRunning && executionRun === undefined ? toolCallId : null,
+            presentedQuestion?.request.deferred === true)
         : (() => {
             const pending = source.usePendingRequests();
             return isRunning && executionRun === undefined && toolCallId
@@ -618,7 +620,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     );
     const questions = input?.questions ?? EMPTY_QUESTIONS;
 
-    const presentedQuestion = React.useContext(PresentedQuestionRequest);
     const presentation = presentedQuestion?.presentation ?? 'transcript';
     const transcriptTurnId = tool.permission?.turnId;
     const request = executionRun === undefined && pendingUserActionRequest

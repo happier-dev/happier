@@ -945,6 +945,7 @@ export type AgentState = {
           questionV1?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionContextV1
           questionKind?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionKindV1
           currentHandler?: import('@happier-dev/protocol/sessions/permissions/v1').SessionQuestionHandlerV1
+          deferred?: true
           /**
            * Optional provider-provided permission suggestions for this request.
            * (e.g. Claude Agent SDK `permission_suggestions`).

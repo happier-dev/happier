@@ -217,7 +217,7 @@ export async function deliverSessionMessageReply(input: Readonly<{
   questionOccurrenceKey?: string;
   /** Pre-provider cancellation/failure has no accepted turn. */
   acceptedTurnId?: string;
-  requestKind?: 'question' | 'session_input';
+  requestKind?: 'question' | 'question_deferred' | 'session_input';
   recipient?: Parameters<typeof sendSessionMessage>[0]['recipient'];
   message: string;
   /** What a person reads where `message` is a payload for the Agent. */
@@ -239,7 +239,8 @@ export async function deliverSessionMessageReply(input: Readonly<{
 }>) {
   const localId = input.requestKind !== 'session_input' && input.acceptedTurnId === undefined
     ? `question-reply-v1:${createHash('sha256').update(JSON.stringify([
-        'happier.question-answer.v1', input.requestSessionId, input.requestLocalId, input.sessionId,
+        input.requestKind === 'question_deferred' ? 'happier.question-deferred.v1' : 'happier.question-answer.v1',
+        input.requestSessionId, input.requestLocalId, input.sessionId,
         ...(input.questionOccurrenceKey === undefined ? [] : [input.questionOccurrenceKey]),
       ])).digest('base64url')}`
     : deriveSessionMessageReplyReturnLocalIdV1({ sessionId: input.requestSessionId,
@@ -255,13 +256,14 @@ export async function deliverSessionMessageReply(input: Readonly<{
     inputAdmission: { provenance: admission.provenance,
       request: SessionInputRequestV1Schema.parse({ ...admission.request,
         ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
-        returnedAnswer: {
-        requestSessionId: input.requestSessionId, requestLocalId: input.requestLocalId,
-        outcome: input.outcome, delivery: 'wake',
-        ...(senderSessionId ? { senderSessionId } : {}),
-        ...(input.answeredBy ? { answeredBy: input.answeredBy } : {}),
-        ...(input.sourceMessageRef ? { sourceMessageRef: input.sourceMessageRef } : {}),
-      } }) },
+        ...(input.requestKind === 'question_deferred' ? {} : { returnedAnswer: {
+          requestSessionId: input.requestSessionId, requestLocalId: input.requestLocalId,
+          outcome: input.outcome, delivery: 'wake',
+          ...(senderSessionId ? { senderSessionId } : {}),
+          ...(input.answeredBy ? { answeredBy: input.answeredBy } : {}),
+          ...(input.sourceMessageRef ? { sourceMessageRef: input.sourceMessageRef } : {}),
+        } }),
+      }) },
     ...(input.signal ? { signal: input.signal } : {}),
     ...(input.exactSessionMaterial ? { exactSessionMaterial: input.exactSessionMaterial } : {}),
     ...(input.targetMachineId ? { targetMachineId: input.targetMachineId } : {}),

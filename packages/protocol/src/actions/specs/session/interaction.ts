@@ -6,7 +6,7 @@ import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../se
 import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema, type SessionUserActionDispositionV1 } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
@@ -72,7 +72,8 @@ export const SessionUserActionAnswerItemSchema = lazyZodSchema(() =>
 export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
-    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    disposition?: SessionUserActionDispositionV1;
+    requestId?: string;
     handover?: unknown;
     handoverLocalId?: string;
     requestCreatedAt?: number;
@@ -93,6 +94,9 @@ export function validateSessionUserActionAnswer(
   }
   if (value.disposition !== undefined) {
     const given = value.disposition !== 'pass_up';
+    if (value.disposition === 'later' && (value.requestId === undefined || value.handoverLocalId !== undefined || value.reason !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'Later requires the original question occurrence' });
+    }
     if (given && value.requestCreatedAt === undefined) {
       ctx.addIssue({ code: 'custom', path: ['requestCreatedAt'], message: 'Name the question by its creation time' });
     }
@@ -173,7 +177,7 @@ export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictOb
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
-  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back'])),
+  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back', 'later'] satisfies SessionUserActionDispositionV1[])),
   /** Only a present person gives a question away; the message itself is posted by the giver's client afterwards. */
   handover: z.optional(SessionQuestionHandoverChangeV1Schema),
   handoverLocalId: z.optional(SessionQuestionHandoverMessageV1Schema.shape.localId),

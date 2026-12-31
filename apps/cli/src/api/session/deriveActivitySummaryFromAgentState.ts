@@ -63,7 +63,7 @@ export function deriveActivitySummaryFromAgentState(
   const previousCompletedRequests = previousAgentState?.completedRequests;
 
   for (const [requestId, request] of Object.entries(requests)) {
-    if (!request || typeof request !== 'object') continue;
+    if (!request || typeof request !== 'object' || request.deferred === true) continue;
     const toolName = typeof request.tool === 'string' ? request.tool : '';
     if (!toolName) continue;
     if (isCoveredByCompletedRequest(completedRequests, requestId, request, requestCoverage)) continue;
