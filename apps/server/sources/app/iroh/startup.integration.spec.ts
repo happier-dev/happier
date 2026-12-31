@@ -31,7 +31,7 @@ import { createApiRateLimitKeyGenerator } from '@/app/api/utils/apiRateLimitPoli
 import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { registerMtlsAuthRoutes } from '@/app/auth/providers/mtls/registerMtlsAuthRoutes';
 import { createHomeCredentialDestinationDigestV1, encodeBase64 } from '@happier-dev/protocol';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
@@ -326,7 +326,7 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
                 issuerSigningKeyId: signing.keyId,
                 issuerSigningPublicKey: new Uint8Array(signer.resolveAccountDirectorySigningKeyPair(process.env).publicKey),
             } });
-            const recipient = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), randomBytes);
+            const recipient = await createHomeEnrollmentTokenRecipient(randomBytes);
             const mintAssertion = () => signer.mintHomeLoginAssertion({
                 issuerSubjectId: owner.id, audienceHomeServerIdentityId: serverId, env: process.env,
                 clientBoxPublicKeyBase64: encodeBase64(recipient.publicKey, 'base64'),

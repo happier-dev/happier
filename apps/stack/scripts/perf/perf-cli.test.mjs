@@ -328,7 +328,7 @@ test('Machine enrollment, managed creation and Team Runner flows project fixture
   const input = temp.path('capture.json');
   const out = temp.path('report.json');
   await writeFile(input, JSON.stringify({ fixture: 'small', flows: { machineEnroll: {
-    requests: [{ method: 'POST', url: '/v1/auth/account/request', process: 'cli', origin: '1;cli;machines;enroll;auth.ts#request;',
+    requests: [{ method: 'POST', url: '/v2/auth/account/request', process: 'cli', origin: '1;cli;machines;enroll;auth.ts#request;',
       trigger: 'command', phase: 'action', requestBytes: 10, decodedBytes: 20, encodedBytes: 30, sqlStatements: 1, durationMs: 5 }],
     frames: [], windowMs: 30,
   } } }));

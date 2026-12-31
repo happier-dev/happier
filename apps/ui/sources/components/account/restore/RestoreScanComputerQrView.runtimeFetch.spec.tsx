@@ -184,7 +184,7 @@ describe('RestoreScanComputerQrView (real runtime fetch boundary)', () => {
             endpoints: [{ kind: 'https', url: address }],
         } satisfies HomeQrInviteV2['home'];
         const { invite, requesterPublicKey } = await createHomeQrReverseInviteV2({
-            home: homeDescriptor, recipientProfile: 'box-bundle', nowMs: Date.now(), requestedDeviceLabel: 'Marta’s phone',
+            home: homeDescriptor, nowMs: Date.now(), requestedDeviceLabel: 'Marta’s phone',
         });
         const expiresAt = new Date(invite.expiresAtMs).toISOString();
         const credentials = { token: createAccountTokenForTests('trusted-requester-home'), secret: encodeBase64(new Uint8Array(32).fill(11)) };

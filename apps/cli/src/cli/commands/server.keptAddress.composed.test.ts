@@ -1010,7 +1010,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
       reloadConfiguration();
       const home = profile.homeConnectionDescriptor;
       if (!home) throw new Error('Missing fixture Home descriptor');
-      const { invite } = await createHomeQrReverseInviteV2({ home, recipientProfile: 'xwing-other', nowMs: Date.now() });
+      const { invite } = await createHomeQrReverseInviteV2({ home, nowMs: Date.now() });
       const payload = encodeHomeQrInviteV2Payload(invite);
       const stdin = new PassThrough();
       const input = vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as unknown as typeof process.stdin);

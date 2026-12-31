@@ -112,7 +112,7 @@ async function createDirectQrContext(params: Readonly<{
     publicKeyBase64: string;
 }>): Promise<string> {
     await db.accountAuthRequest.create({
-        data: { publicKey: privacyKit.encodeHex(privacyKit.decodeBase64(params.publicKeyBase64)) },
+        data: { publicKey: createHash("sha256").update(privacyKit.decodeBase64(params.publicKeyBase64)).digest("hex") },
     });
     return createDirectQrPairing(params);
 }
@@ -212,8 +212,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         await harness.close();
     });
 
-    it("returns requested from /v1/auth/account/request and recreates an expired request", async () => {
-        const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
+    it("returns requested from /v2/auth/account/request and recreates an expired request", async () => {
+        const { publicKeyRaw, publicKeyBase64 } = await createHomeQrKeypair(44);
 
         const app = createTestApp();
         authRoutes(app as any);
@@ -221,13 +221,13 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const createRes = await app.inject({
             method: "POST",
-            url: "/v1/auth/account/request",
+            url: "/v2/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
         expect(createRes.statusCode).toBe(200);
         expect(createRes.json()).toEqual({ state: "requested" });
 
-        const publicKeyHex = privacyKit.encodeHex(publicKeyRaw);
+        const publicKeyHex = createHash("sha256").update(publicKeyRaw).digest("hex");
         const row = await db.accountAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
         expect(row).toBeTruthy();
 
@@ -235,7 +235,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         try {
             const poll = await app.inject({
                 method: "POST",
-                url: "/v1/auth/account/request",
+                url: "/v2/auth/account/request",
                 payload: { publicKey: publicKeyBase64 },
             });
             expect(poll.statusCode).toBe(200);
@@ -252,7 +252,7 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const expiredRes = await app.inject({
             method: "POST",
-            url: "/v1/auth/account/request",
+            url: "/v2/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
         expect(expiredRes.statusCode).toBe(200);
@@ -306,8 +306,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(await db.accountAuthRequest.findUnique({ where: { id: live.id } })).toBeTruthy();
     });
 
-    it("does not return authorized from /v1/auth/account/request when the request is expired (even if responded)", async () => {
-        const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
+    it("does not return authorized from /v2/auth/account/request when the request is expired (even if responded)", async () => {
+        const { publicKeyRaw, publicKeyBase64 } = await createHomeQrKeypair(45);
 
         const account = await db.account.create({
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
@@ -321,13 +321,13 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const createRes = await app.inject({
             method: "POST",
-            url: "/v1/auth/account/request",
+            url: "/v2/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
         expect(createRes.statusCode).toBe(200);
 
         const pairId = await createDirectQrPairing({ accountId: account.id, publicKeyBase64 });
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
+        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) });
 
         const approveRes = await app.inject({
             method: "POST",
@@ -344,7 +344,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(approveRes.statusCode).toBe(200);
         expect(approveRes.json()).toEqual({ success: true });
 
-        const publicKeyHex = privacyKit.encodeHex(publicKeyRaw);
+        const publicKeyHex = createHash("sha256").update(publicKeyRaw).digest("hex");
         const row = await db.accountAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
         expect(row?.response).toBe(response);
 
@@ -355,7 +355,7 @@ describe("authRoutes (account auth request) (integration)", () => {
 
         const expiredRes = await app.inject({
             method: "POST",
-            url: "/v1/auth/account/request",
+            url: "/v2/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
         expect(expiredRes.statusCode).toBe(200);
@@ -368,7 +368,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.close();
     });
 
-    it("rejects oversized publicKey payloads", async () => {
+    it("returns update-required for the retired account request door", async () => {
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
@@ -378,14 +378,14 @@ describe("authRoutes (account auth request) (integration)", () => {
             url: "/v1/auth/account/request",
             payload: { publicKey: "a".repeat(513) },
         });
-        expect(res.statusCode).toBe(401);
-        expect(res.json()).toEqual({ error: "Invalid public key" });
+        expect(res.statusCode).toBe(426);
+        expect(res.json()).toEqual({ error: "account_provisioning_update_required" });
 
         await app.close();
     });
 
     it("rejects unknown top-level fields on /v1 and /v2 account request", async () => {
-        const { publicKeyBase64 } = createAccountKeypair();
+        const { publicKeyBase64 } = await createHomeQrKeypair(200);
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
@@ -395,7 +395,8 @@ describe("authRoutes (account auth request) (integration)", () => {
             url: "/v1/auth/account/request",
             payload: { publicKey: publicKeyBase64, smuggled: "field" },
         });
-        expect(v1.statusCode).toBe(400);
+        expect(v1.statusCode).toBe(426);
+        expect(v1.json()).toEqual({ error: "account_provisioning_update_required" });
 
         const v2 = await app.inject({
             method: "POST",
@@ -432,8 +433,13 @@ describe("authRoutes (account auth request) (integration)", () => {
         ] as const) {
             for (const publicKey of noncanonicalVariants(canonical)) {
                 const res = await app.inject({ method: "POST", url, payload: { publicKey } });
-                expect(res.statusCode).toBe(401);
-                expect(res.json()).toEqual({ error: "Invalid public key" });
+                if (url === "/v1/auth/account/request") {
+                    expect(res.statusCode).toBe(426);
+                    expect(res.json()).toEqual({ error: "account_provisioning_update_required" });
+                } else {
+                    expect(res.statusCode).toBe(401);
+                    expect(res.json()).toEqual({ error: "Invalid public key" });
+                }
             }
         }
         expect(await db.accountAuthRequest.count()).toBe(0);
@@ -484,7 +490,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             recipientPublicKey: validResponseRecipient.publicKeyRaw,
         });
         const beforeRequest = await db.accountAuthRequest.findUniqueOrThrow({
-            where: { publicKey: privacyKit.encodeHex(lowOrderPublicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(lowOrderPublicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         });
 
@@ -503,7 +509,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(approval.statusCode).toBe(401);
         expect(approval.json()).toEqual({ error: "Invalid public key" });
         expect(await db.accountAuthRequest.findUniqueOrThrow({
-            where: { publicKey: privacyKit.encodeHex(lowOrderPublicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(lowOrderPublicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         })).toEqual(beforeRequest);
 
@@ -511,7 +517,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("fails closed for noncanonical requester keys on /v1/auth/account/response", async () => {
-        const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
+        const { publicKeyRaw, publicKeyBase64 } = await createHomeQrKeypair(201);
         const account = await db.account.create({
             data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
             select: { id: true },
@@ -525,7 +531,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.ready();
 
         const pairId = await createDirectQrContext({ accountId: account.id, publicKeyBase64 });
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
+        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) });
 
         const res = await app.inject({
             method: "POST",
@@ -545,60 +551,24 @@ describe("authRoutes (account auth request) (integration)", () => {
         await app.close();
     });
 
-    it("requires an updated requester instead of disclosing plaintext from /v1/auth/account/request", async () => {
-        const { publicKeyRaw, publicKeyBase64 } = createAccountKeypair();
-
-        const account = await db.account.create({
-            data: { publicKey: `pk-${Date.now()}`, encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
-
+    it("returns update-required immediately to a released 0.2 requester", async () => {
+        const { publicKeyBase64 } = createAccountKeypair();
         const app = createTestApp();
         authRoutes(app as any);
-        app.get("/_test/whoami", { preHandler: (app as any).authenticate }, async (request: any) => {
-            return { userId: request.userId };
-        });
         await app.ready();
 
-        const createRes = await app.inject({
+        const response = await app.inject({
             method: "POST",
             url: "/v1/auth/account/request",
             payload: { publicKey: publicKeyBase64 },
         });
-        expect(createRes.statusCode).toBe(200);
-
-        const pairId = await createDirectQrPairing({ accountId: account.id, publicKeyBase64 });
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw });
-
-        const approveRes = await app.inject({
-            method: "POST",
-            url: "/v1/auth/account/response",
-            headers: { authorization: `Bearer ${token}` },
-            payload: {
-                pairId,
-                publicKey: publicKeyBase64,
-                response,
-                homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
-                responseKind: "tokenOnly",
-            },
-        });
-        expect(approveRes.statusCode).toBe(200);
-
-        const authorizedRes = await app.inject({
-            method: "POST",
-            url: "/v1/auth/account/request",
-            payload: { publicKey: publicKeyBase64 },
-        });
-        expect(authorizedRes.statusCode).toBe(426);
-        expect(authorizedRes.json()).toEqual({ error: "account_provisioning_update_required" });
-        expect(authorizedRes.body).not.toContain("tokenEncrypted");
-        expect(authorizedRes.body).not.toContain('"token"');
+        expect(response.statusCode).toBe(426);
+        expect(response.json()).toEqual({ error: "account_provisioning_update_required" });
 
         await app.close();
     });
 
-    it("keeps the existing Home QR registration active before token-writer activation", async () => {
+    it("keeps current Home QR registrations active before token-writer activation", async () => {
 
         const { publicKeyRaw, publicKeyBase64 } = await createHomeQrKeypair(96);
         const app = createTestApp();
@@ -616,67 +586,15 @@ describe("authRoutes (account auth request) (integration)", () => {
             where: { publicKey: createHash("sha256").update(publicKeyRaw).digest("hex") },
         })).toMatchObject({ response: null, tokenEncrypted: null });
 
-        const predecessorRequester = createAccountKeypair();
+        const predecessorRequester = await createHomeQrKeypair(203);
         const mismatch = await app.inject({
             method: "POST",
             url: "/v2/auth/account/request",
             payload: { publicKey: predecessorRequester.publicKeyBase64 },
         });
-        expect(mismatch.statusCode).toBe(426);
-        expect(mismatch.json()).toEqual({ error: "account_provisioning_update_required" });
-        expect(await db.accountAuthRequest.count()).toBe(1);
-    });
-
-    it("continues only an already bound predecessor QR exchange after activation", async () => {
-
-        const { publicKeyRaw, publicKeyBase64, secretKeyRaw } = createAccountKeypair();
-        const account = await db.account.create({
-            data: { publicKey: "qr-predecessor-continuation-account", encryptionMode: "plain" },
-            select: { id: true },
-        });
-        const approver = await auth.createToken(account.id, undefined, { signIn: "new",
-            kind: "account", authority: "present_user",
-            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
-        });
-        const app = createTestApp();
-        authRoutes(app as any);
-        await app.ready();
-
-        const fresh = await app.inject({
-            method: "POST",
-            url: "/v2/auth/account/request",
-            payload: { publicKey: publicKeyBase64 },
-        });
-        expect(fresh.statusCode).toBe(426);
-        const pairId = await createDirectQrContext({ accountId: account.id, publicKeyBase64 });
-        const approved = await app.inject({
-            method: "POST",
-            url: "/v1/auth/account/response",
-            headers: { authorization: `Bearer ${approver}` },
-            payload: {
-                pairId,
-                publicKey: publicKeyBase64,
-                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: publicKeyRaw }),
-                homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
-                responseKind: "tokenOnly",
-            },
-        });
-        expect(approved.statusCode, approved.body).toBe(200);
-        const continued = await app.inject({
-            method: "POST",
-            url: "/v2/auth/account/request",
-            payload: { publicKey: publicKeyBase64, pairId, homeServerIdentityId: HOME_SERVER_IDENTITY_ID },
-        });
-        expect(continued.statusCode).toBe(200);
-        const body: { state: string; tokenEncrypted: string } = continued.json();
-        expect(body.state).toBe("authorized");
-        expect(body).not.toHaveProperty("homeAccountId");
-        const plaintext = openBoxBundleWithSecretKey({
-            bundle: privacyKit.decodeBase64(body.tokenEncrypted),
-            recipientSecretKey: secretKeyRaw,
-        });
-        expect(plaintext).not.toBeNull();
-        await expect(auth.verifyToken(new TextDecoder().decode(plaintext!))).resolves.toMatchObject({ userId: account.id });
+        expect(mismatch.statusCode).toBe(200);
+        expect(mismatch.json()).toEqual({ state: "requested" });
+        expect(await db.accountAuthRequest.count()).toBe(2);
     });
 
     it.each(["plain", "e2ee"] as const)("returns the X-Wing token only to the exact admitted QR Home, Account and exchange (%s)", async (mode) => {
@@ -761,6 +679,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         });
         expect(repeatedPoll.statusCode).toBe(200);
         expect(repeatedPoll.json()).toEqual({ state: "requested" });
+        expect(repeatedPoll.body).not.toContain("tokenEncrypted");
 
         const exactBoundPoll = await app.inject({
             method: "POST",
@@ -904,7 +823,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("accepts only token-only terminal-v3 material for an authoritative plain Home account", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(204);
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -925,7 +844,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "dataKey",
             },
@@ -933,11 +852,11 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(mismatched.statusCode).toBe(409);
         expect(mismatched.json()).toEqual({ error: "provisioning_kind_mismatch" });
         expect(await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         })).toEqual({ response: null, responseAccountId: null, tokenEncrypted: null });
 
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw });
+        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) });
         const accepted = await app.inject({
             method: "POST",
             url: "/v1/auth/account/response",
@@ -953,7 +872,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(accepted.statusCode).toBe(200);
         expect(accepted.json()).toEqual({ success: true });
         expect(await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         })).toEqual({ response, responseAccountId: account.id, tokenEncrypted: expect.any(String) });
         expect(await db.authPairingSession.findUnique({
@@ -983,7 +902,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "tokenOnly",
             },
@@ -993,7 +912,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("returns the existing direct-QR pairing rejection as a terminal requester outcome", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(205);
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1045,7 +964,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("commits one immutable sealed result when differing approvals race", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(206);
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1059,8 +978,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         authRoutes(app as any);
         await app.ready();
         const responses = [
-            createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
-            createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+            createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
+            createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
         ];
 
         const results = await Promise.all(responses.map((response) => app.inject({
@@ -1079,7 +998,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(results.find((result) => result.statusCode === 409)?.json()).toEqual({ error: "already_completed" });
 
         const persisted = await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         });
         expect(responses).toContain(persisted?.response);
@@ -1104,14 +1023,14 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(retry.statusCode).toBe(409);
         expect(retry.json()).toEqual({ error: "already_completed" });
         expect(await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         })).toEqual(persisted);
     });
 
     it("answers already_completed only for the exact completed pairing", async () => {
-        const requester = createAccountKeypair();
-        const requesterPublicKeyHex = privacyKit.encodeHex(requester.publicKeyRaw);
+        const requester = await createHomeQrKeypair(207);
+        const requesterPublicKeyHex = createHash("sha256").update(requester.publicKeyRaw).digest("hex");
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1152,7 +1071,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId: params.pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "tokenOnly",
             },
@@ -1209,8 +1128,8 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("completes only one pairing when two pairings for the same requester key race", async () => {
-        const requester = createAccountKeypair();
-        const requesterPublicKeyHex = privacyKit.encodeHex(requester.publicKeyRaw);
+        const requester = await createHomeQrKeypair(208);
+        const requesterPublicKeyHex = createHash("sha256").update(requester.publicKeyRaw).digest("hex");
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1234,7 +1153,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "tokenOnly",
             },
@@ -1282,8 +1201,8 @@ describe("authRoutes (account auth request) (integration)", () => {
             HAPPIER_DB_TX_RETRY_MAX_DELAY_MS: "100",
             HAPPIER_DB_TX_RETRY_JITTER_FACTOR: "0",
         });
-        const requester = createAccountKeypair();
-        const requesterPublicKeyHex = privacyKit.encodeHex(requester.publicKeyRaw);
+        const requester = await createHomeQrKeypair(209);
+        const requesterPublicKeyHex = createHash("sha256").update(requester.publicKeyRaw).digest("hex");
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1329,7 +1248,7 @@ describe("authRoutes (account auth request) (integration)", () => {
                 payload: {
                     pairId,
                     publicKey: requester.publicKeyBase64,
-                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                     homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                     responseKind: "tokenOnly",
                 },
@@ -1356,8 +1275,8 @@ describe("authRoutes (account auth request) (integration)", () => {
         const startedAt = new Date("2031-04-05T06:07:08.000Z");
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(startedAt);
-        const requester = createAccountKeypair();
-        const requesterPublicKeyHex = privacyKit.encodeHex(requester.publicKeyRaw);
+        const requester = await createHomeQrKeypair(210);
+        const requesterPublicKeyHex = createHash("sha256").update(requester.publicKeyRaw).digest("hex");
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1398,7 +1317,7 @@ describe("authRoutes (account auth request) (integration)", () => {
                 payload: {
                     pairId,
                     publicKey: requester.publicKeyBase64,
-                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                     homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                     responseKind: "tokenOnly",
                 },
@@ -1454,7 +1373,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("makes direct-QR approval and explicit rejection mutually exclusive under a race", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(211);
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
@@ -1476,7 +1395,7 @@ describe("authRoutes (account auth request) (integration)", () => {
                 payload: {
                     pairId,
                     publicKey: requester.publicKeyBase64,
-                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                    response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                     homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                     responseKind: "tokenOnly",
                 },
@@ -1489,7 +1408,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             }),
         ]);
         const authRequest = await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
         });
         const pairing = await db.authPairingSession.findUnique({ where: { id: pairId } });
 
@@ -1573,7 +1492,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("accepts data-key terminal-v3 material for a current E2EE Home account and rejects mismatched kinds", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(212);
         const account = await createCurrentE2eeAccount();
         const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         const pairId = await createDirectQrContext({
@@ -1591,7 +1510,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "tokenOnly",
             },
@@ -1599,7 +1518,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(unavailable.statusCode).toBe(409);
         expect(unavailable.json()).toEqual({ error: "provisioning_kind_mismatch" });
 
-        const response = createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw });
+        const response = createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) });
         const accepted = await app.inject({
             method: "POST",
             url: "/v1/auth/account/response",
@@ -1617,7 +1536,7 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it.each(["DbNull", "JsonNull"] as const)("refuses classical issuance with retained rotation history and %s proof", async (nullKind) => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(213);
         const account = await createCurrentE2eeAccount();
         await db.account.update({ where: { id: account.id }, data: {
             pqRecoveryHistoryCapsule: new Uint8Array([1]),
@@ -1634,19 +1553,19 @@ describe("authRoutes (account auth request) (integration)", () => {
             headers: { authorization: `Bearer ${token}` },
             payload: { pairId, publicKey: requester.publicKeyBase64, homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "dataKey",
-                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
             },
         });
         expect(response.statusCode, response.body).toBe(409);
         expect(response.json()).toEqual({ error: "recipient_key_unavailable", reason: "encryption_inconsistent" });
         expect(await db.accountAuthRequest.findUniqueOrThrow({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, tokenEncrypted: true },
         })).toEqual({ response: null, tokenEncrypted: null });
     });
 
     it("fails closed for inconsistent E2EE currentness and malformed or legacy approval material", async () => {
-        const requester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(214);
         const signing = tweetnacl.sign.keyPair();
         const account = await db.account.create({
             data: {
@@ -1673,7 +1592,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "dataKey",
             },
@@ -1688,7 +1607,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "tokenOnly",
             },
@@ -1718,7 +1637,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             payload: {
                 pairId,
                 publicKey: requester.publicKeyBase64,
-                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: requester.publicKeyRaw }),
+                response: createProvisioningResponse({ kind: "dataKey", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) }),
                 homeServerIdentityId: HOME_SERVER_IDENTITY_ID,
                 responseKind: "dataKey",
                 secret: "must-not-be-accepted",
@@ -1728,15 +1647,15 @@ describe("authRoutes (account auth request) (integration)", () => {
     });
 
     it("binds approval to the exact direct-QR pairing session and target Home", async () => {
-        const requester = createAccountKeypair();
-        const otherRequester = createAccountKeypair();
+        const requester = await createHomeQrKeypair(215);
+        const otherRequester = await createHomeQrKeypair(216);
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
             select: { id: true },
         });
         const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user" });
         await db.accountAuthRequest.create({
-            data: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            data: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
         });
         const pairId = await createDirectQrContext({
             accountId: account.id,
@@ -1745,7 +1664,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         const app = createTestApp();
         authRoutes(app as any);
         await app.ready();
-        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: requester.publicKeyRaw });
+        const response = createProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: new Uint8Array(tweetnacl.box.keyPair().publicKey) });
 
         const wrongHome = await app.inject({
             method: "POST",
@@ -1786,7 +1705,7 @@ describe("authRoutes (account auth request) (integration)", () => {
         expect(legacyWriter.statusCode).toBe(426);
         expect(legacyWriter.json()).toEqual({ error: "account_provisioning_update_required" });
         expect(await db.accountAuthRequest.findUnique({
-            where: { publicKey: privacyKit.encodeHex(requester.publicKeyRaw) },
+            where: { publicKey: createHash("sha256").update(requester.publicKeyRaw).digest("hex") },
             select: { response: true, responseAccountId: true, tokenEncrypted: true },
         })).toEqual({ response: null, responseAccountId: null, tokenEncrypted: null });
     });

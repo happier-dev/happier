@@ -1,4 +1,3 @@
-import { getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import * as React from 'react';
 
 import { acquireHomeAuthenticationTransport, resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
@@ -281,7 +280,6 @@ export function useReversePairingSession(params: Readonly<{
             try {
                 material = await createHomeQrReverseInviteV2({
                     home: descriptor,
-                    recipientProfile: getHomeEnrollmentTokenRecipientProfile(),
                     nowMs: Date.now(),
                     randomBytes: getRandomBytes,
                     ttlMs: featureSnapshot.features.capabilities.auth.pairing?.ttlMs,

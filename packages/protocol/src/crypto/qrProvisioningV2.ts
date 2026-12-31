@@ -13,7 +13,7 @@ import { decodeBase64, encodeBase64 } from './base64.js';
 import { BOX_BUNDLE_PUBLIC_KEY_BYTES } from './boxBundleFormat.js';
 import { isValidBoxBundlePublicKey } from './boxPublicKeyValidation.js';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from './encryptedDataKeyEnvelopeFormatV1.js';
-import { createHomeEnrollmentTokenRecipient, readHomeEnrollmentTokenRecipient, type HomeEnrollmentTokenRecipientProfile } from './homeEnrollmentTokenRecipient.js';
+import { createHomeEnrollmentTokenRecipient, readHomeEnrollmentTokenRecipient } from './homeEnrollmentTokenRecipient.js';
 import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 
 import {
@@ -558,7 +558,6 @@ export type HomeQrReverseInviteV2Material = Readonly<{
  */
 export async function createHomeQrReverseInviteV2(input: Readonly<{
   home: HomeConnectionDescriptorV1;
-  recipientProfile: HomeEnrollmentTokenRecipientProfile;
   nowMs: number;
   ttlMs?: number;
   requestedDeviceLabel?: string;
@@ -571,14 +570,12 @@ export async function createHomeQrReverseInviteV2(input: Readonly<{
     throw new Error('Invite TTL exceeds the pairing maximum');
   }
   const qrSecret = randomBytes(HOME_QR_SECRET_V2_BYTES);
-  const keyPair = await createHomeEnrollmentTokenRecipient(input.recipientProfile, randomBytes);
+  const keyPair = await createHomeEnrollmentTokenRecipient(randomBytes);
   const invite: HomeQrReverseInviteV2Material['invite'] = {
     v: 2,
     intent: 'home_device',
     direction: 'requester_displays',
-    ...(input.recipientProfile === 'xwing-other'
-      ? { requesterKeyCommitmentBase64Url: encodeBase64(sha256(keyPair.publicKey), 'base64url') }
-      : { requesterPublicKeyBase64Url: encodeBase64(keyPair.publicKey, 'base64url') }),
+    requesterKeyCommitmentBase64Url: encodeBase64(sha256(keyPair.publicKey), 'base64url'),
     pairId: encodeBase64(randomBytes(HOME_QR_SECRET_V2_BYTES), 'base64url'),
     home: input.home,
     qrSecretBase64Url: encodeBase64(qrSecret, 'base64url'),

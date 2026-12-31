@@ -1245,7 +1245,6 @@ for (const { look, viewport, colorScheme } of connectLooks) {
                 const issueCodeForHome = async (home: HomeConnectionDescriptorV1) => {
                     const { invite } = await createHomeQrReverseInviteV2({
                         home,
-                        recipientProfile: 'box-bundle',
                         nowMs: Date.now(),
                         requestedDeviceLabel: 'Marta’s phone',
                     });

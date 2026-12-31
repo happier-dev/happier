@@ -1,6 +1,6 @@
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { verifyAccountServiceHomeAssertionRequest, type AccountContinuationIntent } from '@happier-dev/cli-common/accountService';
 import type { OpenedAccountDirectoryHomeEntryV1 as AccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
 import { continueHomeLoginEnrollment, type HomeLoginContinuationResult } from './homeLoginApproval';
@@ -156,7 +156,7 @@ export async function enrollDirectoryHome(
     await cancelPendingDirectoryHomeEnrollmentOwned({ invalidateActiveAttempt: false });
     if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
     try {
-        const keyPair = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), getRandomBytes);
+        const keyPair = await createHomeEnrollmentTokenRecipient(getRandomBytes);
         if (options.shouldCancel() || !attemptCredentialCustodyIsCurrent()) return { kind: 'cancelled' };
         const clientBoxPublicKeyBase64 = encodeBase64(keyPair.publicKey, 'base64');
         const assertion = await session.requestLoginAssertion(options.home.homeServerIdentityId, clientBoxPublicKeyBase64);

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
+import { createHomeEnrollmentTokenRecipient } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 
 import { computeAccountActivityBadgeCounts } from '@/app/activity/accountActivityBadge';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -402,8 +402,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('A
             issuerSubjectId: owner.id, issuerSigningKeyId: metadata.keyId,
             issuerSigningPublicKey: new Uint8Array(resolveAccountDirectorySigningKeyPair(env).publicKey) } });
         const assertion = await mintHomeLoginAssertion({ issuerSubjectId: owner.id, audienceHomeServerIdentityId: descriptor.homeServerIdentityId,
-            clientBoxPublicKeyBase64: privacyKit.encodeBase64((await createHomeEnrollmentTokenRecipient(
-                getHomeEnrollmentTokenRecipientProfile(), tweetnacl.randomBytes)).publicKey), env,
+            clientBoxPublicKeyBase64: privacyKit.encodeBase64((await createHomeEnrollmentTokenRecipient(tweetnacl.randomBytes)).publicKey), env,
             credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(descriptor) });
         let changeDuringCapture = true;
         let issuedToken: string | undefined;

@@ -13,7 +13,7 @@ import {
 } from "@happier-dev/protocol";
 import { ACCOUNT_DIRECTORY_MAX_HOME_LOGIN_CREDENTIAL_PLAINTEXT_BYTES } from "@happier-dev/protocol/auth/accountDirectory";
 import { openHomeEnrollmentTokenOther } from "@happier-dev/protocol/crypto/homeEnrollmentTokenOther";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 import type { HomeConnectionDescriptorV1, HomeLoginAssertionV1 } from "./accountDirectorySchemas";
 import { readAccountDirectoryMe } from "./accountDirectoryService";
 
@@ -174,8 +174,7 @@ function linkPutParams(keyPair: ReturnType<typeof signingKeyPair>, overrides: Ro
     };
 }
 
-const createClientRecipient = (seed: number) => createHomeEnrollmentTokenRecipient(
-    getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(length).fill(seed));
+const createClientRecipient = (seed: number) => createHomeEnrollmentTokenRecipient(length => new Uint8Array(length).fill(seed));
 let clientRecipient: Awaited<ReturnType<typeof createClientRecipient>>;
 
 const MINT_ENV = { HANDY_MASTER_SECRET: "test-master-secret" } as unknown as NodeJS.ProcessEnv;

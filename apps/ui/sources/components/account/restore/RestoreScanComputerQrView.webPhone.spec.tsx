@@ -116,7 +116,7 @@ function forwardInvite() {
 }
 const requesterKeys = new Map<string, Uint8Array>();
 async function reverseInvite(requestedDeviceLabel: string | null = 'Marta’s phone') {
-    const material = await createHomeQrReverseInviteV2({ home, recipientProfile: 'box-bundle', nowMs: Date.now(),
+    const material = await createHomeQrReverseInviteV2({ home, nowMs: Date.now(),
         ...(requestedDeviceLabel === null ? {} : { requestedDeviceLabel }) });
     requesterKeys.set(material.invite.pairId, material.requesterPublicKey);
     return material.invite;

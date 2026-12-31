@@ -3,7 +3,7 @@ import { inTx } from "@/storage/inTx";
 import { createHash, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
+import { createHomeEnrollmentTokenRecipient } from "@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient";
 
 import {
     createHomeCredentialDestinationDigestV1,
@@ -133,8 +133,7 @@ describe("Account Directory database contract", () => {
     let nativeDbConnected = false;
 
     beforeAll(async () => {
-        clientRecipient = await createHomeEnrollmentTokenRecipient(
-            getHomeEnrollmentTokenRecipientProfile(), length => new Uint8Array(length).fill(29));
+        clientRecipient = await createHomeEnrollmentTokenRecipient(length => new Uint8Array(length).fill(29));
         if (provider === "sqlite") {
             sqliteHarness = await createLightSqliteHarness({
                 tempDirPrefix: "happier-account-directory-dbcontract-",

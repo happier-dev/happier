@@ -161,14 +161,14 @@ describe('core e2e: auth pairing (desktop QR → mobile scan)', () => {
       };
       const bindingProof = computeHomeQrBindingProofV2(joiningBindingParams);
 
-      const requestAuthRes = await fetchJson<{ state?: string }>(`${startedServer.baseUrl}/v1/auth/account/request`, {
+      const requestAuthRes = await fetchJson<{ error?: string }>(`${startedServer.baseUrl}/v1/auth/account/request`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ publicKey: mobilePublicKeyBase64 }),
         timeoutMs: 15_000,
       });
-      expect(requestAuthRes.status).toBe(200);
-      expect(requestAuthRes.data?.state).toBe('requested');
+      expect(requestAuthRes.status).toBe(426);
+      expect(requestAuthRes.data?.error).toBe('account_provisioning_update_required');
 
       const malformedBindingRes = await fetchJson<{ error?: string }>(`${startedServer.baseUrl}/v1/auth/pairing/request`, {
         method: 'POST',
