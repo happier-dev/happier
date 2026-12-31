@@ -1140,7 +1140,7 @@ describe('daemon Session Account authority', () => {
       executionTarget: { serverId: 'alice-home', machineId: 'other-machine' }, profileId: presetId,
     }, {
       profileActionExecute: async request => {
-        expect(request).toEqual({ actionId: 'launch_profiles.read', input: { id: presetId } });
+        expect(request).toEqual({ actionId: 'launch_profiles.read', input: { id: presetId }, forSessionStart: true });
         const profile = { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Delivery', createdAt: 1, updatedAt: 1,
           startsAs: { kind: 'crew', crewId } };
         return { ok: true, result: { status: 'present', profile,
@@ -1356,7 +1356,7 @@ describe('daemon Session Account authority', () => {
     expect(failure).toMatchObject({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
       details: { issues: expect.arrayContaining([expect.objectContaining({ code: expect.any(String), path: expect.any(Array) })]) } });
     if (invalidInput.directory && typeof invalidInput.directory === 'object' && invalidInput.directory.kind === 'local') {
-      expect(failure.details).toMatchObject({ issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed'] }] });
+      expect(failure.details).toMatchObject({ issues: [{ code: 'invalid_union', path: ['directory', 'kind'], acceptedValues: ['path', 'managed', 'devcontainerWorkspace'] }] });
     }
     expect(JSON.stringify(failure)).not.toContain('/private/submitted-path');
     expect(await execute(spawn, { sessionId: 'bob-session', isCurrent: async () => false }))
