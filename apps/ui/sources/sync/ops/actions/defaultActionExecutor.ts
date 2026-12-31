@@ -7895,7 +7895,7 @@ function deferActionPort<T>(create: () => T): () => T {
         const started = completeActionResult(await executeMachineOwnedAction({ actionId, input: confirmedInput,
           context: confirmationRequest(actionId, context), confirmInFlow: true, ...(files ? { agreedWorkflowFiles: files } : { reviewDigest }),
           requesterDisclosure: readConfirmedRequesterDisclosureV1(preview) }));
-        if (started.ok) return settleActionOutput(actionId, started);
+        if (started.ok) return settleActionOutput(actionId, started, undefined, 'answer');
         // A file changed meanwhile, so that Machine asks about it once more.
         return files ? confirmCarriedReview(actionId, input, context, started, true) : started;
       }, deps.buildApprovalPreview);

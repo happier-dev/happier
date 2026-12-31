@@ -14,7 +14,7 @@ import { projectWorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/w
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
@@ -744,7 +744,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const runStorage = createWorkflowRunAccountStorage(account);
     const readRunSummary = async (runId: string, signal?: AbortSignal) => {
         const stored = await runStorage.execute({ operation: 'get', runId }, signal ? { signal } : undefined);
-        const run = WorkflowRunSummaryV1Schema.safeParse(stored && typeof stored === 'object' && 'run' in stored ? stored.run : undefined);
+        const run = WorkflowRunSummaryV1Reader.safeParse(stored && typeof stored === 'object' && 'run' in stored ? stored.run : undefined);
         if (!run.success || run.data.id !== runId) targetUnavailable();
         account.assertCurrent();
         return run.data;
@@ -912,7 +912,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             });
             const refusal = ActionExecuteFailureSchema.safeParse(start);
             if (refusal.success) throw createActionExecuteFailureError(refusal.data);
-            if (parseWorkflowRunStartActionResultReferenceV1(start)?.runId !== operationId) return targetUnavailable();
+            if (parseWorkflowRunStartActionResultReferenceV1(start, 'answer')?.runId !== operationId) return targetUnavailable();
             return current(() => runAutomationDefinitionNow(account.credentials, automationId, { ...account, invocationSignal: signal },
                 { brokerRental, idempotencyKey: input.idempotencyKey }));
         }),
@@ -1430,7 +1430,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                             const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
                             historyOnly = census.success && isRetainedWorkflowRunCensusV1(census.data);
                         }
-                        const parsed = WorkflowRunSummaryV1Schema.safeParse(
+                        const parsed = WorkflowRunSummaryV1Reader.safeParse(
                             stored && typeof stored === 'object' && 'run' in stored ? stored.run : undefined,
                         );
                         if (!parsed.success || parsed.data.id !== runId) targetUnavailable();

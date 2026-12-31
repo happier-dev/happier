@@ -65,6 +65,7 @@ import { deriveBackupReceiverSetupRunIdV1, deriveReviewContinuationRunIdV1, deri
 import { isSharedRequesterActionV1, readAccountChangeRefusalV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../../lazyZodSchema.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
   type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1, workflowResultFollowsRunV1 } from '../../workflows/workflowDefinitionV1.js';
@@ -82,7 +83,7 @@ import { WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunRepositorySumma
   type WorkflowSuiteMemberResultV1 } from '../../workflows/actionsV1.js';
 import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
-import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
+import { createWorkflowRunUsageAccumulatorV1, isWorkflowCodeFailureSettledV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowResultRecipientEncryptionRequiredDetailsV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowTargetUnavailableDetailsV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, readWorkflowOperationProblemCopyV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema, WorkflowRunStartRequestV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
@@ -144,7 +145,7 @@ import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../../sessions/messages/sessionInputAdmission.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '../externalActionLimits.js';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '../permissionPrivilege.js';
-import { answerReader } from '../../json/storedReadSchema.js';
+import { answerReader, exactAnswerPart } from '../../json/storedReadSchema.js';
 import { StrictJsonValueSchema, isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
 import { createRecoveredWorkflowInvocationProgress, normalizeWorkflowInvocationRecoveryInput } from './workflowInvocationRecoveryProgress.js';
 import type { ActionExecuteFailure, ActionExecutorContext, ActionExecutorDeps, HostReviewedChildrenPreparationV1, WorkflowActionExecuteArgs } from './types.js';
@@ -176,6 +177,24 @@ import { isWorkflowVersionOfOwnerV1 } from '../../workflows/workflowVersionOwner
 import { readWorkflowCurrentInvocationAncestryV1, readWorkflowInvocationMembersV1 } from '../../workflows/workflowInvocationMembersV1.js';
 
 const readWorkflowInvocationIndex = answerReader(WorkflowRunInvocationIndexV1Schema);
+const readWorkflowAdmissionPreparation = answerReader(lazyZodSchema(() => zodMiniCore0.strictObject({
+  ...WorkflowRunAdmissionPreparationResultV1Schema.shape,
+  keyCensus: exactAnswerPart(WorkflowRunRecipientCensusResponseV1Schema),
+})));
+const readWorkflowRepositorySummaries = answerReader(WorkflowRunRepositorySummariesResultV1Schema);
+const readWorkflowRunUpdate = answerReader(WorkflowRunUpdateResultV1Schema);
+const readWorkflowMachineControlPage = answerReader(WorkflowRunListResultV1Schema);
+const readWorkflowHomeAction = {
+  'workflow.run.summaries': answerReader(WorkflowActionOutputSchemasV1['workflow.run.summaries']),
+  'workflow.run.pause': answerReader(WorkflowActionOutputSchemasV1['workflow.run.pause']),
+  'workflow.run.cancel': answerReader(WorkflowActionOutputSchemasV1['workflow.run.cancel']),
+  'workflow.run.delete': answerReader(WorkflowActionOutputSchemasV1['workflow.run.delete']),
+  'workflow.run.read_state.set': answerReader(WorkflowActionOutputSchemasV1['workflow.run.read_state.set']),
+  'workflow.run.resume': answerReader(WorkflowActionOutputSchemasV1['workflow.run.resume']),
+  'workflow.run.wait': answerReader(WorkflowActionOutputSchemasV1['workflow.run.wait']),
+  [WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]: answerReader(WorkflowActionOutputSchemasV1[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1]),
+  'workflow.run.invocations.list': answerReader(WorkflowActionOutputSchemasV1['workflow.run.invocations.list']),
+};
 
 export type WorkflowAccountRunEncryption = WorkflowRunAccountEncryptionV1;
 
@@ -477,7 +496,7 @@ function parseSnapshot(value: unknown) {
     managedCreationId: parsed.managedCreationId === undefined || parsed.managedCreationId === null ? null
       : typeof parsed.managedCreationId === 'string' && parsed.managedCreationId.length > 0 ? parsed.managedCreationId
       : (() => { throw workflowError('content_unavailable'); })(),
-    run: WorkflowRunSummaryV1Schema.parse(parsed.run),
+    run: WorkflowRunSummaryV1Reader.parse(parsed.run),
     compareObservation: parsed.compareObservation === true,
     acceptedEnvelope: typeof parsed.acceptedEnvelope === 'string' ? parsed.acceptedEnvelope : (() => { throw workflowError('content_unavailable'); })(),
     checkpointEnvelope: parsed.checkpointEnvelope === null || typeof parsed.checkpointEnvelope === 'string' ? parsed.checkpointEnvelope : (() => { throw workflowError('content_unavailable'); })(),
@@ -2420,7 +2439,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           }, { ...(args.context.signal ? { signal: args.context.signal } : {}),
             ...(admittedTarget?.machineId ? { publisherMachineId: admittedTarget.machineId } : {}) });
         } catch (error) { translateStorageError(error); }
-        const preparation = WorkflowRunAdmissionPreparationResultV1Schema.safeParse(raw);
+        const preparation = readWorkflowAdmissionPreparation.safeParse(raw);
         if (preparation.success) admissionCensus = preparation.data.keyCensus;
         else return await projectExisting(parseSnapshot(raw));
       } else if (executionAdmission || enc.witness.mode !== 'plain'
@@ -3406,7 +3425,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
       if (reviewedSources && requesterConfirmation) await deps.approveRepositoryReview?.(reviewedSources, context);
-      const run = WorkflowRunSummaryV1Schema.parse(result.run);
+      const run = WorkflowRunSummaryV1Reader.parse(result.run);
       return WorkflowActionOutputSchemasV1['workflow.run.start'].parse({ run: { ...run,
         origin: projectAcceptedOrigin(accepted.origin, run.origin) }, admission: result.kind,
         ...(accepted.testSelection ? { testSelection: accepted.testSelection } : {}) });
@@ -3478,7 +3497,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const { request } = lookup;
       let keys = request.repositoryWorkflowLookupKeys;
       while (keys.length > 0) {
-        const page = WorkflowRunRepositorySummariesResultV1Schema.parse(await deps.storage.execute({
+        const page = readWorkflowRepositorySummaries.parse(await deps.storage.execute({
           operation: 'summaries', request: { ...request, repositoryWorkflowLookupKeys: keys },
           pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, signal ? { signal } : {}));
@@ -4687,7 +4706,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if ('kind' in prepared) return prepared;
     const { runId, requestId } = args.input;
     const { signal } = args.context;
-    const result = WorkflowRunUpdateResultV1Schema.parse(await storage.execute({ operation: 'run-revisions.submit', runId, requestId,
+    const result = readWorkflowRunUpdate.parse(await storage.execute({ operation: 'run-revisions.submit', runId, requestId,
       revisionRecord: prepared.revisionRecord }, signal ? { signal } : {}));
     if (result.kind === 'invalid_input') throw workflowError(result.kind);
     if (result.kind === 'run_access_denied') {
@@ -4925,8 +4944,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const invocations = Array.isArray(body.invocations) ? body.invocations : [];
     const selectedIndex = prepared.findIndex((item) => item.prior.index.id === prior.index.id);
     return WorkflowActionOutputSchemasV1['workflow.run.invocations.retry'].parse({
-      run: body.run,
-      invocation: invocations[selectedIndex] ?? prior.index,
+      run: WorkflowRunSummaryV1Reader.parse(body.run),
+      invocation: readWorkflowInvocationIndex.parse(invocations[selectedIndex] ?? prior.index),
       disposition,
     });
   };
@@ -5193,7 +5212,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error);
     }
     const body = record(stored);
-    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: body.run, intent: 'resumed' });
+    return WorkflowActionOutputSchemasV1['workflow.run.resume'].parse({ run: WorkflowRunSummaryV1Reader.parse(body.run), intent: 'resumed' });
   };
 
   type ReviewArgs = Extract<RunArgs, { actionId: 'workflow.run.invocations.publish_draft' | 'workflow.run.invocations.complete_review' }>;
@@ -5266,7 +5285,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
     }
     const result = record(stored);
-    return output(result.run, record(result.invocation).index);
+    return output(WorkflowRunSummaryV1Reader.parse(result.run), readWorkflowInvocationIndex.parse(record(result.invocation).index));
   };
 
   const review = async (args: ReviewArgs, ingressContext?: WorkflowIngressContextV1) => {
@@ -5295,8 +5314,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }
       const result = record(stored);
-      return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: result.run,
-        invocation: record(result.invocation).index, disposition: result.disposition });
+      return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: WorkflowRunSummaryV1Reader.parse(result.run),
+        invocation: readWorkflowInvocationIndex.parse(record(result.invocation).index), disposition: result.disposition });
     }
     const opened = await openAccepted(input.runId, signal, undefined, undefined, { write: true });
     const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
@@ -5463,7 +5482,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const published = openProgress(input.runId, index, invocation.contentEnvelope, opened);
     if (args.actionId === 'workflow.run.invocations.publish_draft') return WorkflowActionOutputSchemasV1[args.actionId].parse({
       invocation: { index, progress: published, parentRevision: body.parentRevision } });
-    return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: body.run, invocation: index, disposition: body.disposition });
+    return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: WorkflowRunSummaryV1Reader.parse(body.run), invocation: index, disposition: body.disposition });
   };
 
   function readLocatorRepairBrowserBinding(row: PriorInvocationRow): string | undefined {
@@ -5944,7 +5963,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           operation: 'summaries', request: args.input, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
         }, args.context.signal ? { signal: args.context.signal } : {});
         if ('runIds' in args.input) return await projectAddressedRunSummaries(raw, args.input.runIds, args.context.signal);
-        const result = WorkflowActionOutputSchemasV1[args.actionId].parse(raw);
+        const result = readWorkflowHomeAction[args.actionId].parse(raw);
         if (('sourceArtifactIds' in args.input) !== ('summaries' in result)
           || ('automationIds' in args.input) !== ('automationSummaries' in result)
           || ('repositoryWorkflowLookupKeys' in args.input) !== ('repositorySummaries' in result)) throw workflowError('content_unavailable');
@@ -5986,7 +6005,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         const projectPage = async (raw: unknown) => {
           const storagePage = record(raw);
           if (storagePage.projection !== args.input.projection) throw workflowError('content_unavailable');
-          if (args.input.projection === 'machine_control') return WorkflowRunListResultV1Schema.parse(storagePage);
+          if (args.input.projection === 'machine_control') return readWorkflowMachineControlPage.parse(storagePage);
           const page = {
             runs: WorkflowRunListResultV1Schema.shape.runs.parse(storagePage.runs),
             nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor.parse(storagePage.nextCursor),
@@ -6361,7 +6380,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           }));
         const result = await deps.storage.execute({ operation: 'delivery.handover', ...args.input, recipientEnvelope },
           args.context.signal ? { signal: args.context.signal } : {});
-        return WorkflowActionOutputSchemasV1[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1].parse(result);
+        return readWorkflowHomeAction[WORKFLOW_RUN_HANDOVER_ACTION_ID_V1].parse(result);
       } catch (error) {
         translateStorageError(error);
       }
@@ -6382,7 +6401,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       try {
         const operation = { 'workflow.run.pause': 'pause', 'workflow.run.cancel': 'cancel',
           'workflow.run.delete': 'delete', 'workflow.run.read_state.set': 'read_state.set' } as const;
-        return WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({ operation: operation[args.actionId], ...args.input }, {
+        return readWorkflowHomeAction[args.actionId].parse(await deps.storage.execute({ operation: operation[args.actionId], ...args.input }, {
           ...(args.context.signal ? { signal: args.context.signal } : {}),
           ...(args.actionId === 'workflow.run.delete' && args.context.onTransportIssued
             ? { onTransportIssued: args.context.onTransportIssued } : {}),
@@ -6421,7 +6440,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           }
         }
         try {
-          return WorkflowActionOutputSchemasV1[args.actionId].parse(await deps.storage.execute({ operation: 'resume', runId: args.input.runId, expectedRevision: args.input.expectedRevision }, args.context.signal ? { signal: args.context.signal } : {}));
+          return readWorkflowHomeAction[args.actionId].parse(await deps.storage.execute({ operation: 'resume', runId: args.input.runId, expectedRevision: args.input.expectedRevision }, args.context.signal ? { signal: args.context.signal } : {}));
         } catch (error) {
           translateStorageError(error);
         }
@@ -6653,7 +6672,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         args.context.signal?.throwIfAborted();
         if (failure !== undefined && !combinedResultOnly) throw failure;
         if (onSnapshot) {
-          const snapshot = WorkflowRunWaitSnapshotV1Schema.parse({ run: raw.run });
+          const snapshot = { run: WorkflowRunSummaryV1Reader.parse(raw.run) };
           if (!lastSnapshot || !sameStrictJsonValue(lastSnapshot, snapshot)) {
             // Output backpressure preserves order, but must not retain an
             // observer after the caller cancels or its deadline expires.
@@ -6679,7 +6698,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           if (failure !== undefined) throw failure;
         }
         if (raw.observation === 'changed') continue;
-        const automaticRun = automaticCheck ? WorkflowRunSummaryV1Schema.parse(raw.run) : undefined;
+        const automaticRun = automaticCheck ? WorkflowRunSummaryV1Reader.parse(raw.run) : undefined;
         const run = automaticRun ?? record(raw.run);
         const pendingCombinedSettlement = combined !== undefined && run.state !== 'interrupted' && run.state !== 'outcome_uncertain'
           && (run.workflowCustodyState !== 'settled'
@@ -6720,13 +6739,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       // Combined producers consume the same private snapshot at settlement or
       // an interrupted recovery boundary. Public wait conditions stay unchanged.
       if (combined) {
-        return WorkflowRunWaitSnapshotV1Schema.parse({ run: raw.run });
+        return { run: WorkflowRunSummaryV1Reader.parse(raw.run) };
       }
       const { resultEnvelope: _ignored, keyCensus: _keyCensus, ...base } = raw;
-      const automaticRun = automaticCheck ? WorkflowRunSummaryV1Schema.parse(raw.run) : undefined;
+      const automaticRun = automaticCheck ? WorkflowRunSummaryV1Reader.parse(raw.run) : undefined;
       const automaticObservation = automaticRun && { state: automaticRun.state,
         ...(automaticRun.errorCode === undefined ? {} : { errorCode: automaticRun.errorCode }) };
-      if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? WorkflowActionOutputSchemasV1[args.actionId].parse(base);
+      if (typeof raw.resultEnvelope !== 'string') return automaticObservation ?? readWorkflowHomeAction[args.actionId].parse(base);
       const census = WorkflowRunRecipientCensusResponseV1Schema.parse(raw.keyCensus);
       const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await encryption(args.context.signal), census,
         ...(args.context.accountMadeRunContentOnly ? { accountMadeOnly: true } : {}) });
@@ -6743,7 +6762,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         return { ...automaticObservation, finalResult: opened,
           ...(producer.kind === 'same_run' ? { resultId: producer.recordId } : {}) };
       }
-      return WorkflowActionOutputSchemasV1[args.actionId].parse({ ...base, result: opened.result.value });
+      return readWorkflowHomeAction[args.actionId].parse({ ...base, result: opened.result.value });
     }
     if (args.actionId === 'workflow.run.invocations.list') {
       try {
@@ -6770,7 +6789,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             definitionRevisionHistory = (await readDefinitionHistory(opened, revision, args.context.signal)).projectHistory(revision);
           }
         }
-        const result = WorkflowActionOutputSchemasV1[args.actionId].parse({
+        const result = readWorkflowHomeAction[args.actionId].parse({
           invocations: page.invocations,
           parentRevision: page.parentRevision,
           ...(definitionRevisionHistory === undefined ? {} : { definitionRevisionHistory }),

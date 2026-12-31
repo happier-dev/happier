@@ -29,6 +29,7 @@ import { WorkflowRunEditedEngineV1Schema, WorkflowRunRevisionAttributionV1Schema
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { lazyActionSpecRecord } from '../actions/lazyActionSpecValue.js';
 import { z } from '../zodRuntimePolicy.js';
+import { answerReader } from '../json/storedReadSchema.js';
 import { ReviewNewRoundScopeV1Schema } from '../reviews/reviewNewRoundScopeV1.js';
 import { ReviewRoundBindingV1Schema } from '../reviews/reviewRoundAddressV1.js';
 import { ReviewDocumentSubjectV1Schema } from '../reviews/reviewKindsV1.js';
@@ -413,13 +414,19 @@ const WorkflowRunStartActionSuccessEnvelopeV1Schema = lazyZodSchema(() => z.stri
   result: WorkflowRunStartResultV1Schema,
 }));
 
+const readWorkflowRunStartResult = answerReader(WorkflowRunStartResultV1Schema);
+const readWorkflowRunStartActionSuccess = answerReader(WorkflowRunStartActionSuccessEnvelopeV1Schema);
+
 export function parseWorkflowRunStartActionResultReferenceV1(
   value: unknown,
+  validation: 'exact' | 'answer' = 'exact',
 ): WorkflowRunActionResultReferenceV1 | null {
-  const enveloped = WorkflowRunStartActionSuccessEnvelopeV1Schema.safeParse(value);
+  const envelopeReader = validation === 'answer' ? readWorkflowRunStartActionSuccess : WorkflowRunStartActionSuccessEnvelopeV1Schema;
+  const resultReader = validation === 'answer' ? readWorkflowRunStartResult : WorkflowRunStartResultV1Schema;
+  const enveloped = envelopeReader.safeParse(value);
   const startResult = enveloped.success
     ? enveloped.data.result
-    : WorkflowRunStartResultV1Schema.safeParse(value).data;
+    : resultReader.safeParse(value).data;
   return startResult
     ? { runId: startResult.run.id, origin: startResult.run.origin }
     : null;
@@ -1648,11 +1655,11 @@ export type WorkflowActivityListResultV1 = z.infer<typeof WorkflowActivityListRe
 export type WorkflowRunListRequestV1 = z.infer<typeof WorkflowRunListRequestV1Schema>;
 export type WorkflowRunListResultV1 = z.infer<typeof WorkflowRunListResultV1Schema>;
 
-const WorkflowRunMembershipStoragePageV1Schema = lazyZodSchema(() => z.object({
+const readWorkflowRunMembershipStoragePage = answerReader(lazyZodSchema(() => z.object({
   projection: z.literal('membership'),
   runs: WorkflowRunListResultV1Schema.shape.runs,
   nextCursor: WorkflowRunListResultV1Schema.shape.nextCursor,
-}));
+})));
 
 type WorkflowMorningDigestScope =
   | { origin: 'direct'; sourceArtifactId: WorkflowRunSummaryV1['sourceArtifactId'] }
@@ -1690,7 +1697,7 @@ export async function readMorningDigestAdmissionSpanV1(params: Readonly<{
   }
   let cursor: WorkflowRunListRequestV1['cursor'];
   do {
-    const page = WorkflowRunMembershipStoragePageV1Schema.parse(await params.readPage({
+    const page = readWorkflowRunMembershipStoragePage.parse(await params.readPage({
       origin: scope.origin, starter: 'current_account', states: ['succeeded'], projection: 'membership', ...filters,
       ...(cursor === undefined ? {} : { cursor }),
     }));

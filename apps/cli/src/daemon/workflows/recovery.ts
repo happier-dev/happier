@@ -4,7 +4,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { readAdmittedReviewWorkflowDocumentV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { classifyWorkflowReviewEntryV1, applyWorkflowInvocationFactV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Reader, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowRunRevisionHistoryV1 } from '@happier-dev/protocol/workflows/workflowRunRevisionV1';
 import { resolveWorkflowRunAdmittedLeafV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunRevisionRangeV1, openWorkflowRunSealedTeamIdV1, parseWorkflowStoredContentEnvelopeV1, prepareWorkflowDestinationPublicationV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -172,7 +172,7 @@ function parseRunPage(value: unknown): Readonly<{ candidates: readonly RecoveryC
     if (!candidate || !Number.isSafeInteger(candidate.parentAttempt) || Number(candidate.parentAttempt) < 0) {
       throw new Error('workflow_recovery_response_invalid');
     }
-    return { run: WorkflowRunSummaryV1Schema.parse(candidate.run), parentAttempt: Number(candidate.parentAttempt) };
+    return { run: WorkflowRunSummaryV1Reader.parse(candidate.run), parentAttempt: Number(candidate.parentAttempt) };
   });
   return { candidates, ...(typeof body.nextCursor === 'string' ? { nextCursor: body.nextCursor } : {}) };
 }
@@ -262,7 +262,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     acceptedSnapshot ??= (async () => {
       const body = await readRunBody();
       if (params.requireActiveCustody) {
-        const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
+        const run = WorkflowRunSummaryV1Reader.safeParse(body?.run);
         if (!run.success || run.data.id !== params.run.id || !hasActiveWorkflowRunCustody(run.data)) return undefined;
       }
       const envelope = parseWorkflowStoredContentEnvelopeV1(body?.acceptedEnvelope);
@@ -289,7 +289,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       rootTerminalObserved = true;
       if (!includeTerminalRoot) return;
     }
-    const currentRun = WorkflowRunSummaryV1Schema.parse(body.run);
+    const currentRun = WorkflowRunSummaryV1Reader.parse(body.run);
     // Reuse the executing owner's stored invocation projection and publisher;
     // reattach never acquires a coordinator claim or changes root lifecycle.
     const store = await DurableWorkflowCoordinatorStore.load({ accountId: params.accountId, runId: params.run.id,
@@ -793,7 +793,7 @@ export async function isWorkflowDiscussionModelReservationCurrent(params: Workfl
   if (!invocationId || params.signal?.aborted) return false;
   const options = params.signal ? { signal: params.signal } : {};
   const body = record(await params.storage.execute({ operation: 'get', runId: caller.runId }, options));
-  const run = WorkflowRunSummaryV1Schema.safeParse(body?.run);
+  const run = WorkflowRunSummaryV1Reader.safeParse(body?.run);
   if (!run.success || run.data.id !== caller.runId || run.data.ownerAccountId !== params.accountId
     || run.data.machineId !== origin.machineId || run.data.machineId !== origin.target.machineId
     || !hasActiveWorkflowRunCustody(run.data)) return false;
@@ -1238,7 +1238,7 @@ async function settleRecoveredRun(params: Readonly<{
     { operation: 'get', runId: params.runId },
     params.signal ? { signal: params.signal } : {},
   ));
-  const current = body ? WorkflowRunSummaryV1Schema.safeParse(body.run) : null;
+  const current = body ? WorkflowRunSummaryV1Reader.safeParse(body.run) : null;
   if (!current?.success || current.data.workflowCustodyState === 'settled') return;
   if ((!isTerminalAutomationRunStateV3(current.data.state) && !params.cancellationRequested
       && !(params.publicationFailed && current.data.state === 'interrupted'))
@@ -1263,7 +1263,7 @@ async function settleRecoveredRun(params: Readonly<{
       { operation: 'get', runId: params.runId },
       params.signal ? { signal: params.signal } : {},
     ));
-    const rejoined = rejoinBody ? WorkflowRunSummaryV1Schema.safeParse(rejoinBody.run) : null;
+    const rejoined = rejoinBody ? WorkflowRunSummaryV1Reader.safeParse(rejoinBody.run) : null;
     if (rejoined?.success && rejoined.data.workflowCustodyState === 'settled') return;
     if (!rejoined?.success
       || typeof rejoinBody?.checkpointEnvelope !== 'string'
@@ -1393,7 +1393,7 @@ export function createWorkflowRunRecoveryReader(params: Readonly<{
           if (!currentIndex.success || currentIndex.data.id !== index.id || currentIndex.data.runId !== run.id
             || currentIndex.data.attempt !== index.attempt) return;
           const body = record(await params.storage.execute({ operation: 'get', runId: run.id }, signal ? { signal } : {}));
-          const current = WorkflowRunSummaryV1Schema.safeParse(body?.run);
+          const current = WorkflowRunSummaryV1Reader.safeParse(body?.run);
           if (!current.success || current.data.id !== run.id || current.data.machineId !== params.machineId
             || current.data.workflowCustodyState !== 'pending') return;
           // Native terminal facts wake only this Run through the same recovery

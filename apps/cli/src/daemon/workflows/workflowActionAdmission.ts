@@ -9,7 +9,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectWorkflowTriggerConsentSteps } from '@happier-dev/protocol/actions/executor/workflowTriggerConsent';
 import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
+import { WorkflowRunSummaryV1Reader, WorkflowRunInvocationIndexV1Schema,
   type WorkflowProgressEnvelopeV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isWorkflowVersionOfOwnerV1 } from '@happier-dev/protocol/workflows/workflowVersionOwnerV1';
@@ -458,7 +458,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
       params.resolveEncryption(context),
     ]);
     const stored = record(rawStored);
-    const run = WorkflowRunSummaryV1Schema.safeParse(stored.run);
+    const run = WorkflowRunSummaryV1Reader.safeParse(stored.run);
     const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
     if (!run.success || run.data.id !== runId
       // Home signs the fresh leaf only after admitting the exact invocation.

@@ -54,7 +54,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { listWorkflowActionInputIssueFieldsV1, type WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
-import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowPaidWorkSourceOutputV1Schema, applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, isWorkflowHoldAnsweredV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowRunSummaryV1Reader, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_BASE_DEFINITION_REVISION_V1, encodeWorkflowRunDefinitionRevisionV1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_SESSION_QUOTA_WAIT_REASON } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema, type JsonObject, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
@@ -326,7 +326,7 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> {
 
 export function parseRunSnapshot(value: unknown): RunStorageSnapshot {
   const record = asRecord(value);
-  const run = WorkflowRunSummaryV1Schema.parse(record.run);
+  const run = WorkflowRunSummaryV1Reader.parse(record.run);
   if (typeof record.acceptedEnvelope !== 'string'
     || (record.checkpointEnvelope !== null && typeof record.checkpointEnvelope !== 'string')
     || (record.resultEnvelope !== null && typeof record.resultEnvelope !== 'string')) {
@@ -2136,7 +2136,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       });
       const checkpointEnvelope = this.serializeCheckpoint(checkpoint);
       try {
-        const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
+        const run = WorkflowRunSummaryV1Reader.parse(await this.params.storage.execute({
           operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
           accountCurrentness: this.params.encryption.witness,
           expectedRevision: this.params.revision,
@@ -2155,7 +2155,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
           ...current,
           frontier: { ...current.frontier, nextBlockOrdinal, paused: true },
         });
-        const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
+        const run = WorkflowRunSummaryV1Reader.parse(await this.params.storage.execute({
           operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
           accountCurrentness: this.params.encryption.witness,
           expectedRevision: snapshot.run.revision,
@@ -2416,7 +2416,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   }
 
   private async retainCheckpoint(checkpoint: WorkflowCheckpointEnvelopeV1, revisionRecord?: WorkflowRunRevisionRecordV1) {
-    const run = WorkflowRunSummaryV1Schema.parse(await this.params.storage.execute({
+    const run = WorkflowRunSummaryV1Reader.parse(await this.params.storage.execute({
       operation: 'transition', runId: this.params.runId, parentAttempt: this.params.parentAttempt,
       accountCurrentness: this.params.encryption.witness, expectedRevision: this.params.revision,
       state: 'running', checkpointEnvelope: this.serializeCheckpoint(checkpoint),
@@ -3115,7 +3115,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...startAuthorization,
         ...(startsRunning ? { rootLifecycle: 'running' } : {}),
       }, restricted && claim.signal ? { signal: claim.signal } : undefined));
-      const run = WorkflowRunSummaryV1Schema.parse(initialized.run);
+      const run = WorkflowRunSummaryV1Reader.parse(initialized.run);
       const root = initialized.initialization === 'created' && initialized.rootInvocation !== undefined
         ? asRecord(initialized.rootInvocation) : undefined;
       const createdRoot = root ? {
@@ -4545,7 +4545,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           || (resolution.disposition !== 'created' && resolution.disposition !== 'existing')) {
           return refuse('accepted_snapshot', 'content_unavailable');
         }
-        const exact = WorkflowRunSummaryV1Schema.parse(resolution.run);
+        const exact = WorkflowRunSummaryV1Reader.parse(resolution.run);
         if (exact.id !== claim.runId || exact.ownerAccountId !== params.accountId || exact.machineId !== params.machineId
           || exact.state !== 'claimed' || exact.revision !== admissionRevision + 1) {
           return refuse('accepted_snapshot', 'content_unavailable');
@@ -4962,7 +4962,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...sealMode(encryption), binding: { v: 1, purpose: 'checkpoint', accountId: params.accountId, runId: claim.runId },
         checkpoint: durableStore.checkpoint,
       }));
-      const started = WorkflowRunSummaryV1Schema.parse(await storage.execute({
+      const started = WorkflowRunSummaryV1Reader.parse(await storage.execute({
         operation: 'transition', runId: claim.runId, parentAttempt: claim.attempt,
         accountCurrentness: encryption.witness,
         expectedRevision: durableStore.revision,
@@ -6035,7 +6035,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (parkRevision === undefined) throw new Error('workflow_review_park_token_missing');
       try {
         await durableStore.serialized(async () => {
-          const parked = WorkflowRunSummaryV1Schema.parse(await storage.execute({ operation: 'transition',
+          const parked = WorkflowRunSummaryV1Reader.parse(await storage.execute({ operation: 'transition',
             runId: claim.runId, parentAttempt: claim.attempt, accountCurrentness: encryption.witness,
             expectedRevision: parkRevision, state: 'waiting_for_review',
             checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
@@ -6242,7 +6242,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         } as const;
         let committed: WorkflowRunSummaryV1;
         try {
-          committed = WorkflowRunSummaryV1Schema.parse(await storage.execute(transition));
+          committed = WorkflowRunSummaryV1Reader.parse(await storage.execute(transition));
         } catch (error) {
           const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
           if (useFrontierReceipt && snapshot.run.state === 'running' && isWorkflowParentCurrentnessConflict(error)) {
@@ -6270,7 +6270,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               // One control-aware CAS reconciliation is sufficient: either all
               // authored work completed and succeeds, or the paused boundary is
               // durably settled. A second conflict remains visible to recovery.
-              committed = WorkflowRunSummaryV1Schema.parse(await storage.execute({
+              committed = WorkflowRunSummaryV1Reader.parse(await storage.execute({
                 ...transition,
                 expectedRevision: snapshot.run.revision,
               }));

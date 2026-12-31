@@ -18,6 +18,7 @@ import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../connect/pluginConnect
 import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { answerReader } from '../json/storedReadSchema.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
 import { NotificationsDataViewOpenV1Schema } from '../account/notifications/notifyMeV1.js';
 import { WorkflowMetricPeriodV1Schema } from './workflowMetricSeriesV1.js';
@@ -412,6 +413,7 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   finishedAt: z.nullable(z.string().check(z.iso.datetime())),
 }));
 export type WorkflowRunSummaryV1 = z.infer<typeof WorkflowRunSummaryV1Schema>;
+export const WorkflowRunSummaryV1Reader = answerReader(WorkflowRunSummaryV1Schema);
 
 export function workflowRunPresentedFailureAt(summary: Pick<WorkflowRunSummaryV1, 'state' | 'finishedAt' | 'interruptedFailureAt'>): string | null {
   if (summary.state === 'failed') return summary.finishedAt;

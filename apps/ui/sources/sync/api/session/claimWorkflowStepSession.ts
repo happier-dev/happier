@@ -4,7 +4,7 @@ import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind'
 import { isMachineRetiredForKeyPreparationV1 } from '@happier-dev/protocol/machines/prepareMachineDataKeyEnvelopesV1';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SessionMetadataOwnerPatchV1Schema, type SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { matchesArmedWorkflowRunKeyV1, openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -66,7 +66,7 @@ async function openWorkflowStepSession(params: Readonly<{
     let account: Extract<AccountScopedStorageContext, { mode: 'e2ee' }> | undefined;
     if (runTag === ENCRYPTED_DATA_KEY_OTHER_TAG) {
         const response = parent ? parent.response : await storage.execute({ operation: 'get', runId }, { signal });
-        const run = WorkflowRunSummaryV1Schema.safeParse(response && typeof response === 'object' && 'run' in response ? response.run : undefined);
+        const run = WorkflowRunSummaryV1Reader.safeParse(response && typeof response === 'object' && 'run' in response ? response.run : undefined);
         if (!run.success || run.data.id !== runId || run.data.ownerAccountId !== scope.accountId || run.data.origin.kind !== 'automation') return null;
         const { automationId } = run.data.origin;
         const homeId = resolvePortableServerIdentityForRoutingId(scope.serverId);

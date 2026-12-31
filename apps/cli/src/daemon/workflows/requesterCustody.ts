@@ -23,7 +23,7 @@ import { ChangeKindSchema } from '@happier-dev/protocol/changes';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
-import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunSummaryV1Reader } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
 import type { WatchedDeploymentChange } from '../automation/requesterHealthChecks';
@@ -330,7 +330,7 @@ export async function retireWorkflowTriggerRequesterCredentials(input: Omit<Scop
   }
 }
 
-const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), nextCursor: z.optional(z.string()) });
+const RunPageSchema = z.object({ runs: z.array(z.pipe(z.unknown(), z.transform(WorkflowRunSummaryV1Reader.parse))), nextCursor: z.optional(z.string()) });
 
 /**
  * Reconnect consumes the exact saved schedule; an unknown pending admission is retained.

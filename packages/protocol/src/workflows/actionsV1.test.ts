@@ -531,10 +531,14 @@ describe('workflow Action contracts', () => {
       runId: start.runId,
       origin: { kind: 'direct', originSessionId: 'sess-7' },
     });
-    expect(parseWorkflowRunStartActionResultReferenceV1({ ok: true, result: response })).toEqual({
-      runId: start.runId,
-      origin: { kind: 'direct', originSessionId: 'sess-7' },
-    });
+    const newerResponse = { ...response, newField: true, run: { ...response.run,
+      availability: { ...response.run.availability, newControl: true } } };
+    const reference = { runId: start.runId, origin: { kind: 'direct', originSessionId: 'sess-7' } };
+    expect(parseWorkflowRunStartActionResultReferenceV1(newerResponse, 'answer')).toEqual(reference);
+    expect(parseWorkflowRunStartActionResultReferenceV1({ ok: true, result: newerResponse, newField: true }, 'answer')).toEqual(reference);
+    expect(parseWorkflowRunStartActionResultReferenceV1({
+      ok: true, result: { ...newerResponse, run: { ...newerResponse.run, state: 'new_state' } },
+    }, 'answer')).toBeNull();
     expect(parseWorkflowRunStartActionResultReferenceV1({
       ok: false,
       errorCode: 'run_not_found',

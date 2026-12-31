@@ -5638,7 +5638,7 @@ definition:
       .toMatchObject({ metadataByRunId: { [runId]: { kind: 'available', value: metadata } } });
   });
 
-  it('lists a started Run from the display summary sealed at admission and a pre-summary Run from its snapshot', async () => {
+  it.each(['queued', 'new_state'])('reads a newer Home admission with state %s before listing the Run', async state => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');
     const admitted: Record<string, unknown> = {};
     const operations: string[] = [];
@@ -5650,7 +5650,11 @@ definition:
     const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
       operations.push(String(operation.operation));
       if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
-      if (operation.operation === 'admit') { Object.assign(admitted, operation); return { kind: 'created', run: started.run }; }
+      if (operation.operation === 'admit') {
+        Object.assign(admitted, operation);
+        return { kind: 'created', run: { ...started.run, state, newField: true,
+          availability: { ...started.run.availability, newControl: true } } };
+      }
       if (operation.operation === 'list') return {
         runs: [started.run, { ...started.run, id: legacyId }],
         // The storage owner ships a summarized row's summary in place of its snapshot.
@@ -5663,9 +5667,17 @@ definition:
       project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
-    await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+    const result = owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
       source: { kind: 'inline', definition } }), context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
       externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } });
+    if (state === 'new_state') {
+      await expect(result).rejects.toMatchObject({ issues: expect.arrayContaining([expect.objectContaining({ path: ['state'] })]) });
+      expect(operations).toContain('admit');
+      return;
+    }
+    await expect(result).resolves.toMatchObject({ admission: 'created', run: { id: runId, state: 'queued' } });
+    expect((await result).run.availability).toEqual(started.run.availability);
+    expect((await result).run).not.toHaveProperty('newField');
     expect(typeof admitted.displayEnvelope).toBe('string');
     expect(String(admitted.displayEnvelope).length).toBeLessThan(String(admitted.acceptedEnvelope).length);
     operations.length = 0;
@@ -5680,6 +5692,47 @@ definition:
     ]);
     expect(page.supportsAnotherRoundByRunId).toEqual({ [runId]: false, [legacyId]: false });
     expect(operations).toEqual(['list']);
+  });
+
+  it.each(['get', 'wait', 'cancel'] as const)('reads a newer Home Run on %s', async operation => {
+    const snapshot = runSnapshot();
+    const run = { ...snapshot.run, state: 'cancelled', workflowCustodyState: 'settled' };
+    const newerRun = { ...run, newField: true, availability: { ...run.availability, newControl: true } };
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async request => {
+      if (request.operation !== operation) throw new Error(`unexpected_storage_operation:${request.operation}`);
+      if (operation === 'get') return { ...snapshot, run: newerRun };
+      if (operation === 'wait') return { observation: 'terminal', matchedCondition: 'terminal', run: newerRun, newField: true };
+      return { run: newerRun, intent: 'cancelled', newField: true };
+    } }));
+    const context = {};
+    const output = await (operation === 'get'
+      ? owner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context })
+      : operation === 'wait'
+      ? owner.execute({ actionId: 'workflow.run.wait', input: { runId }, context })
+      : owner.execute({ actionId: 'workflow.run.cancel', input: { runId, expectedRevision: 0 }, context }));
+    expect(output).toMatchObject({ run: { id: runId, state: 'cancelled', availability: run.availability } });
+    expect(output).not.toHaveProperty('run.newField');
+    expect(output).not.toHaveProperty('run.availability.newControl');
+    expect(output).not.toHaveProperty('newField');
+    if (operation === 'cancel') expect(output).toHaveProperty('intent', 'cancelled');
+  });
+
+  it('reads the short Stop answer when the Home adds a field', async () => {
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({
+      execute: async () => ({ intent: 'cancel_requested', newField: true }),
+    }));
+    await expect(owner.execute({
+      actionId: 'workflow.run.cancel', input: { runId, expectedRevision: 0 }, context: {},
+    })).resolves.toEqual({ intent: 'cancel_requested' });
+  });
+
+  it('refuses an unknown state in a full Stop answer', async () => {
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({
+      execute: async () => ({ intent: 'cancelled', run: { ...runSnapshot().run, state: 'new_state' }, newField: true }),
+    }));
+    await expect(owner.execute({
+      actionId: 'workflow.run.cancel', input: { runId, expectedRevision: 0 }, context: {},
+    })).rejects.toMatchObject({ code: 'content_unavailable' });
   });
 
   it('names an unnamed Run from its frozen step without extra storage or mutable definition reads (FIN M3)', async () => {
