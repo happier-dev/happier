@@ -311,7 +311,6 @@ export function createCredentialedWorkflowAcceptedAuthorizationCurrentness(param
   });
 }
 
-/** Production composition; the Automation worker remains the claim owner. */
 const actionRunMethods = {
   'execution.run.get': SESSION_RPC_METHODS.EXECUTION_RUN_GET,
   'execution.run.stop': SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
@@ -336,6 +335,7 @@ async function requestActionRun(
   return result.ok ? result.result : result;
 }
 
+/** Production composition; the Automation worker remains the claim owner. */
 export function createProductionDaemonWorkflowRuntime(params: Readonly<{
   readTryItView?: import('./reviewTryItReport').ReadReviewTryItViewFacts;
   admissionDrain?: DaemonAdmissionDrain;
