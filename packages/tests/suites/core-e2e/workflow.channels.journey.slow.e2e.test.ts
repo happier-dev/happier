@@ -13,6 +13,7 @@ import { MachineAccessMutationResultV1Schema, MachineKeyPreparationResultV1Schem
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunWaitResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountCredentialMutationV4';
@@ -162,7 +163,7 @@ async function prepareConnection(provider: typeof providers[number], prepared: A
     const { readConfidentialActionInputsApproval } = await import(
       '../../../../apps/ui/sources/components/approvals/confidentialSecretApprovalModel'
     );
-    const review = readConfidentialActionInputsApproval(approval);
+    const review = readConfidentialActionInputsApproval(ApprovalRequestSchema.parse(approval));
     if (review) {
       // These are socket connections. The real App only requests a value when
       // an admitted path needs one. Neither setup has a webhook registration.
@@ -386,7 +387,7 @@ async function exerciseOwnerSession(provider: typeof providers[number], prepared
     const next = await actor.execute('session.transcript.get', { sessionId });
     if (!next.ok) throw new Error(`The owner could not read the Session: ${next.errorCode}`);
     return SessionTranscriptGetSemanticSuccessSchema.parse(next.result).items.some(item =>
-      item.role === 'user' && item.text.includes(followup));
+      item.role === 'user' && typeof item.text === 'string' && item.text.includes(followup));
   }, { context: 'the next Slack message reaches the same owner Session' });
   const retained = ConversationBindingListResultV1Schema.parse(await invoke(CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingList, {
     connectionId: connection.connectionId, parentBindingId: router.binding.id,
