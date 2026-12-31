@@ -13387,6 +13387,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       requestChangesSend: "Enviar feedback",
       requestChangesEmpty: "Escreva o que você quer mudar.",
       requestChangesFailed: "Falha ao solicitar alterações. Tente novamente.",
+      planChangeOwnerOnly: "Só o proprietário da sessão pode pedir alterações neste plano. Mesmo assim, você pode iniciá-lo ou recusá-lo.",
       responded: "Resposta enviada",
       approvalMessage:
         "Aprovo este plano. Por favor, prossiga com a implementação.",

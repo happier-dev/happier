@@ -167,6 +167,7 @@ export type PublicAcpComposerDependencies = Readonly<{
   exec?: ExecService;
   nativeLaunch?: NonNullable<Parameters<ExecService['spawn']>[1]>['nativeLaunch'];
   interactions: PluginCurrentSessionInteractionsService;
+  enqueuePlanRevision?: import('@/agent/acp/permissions/acpPermissionHandler').AcpPermissionCallContext['admitPlanRevision'];
   media: SessionMediaService;
   /** The Run's own image reader. A Session reads its attachments from its directory. */
   inputFiles?: AgentSessionInputFilesService;
@@ -2001,8 +2002,30 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     : undefined;
   const resolveDelegatedBuildMode = (intent: AgentSessionConfigurationSnapshot['permissionIntent']['value']) =>
     resolvePermissionMode(permissionMapping?.[intent ?? 'default'], backend.getSessionModeState()) ?? workflowDefaultMode;
+  const readExternalTranscriptSource: NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']> = identity => {
+    const journal = observedJournal;
+    const recordedSource = journal && journal.providerSessionId === identity.providerSessionId ? journal.source : undefined;
+    return recordedSource ?? describeExternalTranscriptSource?.(identity, backend.getNegotiatedAgentVersion());
+  };
+  const projectElicitationPlanReview = options.definition?.permissions?.projectElicitationPlanReview;
   const permissionHandler = createPublicAcpPermissionHandler({
     interactions: dependencies.interactions,
+    enqueuePlanRevision: dependencies.enqueuePlanRevision,
+    ...(projectElicitationPlanReview && modeDescriptor?.planModeId && !executionRunRequest && !dependencies.executionRunId ? {
+      projectElicitationPlanReview: ({ message, requestedSchema }) => {
+        if (backend.getSessionModeState()?.currentModeId !== modeDescriptor.planModeId) return null;
+        const id = providerSessionId;
+        return projectElicitationPlanReview({
+          message,
+          requestedSchema,
+          get session() {
+            if (!id) return;
+            const source = readExternalTranscriptSource({ providerSessionId: id, nativeSessionLogPath: null });
+            return source ? { providerSessionId: id, source } : undefined;
+          },
+        });
+      },
+    } : {}),
     signal: dependencies.signal,
     resolveRequestId: (toolCallId) => {
       if (!activeTurn) return null;
@@ -2721,10 +2744,6 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
     let outputInterrupted = false;
-    if (message.type === 'event' && message.name === 'current_mode_update' && isRecord(message.payload)
-      && typeof message.payload.completedModeId === 'string') {
-      completeWorkflowMode(message.payload.completedModeId);
-    }
     if (message.type === 'event' && message.name === 'mcp_start_recovered' && isRecord(message.payload)
       && typeof message.payload.serverName === 'string') {
       const name = message.payload.serverName;
@@ -3160,13 +3179,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     get unavailableSavedModel() {
       return unavailableSavedModel;
     },
-    ...(describeExternalTranscriptSource || providerTurnSource ? {
-      describeExternalTranscriptSource(identity: Parameters<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>[0]) {
-        const journal = observedJournal;
-        const recordedSource = journal && journal.providerSessionId === identity.providerSessionId ? journal.source : undefined;
-        return recordedSource ?? describeExternalTranscriptSource?.(identity, backend.getNegotiatedAgentVersion());
-      },
-    } : {}),
+    ...(describeExternalTranscriptSource || providerTurnSource
+      ? { describeExternalTranscriptSource: readExternalTranscriptSource } : {}),
     get inFlightSteerSupported() {
       return inFlightSteerSupported;
     },

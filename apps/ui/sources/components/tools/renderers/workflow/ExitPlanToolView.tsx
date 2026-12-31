@@ -25,7 +25,8 @@ import { PermissionAnswerWaitingNotice } from '@/components/tools/shell/permissi
 import { PermissionFeedbackInput } from '@/components/tools/shell/permissions/PermissionFeedbackInput';
 import { readExitPlanInput } from '@/components/sessions/plans/exitPlanApproval';
 import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/permissions/permissionPromptPolicy';
-import { buildOfferedPlanRevisionAnswer, changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer, readWaitingPlanAnswer, selectOfferedPlanDecline } from '@/components/sessions/plans/offeredPlanAnswer';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { buildOfferedPlanRevisionAnswer, changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer, readPlanChangeOwnerOnly, readWaitingPlanAnswer, selectOfferedPlanDecline } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
 import { PlanTasksNotSent } from '@/components/sessions/plans/PlanTaskSave';
@@ -337,8 +338,14 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
                 return outcome;
             });
         } catch (error) {
-            console.error('Failed to request plan changes:', error);
-            Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesFailed'));
+            const refusal = readPlanChangeOwnerOnly(error);
+            if (refusal) {
+                alertActionFailure({ reason: t('tools.exitPlanMode.planChangeOwnerOnly'), code: refusal.code ?? null,
+                    failureCause: refusal.failureCause, requestId: refusal.requestId });
+            } else {
+                console.error('Failed to request plan changes:', error);
+                Modal.alert(t('common.error'), t('tools.exitPlanMode.requestChangesFailed'));
+            }
         } finally {
             setIsRejecting(false);
         }

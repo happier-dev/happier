@@ -350,6 +350,14 @@ export type AgentAcpTerminalEvidence =
   | Readonly<{ kind: 'request_error'; code: number | string | null; message: string; data: JsonValue | null }>
   | Readonly<{ kind: 'prompt_response'; stopReason: string; meta: JsonValue | null }>;
 
+type AgentAcpElicitationPlanReview = Readonly<{
+  plan: string;
+  fieldId: string;
+  startValue: string;
+  reviseValue: string;
+  incomplete?: Readonly<{ fullPlanLocation: 'agent_session_plan_file' }>;
+}>;
+
 export type AgentAcpRuntimeDefinition = Readonly<{
   /** Vendor wire codecs for this ACP connection's managed Session hooks. */
   managedHooks?: Readonly<{
@@ -389,7 +397,7 @@ export type AgentAcpRuntimeDefinition = Readonly<{
     unattributedLateApproval?: true;
     /** Add provider-specific ACP response metadata when the host declines a tool without a person's refusal. */
     projectAutomaticRefusalMeta?(): Readonly<Record<string, string>>;
-    /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
+    /** Identify a native plan review and project its plan and explicit exit choice, if any. */
     projectPlanReview?(request: Readonly<{
       toolCall: Readonly<{
         toolCallId?: string | null;
@@ -398,7 +406,16 @@ export type AgentAcpRuntimeDefinition = Readonly<{
         content?: readonly unknown[] | null;
       }>;
       options: readonly Readonly<{ optionId: string; kind: string }>[];
-    }>): Readonly<{ plan?: string }> | null;
+    }>): Readonly<{ plan?: string; exitChoiceId?: string }> | null;
+    /** Project an Agent form into its current plan review. Null preserves ordinary elicitation. */
+    projectElicitationPlanReview?(form: Readonly<{
+      message: string;
+      requestedSchema: unknown;
+      session?: Readonly<{
+        providerSessionId: string;
+        source: NonNullable<ReturnType<NonNullable<AgentSessionRuntime['describeExternalTranscriptSource']>>>;
+      }>;
+    }>): AgentAcpElicitationPlanReview | null | Promise<AgentAcpElicitationPlanReview | null>;
   }>;
   auth?: AgentAcpAuthenticationDefinition;
   parameterizedModelPicker?: boolean;

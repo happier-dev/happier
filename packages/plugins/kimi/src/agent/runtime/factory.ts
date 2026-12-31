@@ -34,16 +34,17 @@ const options: AgentAcpRuntimeOptions = {
     permissions: {
       unattributedLateApproval: true,
       projectPlanReview({ toolCall, options }) {
+        const exitChoiceId = 'plan_reject_and_exit';
         if (toolCall.title !== 'ExitPlanMode'
           || !options.some(option => option.optionId === 'plan_revise' && option.kind === 'reject_once')
-          || !options.some(option => option.optionId === 'plan_reject_and_exit' && option.kind === 'reject_once')) return null;
+          || !options.some(option => option.optionId === exitChoiceId && option.kind === 'reject_once')) return null;
 
         // Kimi Code emits the optional plan body before its generated permission prompt.
         const block = toolCall.content && toolCall.content.length > 1 ? toolCall.content[0] : null;
-        if (!block || typeof block !== 'object' || !('type' in block) || block.type !== 'content' || !('content' in block)) return {};
+        if (!block || typeof block !== 'object' || !('type' in block) || block.type !== 'content' || !('content' in block)) return { exitChoiceId };
         const content = block.content;
         return content && typeof content === 'object' && 'type' in content && content.type === 'text'
-          && 'text' in content && typeof content.text === 'string' ? { plan: content.text } : {};
+          && 'text' in content && typeof content.text === 'string' ? { plan: content.text, exitChoiceId } : { exitChoiceId };
       },
     },
     modelConfigOptionId: 'model', mcp: { policy: 'pass_through' },

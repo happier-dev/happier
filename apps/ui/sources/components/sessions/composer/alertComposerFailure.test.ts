@@ -46,6 +46,19 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('presents the typed owner-only refusal for a plan change', () => {
+        const phase = 'rpc.handler.permission.native_choice';
+        const errorCode = 'policy_denied_field';
+        alertComposerError(new HappyError('permission_response_invalid', false, {
+            code: 'permission_response_invalid',
+            failureCause: { phase, errorClass: 'RpcError', errorCode, httpStatus: null },
+        }));
+        expect(openedAlert()).toMatchObject({
+            message: 'tools.exitPlanMode.planChangeOwnerOnly',
+            disclosed: { code: 'permission_response_invalid', phase, causeCode: errorCode },
+        });
+    });
+
     it('gives the reason of a refused Ask to one Session', () => {
         alertComposerActionResultFailure({ ok: true, result: { status: 'rejected', localId: 'ask', code: 'session_input_target_unavailable' } });
         expect(openedAlert().message).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));

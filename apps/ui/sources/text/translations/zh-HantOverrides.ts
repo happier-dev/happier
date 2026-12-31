@@ -11097,6 +11097,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             requestChangesSend: '送出回饋',
             requestChangesEmpty: '請填寫你希望修改的內容。',
             requestChangesFailed: '要求修改失敗，請重試。',
+            planChangeOwnerOnly: "只有工作階段擁有者可以要求修改此計畫。你仍然可以啟動或拒絕它。",
             responded: '已送出回覆',
             approvalMessage: '我批准這個計畫。請繼續實作。',
             rejectionMessage: '我不批准這個計畫。請修改它，或詢問我希望做哪些更改。',

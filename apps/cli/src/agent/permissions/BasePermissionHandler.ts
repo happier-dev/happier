@@ -46,7 +46,7 @@ import { SessionPermissionExternalHumanDecisionActorV1Schema, SessionPermissionR
 import { SessionPermissionRemoteGrantRecordV1Schema, SessionPermissionRemoteSettlementRecordV1Schema, SESSION_REMOTE_PERMISSION_ACTIVE_GRANTS_MAX, SESSION_REMOTE_PERMISSION_MEDIATION_ROWS_MAX } from '@happier-dev/protocol/sessions/permissions/mediationRecordsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, type SessionUserActionLaterRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { isNativePlanRevisionFeedback, NativePermissionChoiceAnswerV1Schema, NativePermissionChoicesV1Schema, type NativePermissionChoiceAnswerV1, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1, type SessionUserActionHandoverRpcParamsV1, type SessionUserActionLaterRpcParamsV1, SessionPermissionRespondRpcParamsV1Schema, SessionUserActionAnswerRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import { isSessionQuestionManagerHandlerV1, readAgentQuestionAnswerRefusalV1, readSessionQuestionHandoverV1, readSessionQuestionHandoverPredecessorV1, type AgentQuestionAnswerRefusalV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
@@ -225,7 +225,9 @@ export type PermissionResponseRoutingResult =
     | { status: 'resolved' }
     | { status: 'not_found'; decision?: PermissionResult['decision'] }
     | { status: 'waiting' }
-    | { status: 'invalid'; cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'> };
+    | { status: 'invalid';
+        cause?: Exclude<PendingNativeAnswerRefusalV1, 'permission_request_not_found' | 'permission_response_invalid'>;
+        failureCause?: ActionFailureCauseV1 };
 
 /**
  * Typed RPC result for `session.permission.respond` / `session.user_action.answer` / `permission`.
@@ -2047,7 +2049,7 @@ export abstract class BasePermissionHandler {
                     requestId: requestIdFor(response),
                     ...(outcome.cause === STOP_NOT_OFFERED ? { errorMessage:
                         'This question offers no Stop. Answer "deny" to refuse it, or stop the turn with session.turn.cancel.' } : {}),
-                    ...(outcome.cause ? { failureCause: {
+                    ...(outcome.failureCause ? { failureCause: outcome.failureCause } : outcome.cause ? { failureCause: {
                         phase: 'rpc.handler.permission.native_choice', errorCode: outcome.cause, errorClass: 'RpcError', httpStatus: null,
                     } } : {}),
                 } as const;
@@ -4229,11 +4231,18 @@ export abstract class BasePermissionHandler {
             if (actor && context && options?.expectedRequestKind !== 'user_action' && !hasMatchingTurnCustody) {
                 return { status: 'not_found' };
             }
+            const pending = this.pendingRequests.get(response.id);
+            const feedback = response.nativeChoice?.feedback;
+            const admitPlanRevision = pending?.causalPermissionContext?.admitPlanRevision;
+            const revisionWords = admitPlanRevision && response.decision === 'denied'
+                && typeof feedback === 'string' && isNativePlanRevisionFeedback(feedback) ? feedback : undefined;
+            if (revisionWords !== undefined && actor?.kind === 'accountUser' && actor.relationship !== 'owner') {
+                return { status: 'invalid', cause: 'policy_denied_field' };
+            }
             if (!isPresentPermissionResponse || !actor || !claim) {
                 return await this.handleIncomingPermissionResponseUnclaimed(response, options);
             }
 
-            const pending = this.pendingRequests.get(response.id);
             if (context?.status === 'live' && pending?.coordinatorManaged && !pending.acknowledgeDecisionApplication
                 && !context.responseTarget && !options?.admittedRemoteRecord
                 && context.source !== HAPPIER_ACTION_REQUEST_SOURCE && response.nativeChoice === undefined) {
@@ -4261,6 +4270,13 @@ export abstract class BasePermissionHandler {
 
             let responseCompleted = false;
             try {
+                if (admitPlanRevision && revisionWords !== undefined && actor.kind === 'accountUser' && actor.relationship === 'owner') {
+                    const admission = await admitPlanRevision(response.id, revisionWords, actor.accountId);
+                    if (admission.status !== 'accepted' && admission.status !== 'alreadyAccepted') {
+                        return { status: 'invalid', failureCause: ('failureCause' in admission ? admission.failureCause : undefined)
+                            ?? { phase: 'session.input.admission', errorCode: admission.code, errorClass: 'RpcError', httpStatus: null } };
+                    }
+                }
                 const routed = await this.handleIncomingPermissionResponseUnclaimed(response, options);
                 responseCompleted = routed.status === 'resolved';
                 return routed;

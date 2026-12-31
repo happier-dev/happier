@@ -1,4 +1,5 @@
 import React from 'react';
+import { HappyError } from '@/utils/errors/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import type { ToolCall } from "@happier-dev/session-core/messages";
@@ -361,6 +362,26 @@ describe('ExitPlanToolView', () => {
             expectAlert(tree, 'tools.exitPlanMode.requestChangesFailed');
         } finally {
             consoleErrorSpy.mockRestore();
+        }
+    });
+
+    it('shows the typed owner-only refusal and keeps the proposed changes', async () => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        sessionDeny.mockRejectedValueOnce(new HappyError('permission_response_invalid', false, {
+            code: 'permission_response_invalid',
+            failureCause: { phase: 'rpc.handler.permission.native_choice', errorClass: 'RpcError', errorCode: 'policy_denied_field', httpStatus: null },
+        }));
+        try {
+            const tree = await renderView(makeRunningTool());
+            await act(async () => { await tree.pressByTestIdAsync('exit-plan-request-changes'); });
+            await act(async () => { tree.changeTextByTestId('exit-plan-request-changes-input', 'Please add a test'); });
+            await act(async () => { await tree.pressByTestIdAsync('exit-plan-request-changes-send'); });
+            expectAlert(tree, 'tools.exitPlanMode.planChangeOwnerOnly');
+            expect(tree.root.findAllByProps({ testID: 'exit-plan-request-changes-input' }).some(
+                node => node.props.value === 'Please add a test',
+            )).toBe(true);
+        } finally {
+            log.mockRestore();
         }
     });
 

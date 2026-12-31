@@ -47,6 +47,8 @@ export type HostSessionInteractionResult = InteractionTransientResultV1;
  */
 export type HostSessionInteractionOptions = Readonly<{
     buildNativeChoices?: import('@happier-dev/agents').SessionPermissionChoicesProducerV1;
+    admitPlanRevision?: AcpPermissionCallContext['admitPlanRevision'];
+    planExitChoiceId?: AcpPermissionCallContext['planExitChoiceId'];
     signal?: AbortSignal;
     requester?: InteractionTransientRequesterV1;
     permissionContext?: Readonly<{

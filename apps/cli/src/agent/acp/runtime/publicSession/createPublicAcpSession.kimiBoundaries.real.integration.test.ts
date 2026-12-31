@@ -224,18 +224,19 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
     { choiceId: 'plan_revise', status: 'declined', mode: 'plan' },
     { choiceId: 'plan_reject_and_exit', status: 'declined', mode: 'default' },
   ] as const)('settles native plan review with $choiceId and leaves Kimi in $mode', async ({ choiceId, status, mode }) => {
+    const configuration = {
+      mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
+    } as const satisfies AgentSessionConfigurationSnapshot;
     await withOfficialSession({
       model: { planReview: true },
-      configuration: {
-        mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
-      },
+      configuration,
       answerApproval: request => {
         if (request.subject.name !== 'ExitPlanMode') return answerKimiFixtureApproval(request, true);
         return { requestId: 'fixture-approval', kind: 'approval', status,
           nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId } };
       },
-    }, async ({ send, waitForTerminal, readMode, approvals, events }) => {
+    }, async ({ send, waitForTerminal, readMode, approvals, events, runtime }) => {
       expect(readMode()).toBe('plan');
       await send();
       await waitForTerminal('parent');
@@ -250,6 +251,13 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         input: expect.objectContaining({ plan: expect.stringContaining('# Fixture plan') }),
       }));
       expect(readMode()).toBe(mode);
+      // This fixture calls the ACP runtime directly. Supply the cleared intent the
+      // Session's permission owner publishes after approval or explicit exit.
+      if (mode === 'default') {
+        expect(await runtime.updateConfiguration?.({
+          ...configuration, mode: { value: null, updatedAtMs: 2 },
+        })).toMatchObject({ status: 'applied' });
+      }
       await send('after-review');
       await waitForTerminal('after-review');
       expect(readMode()).toBe(mode === 'plan' ? 'plan' : 'auto');

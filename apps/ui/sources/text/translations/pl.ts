@@ -13117,6 +13117,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       requestChangesEmpty: "Wpisz, co chcesz zmienić.",
       requestChangesFailed:
         "Nie udało się poprosić o zmiany. Spróbuj ponownie.",
+      planChangeOwnerOnly: "Tylko właściciel sesji może poprosić o zmiany w tym planie. Nadal możesz go uruchomić lub odrzucić.",
       responded: "Odpowiedź wysłana",
       approvalMessage:
         "Zatwierdzam ten plan. Proszę kontynuować implementację.",

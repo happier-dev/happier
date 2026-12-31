@@ -13278,6 +13278,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       requestChangesEmpty: "Escribe qué quieres cambiar.",
       requestChangesFailed:
         "No se pudieron solicitar cambios. Inténtalo de nuevo.",
+      planChangeOwnerOnly: "Solo el propietario de la sesión puede pedir cambios en este plan. Aun así, puedes iniciarlo o rechazarlo.",
       responded: "Respuesta enviada",
       approvalMessage:
         "Apruebo este plan. Por favor, continúa con la implementación.",

@@ -13527,6 +13527,7 @@ localTailscale: {
       requestChangesEmpty: "変更したい内容を入力してください。",
       requestChangesFailed:
         "変更の依頼に失敗しました。もう一度お試しください。",
+      planChangeOwnerOnly: "このプランの変更を依頼できるのは、セッションの所有者だけです。開始または却下することはできます。",
       responded: "送信しました",
       approvalMessage: "このプランを承認します。実装を進めてください。",
       rejectionMessage:

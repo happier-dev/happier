@@ -13445,6 +13445,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       requestChangesEmpty: "Scrivi cosa vuoi cambiare.",
       requestChangesFailed:
         "Impossibile inviare la richiesta di modifiche. Riprova.",
+      planChangeOwnerOnly: "Solo il proprietario della sessione può chiedere modifiche a questo piano. Puoi comunque avviarlo o rifiutarlo.",
       responded: "Risposta inviata",
       approvalMessage: "Approvo questo piano. Procedi con l’implementazione.",
       rejectionMessage:

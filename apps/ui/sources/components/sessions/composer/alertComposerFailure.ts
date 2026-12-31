@@ -8,6 +8,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
+import { readPlanChangeOwnerOnly } from '@/components/sessions/plans/offeredPlanAnswer';
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
 import { getHomeSessionPictureFailureLabelKey, sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
@@ -109,6 +110,12 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
     if (holdFailure && error instanceof HappyError) {
         alertActionFailure({ ...holdFailure, code: error.code ?? null,
             requestId: error.requestId, failureCause: error.failureCause, context: readSafeFailureDetails(error.details) });
+        return;
+    }
+    const planRefusal = readPlanChangeOwnerOnly(error);
+    if (planRefusal) {
+        alertActionFailure({ reason: t('tools.exitPlanMode.planChangeOwnerOnly'), code: planRefusal.code ?? null,
+            failureCause: planRefusal.failureCause, requestId: planRefusal.requestId });
         return;
     }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');

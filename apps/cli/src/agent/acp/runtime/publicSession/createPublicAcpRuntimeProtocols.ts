@@ -75,6 +75,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
   services: PluginServices;
   nativeLaunch?: PublicAcpComposerDependencies['nativeLaunch'];
   interactions?: HostCurrentSessionInteractionsService;
+  enqueuePlanRevision?: PublicAcpComposerDependencies['enqueuePlanRevision'];
   media?: SessionMediaService;
   /** Run identity also applies when an attached Run opens through the Session protocol. */
   executionRunId?: string;
@@ -123,6 +124,7 @@ export function createPublicAcpRuntimeProtocols(params: Readonly<{
     systemTools: createPublicAcpSystemTools(params.services.exec, params.pluginId),
     managedDependencies: createPublicAcpManagedDependencies(params.services.exec, params.pluginId),
     interactions: params.interactions ?? createPublicInteractionsAdapter(params.services),
+    ...(scope === 'session' && params.enqueuePlanRevision ? { enqueuePlanRevision: params.enqueuePlanRevision } : {}),
     media: scope === 'session'
       ? params.media ?? params.services.sessions.current?.media ?? createUnavailableMedia()
       : createUnavailableMedia(),

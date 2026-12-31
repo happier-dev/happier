@@ -11,6 +11,7 @@ import {
 } from './acp';
 import { withCodexEngine } from './codex';
 import { withOpenCodeEngine } from './opencode';
+import { ServerBoundPermissionRpcHandlerManager, serverStampedPermissionContext } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
 import { openSession, startRun, type EngineConversation } from './host';
 
 const standardPlan = 'https://agentclientprotocol.com/protocol/session-modes#plan';
@@ -1166,6 +1167,48 @@ it('keeps Qwen in Plan after a different tool is approved', () =>
       await expectWorkspaceEdit(session, vendor.askForFileEdit!({
         path: 'made.txt', oldText: 'draft', newText: 'revision',
       }), 'refused');
+    } finally { await session.dispose(); }
+  }, undefined, ['default', 'plan']));
+
+it.each([
+  { choiceId: 'plan_revise', name: 'Revise', mode: 'plan' },
+  { choiceId: 'plan_reject_and_exit', name: 'Reject and Exit', mode: null },
+] as const)('leaves Kimi’s stored mode as $mode after $name', ({ choiceId, mode }) =>
+  withKimiPlanEngine(async engine => {
+    const { vendor } = engine;
+    const session = await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Make a plan');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
+      await vendor.replay!([{ method: 'session/update', params: {
+        sessionId: '$conversation', update: { sessionUpdate: 'current_mode_update', currentModeId: 'default' },
+      } }]);
+      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBe('plan');
+      const acp = vendor.captureAcpPrompt!();
+      const reply = acp.requestPermission({ ...planRequests.kimi.params, sessionId: acp.sessionId });
+      void reply.catch(() => undefined);
+      const [id, ask] = await vi.waitFor(() => {
+        const [request] = Object.entries(session.pendingAsks);
+        expect(request?.[1].tool).toBe('ExitPlanMode');
+        return request!;
+      });
+      const { ownAccountId, rpcHandlerManager, sessionId } = session.readSessionClient();
+      if (!(rpcHandlerManager instanceof ServerBoundPermissionRpcHandlerManager) || !ownAccountId) {
+        throw new Error('Expected the composed Session and its owner’s RPC boundary');
+      }
+      const context = serverStampedPermissionContext(sessionId);
+      await expect(rpcHandlerManager.handlers.get('permission')!({
+        id, turnId: ask.turnId,
+        nativeChoice: { requirementId: ask.nativeChoices!.requirementId, choiceId },
+      }, {
+        ...context, authorization: {
+          ...context.authorization, actor: { ...context.authorization.actor, accountId: ownAccountId },
+        },
+      })).resolves.toBeUndefined();
+      await expect(reply).resolves.toMatchObject({ outcome: { outcome: 'selected', optionId: choiceId } });
+      expect(session.readMetadata()?.sessionModeOverrideV1?.modeId).toBe(mode);
+      await vendor.finishTurn();
+      await session.send('Continue after the review');
+      await vi.waitFor(() => expect(vendor.prompts[1]?.mode).toBe(mode ?? 'default'));
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 

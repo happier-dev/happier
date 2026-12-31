@@ -4181,11 +4181,8 @@ describe('createPublicAcpSession', () => {
             const unattendedPlan = { ...plan, permissionIntent: { value: 'yolo' as const, updatedAtMs: 11 } };
             await expect(session.updateConfiguration(unattendedPlan)).resolves.toMatchObject({ status: 'applied' });
             await sendAndObserveMode('plan', 'plan');
-            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBeNull();
-            await sendAndObserveMode('restored-approval', 'auto');
-            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: 'plan', updatedAtMs: 20 } }))
-              .resolves.toMatchObject({ status: 'applied' });
-            expect(publications.modesSource.read().currentModeId).toBe('plan');
+            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBe('plan');
+            expect(publications.modesSource.read().currentModeId).toBe('default');
             await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: null, updatedAtMs: 21 } }))
               .resolves.toMatchObject({ status: 'applied' });
             await sendAndObserveMode('cleared-plan', 'auto');

@@ -11,6 +11,7 @@ import { AGENT_DEFINITION } from '../definition.js';
 import { OH_MY_PI_SYSTEM_TOOL_ID } from '../systemTool.js';
 import { OH_MY_PI_ACP_COMMAND } from '../preflight/models.js';
 import { ohMyPiProviderLaunch, ohMyPiProviderModelControls } from '../providerBinding.js';
+import { projectOhMyPiElicitationPlanReview } from './planReview.js';
 import { prepareOhMyPiApprovalLaunch } from './approvals.js';
 import { createOhMyPiOutputDiagnosticProjector } from './providerFailures.js';
 import { prepareOpenedOhMyPiTranscriptSource } from '../surfaces/sessions/external/source.js';
@@ -23,6 +24,7 @@ export {
 const OH_MY_PI_ACP_RUNTIME_DEFINITION = Object.freeze({
   acceptsVerifiedImageInput: true,
   modelConfigOptionId: 'model',
+  permissions: { projectElicitationPlanReview: projectOhMyPiElicitationPlanReview },
   mcp: { policy: 'pass_through' as const },
   sessionUpdates: { project: () => null, projectToolChildObservations: projectOhMyPiTaskChildren },
   delivery: {

@@ -8,6 +8,13 @@ import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatus
 import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
+
+export function readPlanChangeOwnerOnly(error: unknown): HappyError | undefined {
+    return error instanceof HappyError && error.code === 'permission_response_invalid'
+        && error.failureCause?.phase === 'rpc.handler.permission.native_choice'
+        && error.failureCause.errorCode === 'policy_denied_field' ? error : undefined;
+}
 
 const CHANGED_PLAN_OPENING = 'The person changed your plan.';
 

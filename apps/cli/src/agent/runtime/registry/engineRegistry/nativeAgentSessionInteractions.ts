@@ -154,6 +154,8 @@ type NativePermissionPresentationContext = Readonly<{
     notePersonRefusal?: () => void;
     permissionContext?: HostSessionInteractionOptions['permissionContext'];
     buildNativeChoices?: HostSessionInteractionOptions['buildNativeChoices'];
+    admitPlanRevision?: HostSessionInteractionOptions['admitPlanRevision'];
+    planExitChoiceId?: HostSessionInteractionOptions['planExitChoiceId'];
 }>;
 
 function defaultRequester(
@@ -233,6 +235,7 @@ async function presentBoundPermissionRequest(
     const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
         preparePermissionModeIntent: params.preparePermissionModeIntent,
         toolName,
+        ...(params.planExitChoiceId ? { planExitChoiceId: params.planExitChoiceId } : {}),
     });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {
@@ -264,6 +267,7 @@ async function presentBoundPermissionRequest(
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
+                ...(params.admitPlanRevision ? { admitPlanRevision: params.admitPlanRevision } : {}),
                 ...(permissionContext?.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true as const } : {}),
                 ...(permissionContext?.followsSessionPolicy ? { followsSessionPolicy: true as const } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
@@ -432,6 +436,8 @@ class NativeAgentCurrentInteractionAdapter implements PluginCurrentSessionIntera
             ...(input?.success ? { approvalInput: input.data } : {}),
             ...(options?.permissionContext ? { permissionContext: options.permissionContext } : {}),
             ...(options?.buildNativeChoices ? { buildNativeChoices: options.buildNativeChoices } : {}),
+            ...(options?.admitPlanRevision ? { admitPlanRevision: options.admitPlanRevision } : {}),
+            ...(options?.planExitChoiceId ? { planExitChoiceId: options.planExitChoiceId } : {}),
         };
         const result = await this.owner.request(envelope, {
             requester: options?.requester ?? this.requester,

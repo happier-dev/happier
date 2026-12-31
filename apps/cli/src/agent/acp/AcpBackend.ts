@@ -2632,7 +2632,7 @@ export class AcpBackend implements CatalogAcpBackend {
       disableSessionModeUpdates: this.options.disableSessionModeUpdates,
       ...(this.restrictsSessionModes ? {
         observeRestrictedSessionMode: (modeId: string) => {
-          if (!this.replayCapture) this.publishRestrictedSessionMode(modeId, true, emit);
+          if (!this.replayCapture) this.publishRestrictedSessionMode(modeId, emit);
         },
       } : {}),
       setSessionModeState: (state) => {
@@ -2708,20 +2708,11 @@ export class AcpBackend implements CatalogAcpBackend {
     this.emit({ type: 'event', name: 'session_modes_state', payload: this.sessionModeState });
   }
 
-  private publishRestrictedSessionMode(modeId: string, observed: boolean, emit = (message: AgentMessage) => this.emit(message)): void {
+  private publishRestrictedSessionMode(modeId: string, emit = (message: AgentMessage) => this.emit(message)): void {
     const state = this.sessionModeState;
     if (!state || modeId === state.currentModeId || !state.availableModes.some(mode => mode.id === modeId)) return;
-    const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion)
-      ?? this.options.sessionModesWhenOmitted?.availableModes.map(mode => mode.id);
-    const buildModeId = this.options.initialSessionModeId ?? this.options.sessionModesWhenOmitted?.buildModeId;
-    const completedWorkflow = observed && buildModeId !== undefined && state.currentModeId !== buildModeId
-      && workflowIds?.includes(state.currentModeId)
-      && (modeId === buildModeId || !workflowIds.includes(modeId));
     this.sessionModeState = { ...state, currentModeId: modeId };
-    emit({ type: 'event', name: 'current_mode_update', payload: {
-      currentModeId: modeId,
-      ...(completedWorkflow ? { completedModeId: state.currentModeId } : {}),
-    } });
+    emit({ type: 'event', name: 'current_mode_update', payload: { currentModeId: modeId } });
   }
 
   private get restrictsSessionModes(): boolean {
@@ -2811,7 +2802,7 @@ export class AcpBackend implements CatalogAcpBackend {
     const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
     if (configOptionsRaw) {
       const next = normalizeSessionConfigOptions(configOptionsRaw, this.hidesSessionConfigModeControls,
-        this.restrictsSessionModes ? modeId => this.publishRestrictedSessionMode(modeId, true) : undefined);
+        this.restrictsSessionModes ? modeId => this.publishRestrictedSessionMode(modeId) : undefined);
       const isModelSelector = resolveSessionModelConfigOption(next, this.options.modelConfigOptionId)?.id === normalizedConfigId;
       const rawModelState = readSessionModelStateFromConfigOptions(
         { configOptions: next },
@@ -3998,7 +3989,7 @@ export class AcpBackend implements CatalogAcpBackend {
     await this.connection.peer.setSessionMode(request);
 
     if (this.restrictsSessionModes) {
-      this.publishRestrictedSessionMode(normalizedModeId, false);
+      this.publishRestrictedSessionMode(normalizedModeId);
       return;
     }
     if (this.sessionModeState) {

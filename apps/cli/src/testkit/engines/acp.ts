@@ -317,6 +317,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                 restoredPlanMode = mode = prePlanMode ?? 'default';
                 update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
               }
+              if (agentId === 'kimi' && mode === 'plan' && result?.outcome?.optionId === 'plan_reject_and_exit') {
+                mode = 'default';
+                update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+              }
               pending?.resolve(result);
             }
             continue;
@@ -828,7 +832,9 @@ export const withCustomAcpEngine = acpEngine('custom-acp', createCustomAcpAgentR
 export const withCustomAcpModeOptionEngine = acpEngine('custom-acp', createCustomAcpAgentRuntime, {
   configured: true, modes: ['auto', 'plan', 'default', 'auto-edit', 'yolo'], modeConfigOption: true,
 });
-export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
+export const withOhMyPiEngine = acpEngine('ohMyPi', createOhMyPiAgentRuntime, {
+  effortOption: 'reasoning_effort', steering: 'injected', recordLaunchArguments: true,
+});
 export const withCodexAcpEngine = acpEngine('codex', createCodexAgentRuntime, { environment: { HAPPIER_CODEX_BACKEND_MODE: 'acp' } });
 export const withOpenCodeAcpEngine = acpEngine('opencode', createOpenCodeAgentRuntime, {
   environment: { [OPEN_CODE_BACKEND_MODE_ENV_KEY]: 'acp' }, runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'acp' } },

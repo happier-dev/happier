@@ -12943,6 +12943,7 @@ export const zhHans: TranslationStructure = {
       requestChangesSend: "发送反馈",
       requestChangesEmpty: "请填写你希望修改的内容。",
       requestChangesFailed: "请求修改失败，请重试。",
+      planChangeOwnerOnly: "只有会话所有者可以要求修改此计划。你仍然可以启动或拒绝它。",
       responded: "已发送回复",
       approvalMessage: "我批准这个计划。请继续实现。",
       rejectionMessage: "我不批准这个计划。请修改它，或问我希望做哪些更改。",

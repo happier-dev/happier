@@ -137,10 +137,11 @@ export function bindNativePermissionChoices(
 
 export function createNativePermissionDecisionApplication(params: Readonly<{
   toolName?: string;
+  planExitChoiceId?: string;
   acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
   preparePermissionModeIntent?: PluginSessionLiveCapabilities['preparePermissionModeIntent'];
 }>): (decision: PermissionResult) => Promise<void> {
-  const applyPermissionModeIntent = params.preparePermissionModeIntent?.(params.toolName);
+  const applyPermissionModeIntent = params.preparePermissionModeIntent?.(params.toolName, params.planExitChoiceId);
   return async decision => {
     if (decision.mode !== undefined && !applyPermissionModeIntent) {
       return permissionUnavailable('plugin_session_permission_scope_unavailable');

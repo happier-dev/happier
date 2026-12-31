@@ -2981,7 +2981,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
                 : undefined;
-            const preparePermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['preparePermissionModeIntent']> = (toolName) => {
+            const preparePermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['preparePermissionModeIntent']> = (toolName, planExitChoiceId) => {
                 const session = hostRuntimeParams.session;
                 const exitsPlan = toolName !== undefined && (toolName === 'ExitPlanMode'
                     || resolveCanonicalToolNameAliasV2(toolName, undefined) === 'ExitPlanMode');
@@ -2991,8 +2991,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 // The approval belongs to the Plan selected when the request was opened.
                 const requestMetadata = planModeId ? session.getMetadataSnapshot() : null;
                 const plan = requestMetadata && readAcpSessionModeIntentFromMetadata(requestMetadata);
-                return async ({ mode: permissionMode, decision }) => {
-                    let completedMode = decision === 'approved' && plan?.modeId && plan.modeId === planModeId ? plan : null;
+                return async ({ mode: permissionMode, decision, personRefused, nativeChoice }) => {
+                    const chosePlanExit = decision === 'denied' && personRefused === true
+                        && planExitChoiceId !== undefined && nativeChoice?.choiceId === planExitChoiceId;
+                    let completedMode = (decision === 'approved' || chosePlanExit) && plan?.modeId && plan.modeId === planModeId ? plan : null;
                     if (!completedMode && permissionMode === 'acceptEdits') {
                         const metadata = session.getMetadataSnapshot();
                         if (metadata && resolveSessionModeKind(metadata) === 'ask-first') {
@@ -3616,6 +3618,17 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     isCurrent: identity.isCurrent,
                     services,
                     interactions: currentSessionUi.interactions,
+                    enqueuePlanRevision: async (localId, text, accountId) => {
+                        const session = hostRuntimeParams.session;
+                        if (!identity.isCurrent() || signal.aborted || session.ownAccountId !== accountId) {
+                            return { status: 'rejected', code: 'session_input_target_unavailable' };
+                        }
+                        // The Session input owner dispatches this only after the current turn ends.
+                        // That ACP turn is still waiting for its elicitation response.
+                        return await session.enqueueSessionUserMessageWithDisposition({
+                            localId, text, requestedAction: { v: 1, kind: 'enqueue' },
+                        });
+                    },
                     transcripts: nativeHostSessionServices.transcripts,
                     resolveMemberTranscriptFilesystem: async () => hostRuntimeParams.memberTranscriptFilesystem,
                     planWorkState: () => workState.publisher('acp-plan'),

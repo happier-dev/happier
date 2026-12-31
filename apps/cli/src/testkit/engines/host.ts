@@ -633,6 +633,11 @@ export async function openSession(
         sessionId: fixtureSessionId, workingDirectory: engine.cwd, provider, request,
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
       }),
+      async enqueueSessionUserMessageWithDisposition({ localId, text, requestedAction }) {
+        if (requestedAction?.kind !== 'enqueue') return { status: 'rejected', code: 'session_input_invalid' };
+        void sendWhileBusy(text, 'wait for turn', undefined, localId).catch(() => undefined);
+        return { status: 'accepted', localId };
+      },
       reconcileSessionInputForProviderDispatch: async ({ localId }) =>
         [...closedTranscript, ...written].some(row => row instanceof EngineAppInputRow && row.localId === localId)
           ? 'admitted' : 'outcomeUnknown',
@@ -863,9 +868,9 @@ export async function openSession(
   void running.catch(() => undefined);
   let inputs = closedTranscript.filter(row => row instanceof EngineAppInputRow).length;
   let read = 0;
-  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode, senderMetadata?: Metadata) => {
+  const deliver = (message: string, pending: object = {}, requestedPermission?: PermissionMode, senderMetadata?: Metadata, admittedLocalId?: string) => {
     const seq = ++inputs;
-    const localId = `input-${seq}`;
+    const localId = admittedLocalId ?? `input-${seq}`;
     const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
     const receipt: SessionInputAdmissionReceiptV1 | undefined = teamBinding || senderMetadata || engine.nativePendingPresentOwner ? {
       v: 1, issuer: 'authenticatedAccount', actorAccountId: readAccountIdFromToken(credentials.token), sessionRelationship: 'owner',
@@ -891,14 +896,14 @@ export async function openSession(
   };
   const send = async (message: string, requestedPermission?: PermissionMode, senderMetadata?: Metadata) => { deliver(message, {}, requestedPermission, senderMetadata); };
   // Home keeps a message until its own rule hands it over; the rule reads the Session's turn record.
-  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode) => {
+  const sendWhileBusy = async (message: string, choice: BusyChoice, requestedPermission?: PermissionMode, admittedLocalId?: string) => {
     const pendingRequestedAction = resolveSessionUserMessageRequestedAction(choice ? { requestedAction: { v: 1, kind: SESSION_CHOICE[choice] } } : {});
     const localId = await vi.waitFor(() => {
       const foreground = !turnOpen ? 'ready'
         : operations.supportsInFlightSteer?.() === true && operations.canSteerPrompt?.() !== false ? 'active_steerable' : 'active_unsteerable';
       const pendingProviderAction = resolvePendingPriorityInvocation(pendingRequestedAction.kind, foreground, true) ?? (foreground === 'ready' ? 'send' : null);
       if (!pendingProviderAction) throw new Error('The message still waits for the end of the turn');
-      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission);
+      return deliver(message, { pendingRequestedAction, pendingProviderAction }, requestedPermission, undefined, admittedLocalId);
     }, { timeout: 5_000 });
     await vi.waitFor(() => { if (!refused.has(localId) && queue.messageQueue.size()) throw new Error('The message is still in the queue'); }, { timeout: 5_000 });
     if (refused.has(localId)) throw new Error(`The Session refused the message: ${refused.get(localId)}`);

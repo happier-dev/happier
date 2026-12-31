@@ -13114,6 +13114,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       requestChangesEmpty: "Écris ce que tu veux changer.",
       requestChangesFailed:
         "Échec de la demande de changements. Réessaie.",
+      planChangeOwnerOnly: "Seule la personne propriétaire de la session peut demander des changements à ce plan. Vous pouvez quand même le lancer ou le refuser.",
       responded: "Réponse envoyée",
       approvalMessage:
         "J’approuve ce plan. Procède à l’implémentation.",

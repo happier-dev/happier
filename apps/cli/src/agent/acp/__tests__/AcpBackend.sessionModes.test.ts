@@ -252,7 +252,7 @@ describe('AcpBackend required initial mode', () => {
         const modeUpdates = events.filter(event => event.type === 'event' && event.name === 'current_mode_update');
         expect(modeUpdates).toEqual(enabled ? [
           expect.objectContaining({ payload: { currentModeId: 'plan' } }),
-          expect.objectContaining({ payload: { currentModeId: 'default', completedModeId: 'plan' } }),
+          expect.objectContaining({ payload: { currentModeId: 'default' } }),
         ] : []);
         const requests = (await readFile(recordedRequestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         expect(requests.filter(request => request.method === 'session/set_mode').map(request => request.params.modeId))

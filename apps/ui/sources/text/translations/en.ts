@@ -14155,6 +14155,7 @@ const enTools = {
     requestChangesSend: 'Send feedback',
     requestChangesEmpty: 'Please write what you want to change.',
     requestChangesFailed: 'Failed to request changes. Please try again.',
+    planChangeOwnerOnly: 'Only the session owner can ask for changes to this plan. You can still start it or turn it down.',
     responded: 'Response sent',
     approvalMessage:
       'I approve this plan. Please proceed with the implementation.',
