@@ -1408,9 +1408,12 @@ describe('composed CLI managed Action origination', () => {
         const storedSettings = { actionsSettingsV1: { v: 1, actions: {
             'machines.managed.acquire': { approvalRequiredSurfaces: ['cli'] },
         } } };
-        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(storedSettings),
-            rawSettings: storedSettings, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
-            scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        // Only the requester refresh should encounter malformed Settings.
+        runWithServerHttpBaseUrl({ serverId: homeId, serverApiUrl: 'http://managed-seam.test' }, () => {
+            setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse(storedSettings),
+                rawSettings: storedSettings, settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+                scopeKey: resolveAccountSettingsScopeKey(credentials) });
+        });
         const approvals: unknown[] = [];
         const phases: Array<{ phase: string; elapsedMs: number; status?: number }> = [];
         let effects = 0;
