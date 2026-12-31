@@ -8,7 +8,6 @@ export const workflowFieldTranslationsEnglish = { en: {
         backendTargetKeys: "Agent",
         agentTarget: "Agent",
         modelId: "Model",
-        modelSelection: "Model",
         roleId: "Role",
         approvalProfileId: "Approval profile",
         reviewCommentAuthorIntent: "Findings",

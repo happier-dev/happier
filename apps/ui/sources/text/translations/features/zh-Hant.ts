@@ -24969,7 +24969,6 @@ const workflowFieldTranslations = { zhHant: {
         backendTargetKeys: "代理程式",
         agentTarget: "代理程式",
         modelId: "模型",
-        modelSelection: "模型",
         roleId: "角色",
         approvalProfileId: "審批設定檔",
         reviewCommentAuthorIntent: "發現",

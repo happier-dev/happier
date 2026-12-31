@@ -24948,7 +24948,6 @@ const workflowFieldTranslations = { zhHans: {
         backendTargetKeys: "智能体",
         agentTarget: "智能体",
         modelId: "模型",
-        modelSelection: "模型",
         roleId: "角色",
         approvalProfileId: "审批配置",
         reviewCommentAuthorIntent: "发现",

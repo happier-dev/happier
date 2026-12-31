@@ -25100,7 +25100,6 @@ const workflowFieldTranslations = { pl: {
         backendTargetKeys: "Agent",
         agentTarget: "Agent",
         modelId: "Model",
-        modelSelection: "Model",
         roleId: "Rola",
         approvalProfileId: "Profil zatwierdzania",
         reviewCommentAuthorIntent: "Ustalenia",

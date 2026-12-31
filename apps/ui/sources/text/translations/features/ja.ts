@@ -25008,7 +25008,6 @@ const workflowFieldTranslations = { ja: {
         backendTargetKeys: "エージェント",
         agentTarget: "エージェント",
         modelId: "モデル",
-        modelSelection: "モデル",
         roleId: "ロール",
         approvalProfileId: "承認プロファイル",
         reviewCommentAuthorIntent: "指摘",
