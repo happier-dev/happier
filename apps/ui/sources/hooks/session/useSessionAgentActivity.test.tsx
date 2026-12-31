@@ -354,6 +354,44 @@ describe('useSessionAgentActivity', () => {
         }
     }, 120_000);
 
+    it('opens a second reader with the inventory a mounted one already loaded, and forgets it with the last', async () => {
+        const { apiSocket } = await import('@/sync/api/session/apiSocket');
+        const { useSessionBackgroundTaskActivity } = await import('./useSessionBackgroundTaskActivity');
+        const request = vi.spyOn(apiSocket, 'request');
+        const pendingRequest = () => new Promise<Response>(() => {});
+        const renderReader = async () => {
+            const recordCounts: number[] = [];
+            const hook = await testkit.renderHook(() => {
+                const activity = useSessionBackgroundTaskActivity({ sessionId: SESSION_ID });
+                recordCounts.push(activity.records.length);
+                return activity;
+            });
+            return { hook, recordCounts };
+        };
+        try {
+            request.mockResolvedValueOnce(new Response(JSON.stringify({ records: [{
+                id: 'background', sessionId: SESSION_ID, namespace: 'activity', kind: 'background_task.v1',
+                localId: 'activity:background_task:v1:background',
+                content: { t: 'plain', v: { v: 1, taskId: 'background', kind: 'command', status: 'running', updatedAt: 1_000 } },
+                createdAt: '2026-10-08T00:00:00.000Z', updatedAt: '2026-10-08T00:00:00.000Z',
+            }], nextCursor: null, hasNext: false })));
+            const badge = await renderReader();
+            await vi.waitFor(() => expect(badge.hook.getCurrent().records).toHaveLength(1));
+
+            // The composer chip already counts the task; the popover it opens reads its own page.
+            request.mockImplementation(pendingRequest);
+            const popover = await renderReader();
+            expect(popover.recordCounts[0]).toBe(1);
+
+            await popover.hook.unmount();
+            await badge.hook.unmount();
+            const reopened = await renderReader();
+            expect(reopened.recordCounts).not.toContain(1);
+        } finally {
+            request.mockRestore();
+        }
+    }, 120_000);
+
     // INV-3. The tempting wrong implementation is the repo's own "preserve last-known-good" habit:
     // hold the previous roster so a headline republish cannot flash the pane empty. Applied to
     // existence it turns a removed agent into a permanent ghost at its last known status.

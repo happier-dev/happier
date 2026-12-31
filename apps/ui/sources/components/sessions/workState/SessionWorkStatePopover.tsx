@@ -51,7 +51,7 @@ function OpenSessionWorkStatePopover(props: SessionWorkStatePopoverProps) {
         // rather than staying anchored over the screen the reader just opened.
         onRequestClose: props.onRequestClose,
     });
-    const { content, guardedRequestClose } = useSessionWorkStateGoalController({
+    const { content, guardedRequestClose, showsGoalControls } = useSessionWorkStateGoalController({
         open: props.open,
         snapshot: props.snapshot,
         editableGoal: props.editableGoal,
@@ -72,8 +72,9 @@ function OpenSessionWorkStatePopover(props: SessionWorkStatePopoverProps) {
             maxHeightCap={520}
             testID="session-work-state-popover-surface"
             // U-4: the goal edit mode reveals the objective textarea inside this popover, so reserve
-            // the bottom keyboard inset to keep it clear of the software keyboard.
-            reserveKeyboardInset
+            // the bottom keyboard inset to keep it clear of the software keyboard. Without goal
+            // controls there is no field here, and the inset would be an empty block under the list.
+            reserveKeyboardInset={showsGoalControls}
             content={() => content}
         />
     );

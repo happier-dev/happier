@@ -60,7 +60,11 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputContentPopover', 
         onRequestClose: () => void | Promise<void>;
     }) => React.createElement(
         'AgentInputContentPopover',
-        { testID: props.testID, onRequestClose: props.onRequestClose },
+        {
+            testID: props.testID,
+            onRequestClose: props.onRequestClose,
+            reserveKeyboardInset: props.reserveKeyboardInset,
+        },
         props.content(),
     ),
 }));
@@ -389,6 +393,37 @@ describe('SessionWorkStatePopover', () => {
         // Goal and tasks, nothing running: exactly one divider, between the two sections that exist.
         expect(paintedDividerTestIds(goalAndTasks)).toEqual(['session-work-state-divider-tasks']);
         act(() => goalAndTasks?.unmount());
+    });
+
+    it.each([
+        { name: 'a goal field can be focused', withGoal: true },
+        { name: 'only tasks are listed', withGoal: false },
+    ])('reserves keyboard space only while it hosts goal controls ($name)', async ({ withGoal }) => {
+        const anchorRef = { current: null } as React.RefObject<any>;
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                sessionId="sess_1"
+                open
+                anchorRef={anchorRef}
+                snapshot={{
+                    v: 1,
+                    backendId: 'codex',
+                    updatedAt: 10,
+                    items: withGoal
+                        ? [{ id: 'goal:codex', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship it', updatedAt: 8 }]
+                        : [{ id: 'todo:active', kind: 'todo', origin: 'vendor', status: 'active', title: 'Run tests', updatedAt: 8 }],
+                }}
+                editableGoal
+                onRequestClose={vi.fn()}
+                onSetGoal={vi.fn()}
+                onClearGoal={vi.fn()}
+            />);
+        });
+
+        const surface = tree?.root.findByType('AgentInputContentPopover' as React.ElementType);
+        expect(surface?.props.reserveKeyboardInset).toBe(withGoal);
+        act(() => tree?.unmount());
     });
 
     it('keeps the AgentInput goal-chip content as the set-first-goal affordance', async () => {

@@ -22,12 +22,22 @@ import { useSocketStatus } from '@/sync/domains/state/storage';
  * session with no background work never fetches at all.
  *
  * **Last-known-good is preserved.** A refresh keeps the previous records on screen until the newer
- * page resolves, so a roster never flashes empty while a task transitions.
+ * page resolves, so a roster never flashes empty while a task transitions. A surface that opens
+ * later starts from what a mounted one already read: the composer chip counts these tasks, so the
+ * popover it opens must not claim there are none until its own read of the same pages resolves.
  */
 
 export type SessionBackgroundTaskActivity = Readonly<{
     records: readonly SessionBackgroundTaskRecordV1[];
     recordByTaskId: ReadonlyMap<string, SessionBackgroundTaskRecordV1>;
+    /** The first read has not settled, so an empty `records` is not yet an answer. */
+    isLoading: boolean;
+}>;
+
+type BackgroundTaskSnapshot = Readonly<{
+    sessionId: string;
+    records: readonly SessionBackgroundTaskRecordV1[];
+    settled: boolean;
 }>;
 
 const NO_RECORDS: readonly SessionBackgroundTaskRecordV1[] = Object.freeze([]);
@@ -36,7 +46,39 @@ const NO_RECORDS_BY_TASK_ID: ReadonlyMap<string, SessionBackgroundTaskRecordV1> 
 export const EMPTY_SESSION_BACKGROUND_TASK_ACTIVITY: SessionBackgroundTaskActivity = Object.freeze({
     records: NO_RECORDS,
     recordByTaskId: NO_RECORDS_BY_TASK_ID,
+    isLoading: false,
 });
+
+const LOADING_SESSION_BACKGROUND_TASK_ACTIVITY: SessionBackgroundTaskActivity = Object.freeze({
+    ...EMPTY_SESSION_BACKGROUND_TASK_ACTIVITY,
+    isLoading: true,
+});
+
+/**
+ * The newest records any mounted reader holds, per session.
+ *
+ * Kept only while a reader is mounted: that reader refreshes them on every transition, and without
+ * one they would go stale unnoticed.
+ */
+const mountedInventoryBySessionId = new Map<string, {
+    readers: number;
+    records: readonly SessionBackgroundTaskRecordV1[] | null;
+}>();
+
+function retainMountedInventory(sessionId: string): () => void {
+    const inventory = mountedInventoryBySessionId.get(sessionId) ?? { readers: 0, records: null };
+    inventory.readers += 1;
+    mountedInventoryBySessionId.set(sessionId, inventory);
+    return () => {
+        inventory.readers -= 1;
+        if (inventory.readers === 0) mountedInventoryBySessionId.delete(sessionId);
+    };
+}
+
+function readInitialSnapshot(sessionId: string): BackgroundTaskSnapshot {
+    const records = mountedInventoryBySessionId.get(sessionId)?.records ?? null;
+    return { sessionId, records: records ?? NO_RECORDS, settled: records !== null };
+}
 
 export function useSessionBackgroundTaskActivity(params: Readonly<{
     sessionId: string;
@@ -60,33 +102,48 @@ export function useSessionBackgroundTaskActivity(params: Readonly<{
         && sessionId.trim().length > 0
         && params.hasEverBeenActive !== false;
 
-    const [snapshot, setSnapshot] = React.useState<Readonly<{
-        sessionId: string;
-        records: readonly SessionBackgroundTaskRecordV1[];
-    }>>({ sessionId, records: NO_RECORDS });
+    const [snapshot, setSnapshot] = React.useState<BackgroundTaskSnapshot>(() => readInitialSnapshot(sessionId));
     // Last-known records belong to the session that supplied them. A route change cannot
     // borrow the previous session's inventory while its own read is pending or failed.
-    const records = snapshot.sessionId === sessionId ? snapshot.records : NO_RECORDS;
+    const current = snapshot.sessionId === sessionId ? snapshot : readInitialSnapshot(sessionId);
+    const records = enabled ? current.records : NO_RECORDS;
+    const isLoading = enabled && !current.settled;
+
+    React.useEffect(() => (enabled ? retainMountedInventory(sessionId) : undefined), [enabled, sessionId]);
 
     React.useEffect(() => {
         if (!enabled) {
-            setSnapshot((previous) => previous.sessionId === sessionId && previous.records.length === 0
-                ? previous : { sessionId, records: NO_RECORDS });
+            setSnapshot((previous) => (
+                previous.sessionId === sessionId && previous.records.length === 0 && !previous.settled
+                    ? previous
+                    : { sessionId, records: NO_RECORDS, settled: false }
+            ));
             return undefined;
         }
+        const settle = (next: readonly SessionBackgroundTaskRecordV1[] | null) => {
+            setSnapshot((previous) => {
+                const base = previous.sessionId === sessionId ? previous : readInitialSnapshot(sessionId);
+                // Referential stability: an unchanged page must hand back the previous array so the
+                // merge below it, and every memoized row under that, sees no change at all.
+                const settledRecords = next === null || areBackgroundTaskRecordsEquivalent(base.records, next)
+                    ? base.records
+                    : next;
+                return previous === base && base.settled && settledRecords === base.records
+                    ? previous
+                    : { sessionId, records: settledRecords, settled: true };
+            });
+        };
         let cancelled = false;
         void listSessionBackgroundTaskRecords({ sessionId })
             .then((next) => {
                 if (cancelled) return;
-                // Referential stability: an unchanged page must hand back the previous array so the
-                // merge below it, and every memoized row under that, sees no change at all.
-                setSnapshot((previous) => (previous.sessionId === sessionId
-                    && areBackgroundTaskRecordsEquivalent(previous.records, next)
-                    ? previous
-                    : { sessionId, records: next }));
+                const inventory = mountedInventoryBySessionId.get(sessionId);
+                if (inventory) inventory.records = next;
+                settle(next);
             })
             .catch(() => {
                 if (cancelled) return;
+                settle(null);
                 // No private payloads or credentials in the default-visible failure signal.
                 console.warn('[SYNC] Background task inventory refresh failed; retaining last-known records');
             });
@@ -96,11 +153,13 @@ export function useSessionBackgroundTaskActivity(params: Readonly<{
     }, [activityRevision, connectionGeneration, enabled, sessionId]);
 
     return React.useMemo(() => {
-        if (records.length === 0) return EMPTY_SESSION_BACKGROUND_TASK_ACTIVITY;
+        if (records.length === 0) {
+            return isLoading ? LOADING_SESSION_BACKGROUND_TASK_ACTIVITY : EMPTY_SESSION_BACKGROUND_TASK_ACTIVITY;
+        }
         const recordByTaskId = new Map<string, SessionBackgroundTaskRecordV1>();
         for (const record of records) recordByTaskId.set(record.taskId, record);
-        return { records, recordByTaskId };
-    }, [records]);
+        return { records, recordByTaskId, isLoading };
+    }, [isLoading, records]);
 }
 
 /** Everything a background-task detail may state: the attested record, plus where its output is. */

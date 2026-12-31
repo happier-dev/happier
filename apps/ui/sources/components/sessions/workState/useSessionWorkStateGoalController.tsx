@@ -75,7 +75,13 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     onRequestClose: () => void;
     onSetGoal?: (request: SessionWorkStateGoalSetRequest) => Promise<SessionWorkStateGoalOperationResult>;
     onClearGoal?: () => Promise<SessionWorkStateGoalOperationResult>;
-}>): Readonly<{ content: React.ReactNode; guardedRequestClose: () => Promise<void>; dirty: boolean }> {
+}>): Readonly<{
+    content: React.ReactNode;
+    guardedRequestClose: () => Promise<void>;
+    dirty: boolean;
+    /** Whether the content includes the goal controls, and with them a text field to focus. */
+    showsGoalControls: boolean;
+}> {
     const { theme } = useUnistyles();
     const goal = resolveEditableGoalItem(params.snapshot);
     const allowEmptyGoalControls = params.showEmptyGoalControls ?? true;
@@ -319,7 +325,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         </View>
     );
 
-    return { content, guardedRequestClose, dirty };
+    return { content, guardedRequestClose, dirty, showsGoalControls: renderGoalControls };
 }
 
 const styles = StyleSheet.create(() => ({
