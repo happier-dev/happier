@@ -11,6 +11,7 @@ export type AccountScopedBlobKind =
   | 'account_pet_spritesheet'
   | 'account_session_follow_rule'
   | 'account_managed_one_off_setup'
+  | 'discussion_participant_launch'
   | 'authoring_memory'
   | 'account_profile_record'
   | 'account_profile_transfer'
