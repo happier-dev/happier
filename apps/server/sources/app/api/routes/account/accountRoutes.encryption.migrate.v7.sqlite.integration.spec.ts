@@ -1584,9 +1584,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const newestCheckId = randomUUID();
         const triggerId = randomUUID();
         const machineTriggerId = randomUUID();
-        const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
+        const brokerRef = { brokerId: randomUUID(), permission: {
+            permissionId: randomUUID(), permissionDigest: createHash("sha256").update("saved check approval").digest("base64url"),
+        } };
+        // Home only parses the permission reference and leaves the private operand and review to their owners.
+        const brokerPin = { ...brokerRef, input: { sealedOperand: { keyId: "broker-key", ciphertext: "YQ" } } };
+        const observationTemplate = (templateVersion: number, active: boolean, brokerDeliveryReview: string) => JSON.stringify({
+            kind: "observationOnly", templateVersion, brokerDelivery: active ? brokerPin : brokerRef, brokerDeliveryReview,
+        });
         const check = retainFinished ? await db.automation.create({ data: {
-            accountId, name: "Hosted check", targetType: null, templateVersion: 1, templateCiphertext: observationTemplate(1),
+            accountId, name: "Hosted check", targetType: null, enabled: true, cloudJobKind: "data_view_run",
+            templateVersion: 1, templateCiphertext: observationTemplate(1, true, "source-review"),
         } }) : null;
         const period = { from: 1000, to: 2000 };
         const failed = { at: 2000, period, outcome: "failed", reason: "private failure detail" };
@@ -1740,7 +1748,8 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 if (check) {
                     const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
                     templates.push({ automationId: check.id, expectedTemplateVersion: templateVersion,
-                        templateCiphertext: observationTemplate(templateVersion + 1), triggerDefinitionEnvelopes: [] });
+                        templateCiphertext: observationTemplate(templateVersion + 1, toMode === "e2ee", `review-for-${toMode}`),
+                        triggerDefinitionEnvelopes: [] });
                 }
                 if (retainFinished && toMode === "plain") {
                     const automation = await db.automation.create({ data: {
@@ -1919,6 +1928,14 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 }
                 const response = await app.inject(request);
                 expect(response.statusCode, response.body).toBe(200);
+                if (check) {
+                    const keptCheck = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
+                    expect(keptCheck.enabled).toBe(false);
+                    expect(JSON.parse(keptCheck.templateCiphertext!)).toEqual({
+                        kind: "observationOnly", templateVersion: keptCheck.templateVersion,
+                        brokerDelivery: brokerRef, brokerDeliveryReview: `review-for-${toMode}`,
+                    });
+                }
                 if (retainFinished) {
                     expect(await readRun(oldestId)).toEqual(beforeOldest);
                     const newest = await readRun(newestId);

@@ -460,5 +460,10 @@ export async function resumeMonitoringMetricCheck(row: MetricCheckRow, lifetime:
         }
         return;
     }
+    const brokerDelivery = set.observationOnly?.brokerDelivery;
+    if (brokerDelivery && brokerDelivery.input === undefined) {
+        await openMonitoringMetricCheck(row, lifetime);
+        return;
+    }
     await reenableMonitoringTrigger(set, trigger.id, lifetime);
 }

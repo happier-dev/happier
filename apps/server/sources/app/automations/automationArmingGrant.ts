@@ -41,7 +41,7 @@ import {
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
-import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { parseAutomationObservationOnlyDefinitionV1, parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
@@ -78,6 +78,8 @@ import { failAutomationRunWithoutContentInTx } from './automationRunSucceeded';
 import { automationTriggerHasPrivateDefinition, readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from './automationStoredContentRead';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
 import { AutomationValidationError } from './automationValidation';
+import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
+import { disableAutomationInTx } from './automationCrudService';
 import { isAutomationKeptStartGrant, prepareAutomationKeptStartGrantInTx } from './automationKeptStart';
 
 async function readGrantAccountBindingInTx(
@@ -350,8 +352,8 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
         if (!current) return { kind: 'view_changed' };
         const { brokerDelivery, brokerDeliveryReview } = input.observation;
         if (view.sourceKind !== 'broker_delivery') return { kind: 'unavailable' };
-        if (brokerDeliveryReview === undefined) return undefined;
-        return { kind: 'broker_delivery', target, brokerDelivery, brokerDeliveryReview };
+        if (!brokerDelivery.input || brokerDeliveryReview === undefined) return undefined;
+        return { kind: 'broker_delivery', target, brokerDelivery: { ...brokerDelivery, input: brokerDelivery.input }, brokerDeliveryReview };
     }
     const binding = parseHostedDataViewDeliveryBinding(view.sourceRef);
     if (!current && (binding || await isHostedDataViewDeliveryInTx(tx, input))) return { kind: 'view_changed' };
@@ -901,19 +903,45 @@ export async function loadAutomationArmingReadbacks(
         : { kind: 'device', scope: teamIds.has(id) ? 'team' : 'own' }]));
 }
 
+/** The migration replay compares the same retained definition written at withdrawal. */
+export function retireSavedBrokerCheckInput(templateCiphertext: string): string {
+    const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
+    const pin = observation?.brokerDelivery;
+    if (!observation || !pin?.input) return templateCiphertext;
+    return createCanonicalJsonSigningInput({
+        ...observation,
+        brokerDelivery: { brokerId: pin.brokerId, permission: pin.permission },
+    });
+}
+
 /** The caller holds the exclusive Account fence used by arming and erasure. */
 export async function withdrawHostedEscrowArmsInTx(
     tx: Tx, accountId: string, now: Date, scope: 'hosted_escrow' | 'account_change',
 ): Promise<void> {
     const where = heldStartArmsWhere(accountId, scope);
     const arms = await tx.automation.findMany({ where, select: { id: true }, orderBy: { id: 'asc' } });
-    if (arms.length === 0) return;
-    await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
-        accountId,
-        automationIds: arms.map(arm => arm.id),
-        now,
+    if (arms.length > 0) {
+        await withdrawQueuedArmedWorkflowStartsForAutomationsInTx(tx, {
+            accountId,
+            automationIds: arms.map(arm => arm.id),
+            now,
+        });
+        await tx.automation.updateMany({ where, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+    }
+    if (scope !== 'account_change') return;
+
+    const checks = await tx.automation.findMany({
+        where: { accountId, deletedAt: null, cloudJobKind: 'data_view_run' },
+        select: { id: true, templateCiphertext: true },
+        orderBy: { id: 'asc' },
     });
-    await tx.automation.updateMany({ where, data: { armedWorkflowGrant: prismaRuntime.DbNull } });
+    for (const check of checks) {
+        const templateCiphertext = retireSavedBrokerCheckInput(check.templateCiphertext);
+        if (templateCiphertext === check.templateCiphertext) continue;
+        await tx.automation.update({ where: { id: check.id }, data: { templateCiphertext } });
+        await disableAutomationInTx(tx, { accountId, automationId: check.id });
+        await invalidateCloudAutomationRunsInTx(tx, { accountId, automationId: check.id, now });
+    }
 }
 
 export type AutomationArmingRunPinV1 = Readonly<{

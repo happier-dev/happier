@@ -112,7 +112,8 @@ export function useCheckEdit(props: Readonly<{
         [looksInto, canLookInto, storedLookName, name, lookStep]);
     const ownWhen = chosenWhen ?? defaultWhen;
     const when = React.useMemo(() => home ? homeCheckSchedule(ownWhen) : ownWhen, [home, ownWhen]);
-    const [enabled, setEnabled] = React.useState(record ? isCheckOn(record.set) : true);
+    const [enabled, setEnabled] = React.useState(() => record === null
+        || (record.looker === 'home' && record.rearm !== undefined) || isCheckOn(record.set));
     const [status, setStatus] = React.useState<string | null>(null);
     const [pending, setPending] = React.useState<'save' | 'stop' | 'undo' | null>(null);
 
@@ -120,9 +121,10 @@ export function useCheckEdit(props: Readonly<{
         message: own.kept ?? checkMessageWith(own.words?.trim() ? own.words : texts.words), sendTo, when, care,
         notifyOnMissingUpdates, investigation }), [side, limit, own, texts, sendTo, when, care, notifyOnMissingUpdates, investigation]);
     const byComputer = React.useMemo(() => source ? buildViewCheckWrite(source, value, machineId) : null, [source, value, machineId]);
+    const homeRecord = record?.looker === 'home' ? record : null;
     const byHome = React.useMemo(() => home && (source || record)
-        ? buildHomeCheckWrite({ side, limit, when, care, notifyOnMissingUpdates }) : null,
-    [home, source, record, side, limit, when, care, notifyOnMissingUpdates]);
+        ? buildHomeCheckWrite({ ...homeRecord?.value, side, limit, when, care, notifyOnMissingUpdates }) : null,
+    [home, source, record, homeRecord, side, limit, when, care, notifyOnMissingUpdates]);
     const execution = investigation?.step.execution;
     const needsAgent = investigation !== undefined && execution?.agentTarget === undefined && execution?.participant === undefined;
     const ready = home ? byHome : byComputer;
@@ -130,7 +132,6 @@ export function useCheckEdit(props: Readonly<{
     const { add: addHome, change: changeHome } = useHomeCheckSave(artifactId, lifetime);
     const look = React.useMemo((): HomeCheckLookEdit | undefined => canLookInto && homeSource && homeLook !== undefined && machineId !== null
         ? { stored: homeLook, step: investigation?.step ?? null, name, machineId, source: homeSource } : undefined, [canLookInto, homeSource, homeLook, machineId, investigation, name]);
-    const homeRecord = record?.looker === 'home' ? record : null;
     const changes = homeRecord && byHome?.ready ? readHomeCheckChange(homeRecord, byHome, enabled, look) : null;
     // What the Home does is what the person approved, and the old rule counts until they approve the new one.
     const asks = !changes?.needsApproval ? null : !changes.rule || !changes.on || !enabled ? t('viewChecks.approve')

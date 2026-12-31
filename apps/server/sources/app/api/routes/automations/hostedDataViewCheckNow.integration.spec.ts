@@ -81,6 +81,9 @@ describe('Home Check now', () => {
             sealedReading: { kind: 'manual', permissionId: pin.permission.permissionId, operationId, sealedAnswer: 'YW5zd2Vy' } };
         const refused = { ok: false, errorCode: 'broker_credential_withdrawn', error: 'broker_credential_withdrawn' };
         let relayCount = 0;
+        const lateJob = { ...job, press: { ...job.press, request: { ...job.press.request, operationId: randomUUID() } } };
+        const relayed = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
         const refusedJob = { ...job, press: { ...job.press, request: { ...job.press.request, operationId: randomUUID() } } };
         const unreachableJob = { ...job, press: { ...job.press, request: { ...job.press.request, operationId: randomUUID() } } };
         const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
@@ -98,6 +101,13 @@ describe('Home Check now', () => {
             if (submittedOperationId === unreachableJob.press.request.operationId) {
                 expect(body).toEqual(unreachableJob);
                 throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+            }
+            if (submittedOperationId === lateJob.press.request.operationId) {
+                relayed.resolve();
+                await release.promise;
+                return Response.json({ ok: true, result: { ...brokerResult,
+                    ...(brokerResult.sealedReading && { sealedReading: { ...brokerResult.sealedReading, operationId: submittedOperationId } }),
+                } });
             }
             expect(body).toEqual(job);
             return Response.json({ ok: true, result: brokerResult });
@@ -183,6 +193,27 @@ describe('Home Check now', () => {
                 expect(stale.statusCode, stale.body).toBe(409);
                 expect(stale.json()).toEqual({ error: 'data_view_revision_invalidated' });
                 expect(relayCount).toBe(4);
+                expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
+
+                await db.dataView.update({ where: { id: view.id }, data: { revision: view.revision } });
+                const late = press(ownerToken, lateJob);
+                await relayed.promise;
+                try {
+                    const { input: _endedInput, ...retiredPin } = pin;
+                    await db.automation.update({ where: { id: automation.id }, data: {
+                        enabled: false,
+                        templateCiphertext: JSON.stringify({ kind: 'observationOnly', templateVersion: 1, brokerDelivery: retiredPin }),
+                    } });
+                } finally {
+                    release.resolve();
+                }
+                const settledAfterWithdrawal = await late;
+                expect.soft(settledAfterWithdrawal.statusCode, settledAfterWithdrawal.body).toBe(409);
+                expect.soft(settledAfterWithdrawal.json()).toEqual({ error: 'data_view_rearm_required' });
+                const retired = await press();
+                expect(retired.statusCode, retired.body).toBe(409);
+                expect.soft(retired.json()).toEqual({ error: 'data_view_rearm_required' });
+                expect(relayCount).toBe(5);
                 expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(1);
             }, { authentication: 'real' });
         } finally {

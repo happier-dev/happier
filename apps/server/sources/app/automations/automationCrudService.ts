@@ -125,7 +125,7 @@ import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowt
 import { readCloudWorkflowTemplateRecipientInTx } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
-import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
+import { assertPlainHostedDataViewDeliveryInTx, prepareArmedWorkflowGrantInTx, queuedArmedWorkflowRunsWhere, retireSavedBrokerCheckInput, withdrawQueuedArmedWorkflowStartsInTx } from './automationArmingGrant';
 import { matchesAutomationKeptStartPlacement, readAutomationKeptStartGrant } from './automationKeptStart';
 import { prismaRuntime } from '@/storage/prisma';
 import { readGrowthPlacementForAdmissionInTx, signalSocialHistoryChanged } from '@/app/growth/growthStore';
@@ -345,6 +345,12 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
         if (!marker.success || params.executionRecipe !== undefined
             || marker.data.templateVersion !== params.expectedTemplateVersion) {
             throw new AutomationValidationError("Observation-only definition must match the next template version");
+        }
+        const pin = marker.data.brokerDelivery;
+        const priorPin = previous?.brokerDelivery;
+        if (pin && (!pin.input || (priorPin && !priorPin.input
+            && priorPin.permission.permissionId === pin.permission.permissionId))) {
+            throw new AutomationValidationError('data_view_rearm_required');
         }
         await assertPlainHostedDataViewDeliveryInTx(params.tx, {
             accountId: params.accountId, accountMode: accountCurrentness.mode,
@@ -2358,7 +2364,8 @@ function automationMigrationItemsMatchInventory(
         if (
             params.compareTargetContent
             && (
-                item.templateCiphertext !== row.templateCiphertext
+                (row.cloudJobKind === 'data_view_run' ? retireSavedBrokerCheckInput(item.templateCiphertext) : item.templateCiphertext)
+                    !== row.templateCiphertext
                 || !migrationItemMatchesTriggerDefinitionPostState(row, item)
             )
         ) {
@@ -5171,6 +5178,10 @@ async function assertWorkflowTriggerContextTx(tx: Tx, params: Readonly<{
     if (params.cloudTarget) {
         if (params.targetType !== null || params.scopeSessionId !== null || params.assignments.length !== 0 || params.consentOnly) {
             throw new AutomationValidationError('Cloud execution requires an unassigned Account workflow');
+        }
+        if (params.enabled) {
+            const pin = parseAutomationObservationOnlyDefinitionV1(params.templateCiphertext)?.brokerDelivery;
+            if (pin && !pin.input) throw new AutomationValidationError('data_view_rearm_required');
         }
         return;
     }

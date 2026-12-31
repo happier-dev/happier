@@ -72,7 +72,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
     }, [lifetime, automationId, triggerId, artifactId]);
     const saved = read.kind === 'ready' ? read.value : null;
     const needsRearm = saved?.kind === 'rearm_required';
-    const savedDelivery = saved?.kind === 'ready' ? saved.delivery : undefined;
+    const savedDelivery = saved?.delivery;
     // The list already knows this schedule's cadence: it opens the form at once, and only what is sent is read.
     const listed = readRecurringDataViewDelivery(set);
     const savedTrigger = saved?.trigger ?? listed;
@@ -84,6 +84,7 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
     } : needsRearm ? initialHostedScheduleDelivery : null);
     const selected = delivery ? readHostedScheduleDelivery(delivery) : undefined;
     const enabled = saved?.enabled ?? !isWorkflowLibraryTriggerSetOff(set);
+    const canEdit = enabled || needsRearm;
     const refusal = read.kind === 'unavailable' || lifetime === null
         ? formatWorkflowProblemMessage(read.kind === 'unavailable' ? read.error : null, 'schedule') : undefined;
     const known = savedDelivery ?? readListedHostedDataViewDelivery(set.observationOnly?.brokerDeliveryReview);
@@ -91,18 +92,22 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
         // One form from the first frame. Only a cadence saved since that list was read starts it again.
         key={saved && listed && !sameStrictJsonValue(when, readSavedWhen(listed), { omitUndefinedObjectMembers: true }) ? 'reviewed' : 'listed'}
         anchorRef={anchorRef} onRequestClose={onRequestClose} onHistory={onHistory} pushedPage={pushedPage}
-        onToggleEnabled={onToggleEnabled}
+        onToggleEnabled={needsRearm ? undefined : onToggleEnabled}
         accountLifetime={lifetime} serverId={lifetime?.scope.serverId} workflowOptions={[]} sessionId={null}
         initial={{ enabled, when }}
         savedNextRunAt={refusal === undefined ? savedTrigger.nextRunAt : null} whenKinds={['schedule']} recurringOnly showThen={false}
         recurringScheduleTimezone={savedTrigger.schedule.kind === 'once' ? undefined : savedTrigger.schedule.timezone ?? undefined}
         lockWhileSubmitting hostComplete={selected !== undefined} problemScope="schedule"
         submitRefusal={refusal}
-        readOnly={enabled || refusal !== undefined ? undefined : { notice: t('workflows.triggers.hosted.turnOnToChange'), canTurnOn: true }}
+        readOnly={canEdit || refusal !== undefined ? undefined : { notice: t('workflows.triggers.hosted.turnOnToChange'), canTurnOn: true }}
+        submitLabel={needsRearm ? t('viewChecks.approveSave') : undefined}
         newTitle={formatTriggerSetSummary([savedTrigger], { offSaidElsewhere: true })}
-        setRows={enabled && lifetime && delivery
-            ? <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId}
-                editing={needsRearm ? undefined : true} draft={delivery} onChange={setEdited} />
+        setRows={canEdit && lifetime && delivery
+            ? <>
+                {needsRearm ? <Item mode="info" title={t('workflows.bi.hostedResultNeedsRearm')} showChevron={false} /> : null}
+                <HostedDataViewScheduleFields lifetime={lifetime} artifactId={artifactId}
+                    editing={needsRearm ? undefined : true} draft={delivery} onChange={setEdited} />
+            </>
             : <>
                 {known ? <HostedScheduleResultRow outcome={known.kind} /> : null}
                 {known && !enabled ? <Item mode="info" title={t('workflows.bi.scheduledDestination')}
@@ -119,8 +124,9 @@ export function HostedDataViewScheduleEditor(props: EditorProps) {
             const retirement = lifetime.onRetire(() => controller.abort());
             try {
                 const receipt = await renewHostedDataViewAutomation({ automationId, triggerId, artifactId }, draft,
-                    { accountLifetime: lifetime, signal: controller.signal }, false,
-                    { expectedRevision: saved.revision, schedule: trigger.schedule, overlapPolicy: trigger.overlapPolicy });
+                    { accountLifetime: lifetime, signal: controller.signal }, needsRearm && !saved.enabled,
+                    { expectedRevision: saved.revision, schedule: trigger.schedule, overlapPolicy: trigger.overlapPolicy,
+                        name: saved.kind === 'rearm_required' ? saved.name ?? set.name ?? undefined : undefined });
                 if (!receipt) return false;
                 if (lifetime.isCurrent()) {
                     onWritten();

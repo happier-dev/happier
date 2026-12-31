@@ -260,8 +260,11 @@ function retainOnlyReadingGrants({ automationId, triggerId, artifactId, permissi
     return readingGrants ? { automationId, triggerId, artifactId, permission, readingGrants } : null;
 }
 
-async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
-    readStorage: () => Promise<AccountScopedStorageContext>,
+type BrokerDeliveryReviewPin = Pick<BrokerDataViewDeliveryPinV1, 'brokerId' | 'permission'>;
+type ReviewReadStorage = { mode: 'plain' } | Pick<Extract<AccountScopedStorageContext, { mode: 'e2ee' }>, 'mode' | 'material' | 'readPredecessorHistory'>;
+
+async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: Pick<BrokerDataViewDeliveryPinV1, 'permission'>, review: string,
+    readStorage: () => Promise<ReviewReadStorage>,
     plainReview?: { kind: 'signed'; readAuthority: PlainReviewAuthority; retainReadingGrants?: true } | { kind: 'history' },
 ) {
     let candidate: unknown;
@@ -308,15 +311,26 @@ async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerData
 
 /** Opens a listed review with the Account's captured encrypted storage context. */
 export async function openListedHostedDataViewDelivery(
-    brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
+    brokerDelivery: Pick<BrokerDataViewDeliveryPinV1, 'permission'>, review: string,
     storage: Extract<AccountScopedStorageContext, { mode: 'e2ee' }>, address: Omit<ReviewAddress, 'target'>,
 ): Promise<HostedDataViewAutomationDelivery | null> {
-    const opened = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review, async () => storage);
-    return opened?.automationId === address.automationId && opened.triggerId === address.triggerId
-        && opened.artifactId === address.artifactId && 'delivery' in opened ? opened.delivery : null;
+    return (await openSavedHostedDataViewBrokerReview(brokerDelivery, review, async () => storage, address))?.delivery ?? null;
 }
 
-async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string) {
+export async function openSavedHostedDataViewBrokerReview(
+    brokerDelivery: Pick<BrokerDataViewDeliveryPinV1, 'permission'>, review: string,
+    readStorage: () => Promise<ReviewReadStorage>, address: Omit<ReviewAddress, 'target'>, readAuthority?: PlainReviewAuthority,
+) {
+    const opened = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review, readStorage,
+        readAuthority ? { kind: 'signed', readAuthority, retainReadingGrants: true } : { kind: 'history' });
+    if (opened?.automationId !== address.automationId || opened.triggerId !== address.triggerId || opened.artifactId !== address.artifactId) return null;
+    const { readingGrants } = opened;
+    return 'delivery' in opened
+        ? { delivery: opened.delivery, name: opened.name, target: opened.target, readingGrants }
+        : { delivery: undefined, name: undefined, target: undefined, readingGrants };
+}
+
+async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDeliveryReviewPin, review: string) {
     if (brokerDelivery.brokerId !== broker.pin.brokerId) brokerRefusal('data_view_rearm_required');
     const payload = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review,
         () => broker.persistence.content.readStorage('fresh-authority'), { kind: 'signed', readAuthority: broker.authority });
@@ -325,7 +339,7 @@ async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDeliver
 }
 
 export async function resealHostedDataViewBrokerReview(input: Readonly<{
-    brokerDelivery: BrokerDataViewDeliveryPinV1; review: string;
+    brokerDelivery: Pick<BrokerDataViewDeliveryPinV1, 'permission'>; review: string;
     source: AccountScopedStorageContext; target: ReviewWriteStorage; plainAuthority: InstalledBrokerJobAuthority;
 }>): Promise<string | null> {
     const { plainAuthority } = input;
@@ -355,7 +369,7 @@ export async function resealHostedDataViewBrokerReview(input: Readonly<{
 }
 
 export async function readHostedDataViewBrokerReviewForRearm(
-    broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string, address: ReviewAddress,
+    broker: BoundBroker, brokerDelivery: BrokerDeliveryReviewPin, review: string, address: ReviewAddress,
 ) {
     const opened = await openHostedDataViewBrokerReview(broker, brokerDelivery, review);
     if (opened.automationId !== address.automationId || opened.triggerId !== address.triggerId
@@ -369,7 +383,7 @@ export async function readHostedDataViewBrokerReviewForRearm(
 }
 
 export async function readHostedDataViewBrokerReview(
-    broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string, address: ReviewAddress,
+    broker: BoundBroker, brokerDelivery: BrokerDeliveryReviewPin, review: string, address: ReviewAddress,
 ) {
     const selection = await readHostedDataViewBrokerReviewForRearm(broker, brokerDelivery, review, address);
     if (!selection.delivery) brokerRefusal('data_view_rearm_required');
@@ -385,7 +399,7 @@ export async function prepareHostedCheckPress(broker: BoundBroker, { row, trigge
     if (requester.accountId !== broker.account.accountId) brokerRefusal('target_unavailable');
     const { hostedDataViewArtifactId: artifactId, hostedDataViewDeliveryReview: review } = row;
     const savedPin = row.observationOnly?.brokerDelivery;
-    if (!artifactId || !savedPin || review?.kind !== 'broker_delivery') brokerRefusal('data_view_rearm_required');
+    if (!artifactId || !savedPin?.input || review?.kind !== 'broker_delivery') brokerRefusal('data_view_rearm_required');
     await readHostedDataViewBrokerReview(broker, savedPin, review.brokerDeliveryReview, {
         automationId: row.id, triggerId, artifactId, target: review.target,
     });
@@ -464,8 +478,19 @@ export async function readHostedDataViewReadingGrants({ account, checks, signal 
     return result;
 }
 
+export async function withdrawMigratedHostedDataViewBrokerAlert(
+    broker: Pick<BoundBroker, 'pin' | 'post'>, accountId: string, automationId: string,
+    brokerDelivery: BrokerDeliveryReviewPin, review: string,
+    storage: Extract<ReviewReadStorage, { mode: 'e2ee' }>,
+): Promise<void> {
+    if (brokerDelivery.brokerId !== broker.pin.brokerId) return;
+    const opened = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review, async () => storage);
+    if (!opened || !('delivery' in opened) || opened.automationId !== automationId || opened.delivery.kind !== 'alert') return;
+    await postInstalledBrokerScheduleWithdrawal(broker, accountId, opened, brokerRefusal, 'schedule', 'background');
+}
+
 export async function withdrawHostedDataViewBrokerDelivery(
-    broker: BoundBroker, accountId: string, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
+    broker: BoundBroker, accountId: string, brokerDelivery: BrokerDeliveryReviewPin, review: string,
     identity: Readonly<{ automationId: string; triggerId: string }>,
     withdrawalTarget?: InstalledBrokerScheduleWithdrawal,
 ) {

@@ -124,7 +124,7 @@ describe('a check of a saved Data View', () => {
         if (!built.ready) throw new Error(built.missing);
         expect(built.trigger).toMatchObject({ schedule: { kind: 'cron', timezone: 'UTC' } });
         const set = { automationId: 'home-1', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'view-1',
-            observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
+            observationOnly: { kind: 'observationOnly', brokerDelivery: { input: {} }, brokerDeliveryReview: 'review' },
             triggers: [{ ...built.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
         const read = (delivery: HostedDataViewAutomationDelivery | null) => readViewChecks([set], 'view-1', () => delivery);
         expect(read(built.delivery)).toMatchObject([{ kind: 'window', looker: 'home', triggerId: 'trigger-1', value: { side: 'below', limit: 50, care: AT_ONCE } }]);
@@ -133,6 +133,9 @@ describe('a check of a saved Data View', () => {
             kind: 'anomaly', series: built.delivery.condition.series, cooldownMs: day,
             robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'weekday',
         } })).toMatchObject([{ kind: 'other' }]);
+        // A readable historical review after turning encryption back off must still open through the editor.
+        const ended = { ...set, observationOnly: { ...set.observationOnly!, brokerDelivery: {} } } as WorkflowTriggerSetV1;
+        expect(readViewChecks([ended], 'view-1', () => built.delivery)).toMatchObject([{ kind: 'sealed' }]);
         // An encrypted Account's list can't say what it sends; the window opens it.
         expect(read(null)).toMatchObject([{ kind: 'sealed' }]);
         expect(readViewChecks([set], 'view-1')).toHaveLength(1);
@@ -147,9 +150,13 @@ describe('a check of a saved Data View', () => {
         if (!home.ready) throw new Error(home.missing);
         expect(home.delivery.condition).toMatchObject({ notifyOnMissingUpdates: true });
         const set = { automationId: 'home-1', revision: 1, enabled: true, health: 'available', hostedDataViewArtifactId: 'view-1',
-            observationOnly: { kind: 'observationOnly', brokerDelivery: {}, brokerDeliveryReview: 'review' },
+            observationOnly: { kind: 'observationOnly', brokerDelivery: { input: {} }, brokerDeliveryReview: 'review' },
             triggers: [{ ...home.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
-        expect(readViewChecks([set], 'view-1', () => home.delivery)).toMatchObject([{ kind: 'window', value: { notifyOnMissingUpdates: true } }]);
+        const delivery = { ...home.delivery, condition: { ...home.delivery.condition, cooldownMs: 2 * day } };
+        const [opened] = readViewChecks([set], 'view-1', () => delivery);
+        expect(opened).toMatchObject({ kind: 'window', looker: 'home', value: { notifyOnMissingUpdates: true, cooldownMs: 2 * day } });
+        if (opened?.kind !== 'window' || opened.looker !== 'home') throw new Error('Expected the Home check to open');
+        expect(buildHomeCheckWrite(opened.value)).toMatchObject({ ready: true, delivery });
     });
 
     it('asks the Home for no more than one look in fifteen minutes', () => {

@@ -193,6 +193,8 @@ export function NumberCheckDetail(props: Readonly<{
     const unread = kind === 'source_not_reachable';
     const paused = kind === 'paused';
     const stopped = kind === 'stopped';
+    const readyToSaveAgain = props.change !== null && props.record?.kind === 'window'
+        && props.record.looker === 'home' && props.record.rearm !== undefined;
     const waiting = looks.loaded && last === undefined && kind === 'unavailable';
     const kept = readRule(props.record, facts.unit);
     const sent = facts.lastTold;
@@ -242,7 +244,7 @@ export function NumberCheckDetail(props: Readonly<{
                 {menu}
             </View> : menu} />
         {noLook ? <ItemGroup surface="none"><View style={styles.aligned}><SurfaceStateCard testID="number-check.no-look" kind="error" size="line" title={noLook} /></View></ItemGroup> : null}
-        {paused || stopped ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
+        {paused || (stopped && !readyToSaveAgain) ? <PageNotice testID={`number-check.${kind}`} tone="neutral" iconName={paused ? 'pause-circle' : 'stop-circle'}
             title={(paused ? pausedUntil : null) ?? word(metric.state)} description={t(paused ? 'viewChecks.pausedLine' : 'viewChecks.stoppedForGood')}
             action={goOn ? { testID: 'number-check.go-on', label: t(paused ? 'viewChecks.goOnNow' : `${n}.startAgain`), loading: rowActions.busy, onPress: () => goOn() } : null} /> : null}
         {past && last ? <PageNotice testID="number-check.past" iconName="warning-circle" tone={kind === 'crossed_second_limit' ? 'danger' : 'warning'}
@@ -289,7 +291,7 @@ export function NumberCheckDetail(props: Readonly<{
             </View> : null}
             {looks.failed ? <SurfaceStateCard testID="number-check.older-failed" size="line" kind="error" title={t('viewChecks.loadFailed')} action={{ label: t('common.retry'), onPress: () => void looks.read(shown) }} /> : null}
         </ItemGroup> : null}
-        {stopped ? null : <>
+        {stopped && !readyToSaveAgain ? null : <>
         {props.record?.kind === 'window' && props.change ? <CheckTells {...props.change} record={props.record} name={props.viewTitle ?? title} unit={facts.unit} unitText={unitText}
             looker={props.looker} periods={facts.series.series.periods} /> : <ItemGroup title={t('viewChecks.tells')} testID="number-check.tells">
             <Item testID="number-check.limit" title={sided ? t('viewChecks.crosses', { side: sided.side }) : t('viewChecks.limit')} detail={limit ? numberText(limit.value) : t(`${n}.notHere`)} {...pressable} />
@@ -319,7 +321,7 @@ export function NumberCheckDetail(props: Readonly<{
         </View></ItemGroup>
         {props.viewTitle || pause || goOn ? <ItemGroup title={t('viewChecks.settings')} testID="number-check.settings">
             {props.viewTitle ? <Item testID="number-check.view" title={t('viewChecks.looksAt')} subtitle={props.viewTitle} {...(props.onOpenView ? { onPress: props.onOpenView } : { mode: 'info' as const })} /> : null}
-            {pause || goOn ? <Item testID="number-check.paused-switch" title={t('viewChecks.paused')} showChevron={false} subtitle={paused ? pausedUntil ?? undefined : undefined}
+            {!stopped && (pause || goOn) ? <Item testID="number-check.paused-switch" title={t('viewChecks.paused')} showChevron={false} subtitle={paused ? pausedUntil ?? undefined : undefined}
                 rightElement={<View ref={pausedRow}><Switch testID="number-check.paused-switch.control" value={paused} disabled={rowActions.busy} onValueChange={next => { if (next) pause?.(pausedRow); else goOn?.(); }} /></View>} /> : null}
         </ItemGroup> : null}
         </>}

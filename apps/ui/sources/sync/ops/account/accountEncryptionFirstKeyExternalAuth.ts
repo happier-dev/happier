@@ -1761,6 +1761,10 @@ async function submitAccountEncryptionFirstKeyMigration(
     ]);
     return await runAccountEncryptionModeMigration({
         request: requestWithExternalAuth,
+        brokerWithdrawal: {
+            accountId: params.accountId, serverId: params.target.serverId, endpointUrl: params.target.serverUrl,
+            token: params.currentCredentials.token, targetCredentials: params.proposedCredentials,
+        },
         isCurrent: () => params.scopeGuard?.isCurrent() ?? true,
         migrate: async (migrationRequest) => {
             assertAccountEncryptionScopeCurrent(params.scopeGuard);

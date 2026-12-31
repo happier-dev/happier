@@ -148,8 +148,10 @@ it.each(['rearm', 'switch encryption twice', 'a key history read fails'] as cons
         const answerKind = BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1;
         const reading = { at: request.startsAt, outcome: 'crossed', value: 42, limits: [10] };
         const sealedAnswer = sealBrokerAnswerV1(decodeBase64(operand.answerKey, 'base64url'), operationId, answerKind, { reading }, randomBytes);
+        const { brokerId, permission } = first.brokerDelivery;
         let observation = parseAutomationObservationOnlyDefinitionV1(JSON.stringify({
-            kind: 'observationOnly', templateVersion: 1, brokerDelivery: first.brokerDelivery,
+            kind: 'observationOnly', templateVersion: 1,
+            brokerDelivery: transition === 'switch encryption twice' ? { brokerId, permission } : first.brokerDelivery,
             brokerDeliveryReview: first.brokerDeliveryReview,
         }));
         if (!observation) throw new Error('Expected the saved observation-only template');
@@ -438,6 +440,14 @@ it.each(['plain', 'e2ee'] as const)('signs Check now for the saved %s Account gr
             .rejects.toMatchObject({ rawCode: 'target_unavailable' });
         await expect(prepareHostedCheckPress(binding.broker, { ...request, triggerId: AutomationTriggerIdSchema.parse(deriveWorkflowObservationTriggerIdentityV1(accountId, randomUUID()).triggerId) }))
             .rejects.toMatchObject({ rawCode: 'data_view_rearm_required' });
+        const retired = AutomationDefinitionDetailSchema.parse({
+            ...row, enabled: false,
+            observationOnly: { ...row.observationOnly, brokerDelivery: { brokerId: brokerDelivery.brokerId, permission: brokerDelivery.permission } },
+        });
+        // Even a readable cached review cannot provide the missing execution input.
+        await expect(prepareHostedCheckPress(binding.broker, { ...request, row: retired }))
+            .rejects.toMatchObject({ rawCode: 'data_view_rearm_required' });
+
         home.answer(serverId, `GET /v3/automations/${automationId}`, { body: row });
         const runId = randomUUID();
         const finishedAt = Date.now();

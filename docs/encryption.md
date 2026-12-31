@@ -1203,7 +1203,12 @@ the message for that installation. It verifies the returned Run key against the
 key derived from the current root and the saved placement before sending a reply.
 Switching Account encryption mode, signing out everywhere or replacing the
 recovery key clears the kept start and its conversation recipient. Save the
-Workflow again before using that trigger. The hosted escrow setting applies
+Workflow again before using that trigger. These Account changes also end
+saved Broker check permissions on the Home. The review and past looks remain
+available under the Account's current encryption mode. Save the check again
+to resume readings. On a mode switch, the App also withdraws the Broker
+permission if it can open the review and reach the Broker.
+The hosted escrow setting applies
 to starts held by Happier. A reply host without the content root reports `waiting_for_keys`.
 In 0.3 development, the App also converts a retained Workflow Run's ordered
 step destination rows with their root invocation. The Home writes both in the

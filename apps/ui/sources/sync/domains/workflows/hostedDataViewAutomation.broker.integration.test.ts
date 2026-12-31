@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createElement, Fragment } from 'react';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PLUGIN_MANIFEST as channelsManifest } from '@happier-dev/plugins-channels/manifest';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -38,6 +39,9 @@ import {
     PrivateBrokerDataViewEnrollmentPackageV1Schema,
     SignedPrivateBrokerDataViewArmV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 
 import { createBrokerTestDatabase } from '../../../../../server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '../../../../../server/sources/app/deployments/privateBroker/privateDeploymentBroker';
@@ -271,6 +275,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
             });
             let interruptedPredecessor: BrokerPermissionRefV1 | undefined;
+            let beforeBrokerWithdrawal: ((permission: BrokerPermissionRefV1) => Promise<void>) | undefined;
             let lostSuccessor: BrokerPermissionRefV1 | undefined;
             const lostBrokerAnswers: number[] = [];
             for (const [homePath, brokerPath] of [
@@ -281,6 +286,9 @@ it('retries the committed schedule and preserves report approvals through replac
                     if (brokerPath === BROKER_WITHDRAW_PERMISSION_PATH_V1 && interruptedPredecessor
                         && (input as { request?: BrokerPermissionRefV1 }).request?.permissionId === interruptedPredecessor.permissionId) {
                         return { status: 503, body: { error: 'unavailable' } };
+                    }
+                    if (brokerPath === BROKER_WITHDRAW_PERMISSION_PATH_V1 && beforeBrokerWithdrawal) {
+                        await beforeBrokerWithdrawal(SignedBrokerPermissionWithdrawalV1Schema.parse(input).request);
                     }
                     const response = await relay(brokerPath, input);
                     if (lostSuccessor && (brokerPath === BROKER_PERMISSIONS_PATH_V1
@@ -429,8 +437,9 @@ it('retries the committed schedule and preserves report approvals through replac
                 const migratedBack = await migrateToPlain();
                 if (migratedBack.action !== 'migrate') throw new Error('Expected the schedule to be migrated');
                 const restored = parseAutomationObservationOnlyDefinitionV1(migratedBack.templates[0]!.templateCiphertext);
-                if (!restored?.brokerDelivery || !restored.brokerDeliveryReview) throw new Error('Expected the restored Broker review');
-                const restoredApproval = { brokerDelivery: restored.brokerDelivery, brokerDeliveryReview: restored.brokerDeliveryReview };
+                if (!restored?.brokerDelivery?.input || !restored.brokerDeliveryReview) throw new Error('Expected the restored Broker review');
+                const restoredApproval = { brokerDelivery: { ...restored.brokerDelivery, input: restored.brokerDelivery.input },
+                    brokerDeliveryReview: restored.brokerDeliveryReview };
                 const restoredReview = await readHostedDataViewBrokerReview(custody.broker,
                     restoredApproval.brokerDelivery, restoredApproval.brokerDeliveryReview, { ...privateIdentity, artifactId, target });
                 expect(restoredReview.delivery).toEqual(revisedDelivery);
@@ -445,8 +454,8 @@ it('retries the committed schedule and preserves report approvals through replac
                 if (!installedSigner) throw new Error('Expected the original device signer');
                 const { brokerDeliveryReview: _review, ...savedObservation } = savedPrivate.observationOnly!;
                 const expectedSanitized = { ...savedObservation, templateVersion: savedPrivate.templateVersion + 1 };
-                const assertReviewDropped = async () => {
-                    const converted = await migrateToEncrypted();
+                const assertReviewDropped = async (authority = plainBrokerReviewAuthority) => {
+                    const converted = await migrateToEncrypted(authority);
                     if (converted.action !== 'migrate') throw new Error('Expected the schedule to be migrated');
                     const sanitized = parseAutomationObservationOnlyDefinitionV1(converted.templates[0]!.templateCiphertext);
                     expect(sanitized).toEqual(expectedSanitized);
@@ -458,6 +467,7 @@ it('retries the committed schedule and preserves report approvals through replac
                 const reason = new Error('Conversion cancelled');
                 cancelled.abort(reason);
                 await expect(migrateToEncrypted({ ...plainBrokerReviewAuthority, signal: cancelled.signal })).rejects.toBe(reason);
+                await assertReviewDropped({ ...plainBrokerReviewAuthority, homeId: undefined });
 
                 const withoutReview = await (async () => {
                     await removeDeviceLocalStorageString(signerKey);
@@ -519,8 +529,9 @@ it('retries the committed schedule and preserves report approvals through replac
                     const stored = AutomationDefinitionDetailSchema.shape.observationOnly.parse(observation);
                     if (!stored?.brokerDelivery) throw new Error('Expected a stored Broker delivery');
                     return AutomationDefinitionDetailSchema.parse({ ...saved, observationOnly: stored, hostedDataViewArtifactId: artifactId,
-                        hostedDataViewDeliveryReview: stored.brokerDeliveryReview === undefined ? undefined
-                            : { kind: 'broker_delivery', target, brokerDelivery: stored.brokerDelivery, brokerDeliveryReview: stored.brokerDeliveryReview },
+                        hostedDataViewDeliveryReview: stored.brokerDeliveryReview !== undefined && stored.brokerDelivery.input !== undefined
+                            ? { kind: 'broker_delivery', target, brokerDelivery: stored.brokerDelivery, brokerDeliveryReview: stored.brokerDeliveryReview }
+                            : undefined,
                         triggers: saved.triggers.map(item => ({ ...item, nextRunAt: startsAt })) });
                 }
                 const created = automations.rows.get(automationId)!;
@@ -1064,6 +1075,56 @@ it('retries the committed schedule and preserves report approvals through replac
                     expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
                     expect(await withdrawn(newApproval.brokerDelivery.permission)).toBe(false);
 
+                    const { createAccountEncryptionFirstKeyFixture } = await import('@/dev/testkit/fixtures/accountEncryptionFirstKey');
+                    const { runAccountEncryptionModeMigration } = await import('@/sync/ops/account/runAccountEncryptionModeMigration');
+                    const { request: { keyProof: _keyProof, ...request } } = await createAccountEncryptionFirstKeyFixture({
+                        accountId, token: encryptedCredentials.token,
+                    });
+                    if (!rearmedRow?.observationOnly) throw new Error('Expected the saved encrypted check');
+                    const templates = [{ automationId: rearmedRow.id, expectedTemplateVersion: rearmedRow.templateVersion,
+                        templateCiphertext: JSON.stringify({ ...rearmedRow.observationOnly, templateVersion: rearmedRow.templateVersion }),
+                        triggerDefinitionEnvelopes: [] }];
+                    const storage = createE2eeAccountScopedStorageFixture(encryptedCredentials);
+                    const converted = await buildAccountEncryptionMigrationAutomations({
+                        accountId, fromMode: 'e2ee', toMode: 'plain', plainBrokerReviewAuthority: await newCustody.broker.authority(),
+                        sourceStorage: storage, targetCredentials: null, inventory: { templates, runs: [] },
+                    });
+                    const off = { accountId, serverId, endpointUrl: serverUrl, token: encryptedCredentials.token, source: { storage, templates } };
+                    const oldGrant = newApproval.brokerDelivery.permission;
+                    const releaseWithdrawal = createDeferred<void>();
+                    let withdrawalStarted = false;
+                    beforeBrokerWithdrawal = permission => {
+                        if (permission.permissionId !== oldGrant.permissionId) return Promise.resolve();
+                        withdrawalStarted = true;
+                        return releaseWithdrawal.promise;
+                    };
+                    let persisted = false;
+                    let activated = false;
+                    const switchMode = runAccountEncryptionModeMigration({
+                        request: { ...request, toMode: 'plain', settingsContent: { t: 'plain', v: {} }, automations: converted },
+                        ...{ brokerWithdrawal: off },
+                        migrate: async () => {
+                            expect(await withdrawn(oldGrant)).toBe(false);
+                            return { success: true, mode: 'plain', accountVersion: 9, settingsVersion: 4 };
+                        },
+                        settleCommitted: async () => { persisted = true; },
+                        activateTargetMode: () => { activated = true; },
+                    });
+                    const committed = expect(switchMode).resolves.toMatchObject({ success: true, mode: 'plain' });
+                    try {
+                        await vi.waitFor(() => {
+                            expect(withdrawalStarted).toBe(true);
+                            expect(persisted).toBe(true);
+                            expect(activated).toBe(true);
+                        });
+                        await committed;
+                        expect(await withdrawn(oldGrant)).toBe(false);
+                    } finally {
+                        beforeBrokerWithdrawal = undefined;
+                        releaseWithdrawal.resolve();
+                    }
+                    await vi.waitFor(async () => expect(await withdrawn(oldGrant)).toBe(true));
+
                     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
                     await getServerFeaturesSnapshot({ serverId, force: true });
                     const { createUiWorkflowAction } = await import('@/sync/ops/actions/workflowActionDeps');
@@ -1074,10 +1135,14 @@ it('retries the committed schedule and preserves report approvals through replac
                     } as const;
 
                     storeMigratedPrivate(withoutReview);
-                    await expect(execute({ actionId: 'workflow.trigger.update', context, input: {
-                        automationId: privateIdentity.automationId, triggerId: AutomationTriggerIdSchema.parse(privateIdentity.triggerId),
-                        expectedRevision: encryptedWithoutReview.templateVersion, patch: { enabled: false },
-                    } })).resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
+                    const switchOff = (expectedRevision: number) => execute({
+                        actionId: WORKFLOW_TRIGGER_UPDATE_ACTION_ID, context, input: {
+                            automationId: privateIdentity.automationId, triggerId: AutomationTriggerIdSchema.parse(privateIdentity.triggerId),
+                            expectedRevision, patch: { enabled: false },
+                        },
+                    });
+                    await expect(switchOff(encryptedWithoutReview.templateVersion))
+                        .resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
                     expect(automations.rows.get(privateIdentity.automationId)?.triggers[0]?.enabled).toBe(false);
 
                     const stop = () => execute({ actionId: 'workflow.trigger.remove', context, input: {
@@ -1090,14 +1155,91 @@ it('retries the committed schedule and preserves report approvals through replac
                     await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
                     expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
                     expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
+
+                    const encrypted = storeMigratedPrivate(migratedPrivate);
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({ delivery: revisedDelivery });
+                    if (!encrypted.observationOnly?.brokerDelivery) throw new Error('Expected the prior number check');
+                    const { input: _withdrawnOrder, ...retiredPermission } = encrypted.observationOnly.brokerDelivery;
+                    const retired = {
+                        ...encrypted,
+                        enabled: false,
+                        hostedDataViewDeliveryReview: undefined,
+                        observationOnly: { ...encrypted.observationOnly, brokerDelivery: retiredPermission },
+                        triggers: encrypted.triggers.map(trigger => ({ ...trigger, revision: trigger.revision + 1, nextRunAt: null })),
+                    };
+                    let retiredResponse: typeof retired | undefined = retired;
+                    home.answer(serverId, `GET ${privatePath}`, {
+                        select: () => ({ body: retiredResponse ?? automations.rows.get(privateIdentity.automationId) }),
+                    });
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation))
+                        .resolves.toMatchObject({ kind: 'rearm_required', enabled: false, delivery: revisedDelivery });
+                    retiredResponse = { ...retired, observationOnly: { ...retired.observationOnly, brokerDeliveryReview: 'unreadable saved review' } };
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation))
+                        .resolves.toMatchObject({ kind: 'rearm_required', delivery: undefined });
+                    const unreadableRetired = AutomationDefinitionDetailSchema.parse(retiredResponse);
+                    retiredResponse = undefined;
+                    const saveRetired = () => automations.rows.set(privateIdentity.automationId, AutomationDefinitionDetailSchema.parse(retired));
+                    saveRetired();
+                    const installedConfig = config.loadAppConfig();
+                    const browserStorage = installLocalStorageMock();
+                    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+                    installedBroker.mockReturnValue({ ...installedConfig, happierCloudBrokerPin: undefined });
+                    try {
+                        const browserCredential = await TokenStorage.setCredentialsForServerUrlWithRollback(
+                            serverUrl, { serverId: homeId }, encryptedCredentials,
+                        );
+                        if (!browserCredential) throw new Error('Expected the signed-in browser Account');
+                        await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
+                        expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+
+                        saveRetired();
+                        await expect(switchOff(retired.templateVersion))
+                            .resolves.toMatchObject({ brokerPermissionWithdrawal: 'not_withdrawn' });
+                        expect(automations.rows.get(privateIdentity.automationId)?.triggers[0]?.enabled).toBe(false);
+                    } finally {
+                        installedBroker.mockReturnValue(installedConfig);
+                        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+                        browserStorage.restore();
+                    }
+
+                    automations.rows.set(privateIdentity.automationId, unreadableRetired);
+                    await expect(stop()).resolves.toMatchObject({ deleted: true, brokerPermissionWithdrawal: 'not_withdrawn' });
+                    expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+                    expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(false);
+
+                    saveRetired();
+                    await expect(stop()).resolves.toMatchObject({ deleted: true });
+                    expect(automations.rows.has(privateIdentity.automationId)).toBe(false);
+                    expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(true);
+                    automations.rows.set(privateIdentity.automationId, unreadableRetired);
+
+                    await expect(renewHostedDataViewAutomation(privateTarget, newHostedDataViewAutomationDraft(artifactId),
+                        encryptedOperation, true)).rejects.toMatchObject({ rawCode: 'data_view_rearm_required' });
+
+                    // Save the same rule and cadence again after withdrawal, when the Home no longer has a next run.
+                    const freshApproval = await prepareHostedDataViewBrokerDelivery(newCustody.broker, {
+                        ...privateIdentity, artifactId, target, triggerRevision: retired.triggers[0]!.revision + 1,
+                        delivery: revisedDelivery, startsAt: nextPrivateStart, schedule: nextPrivateSchedule, name: newName,
+                        source: { ...databaseSource, entryDigest: newDatabase.entryDigest }, entries: [newDatabase],
+                    });
+                    const freshDraft = newHostedDataViewAutomationDraft(artifactId, revisedDelivery);
+                    freshDraft.brokerAttempt = { reviewed: { schedule: nextPrivateSchedule, startsAt: nextPrivateStart }, target, prepared: freshApproval };
+                    const saveAgain = () => renewHostedDataViewAutomation(privateTarget, freshDraft, encryptedOperation, true,
+                        { expectedRevision: retired.templateVersion, schedule: nextPrivateSchedule, name: newName });
+                    await expect(saveAgain()).resolves.toBe(true);
+                    await expect(saveAgain()).resolves.toBe(true);
+                    expect(automations.reconciles.at(-1)?.input).toMatchObject({
+                        triggers: [{ triggerId: privateIdentity.triggerId, intervalStartsAt: nextPrivateStart }],
+                        observationOnly: { brokerDelivery: freshApproval.brokerDelivery },
+                    });
+                    await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({
+                        kind: 'ready', enabled: true, delivery: revisedDelivery, trigger: { id: privateIdentity.triggerId, schedule: nextPrivateSchedule },
+                    });
+                    expect(await withdrawn(freshApproval.brokerDelivery.permission)).toBe(false);
+                    await disarmHostedDataViewTriggers(automations.rows.get(privateIdentity.automationId)!, id => id === privateIdentity.triggerId, encryptedOperation);
                 } finally {
                     encryptedAccount.dispose();
                 }
-
-                const encrypted = storeMigratedPrivate(migratedPrivate);
-                await expect(readHostedDataViewScheduleEdit(privateTarget, encryptedOperation)).resolves.toMatchObject({ delivery: revisedDelivery });
-                await disarmHostedDataViewTriggers(encrypted, id => id === privateIdentity.triggerId, encryptedOperation);
-                expect(await withdrawn(revisedApproval.brokerDelivery.permission)).toBe(true);
 
                 const plain = storeMigratedPrivate(restored);
                 const plainOperation = await reopen(plainCredentials, 'plain');
@@ -1115,6 +1257,36 @@ it('retries the committed schedule and preserves report approvals through replac
                         prepared: nextApproval, predecessor: restoredApproval };
                     await expect(renewHostedDataViewAutomation(privateTarget, retry, plainOperation, false,
                         { expectedRevision: plain.templateVersion, name: newName, schedule: nextPrivateSchedule })).resolves.toBe(true);
+                    const { createAccountEncryptionFirstKeyFixture } = await import('@/dev/testkit/fixtures/accountEncryptionFirstKey');
+                    const { runAccountEncryptionModeMigration } = await import('@/sync/ops/account/runAccountEncryptionModeMigration');
+                    const { request, proposedCredentials } = await createAccountEncryptionFirstKeyFixture({ accountId, token: plainCredentials.token });
+                    const current = automations.rows.get(privateIdentity.automationId)!;
+                    const automationsForMigration = await buildAccountEncryptionMigrationAutomations({
+                        plainBrokerReviewAuthority: await plainCustody.broker.authority(),
+                        accountId, fromMode: 'plain', toMode: 'e2ee', sourceStorage: PLAIN_ACCOUNT_SCOPED_STORAGE_FIXTURE,
+                        targetCredentials: proposedCredentials, targetWritePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                        inventory: { templates: [{ automationId: current.id, expectedTemplateVersion: current.templateVersion,
+                            templateCiphertext: JSON.stringify({ ...current.observationOnly, templateVersion: current.templateVersion }),
+                            triggerDefinitionEnvelopes: [] }], runs: [] },
+                    });
+                    const permission = nextApproval.brokerDelivery.permission;
+                    const brokerWithdrawal = { accountId, serverId, endpointUrl: serverUrl, token: plainCredentials.token,
+                        targetCredentials: proposedCredentials };
+                    interruptedPredecessor = restoredApproval.brokerDelivery.permission;
+                    try {
+                        await expect(runAccountEncryptionModeMigration({
+                            request: { ...request, automations: automationsForMigration },
+                            ...{ brokerWithdrawal },
+                            migrate: async () => {
+                                expect(await withdrawn(permission)).toBe(false);
+                                return { success: true, mode: 'e2ee', accountVersion: 9, settingsVersion: 4 };
+                            },
+                            activateTargetMode: () => undefined,
+                        })).resolves.toMatchObject({ success: true, mode: 'e2ee' });
+                        await vi.waitFor(async () => expect(await withdrawn(permission)).toBe(true));
+                    } finally {
+                        interruptedPredecessor = undefined;
+                    }
                     await disarmHostedDataViewTriggers(automations.rows.get(privateIdentity.automationId)!,
                         id => id === privateIdentity.triggerId, plainOperation);
                     expect(await withdrawn(nextApproval.brokerDelivery.permission)).toBe(true);

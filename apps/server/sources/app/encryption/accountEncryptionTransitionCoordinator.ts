@@ -188,12 +188,6 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
     }
     await retirePluginCollectionCandidatePreparationStagesTx({ tx: params.tx, accountId: params.accountId });
 
-    const publication = await markAccountChanged(params.tx, {
-        accountId: params.accountId,
-        kind: "account",
-        entityId: "self",
-        hint: params.accountChangeHint,
-    });
     const updated = await applyAccountEncryptionTransitionInTx(params.tx, {
         accountId: params.accountId,
         expectedVersion: fence.account.version,
@@ -207,6 +201,13 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
             : {}),
         encryptionOffStatement: params.encryptionOffStatement,
         retainedPlainItemCommentIds: params.retainedPlainItemCommentIds,
+    });
+    // The returned Account cursor includes domain changes made during the transition.
+    const publication = await markAccountChanged(params.tx, {
+        accountId: params.accountId,
+        kind: "account",
+        entityId: "self",
+        hint: params.accountChangeHint,
     });
     const result = { status: "applied" as const, mode: updated.mode, updatedAt: updated.updatedAt };
     return Object.assign(transactionResult(() => ({

@@ -96,11 +96,11 @@ export type ViewCheckValue = CheckDraftValue & Readonly<{
 }>;
 type SetTriggerId = WorkflowTriggerSetV1['triggers'][number]['id'];
 /** What a check of the Home is made of. It writes the message itself, to the Inbox and the phone. */
-export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'>;
+export type HomeCheckValue = Pick<ViewCheckValue, 'side' | 'limit' | 'when' | 'care' | 'notifyOnMissingUpdates'> & { cooldownMs?: number };
 export type ViewCheckRecord =
     | Readonly<{ kind: 'window'; looker: 'computer'; set: WorkflowTriggerSetV1; triggerId: string; value: ViewCheckValue; machineId: string }>
-    | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue }>
-    /** A check of the Home for an encrypted Account: its limit can be read only once it is opened here. */
+    | Readonly<{ kind: 'window'; looker: 'home'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId; value: HomeCheckValue; rearm?: Readonly<{ name?: string }> }>
+    /** A check of the Home whose review must be opened before it can be edited. */
     | Readonly<{ kind: 'sealed'; set: WorkflowTriggerSetV1; triggerId: SetTriggerId }>
     /** Written or changed elsewhere: it opens in the trigger's own window. */
     | Readonly<{ kind: 'other'; set: WorkflowTriggerSetV1; triggerId: string | null }>;
@@ -175,7 +175,7 @@ export function buildHomeCheckWrite(value: HomeCheckValue) {
     if (trigger?.kind !== 'schedule' || trigger.schedule.kind === 'once') return { ready: false, missing: 'schedule' } as const;
     if (trigger.schedule.kind === 'interval' && trigger.schedule.everyMs < HOSTED_DATA_VIEW_MIN_INTERVAL_MS) return { ready: false, missing: 'too_often' } as const;
     const delivery = { kind: 'alert' as const, condition: buildHomeCheckCondition(
-        value.side, value.limit, value.care, undefined, value.notifyOnMissingUpdates,
+        value.side, value.limit, value.care, value.cooldownMs, value.notifyOnMissingUpdates,
     ) } satisfies HostedDataViewAutomationDelivery;
     return { ready: true, delivery, trigger: { ...trigger, schedule: trigger.schedule } } as const;
 }
@@ -189,7 +189,8 @@ export function openHomeCheck(set: WorkflowTriggerSetV1, delivery: HostedDataVie
     const { direction: side, threshold: limit, notifyOnMissingUpdates = false } = condition;
     const care = readCare(condition);
     return sameStrictJsonValue(buildHomeCheckCondition(side, limit, care, condition.cooldownMs, notifyOnMissingUpdates), normalizeCheckCondition(condition, care))
-        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates } } : null;
+        ? { kind: 'window', looker: 'home', set, triggerId: trigger.id, value: { side, limit, when, care, notifyOnMissingUpdates,
+            ...(condition.cooldownMs === ONCE_PER_BREACH_MS ? {} : { cooldownMs: condition.cooldownMs }) } } : null;
 }
 
 function normalizeCheckCondition(condition: Extract<WorkflowSeriesCondition, { kind: 'threshold' }>, care: CheckCare) {
@@ -369,7 +370,9 @@ export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], selection:
             if (!brokerDelivery || !trigger) return [];
             const delivery = readDelivery?.(brokerDeliveryReview) ?? null;
             // A digest compares nothing. An encrypted Account's list can't tell the two apart yet.
-            return delivery === null ? [{ kind: 'sealed', set, triggerId: trigger.id }] : delivery.kind === 'digest' ? [] : [openHomeCheck(set, delivery) ?? other];
+            if (delivery?.kind === 'digest') return [];
+            if (delivery === null || brokerDelivery.input === undefined) return [{ kind: 'sealed', set, triggerId: trigger.id }];
+            return [openHomeCheck(set, delivery) ?? other];
         }
         const source = readSource(set, artifactId);
         return source === null ? [] : [source === 'other' ? other : readWindowRecord(set, source) ?? other];

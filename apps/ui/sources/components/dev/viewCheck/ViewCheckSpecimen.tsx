@@ -79,9 +79,9 @@ function pageRow(scene: string, name: string, nowMs: number, asked: readonly Met
             value: unread || sealed ? { kind: 'unavailable' } : { kind: 'available', value }, state: unread ? 'source_not_reachable' : value < 50 ? 'crossed' : 'fine' };
     }), ...asked];
     const last = readings.at(-1);
-    const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') && !scene.startsWith('page-now-home') ? 'computer' : 'home', nextLookAt: nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
+    const metric: MetricCheckRow = { key: 'specimen', automationId: 'specimen', triggerId: 'specimen', name, projectId: null, sourceKind: 'data_view', looker: scene.startsWith('page-now') && !scene.startsWith('page-now-home') ? 'computer' : 'home', nextLookAt: scene.startsWith('page-stopped') ? null : nowMs + DAY, lastValue: { kind: 'unavailable' }, unit: { kind: 'unavailable' },
         limits: sealed ? { kind: 'unavailable' } : { kind: 'available', value: [{ value: 50, direction: 'below' }] }, lastReadingAt: null, canChange: true, setUpBy: null,
-        state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene === 'page-stopped' ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
+        state: scene.endsWith('-paused') ? { kind: 'paused', until: nowMs + 7 * DAY } : scene.startsWith('page-stopped') ? { kind: 'stopped' } : last ? { kind: last.state } : { kind: 'unavailable' },
         trigger: { kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '0 8 * * *', everyMs: null } }, destination: { kind: 'data_view', artifactId: 'specimen' } };
     const look = LOOKS_INTO[scene];
     return metricCheckListRows({ serverId: 'specimen', accountId: 'specimen' }, [metric], new Map([['specimen', readings]]),
@@ -109,6 +109,9 @@ function Specimen({ scene, name, ...modal }: Readonly<{ scene: string; name: str
     return <CheckForm {...modal} artifactId="specimen" name={name} record={record} lifetime={lifetime} onNew={() => {}} retry={() => {}}
         homeLook={scene === 'home-look' || scene === 'home-look-sealed' ? HOME_LOOK(name) : null} sealed={scene.endsWith('-sealed')} canApprove={scene !== 'home-saved-browser'} read={home ? { ...SCENES.orders!, homeCanLook: true } : SCENES[scene] ?? SCENES.orders!} />;
 }
+
+const RETIRED_HOME_CHECK = { ...HOME_CHECK, rearm: {},
+    set: { automationId: 'specimen', revision: 2, enabled: false, triggers: [{ id: 'specimen', enabled: true, nextRunAt: null }] } as never };
 
 /** The window "Tell me when…" with numbers of its own, for looking at each state. Nothing here is saved. */
 export function ViewCheckSpecimen(props: Readonly<{ scene: string; name: string }>) {
@@ -146,10 +149,11 @@ function NumberCheckSpecimen({ scene, name }: Readonly<{ scene: string; name: st
         await new Promise<void>(resolve => { if (scene !== 'page-now-looking') setTimeout(resolve, 1_500); });
         setAsked([{ runId: 'asked', at: nowMs, value: { kind: 'available', value: 64 }, state: 'fine' }]);
     };
+    const record = scene === 'page-stopped-rearm' ? RETIRED_HOME_CHECK : scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK;
     return <MetricCheckActionsContext.Provider value={React.useMemo(() => ({ openDetails: nothing, open: nothing, pause: nothing, resume: nothing, stop: async () => ({ undo: nothing }), checkNow: { accountLifetime: NEVER_RETIRES,
         canAsk: (check: MetricCheckRow) => check.looker === 'computer' || scene === 'page-now-home-signer', look } }), [scene])}>
-        <NumberCheckDetail row={row} record={scene === 'page-elsewhere' || scene === 'page-sealed' ? null : HOME_CHECK} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
-            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenLook={() => {}} onOpenWorkflow={() => {}} />
+        <NumberCheckDetail row={row} record={record} looks={LOOKS} sealed={scene === 'page-sealed'} viewTitle={name} looker={scene.startsWith('page-now') ? 'Studio Mac' : null} channelOptions={null} nowMs={nowMs}
+            change={{ artifactId: 'specimen', lifetime, canApprove: scene !== 'page-browser' }} onOpenView={() => {}} onOpenWorkflow={() => {}} />
     </MetricCheckActionsContext.Provider>;
 }
 

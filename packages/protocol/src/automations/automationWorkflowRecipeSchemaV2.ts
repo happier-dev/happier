@@ -84,6 +84,10 @@ export const AutomationObservationOnlyDraftV1Schema = lazyZodSchema(() =>
 /** Non-executable Event enrollment, stored by the existing Definition revision owner. */
 export const AutomationObservationOnlyDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
   ...observationFields(),
+  // Historical reviews retain a permission reference after Home drops its execution input.
+  brokerDelivery: z.optional(z.extend(BrokerDataViewDeliveryPinV1Schema, {
+    input: z.optional(BrokerDataViewDeliveryPinV1Schema.shape.input),
+  })),
   templateVersion: z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)),
 }).check(z.refine(hasSingleViewDelivery)));
 export type AutomationObservationOnlyDefinitionV1 = z.infer<typeof AutomationObservationOnlyDefinitionV1Schema>;

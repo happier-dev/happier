@@ -41,6 +41,10 @@ export async function runHostedDataViewCheckNow(params: Readonly<{
     const { accountId, automationId, checkTriggerId, job } = params;
     const { press, input } = job;
     const { requester, operationId, schedulePermission } = press.request;
+    const matchesPermission = (pin: { brokerId: string; permission: typeof schedulePermission }) =>
+        press.request.brokerId === pin.brokerId
+        && schedulePermission.permissionId === pin.permission.permissionId
+        && schedulePermission.permissionDigest === pin.permission.permissionDigest;
     if (requester.accountId !== accountId) return { ok: false as const, status: 403 as const, errorCode: 'present_user_required' };
 
     const invokedAt = new Date();
@@ -55,6 +59,8 @@ export async function runHostedDataViewCheckNow(params: Readonly<{
                     select: { automationId: true, kind: true, enabled: true, schedulePolicyEnvelope: true } } },
         });
         if (!automation) return refused(404, 'automation_not_found');
+        const pin = parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext)?.brokerDelivery;
+        if (pin && !pin.input) return refused(409, 'data_view_rearm_required');
         if (!automation.enabled) return refused(409, 'check_now_paused');
         const triggerRefusal = readManualCheckTriggerRefusal(automation.triggers[0], automationId, invokedAt);
         if (triggerRefusal) return refused(409, triggerRefusal === 'triggerDisabled' ? 'check_now_paused' : triggerRefusal);
@@ -62,12 +68,9 @@ export async function runHostedDataViewCheckNow(params: Readonly<{
         if (automation.cloudJobKind !== 'data_view_run' || cloudDataViewId === null || cloudDataViewRevision === null) {
             return refused(409, 'check_now_unsupported');
         }
-        const pin = parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext)?.brokerDelivery;
-        if (!pin) return refused(409, 'check_now_unsupported');
+        if (!pin?.input) return refused(409, 'check_now_unsupported');
         if (press.request.homeId !== await readCurrentServerIdentityId(process.env, tx)
-            || press.request.brokerId !== pin.brokerId
-            || schedulePermission.permissionId !== pin.permission.permissionId
-            || schedulePermission.permissionDigest !== pin.permission.permissionDigest
+            || !matchesPermission(pin)
             || input.sealedOperand.keyId !== pin.input.sealedOperand.keyId
             || input.sealedOperand.ciphertext !== pin.input.sealedOperand.ciphertext
             || press.request.inputDigest !== computeActionInputApprovalDigestV1(press.request.actionId, pin.input)) {
@@ -109,6 +112,14 @@ export async function runHostedDataViewCheckNow(params: Readonly<{
             return run && prior.subjectKind === AUTOMATION_CHECK_NOW_SUBJECT_KIND && prior.subjectKey === checkTriggerId
                 ? { ok: true as const, run } : refused(409, 'currentness_conflict');
         }
+        // A permission withdrawn while the Broker answers cannot produce a new Home reading.
+        const current = await tx.automation.findFirst({
+            where: { id: automationId, accountId, deletedAt: null },
+            select: { templateCiphertext: true },
+        });
+        const pin = parseAutomationObservationOnlyDefinitionV1(current?.templateCiphertext)?.brokerDelivery;
+        if (!pin?.input || !matchesPermission(pin)) return refused(409, 'data_view_rearm_required');
+
         const inserted = await tx.automationRun.create({
             data: {
                 accountId, linkedAccountId: accountId, automationId,

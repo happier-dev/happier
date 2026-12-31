@@ -2877,7 +2877,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (row.observationOnly) {
         if (echoedProfile !== undefined) refuseInput('trigger_approval_profile_choice_required');
         const { cloudDataView, enabled, trigger, intervalStartsAt, brokerDelivery, brokerDeliveryReview, name, ...otherChanges } = patch;
-        if (row.observationOnly.brokerDelivery && enabled !== false && brokerDelivery === undefined) {
+        const savedPin = row.observationOnly.brokerDelivery;
+        if (savedPin && brokerDelivery === undefined && (savedPin.input ? enabled !== false : setEnabled)) {
           refuse('automation_rearm_required');
         }
         if (scope || Object.keys(otherChanges).length > 0 || approvalProfileChoice !== undefined

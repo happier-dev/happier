@@ -73,7 +73,9 @@ function CheckTellsRows(props: CheckTellsProps & Readonly<{
     const answers = useCareAnswers(preview, unit, side, limit, care);
     const line = (id: string) => ({ testID: `number-check.${id}`, flush: true, open: props.openRow === id, onOpenChange: (open: boolean) => props.onOpenRow(open ? id : null) });
     const typed = (text: string) => onLimitChange(readTypedLimit(text));
-    const said = status ?? (locked && (changed || props.openRow !== null) ? t('viewChecks.homeNeedsApp') : null);
+    const needsResave = record.looker === 'home' && record.rearm !== undefined && !props.saved;
+    const said = status ?? (locked && (changed || props.openRow !== null || needsResave) ? t('viewChecks.homeNeedsApp')
+        : needsResave ? t('workflows.bi.hostedResultNeedsRearm') : null);
     return <ItemGroup title={t('viewChecks.tells')} testID="number-check.tells">
         <SettingLine {...line('limit')} title={t('viewChecks.crosses', { side })} value={limit === null ? '…' : [formatCheckNumber(limit), props.unitText].filter(Boolean).join(' ')} held={limit === null}>
             <FieldValueItem testID="number-check.limit.row" fieldTestID="number-check.limit.field" title={props.unitText ?? t('viewChecks.limit')} accessoryLayout="inline" fieldStyle={styles.limit} kind="decimal" signed allowEmpty
@@ -92,8 +94,9 @@ function CheckTellsRows(props: CheckTellsProps & Readonly<{
         {changed || said ? <View testID="number-check.save" style={styles.save}>
             <View style={styles.words}>{said ? <Text testID="number-check.status" variant="meta" accessibilityLiveRegion="polite" style={status ? styles.wrong : styles.quiet}>{said}</Text>
                 : asks ? <CheckAsks testID="number-check.asks" text={asks} /> : null}</View>
-            {changed ? <View style={styles.buttons}>
-                <RoundButton testID="number-check.cancel" size="small" display="secondary" title={t('common.cancel')} disabled={pending !== null} onPress={props.onUndo} />
+            {changed || needsResave ? <View style={styles.buttons}>
+                {changed ? <RoundButton testID="number-check.cancel" size="small" display="secondary" title={t('common.cancel')}
+                    disabled={pending !== null} onPress={props.onUndo} /> : null}
                 <RoundButton testID="number-check.submit" size="small" title={t(asks ? 'viewChecks.approveSave' : 'common.save')} disabled={!built?.ready || locked || pending !== null}
                     accessibilityHint={missing ?? undefined} loading={pending === 'save'} onPress={() => { void save().then(done => { if (done) props.onSaved(); }); }} />
             </View> : null}

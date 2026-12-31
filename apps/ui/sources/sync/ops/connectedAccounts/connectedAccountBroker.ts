@@ -32,6 +32,7 @@ import type { QualifiedConnectedAccountCredentialSnapshotV4 } from '@happier-dev
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { randomUUID } from '@/platform/randomUUID';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import type { ServerFetch } from '@/sync/http/client';
 import { isInstalledBrokerOAuthPin, loadAppConfig, type AppConfig } from '@/sync/runtime/appConfig';
 import {
     plainBrokerSignerOnAnotherDevice, prepareInstalledBrokerEntry, prepareInstalledBrokerOAuthEntry, prepareInstalledBrokerPress, prepareInstalledBrokerWithdrawal,
@@ -57,6 +58,23 @@ export function connectedAccountBrokerFailure(code: string, failureCause?: Actio
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, ...(failureCause ? { failureCause } : {}) });
 }
 
+export async function postUiBrokerRequest(request: ServerFetch, token: string, path: string, value: unknown,
+    binary?: { contentType: string; body: ArrayBuffer }, signal?: AbortSignal) {
+    const response = await request(path, {
+        method: 'POST', signal,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': binary?.contentType ?? 'application/json' },
+        body: binary?.body ?? JSON.stringify(value),
+    }, { includeAuth: false, retry: 'none' });
+    const answer: unknown = await response.json().catch(() => null);
+    if (!response.ok) {
+        const failure = parseActionExecuteFailure(answer);
+        if (failure) throw createActionExecuteFailureError(failure);
+        const refusal = TeamComputeErrorV1Schema.safeParse(answer);
+        return connectedAccountBrokerFailure(refusal.success ? refusal.data.error : 'broker_operation_unavailable');
+    }
+    return answer;
+}
+
 export function bindUiBrokerAccountCustody(account: LazyActionAccountContext, signal?: AbortSignal,
     pin: AppConfig['happierCloudBrokerPin'] = loadAppConfig().happierCloudBrokerPin) {
     if (!pin || account.serverIdentityId !== pin.homeId
@@ -75,21 +93,8 @@ function createUiBrokerAccountCustody<Pin extends NonNullable<AppConfig['happier
         encryptionMode: await persistence.content.resolveAccountMode('fresh-authority'),
     });
     const post = (path: string, value: unknown, binary?: { contentType: string; body: ArrayBuffer }) =>
-        withActionAccountRequestSignal(account, signal, async ownedSignal => {
-            const response = await account.request(path, {
-                method: 'POST', signal: ownedSignal,
-                headers: { Authorization: `Bearer ${account.credentials.token}`, 'Content-Type': binary?.contentType ?? 'application/json' },
-                body: binary?.body ?? JSON.stringify(value),
-            }, { includeAuth: false, retry: 'none' });
-            const answer: unknown = await response.json().catch(() => null);
-            if (!response.ok) {
-                const failure = parseActionExecuteFailure(answer);
-                if (failure) throw createActionExecuteFailureError(failure);
-                const refusal = TeamComputeErrorV1Schema.safeParse(answer);
-                return connectedAccountBrokerFailure(refusal.success ? refusal.data.error : 'broker_operation_unavailable');
-            }
-            return answer;
-        });
+        withActionAccountRequestSignal(account, signal, ownedSignal =>
+            postUiBrokerRequest(account.request, account.credentials.token, path, value, binary, ownedSignal));
     return { account, signal, pin, authority, post, persistence };
 }
 

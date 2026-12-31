@@ -134,6 +134,15 @@ it('opens one row at a time in place, and asks for the approval a new limit need
     expect(page.find('number-check.submit')).toBeNull();
 });
 
+it('offers fresh approval of the unchanged rule when the Home stopped a check and kept its review', async () => {
+    const page = await openPage('page-stopped-rearm');
+    expect(page.text('number-check.limit')).toContain('50');
+    expect(page.find('number-check.submit')).not.toBeNull();
+    expect(page.find('number-check.submit')?.getAttribute('aria-disabled')).not.toBe('true');
+    expect(page.find('number-check.check-now')).toBeNull();
+    expect(page.find('number-check.paused-switch')).toBeNull();
+});
+
 it('says in the browser that this check is changed in the App, and saves nothing', async () => {
     const page = await openPage('page-browser');
     await page.press('number-check.limit');

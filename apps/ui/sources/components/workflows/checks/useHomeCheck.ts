@@ -12,7 +12,7 @@ import { buildHomeCheckWrite, isCheckOn, openHomeCheck, type ViewCheckRecord } f
 type HomeRecord = Extract<ViewCheckRecord, { looker: 'home' }>;
 type HomeWrite = Extract<ReturnType<typeof buildHomeCheckWrite>, { ready: true }>;
 
-/** Opens the check an encrypted Account's list keeps closed. Null while it is read; one that can't be opened here is `other`. */
+/** Opens the saved check before editing. Null while it is read; details that need a different editor become `other`. */
 export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: string, lifetime: ServerAccountScopeLifetime | null): ViewCheckRecord | null {
     const [opened, setOpened] = React.useState<ViewCheckRecord | null>(null);
     const sealed = record?.kind === 'sealed' ? record : null;
@@ -29,7 +29,10 @@ export function useOpenedHomeCheck(record: ViewCheckRecord | null, artifactId: s
         const settle = (next: ViewCheckRecord) => { if (!controller.signal.aborted) setOpened(next); };
         const other = { kind: 'other', set, triggerId } as const;
         void readHostedDataViewScheduleEdit({ automationId: set.automationId, triggerId, artifactId }, { accountLifetime: lifetime, signal: controller.signal })
-            .then(saved => settle((saved.kind === 'ready' ? openHomeCheck(set, saved.delivery) : null) ?? other), () => settle(other));
+            .then(saved => {
+                const check = saved.delivery ? openHomeCheck(set, saved.delivery) : null;
+                settle(check && saved.kind === 'rearm_required' ? { ...check, rearm: { name: saved.name } } : check ?? other);
+            }, () => settle(other));
         return () => { retirement.dispose(); controller.abort(); };
     }, [automationId, revision, artifactId, lifetime]);
     if (!sealed) return record;
@@ -41,7 +44,7 @@ export function readHomeCheckChange(record: HomeRecord, write: HomeWrite, enable
     const saved = buildHomeCheckWrite(record.value);
     const rule = !saved.ready || !sameStrictJsonValue([saved.delivery, saved.trigger], [write.delivery, write.trigger], { omitUndefinedObjectMembers: true });
     const on = isCheckOn(record.set);
-    return { rule, on, needsApproval: rule || (enabled && !on) || (look !== undefined && readHomeCheckLookEdit(look) === 'add') };
+    return { rule, on, needsApproval: rule || (enabled && (!on || record.rearm !== undefined)) || (look !== undefined && readHomeCheckLookEdit(look) === 'add') };
 }
 
 /**
@@ -79,7 +82,9 @@ export function useHomeCheckSave(artifactId: string, lifetime: ServerAccountScop
                     try {
                         const done = await renewHostedDataViewAutomation({ automationId, triggerId: record.triggerId, artifactId }, draftFor(write),
                             { accountLifetime: lifetime, signal: controller.signal }, !on,
-                            rule ? { expectedRevision: revision, schedule: write.trigger.schedule, overlapPolicy: write.trigger.overlapPolicy } : undefined);
+                            rule || record.rearm
+                                ? { expectedRevision: revision, schedule: write.trigger.schedule, overlapPolicy: write.trigger.overlapPolicy,
+                                    name: record.rearm?.name ?? (record.rearm ? record.set.name ?? undefined : undefined) } : undefined);
                         if (!done) return false;
                     } finally {
                         retirement.dispose();

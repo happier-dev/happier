@@ -322,10 +322,14 @@ older clients accept the retained update notices and skip newly blocked Notify m
 notices.
 For an encrypted Account, the Home's Inbox and phone messages are neutral and
 the Home's notice has no curve. Turning encryption on removes recorded values,
-limits and failure details from past hosted check readings. The Broker
-sends the measured value only to the chosen chat. With current
-signed approval, the Broker also returns the Telegram alert Run projection for
-a plain Account. Older approvals for Telegram alerts need to be renewed for
+limits and failure details from past hosted check readings. Monitoring and
+the View still show each look's outcome and time. On either mode switch, the
+Home ends the saved approval and keeps the review it can convert. Open the
+check and save it again to resume. The App also sends the signed withdrawal
+when it can open the review and reach the Broker.
+With current signed approval, the Broker can return a sealed reading for
+an encrypted Account or the Telegram alert Run projection for a plain
+Account. Older approvals for Telegram alerts need to be renewed for
 that projection. A permanent Inbox refusal settles the Run. Successful Channel
 delivery counts as told. If nothing was delivered, the next check can report
 the crossing again.

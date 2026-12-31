@@ -759,9 +759,11 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
 
         const { templateVersion, templateCiphertext } = run.automation;
         const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
-        if (observation?.brokerDelivery) {
-            const prior = await readPreviousHostedDataViewAlertObservation(tx, claim, observation.brokerDelivery.permission);
-            return { kind: 'broker' as const, pin: observation.brokerDelivery,
+        const pin = observation?.brokerDelivery;
+        if (pin) {
+            if (!pin.input) return brokerDeliveryRearmRequired;
+            const prior = await readPreviousHostedDataViewAlertObservation(tx, claim, pin.permission);
+            return { kind: 'broker' as const, pin: { ...pin, input: pin.input },
                 previousObservation: prior?.observation ?? null, inboxOwed: prior?.inboxOwed ?? [],
                 plainName: fence.account.currentness.encryptionMode === 'plain' ? run.automation.name : undefined };
         }

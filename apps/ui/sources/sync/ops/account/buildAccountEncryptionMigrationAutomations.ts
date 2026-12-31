@@ -91,17 +91,23 @@ export async function convertAccountEncryptionMigrationTemplate(params: Readonly
     if (observationOnly) {
         const templateVersion = observationOnly.templateVersion + 1;
         if (observationOnly.brokerDelivery && observationOnly.brokerDeliveryReview !== undefined) {
-            if (!params.brokerReviewMigration || (params.toMode === 'e2ee' && !params.target)) {
-                throw new AutomationTemplateEncryptionMaterialUnavailableError();
+            const { brokerReviewMigration, target } = params;
+            const { brokerDeliveryReview: sourceReview, ...definition } = observationOnly;
+            let brokerDeliveryReview: string | null = null;
+            if (brokerReviewMigration && (params.toMode === 'plain' || target)) {
+                const { resealHostedDataViewBrokerReview } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
+                brokerDeliveryReview = await resealHostedDataViewBrokerReview({
+                    brokerDelivery: observationOnly.brokerDelivery,
+                    review: sourceReview,
+                    ...brokerReviewMigration,
+                    target: target ? { mode: 'e2ee', ...target } : { mode: 'plain' },
+                }).catch((error: unknown) => {
+                    const { plainAuthority } = brokerReviewMigration;
+                    plainAuthority.signal?.throwIfAborted();
+                    if (!plainAuthority.isCurrent()) throw error;
+                    return null;
+                });
             }
-            const { resealHostedDataViewBrokerReview } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
-            const brokerDeliveryReview = await resealHostedDataViewBrokerReview({
-                brokerDelivery: observationOnly.brokerDelivery,
-                review: observationOnly.brokerDeliveryReview,
-                ...params.brokerReviewMigration,
-                target: params.target ? { mode: 'e2ee', ...params.target } : { mode: 'plain' },
-            });
-            const { brokerDeliveryReview: _sourceReview, ...definition } = observationOnly;
             return JSON.stringify({ ...definition, templateVersion, ...(brokerDeliveryReview === null ? {} : { brokerDeliveryReview }) });
         }
         if (params.toMode === 'e2ee') {

@@ -2374,6 +2374,25 @@ function fixture(savedDefinition = definition) {
   };
 }
 
+it('edits a retired Home check without re-enabling its old permission', async () => {
+  const f = fixture();
+  const saved = await f.actions.add({ workflow, project, trigger });
+  const automationId = saved.set.automationId;
+  const detail = f.rows.get(automationId)!;
+  const observationOnly = { kind: 'observationOnly' as const, templateVersion: detail.templateVersion,
+    brokerDelivery: { brokerId: 'private-broker',
+      permission: { permissionId: 'e8bd98ee-d15e-4e31-95d8-6f047a6c5904', permissionDigest: 'A'.repeat(43) } } };
+  f.rows.set(automationId, { ...detail, enabled: false, hostedDataViewArtifactId: 'view-one', observationOnly });
+  const update = (patch: WorkflowTriggerUpdateRequestV1['patch']) =>
+    f.actions.update({ automationId, triggerId: saved.triggerId, expectedRevision: detail.templateVersion, patch });
+  const cloudDataView = { dataViewId: 'view-one', revision: 1 };
+  await expect(update({ enabled: true })).rejects.toMatchObject({ code: 'automation_rearm_required' });
+  await update({ cloudDataView, trigger: { kind: 'schedule', schedule: trigger.schedule } });
+  expect(f.rows.get(automationId)).toMatchObject({
+    enabled: false, observationOnly: { brokerDelivery: observationOnly.brokerDelivery },
+  });
+});
+
 it('uses the requester’s App to press a Home check only after its ordinary Agent approval', async () => {
   const f = fixture();
   const saved = await f.actions.add({ workflow, project, trigger });

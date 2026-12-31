@@ -57,9 +57,11 @@ import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/regis
 import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
+import { claimNextCloudAutomationRun, readHostedDataViewDeliveryForClaim, startCloudAutomationRun } from '@/app/automations/automationCloudClaimService';
+import { acquireAccountEncryptionTransitionFenceInTx, applyAccountEncryptionTransitionInTx } from '@/app/encryption/accountEncryptionTransition';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
-import { hostedAlertObservationEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -127,7 +129,9 @@ it.each([
     ['pauses a private Home check until tomorrow and resumes with the same approval', 'e2ee', false, true, undefined, true],
     ['opens Home check History for a plain Account', 'plain', false, false, undefined, false, true],
     ['opens Home check History for an E2EE Account', 'e2ee', false, false, undefined, false, true],
-] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox, timedPause = false, historyOnly = false) => {
+    ['ends a saved Broker check when turning on encryption', 'plain', false, false, undefined, false, false, true],
+    ['ends a saved Broker check when turning off encryption', 'e2ee', false, false, undefined, false, false, true],
+] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox, timedPause = false, historyOnly = false, switchMode = false) => {
     const { createConnection } = await vi.importActual<typeof import('node:net')>('node:net');
     const storage = await createBrokerTestDatabase();
     const provider = await createBrokerTestDatabase();
@@ -542,7 +546,7 @@ it.each([
                 expect(stored.json()).toMatchObject({ triggers: [{ nextRunAt: startsAt }] });
                 return { ...stored.json<{ templateVersion: number; triggers: Array<{ revision: number }> }>(), viewArtifactId: viewArtifact.id };
             }
-            if (historyOnly) {
+            if (historyOnly || switchMode) {
                 const database = await addEntry('data_view_query', target.href);
                 const startsAt = (Math.floor(Date.now() / hourMs) + 1) * hourMs;
                 const view = { id: randomUUID(), revision: 1 };
@@ -572,10 +576,80 @@ it.each([
                 });
                 if (!permission) throw new Error('Expected the App to sign the private check');
                 expect((await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment)).statusCode).toBe(201);
-                await armDelivery(view, privateAutomationId, privateTriggerId, startsAt, hourMs, {
-                    brokerId, permission: permission.ref, input,
-                });
+                const pin = { brokerId, permission: permission.ref, input };
+                const enrollment = await armDelivery(view, privateAutomationId, privateTriggerId, startsAt, hourMs, pin);
                 const firstLook = await runDue(privateAutomationId, startsAt, 'succeeded');
+                if (switchMode) {
+                    const nextDue = startsAt + hourMs;
+                    vi.setSystemTime(nextDue);
+                    await runAutomationScheduleWorkerPass({ now: new Date(nextDue) });
+                    const readings = () => db.automationRunEvent.findMany({
+                        where: { run: { automationId: privateAutomationId },
+                            type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
+                        orderBy: { id: 'asc' }, select: { id: true },
+                    });
+                    const oldLooks = await readings();
+                    expect(oldLooks).toHaveLength(1);
+                    const workerId = 'account-switch';
+                    const claim = await claimNextCloudAutomationRun({ workerId });
+                    if (claim?.jobKind !== 'data_view_run') throw new Error('Expected the next saved check claim');
+                    expect(await startCloudAutomationRun({ runId: claim.runId, attempt: claim.attempt, workerId })).toBe(true);
+                    expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'broker', pin });
+                    const targetMode = encryptionMode === 'plain' ? 'e2ee' : 'plain';
+                    await inTx(async tx => {
+                        const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
+                        if (fence.status !== 'ready') throw new Error(fence.status);
+                        expect(await applyAccountEncryptionTransitionInTx(tx, {
+                            accountId, expectedVersion: fence.account.version, toMode: targetMode,
+                            contentKey: { kind: 'preserve' },
+                        })).toMatchObject({ mode: targetMode });
+                    });
+
+                    const beforeSql = postgresBoundary.calls;
+                    expect(await readHostedDataViewDeliveryForClaim({ claim, workerId })).toMatchObject({ kind: 'refused' });
+                    expect(await claimNextCloudAutomationRun({ workerId })).toBeNull();
+                    expect(await readings()).toEqual(oldLooks);
+                    expect(postgresBoundary.calls).toBe(beforeSql);
+                    const saved = await db.automation.findUniqueOrThrow({ where: { id: privateAutomationId } });
+                    expect(saved.enabled).toBe(false);
+                    const trigger = enrollment.triggers[0]!;
+                    expect(await db.automationTrigger.findUniqueOrThrow({ where: { id: privateTriggerId } }))
+                        .toMatchObject({ enabled: true, nextRunAt: null });
+                    const nextStartsAt = nextDue + hourMs;
+                    const save = (brokerDelivery: typeof pin) => api.inject({
+                        method: 'PUT', url: `/v3/automations/${privateAutomationId}`,
+                        headers: { authorization: `Bearer ${token}` },
+                        payload: {
+                            name: 'Report', description: null, enabled: true, assignments: [], removedTriggers: [],
+                            expectedTemplateVersion: saved.templateVersion,
+                            cloudDataView: { dataViewId: view.id, revision: view.revision },
+                            observationOnly: { kind: 'observationOnly', templateVersion: saved.templateVersion + 1, brokerDelivery },
+                            triggers: [{ kind: 'existing', triggerId: privateTriggerId, expectedRevision: trigger.revision, enabled: true,
+                                intervalStartsAt: nextStartsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
+                        },
+                    });
+                    const stale = await save(pin);
+                    expect(stale.statusCode, stale.body).toBe(400);
+                    expect(stale.body).toContain('data_view_rearm_required');
+
+                    const newPermissionId = randomUUID();
+                    const newInput = { sealedOperand: await sealBrokerEntrySecret(key,
+                        createBrokerDataViewDeliveryOperandContextV1(newPermissionId, keyId), operand) };
+                    const replacement = await prepareInstalledBrokerPermission(authority, {
+                        brokerId, wrappingKey, actionId, input: newInput, entries: [database], permissionId: newPermissionId,
+                        startsAt: nextStartsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                        subject: { kind: 'schedule', automationId: privateAutomationId, triggerId: privateTriggerId,
+                            triggerRevision: trigger.revision + 1, schedule },
+                    });
+                    if (!replacement) throw new Error('Expected a new approval after saving again');
+                    const approved = await post(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.enrollment);
+                    expect(approved.statusCode, approved.body).toBe(201);
+                    const renewed = await save({ brokerId, permission: replacement.ref, input: newInput });
+                    expect(renewed.statusCode, renewed.body).toBe(200);
+                    await runDue(privateAutomationId, nextStartsAt, 'succeeded');
+                    expect(await readings()).toHaveLength(oldLooks.length + 1);
+                    return;
+                }
                 const secondLook = await runDue(privateAutomationId, startsAt + hourMs, 'succeeded');
                 failDatabaseLook = true;
                 const failedLook = await runDue(privateAutomationId, startsAt + 2 * hourMs, 'failed');

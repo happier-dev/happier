@@ -1318,6 +1318,14 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 persistCredentials: params.persistCredentials,
             });
         };
+        const brokerWithdrawalScope = {
+            accountId, serverId: target.serverId, endpointUrl: target.serverUrl, token: credentials.token,
+        };
+        const brokerWithdrawal = nextMode === 'e2ee' && preparedE2eeKey
+            ? { ...brokerWithdrawalScope, targetCredentials: preparedE2eeKey.credentials }
+            : sourceStorage.mode === 'e2ee'
+                ? { ...brokerWithdrawalScope, source: { storage: sourceStorage, templates: automationsInventory.templates } }
+                : undefined;
         const execute = async () =>
             nextMode === 'e2ee'
             && preparedE2eeKey!
@@ -1366,6 +1374,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                             }), target },
                         ),
                     settleCommitted: persistCustody,
+                    brokerWithdrawal,
                     isCurrent: captured.isCurrent,
                     activateTargetMode: () => {
                         if (!capturedRequest?.isCurrent()) return;

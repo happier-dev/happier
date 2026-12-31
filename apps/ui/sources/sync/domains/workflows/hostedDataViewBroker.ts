@@ -324,11 +324,13 @@ export async function disarmHostedDataViewTriggers(
 ) {
     const { brokerDelivery, brokerDeliveryReview } = definition.observationOnly ?? {};
     const missingReview = brokerDelivery !== undefined && brokerDeliveryReview === undefined;
+    const retiredPermission = brokerDelivery !== undefined && brokerDelivery.input === undefined;
     const affected = definition.triggers.filter(trigger =>
-        trigger.kind === 'schedule' && (trigger.enabled || missingReview) && removesEffect(trigger.id));
+        trigger.kind === 'schedule' && (trigger.enabled || missingReview || retiredPermission) && removesEffect(trigger.id));
     if (affected.length === 0) return;
     if (brokerDelivery) {
-        if (!brokerDeliveryReview) return { brokerPermissionWithdrawal: 'not_withdrawn' } as const;
+        const notWithdrawn = { brokerPermissionWithdrawal: 'not_withdrawn' } as const;
+        if (!brokerDeliveryReview) return notWithdrawn;
         if (affected.length !== 1) brokerRefusal('data_view_rearm_required');
         const { accountLifetime, signal } = operation;
         const { scope } = accountLifetime;
@@ -343,6 +345,11 @@ export async function disarmHostedDataViewTriggers(
             await withdrawHostedDataViewBrokerDelivery(custody.broker, scope.accountId, brokerDelivery, brokerDeliveryReview,
                 { automationId: definition.id, triggerId: affected[0]!.id });
             return;
+        } catch (error) {
+            if (!retiredPermission) throw error;
+            signal?.throwIfAborted();
+            account.assertCurrent();
+            return notWithdrawn;
         } finally {
             account.dispose();
         }
