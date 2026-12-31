@@ -41,6 +41,8 @@ const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/m
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { MachineComputerScreen } = await import('@/components/computer/MachineComputerScreen');
+const { publishComputerStreamReceipt } = await import('@/sync/domains/computer/computerControlClient');
 const { VoiceSharingTrigger } = await import('@/components/voice/presence/VoiceBrowserControls');
 const { Switch } = await import('@/components/ui/forms/Switch');
 const { Modal, ModalProvider } = await import('@/modal');
@@ -191,16 +193,18 @@ it.each([
     const display = { kind: 'display', displayId: ':77' } as const;
     const window = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
     const grants = { capture: 'granted', input: 'granted' };
+    let selected: unknown = { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } };
     probe.rpc.mockImplementation(async ({ payload }) => {
         switch (payload?.actionId) {
-            case 'computer.target.get': return { protocolVersion: 1, result: { consentGranted: false,
-                approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
+            case 'computer.target.get': return { protocolVersion: 1, result: selected };
             case 'computer.targets.list': return { protocolVersion: 1, result: { grants, targets: [
                 { target: display, title: 'Desk' }, ...(offers === 'window' ? [{ target: window, title: 'Editor' }] : []),
             ] } };
-            case 'computer.target.select': return { protocolVersion: 1, result: { consentGranted: true, access: payload.input.access,
+            case 'computer.target.select': return { protocolVersion: 1, result: selected = { consentGranted: true, access: payload.input.access,
                 selectedTarget: payload.input.target, provider: 'cua', sourceId: 'computer:1',
                 approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: false } } };
+            case 'computer.control.status': return { protocolVersion: 1, result: { target: payload.input.target ?? display, provider: 'cua',
+                sourceId: 'computer:1', controller: 'idle', controlEpoch: 0, stopping: false, uncertain: false } };
             default: return new Promise(() => {});
         }
     });
@@ -283,8 +287,22 @@ it.each([
     expect(probe.push).toHaveBeenCalledOnce();
     expect(new URL(probe.push.mock.calls[0]![0], 'https://app.example.test').pathname).toBe(`/machines/${source.id}/computer`);
     expect(screen.findByTestId('voice-show-happier')).toBeNull();
-    // It opens by itself once: with the share stopped, the person asks for it.
-    await act(async () => { feature.stopSharing(feature.readComputerShare()!); });
+    // The page says what the person allowed Voice, also where the computer itself would allow more.
+    const page = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+        <MachineComputerScreen serverId={connection.serverId} machineId={source.id} />
+    </AuthProvider>);
+    await vi.waitFor(() => expect(page.getTextContent())
+        .toContain(`computerUse.presentation.${offers === 'window' ? 'agentCanUse' : 'agentCanSee'}(agent=voicePresence.title`));
+    await page.unmount();
+    // It opens by itself once: with the share ended, the person asks for it.
+    await act(async () => {
+        if (!sharesWindow) return feature.stopSharing(feature.readComputerShare()!);
+        publishComputerStreamReceipt({ serverId: connection.serverId, machineId: source.id, source: { kind: 'machine-person', personId: 'owner' } },
+            'computer:1', { terminal: true, reasonCode: 'target_not_found' });
+    });
+    expect(feature.readComputerShare()).toBeNull();
+    // A window that closed by itself is said; the person's own Stop needs no reason.
+    expect(feature.readComputerWindowClosed()).toBe(sharesWindow);
     expect(screen.findByTestId('voice-show-happier')).toBeNull();
     const before = listed().length;
     await screen.pressByTestIdAsync('voice-sharing-trigger');

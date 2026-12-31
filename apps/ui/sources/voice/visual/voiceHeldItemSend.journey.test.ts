@@ -71,6 +71,8 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 const { createApprovalArtifact, writeApprovalRequestArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
 const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const rpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+const { publishComputerStatusFrame } = await import('@/sync/domains/computer/computerControlClient');
+const { encodeBase64 } = await import('@/encryption/base64');
 const { t } = await import('@/text');
 const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
 const { VOICE_AGENT_GLOBAL_SESSION_ID } = await import('../agent/voiceAgentGlobalSessionId');
@@ -235,6 +237,7 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
         }
         const { actionId, input } = DaemonComputerActionExecuteRequestV1Schema.parse(request.payload);
+        if (actionId === 'computer.target.get') return { protocolVersion: 1, result: selected };
         if (actionId === 'computer.control.interrupt' || actionId === 'computer.control.handBack' || actionId === 'computer.control.status') {
             const result = await routes.dispatch(actionId, input, { surface: 'ui', authority: 'present_user', machineAdmission });
             return { protocolVersion: 1, result };
@@ -507,6 +510,10 @@ async function startCall({ recordingAsks = false, captureAsks = false, useComput
         onOtherDevice: (actionId: 'computer.control.interrupt' | 'computer.control.handBack') =>
             routes.dispatch(actionId, { machineId: SOURCE_MACHINE }, { surface: 'ui', authority: 'present_user', machineAdmission }),
         controller: () => source.status().controller,
+        streamsStatus: () => publishComputerStatusFrame({ machineId: SOURCE_MACHINE, serverId: share.accountScope.serverId,
+            source: { kind: 'machine-person', personId: share.accountScope.accountId } }, share.sourceId, {
+            payloadKind: 'metadata', payloadBase64: encodeBase64(new TextEncoder().encode(JSON.stringify(source.status()))),
+        } as Parameters<typeof publishComputerStatusFrame>[2]),
         spokenContinue: () => feature.controlSharedWork('continue', { continueOnlyIfHeld: true }),
         canStop: () => feature.canStopSharedWork(),
         captures: () => captures,
@@ -1253,7 +1260,7 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.controller()).toBe('idle');
     });
 
-    it('says the person has the window after they take it, not after Stop', async () => {
+    it('says who has the window as the computer says it, also when that changed beside Voice', async () => {
         await begin({ useComputer: true });
         const { renderScreen } = await import('@/dev/testkit');
         const { VoiceVisualControls } = await import('@/components/voice/presence/VoiceBrowserControls');
@@ -1261,9 +1268,24 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         const has = (button: 'take' | 'hand-back') => card.findByTestId(`voice-glance-computer-${button}`) !== null;
         try {
             await vi.waitFor(() => expect(has('take')).toBe(true));
+            // Stop leaves the window with the person, so the card offers the way back at once.
             await act(async () => { await held.control('stop'); });
-            expect(has('hand-back')).toBe(false);
-            expect(card.getTextContent()).toContain(t('voicePresence.viewing'));
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
+            // The person clicks in the picture and hands back there: only the computer's stream tells of it.
+            for (const [actionId, button] of [['computer.control.interrupt', 'hand-back'], ['computer.control.handBack', 'take']] as const) {
+                await held.onOtherDevice(actionId);
+                await act(async () => held.streamsStatus());
+                expect(has(button)).toBe(true);
+            }
+            // Taken where no stream runs, Voice's next refused step brings it to the card.
+            await held.onOtherDevice('computer.control.interrupt');
+            await act(async () => { await held.call('action_execute', { actionId: COMPUTER_INPUT_ACTION_ID,
+                input: { captureId: 'fixture-observation', operation: { kind: 'type', text: 'sample' } } }); });
+            await vi.waitFor(() => expect(has('hand-back')).toBe(true));
+            await card.pressByTestIdAsync('voice-glance-computer-hand-back');
+            await vi.waitFor(() => expect(has('take')).toBe(true));
             await card.pressByTestIdAsync('voice-glance-computer-take');
             await vi.waitFor(() => expect(has('hand-back')).toBe(true));
             expect(held.controller()).toBe('human');

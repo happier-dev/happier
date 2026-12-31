@@ -132,7 +132,8 @@ type ComputerProjectionSnapshot = Readonly<{
 const EMPTY_PROJECTION: ComputerProjectionSnapshot = { selection: null, status: null, grants: null, failure: null };
 const projections = new WeakMap<ComputerActionExecute, Map<string, ComputerSessionProjection>>();
 const mountedProjections = new Map<string, Set<ComputerSessionProjection>>();
-type SourceRetirement = Readonly<{ sourceId: string; retire(): void }>;
+export type ComputerSourceRetirementReason = 'closed' | 'capture_stopped' | 'target_not_found' | 'target_mismatch';
+type SourceRetirement = Readonly<{ sourceId: string; retire(reason?: ComputerSourceRetirementReason): void }>;
 const sourceRetirements = new Map<string, Set<SourceRetirement>>();
 export function computerScopeKey(scope: ComputerScope): string {
     return JSON.stringify([scope.serverId || null, scope.machineId, computerSourceIdentityKeyV1(sourceIdentity(scope))]);
@@ -140,7 +141,7 @@ export function computerScopeKey(scope: ComputerScope): string {
 
 /** An admitted share follows this source's lifetime independently of mounted viewers. */
 export function subscribeToComputerSourceRetirement(
-    scope: ComputerMachinePersonScope, sourceId: string, signal: AbortSignal, retire: () => void,
+    scope: ComputerMachinePersonScope, sourceId: string, signal: AbortSignal, retire: (reason?: ComputerSourceRetirementReason) => void,
 ): void {
     if (signal.aborted) return;
     const key = computerScopeKey(scope);
@@ -154,16 +155,16 @@ export function subscribeToComputerSourceRetirement(
     }, { once: true });
 }
 
-function retireComputerSources(key: string, matches: (sourceId: string) => boolean): void {
+function retireComputerSources(key: string, matches: (sourceId: string) => boolean, reason?: ComputerSourceRetirementReason): void {
     for (const subscription of sourceRetirements.get(key) ?? []) {
-        if (matches(subscription.sourceId)) subscription.retire();
+        if (matches(subscription.sourceId)) subscription.retire(reason);
     }
 }
 
 function applyComputerCloseAnswer(scope: ComputerScope, answer: ComputerActionResultV1): void {
     if (answer.status !== 'dispatched') return;
     const key = computerScopeKey(scope);
-    retireComputerSources(key, sourceId => sourceId === answer.sourceId);
+    retireComputerSources(key, sourceId => sourceId === answer.sourceId, 'closed');
     for (const projection of mountedProjections.get(key) ?? []) {
         projection.applyClosedSource(answer.sourceId);
     }
@@ -374,7 +375,7 @@ export function publishComputerStreamReceipt(
     if (terminal === false) {
         publishComputerStreamInputFailure(scope, sourceId, reasonCode);
     } else if (terminal === true && (reasonCode === 'capture_stopped' || reasonCode === 'target_not_found' || reasonCode === 'target_mismatch')) {
-        retireComputerSources(computerScopeKey(scope), selectedId => selectedId === sourceId);
+        retireComputerSources(computerScopeKey(scope), selectedId => selectedId === sourceId, reasonCode);
     }
 }
 

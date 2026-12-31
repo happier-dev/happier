@@ -77,6 +77,8 @@ function MachineComputerScreenBody(props: Readonly<{
         ...props, feature: visualReady && canShare ? registration?.feature ?? null : null,
         selection, targetTitle: model.targetTitle, execute: executeVoiceAction, streamInput: model.streamInput,
     });
+    const voiceName = t('voicePresence.title');
+    const voiceAgent = React.useMemo(() => ({ agentId: null, name: voiceName }), [voiceName]);
     const readPublished = React.useCallback(() => registration?.feature.readComputerRecording() ?? null, [registration]);
     const published = React.useSyncExternalStore(registration?.feature.subscribeComputerControlResult ?? noSubscription, readPublished, readPublished);
     const recording = useSessionComputerRecording({
@@ -88,7 +90,7 @@ function MachineComputerScreenBody(props: Readonly<{
     });
     return (
         <>
-            <ComputerScreenViewer {...model} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
+            <ComputerScreenViewer {...model} {...(voice.access ? { access: voice.access, agent: voiceAgent } : {})} watchStream={voice.watchStream} inPage compact={compact} testID="machine-computer-screen"
                 heldAnnotation={voice.heldAnnotation}
                 onPictureChange={voice.onPictureChange}
                 onFrameChange={voice.onFrameChange}

@@ -207,7 +207,8 @@ function ShowHappierSources(props: CustomModalInjectedProps & Request & Readonly
             ...(imageDestination ? { imageDestination } : {}), title,
         }, {
             sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(account), signal, allowUse,
-            onShared: next => subscribeToComputerSourceRetirement(scope, next.sourceId, next.signal, next.release),
+            onShared: next => subscribeToComputerSourceRetirement(scope, next.sourceId, next.signal,
+                reason => feature.retireComputerShare(next, reason)),
         }).share();
         if (!('marks' in shared)) return { code: shared.errorCode };
         lastShared = { scope: account.scope, machineId };

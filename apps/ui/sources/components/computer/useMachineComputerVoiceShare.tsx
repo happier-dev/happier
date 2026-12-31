@@ -202,7 +202,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                 sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal,
                 allowUse: availableAccess === 'use',
                 onShared: next => subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId },
-                    next.sourceId, next.signal, next.release),
+                    next.sourceId, next.signal, reason => feature.retireComputerShare(next, reason)),
             });
             const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
@@ -264,6 +264,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     }
 
     return {
+        /** What the person allowed Voice here. The Machine may allow more, so that "Allow control" needs no second choice. */
+        access: active?.access,
         heldAnnotation, stopVoiceSharing, onPictureChange, onFrameChange, watchStream,
         controls: <View style={styles.actions}>
             {active ? <>

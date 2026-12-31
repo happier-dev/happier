@@ -161,14 +161,14 @@ describe('VoiceGlance', () => {
                 return trigger && screen!.getTextContent(trigger);
             };
             await vi.waitFor(() => expect(sharingSays()).toContain(t('settingsVoice.visual.none')));
-            const review = feature.reviewComputerShare({
+            const reviewShare = () => feature.reviewComputerShare({
                 source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
                 access: 'use', processingDestination: 'Voice', title: 'Stock Ledger',
             }, {
                 sourceId: 'shared-display', signal: new AbortController().signal,
                 accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             });
-            await act(async () => { await review.share(); });
+            await act(async () => { await reviewShare().share(); });
             expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Stock Ledger');
             expect(screen.getTextContent()).toContain(t('settingsVoice.visual.use'));
@@ -224,6 +224,10 @@ describe('VoiceGlance', () => {
             expect(feature.readComputerShare()).toBeNull();
             expect(screen.findByTestId('voice-glance-computer-stop')).toBeNull();
             expect(sharingSays()).toContain(t('settingsVoice.visual.none'));
+            expect(screen.findByTestId('voice-computer-window-closed')).toBeNull();
+            await act(async () => { await reviewShare().share(); });
+            await act(async () => feature.retireComputerShare(feature.readComputerShare()!, 'target_not_found'));
+            expect(screen.getTextContent(screen.findHostByTestId('voice-computer-window-closed')!)).toBe(t('computerUse.picker.closed'));
         } finally {
             await screen?.unmount();
             screen = null;

@@ -135,9 +135,11 @@ function SharedVisual({ attemptId, feature, canUseBrowserTools, processor, worki
     const { computer, browser } = useSharedSource(feature, attemptId);
     const runWatchState = React.useSyncExternalStore(feature.runWatch.subscribe, feature.runWatch.read, feature.runWatch.read);
     const runWatchMessage = resolveVoiceRunWatchMessage(runWatchState);
-    if (!computer && !browser && !runWatchMessage) return null;
+    const windowClosed = React.useSyncExternalStore(feature.subscribeShare, feature.readComputerWindowClosed, feature.readComputerWindowClosed);
+    if (!computer && !browser && !runWatchMessage && !windowClosed) return null;
     return <View style={styles.column}>
         {runWatchMessage ? <Text variant="meta" testID="voice-run-watch-result">{runWatchMessage}</Text> : null}
+        {windowClosed ? <Text variant="meta" testID="voice-computer-window-closed">{t('computerUse.picker.closed')}</Text> : null}
         {computer ? <SharedComputer feature={feature} share={computer} processor={processor} working={working === true} onStop={onStop} /> : null}
         {browser ? <SharedPage feature={feature} selection={browser} processor={processor} /> : null}
         {browser && canUseBrowserTools ? <BrowserConditionWatch key={JSON.stringify([browser.target, browser.access])}
@@ -153,7 +155,8 @@ function SharedComputer({ feature, share, processor, working, onStop }: Readonly
     const readResult = () => feature.readComputerControlResult(share);
     const result = React.useSyncExternalStore(feature.subscribeComputerControlResult, readResult, readResult);
     const readActor = () => feature.readComputerActor(share);
-    const actor = React.useSyncExternalStore(feature.subscribeComputerControlResult, readActor, readActor);
+    const subscribeActor = React.useCallback((listener: () => void) => feature.subscribeComputerActor(share, listener), [feature, share]);
+    const actor = React.useSyncExternalStore(subscribeActor, readActor, readActor);
     const readRecording = () => feature.readComputerRecording(share);
     const recording = React.useSyncExternalStore(feature.subscribeComputerControlResult, readRecording, readRecording);
     const readRegion = () => feature.regionWatch.read(share);
