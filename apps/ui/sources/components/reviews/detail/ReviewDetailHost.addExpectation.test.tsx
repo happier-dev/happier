@@ -28,6 +28,7 @@ const sessionOf = (reviewerId: string) => `session-${reviewerId}`;
 const SENTENCE = 'Empty sidebar when nothing is saved';
 
 type Sent = Readonly<{ sessionId: string; localId: string; message: string; messageMeta: { displayText: string } }>;
+type ReadableArtifact = Extract<DecryptedArtifact, { isDecrypted: true }>;
 type Round = ReviewArtifactV1['rounds'][number];
 type Fixture = Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let fixture: Fixture | undefined;
@@ -80,12 +81,12 @@ async function open(name: string, options: Readonly<{ access?: 'view'; stored?: 
   const { getStorage } = await import('@/sync/domains/state/storage');
   const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
   getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', state: 'running', machineId: 'm1' }))]);
-  const artifactOf = (round: Partial<Round>, bodyVersion: number): DecryptedArtifact => ({ id: reviewId, sourceServerId: home.scope.serverId, title: 'Add saved filters', isDecrypted: true,
+  const artifactOf = (round: Partial<Round>, bodyVersion: number): ReadableArtifact => ({ id: reviewId, sourceServerId: home.scope.serverId, title: 'Add saved filters', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
     body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: testers, tryItReviewerIds: testers,
       reviewerDisplayNames: { qa: 'QA', codex: 'Codex' }, runs: [{ kind: 'workflow', runId }], ...round }] }),
     ownerAccountId: 'alice', access: options.access ?? 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion, seq: bodyVersion, createdAt: 1, updatedAt: bodyVersion });
-  const page = (artifact: DecryptedArtifact) => {
+  const page = (artifact: ReadableArtifact) => {
     home.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
     return <ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />;
   };

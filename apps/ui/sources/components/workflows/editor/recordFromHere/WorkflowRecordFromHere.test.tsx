@@ -32,7 +32,7 @@ vi.mock('@/components/browser/streamed/useBrowserStreamedSurfaceRuntime', () => 
   }) => {
     React.useEffect(() => {
       if (!enabled) return;
-      const opened = machine.calls.findLast(call => call.actionId === 'workflow.run.start')!.input.source as { definition: WorkflowDefinitionV1 };
+      const opened = machine.calls.filter(call => call.actionId === 'workflow.run.start').at(-1)!.input.source as { definition: WorkflowDefinitionV1 };
       const viewId = JSON.stringify(opened).match(/"viewId":\{"kind":"literal","value":"([^"]+)"/)![1]!;
       onBrowserEvent({ v: 1, kind: 'viewOpened', eventId: 'opened', browserSessionId, viewId, occurredAt: 1, platform: 'web', adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
         target: { kind: 'externalUrl', targetId: 'app-under-test', url: 'http://localhost:5173/' }, adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar', supportedRenderEngines: ['streamedSurface'], supportedTargetKinds: ['externalUrl'] } as never) });

@@ -62,7 +62,7 @@ export function readRecordingOffer(draft: WorkflowEditorDraft, blockId: string):
     const blocks = [...before, last];
     const all = [...walkWorkflowBlocks(blocks)];
     // Later steps read the page from the step that opened it, so that one stands where they can: on its own, or straight in a group.
-    const open = blocks.flatMap(block => block.kind === 'group' ? block.body : [block]).findLast(isOpen);
+    const open = blocks.flatMap(block => block.kind === 'group' ? block.body : [block]).filter(isOpen).at(-1);
     if (!open) return null;
     const blocked = (obstacle: RecordingObstacle): RecordingOffer => ({ kind: 'blocked', obstacle });
     if (draft.alwaysAtEnd?.length || all.some(block => block.kind === 'group' && block.always?.length)) return blocked('cleanup');
@@ -89,11 +89,12 @@ export function buildRecordingPrefix(draft: WorkflowEditorDraft, blocks: readonl
         const absent: readonly string[] = readWorkflowBrowserDefaultFieldsV1(next.actionId, next.input);
         const { retireOnAbort: _retires, ...input } = next.input;
         const profile = draft.defaults.browserProfileId;
+        const opensPage: boolean = isOpen(next);
         return { ...next, input: {
-            ...(isOpen(next) ? input : next.input),
+            ...(opensPage ? input : next.input),
             ...(absent.includes('browserSessionId') ? { browserSessionId: literal(page.browserSessionId) } : {}),
             ...(absent.includes('viewId') ? { viewId: literal(page.viewId) } : {}),
-            ...(isOpen(next) && profile !== undefined && !Object.hasOwn(next.input, 'profileId') ? { profileId: literal(profile) } : {}),
+            ...(opensPage && profile !== undefined && !Object.hasOwn(next.input, 'profileId') ? { profileId: literal(profile) } : {}),
         } };
     };
     const { version, inputs, defaults, roles } = buildWorkflowDefinitionCandidate(draft);

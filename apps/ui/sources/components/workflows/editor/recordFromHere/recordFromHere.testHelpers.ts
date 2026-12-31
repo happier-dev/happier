@@ -1,8 +1,8 @@
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowActionLeafV1, WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 export const literal = (value: string | number | boolean) => ({ kind: 'literal', value } as const);
-const opened = (field: string) => ({ kind: 'result', producer: { blockId: 'open_app', scope: { kind: 'current' } }, path: ['open_page', 'events', 'last', field] }) as const;
-export const open: WorkflowBlock = { kind: 'action', id: 'open_page', name: 'Open the page', actionId: 'browser.view.open', input: {
+const opened = (field: string) => ({ kind: 'result' as const, producer: { blockId: 'open_app', scope: { kind: 'current' as const } }, path: ['open_page', 'events', 'last', field] });
+export const open: WorkflowActionLeafV1 = { kind: 'action', id: 'open_page', name: 'Open the page', actionId: 'browser.view.open', input: {
   kind: literal('openView'), platform: literal('web'), engineOverride: literal('managed'), focus: literal(false), retireOnAbort: literal(true),
   target: { kind: 'object', fields: { kind: literal('externalUrl'), targetId: literal('app-under-test'), url: { kind: 'input', name: 'app_url' } } },
 } };
