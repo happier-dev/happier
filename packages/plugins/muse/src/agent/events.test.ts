@@ -18,6 +18,29 @@ const recording = JSON.parse(readFileSync(new URL('./testkit/fixtures/login-smok
 const nativeTurnId = '01a1bf87-e037-7cc3-ad73-d6ffffa47b13';
 
 describe('Muse event projection', () => {
+  it('settles an accepted steer when the native session becomes idle without a successor', () => {
+    const projection = createMuseEventProjection({ sessionId: 'host-idle' });
+    const observed: AgentSessionRuntimeEvent[] = [];
+    projection.watch(event => observed.push(event));
+    projection.observeSession({ sessionId: 'native-session', status: 'running' });
+    projection.admit({ inputIds: ['initial'], input: { text: 'initial' },
+      delivery: { kind: 'newTurn', turnId: 'host-turn' } }, 'initial-command');
+    projection.accept('initial-command', { status: 'accepted', turnId: 'native-turn' });
+    projection.admit({ inputIds: ['steer'], input: { text: 'follow-up' },
+      delivery: { kind: 'steer', turnId: 'host-turn' } }, 'steer-command', 'native-turn');
+    projection.observe({ method: 'turn/completed', params: { turnId: 'native-turn', terminal: 'cancelled' } });
+    expect(observed.filter(event => event.kind === 'turn-cancelled')).toHaveLength(0);
+
+    projection.observe({ method: 'session/statusChanged', params: { sessionId: 'native-session', status: 'idle' } });
+
+    expect(observed.filter(event => event.kind === 'turn-cancelled')).toMatchObject([
+      { turnId: 'host-turn', agentTurnId: 'native-turn' },
+    ]);
+    expect(projection.readTurnAwaitingSteer('host-turn')).toBeUndefined();
+    expect(projection.readOwningTurn('host-turn')).toBeUndefined();
+    projection.dispose();
+  });
+
   it.each([{ sessionId: 'host' }, {}])('reports the MSP subscription quota and reset for %j', options => {
     const projection = createMuseEventProjection(options);
     const observed: unknown[] = [];

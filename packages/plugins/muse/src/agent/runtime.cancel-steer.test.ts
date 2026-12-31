@@ -54,17 +54,16 @@ it.each(['steer', 'cancel'] as const)('routes %s to the actual owning native tur
     // A captured eventual external terminal makes the missing-cancel RED finite.
     // When native cancel already released this terminal, replay must stay one final.
     const notifications = control === 'steer'
-      ? rows.slice(106, 113).map(row => readMuseRecord(row).message)
+      ? [112, 117, 118, 119, 150, 151].map(rowMessage)
       : [rowMessage(110), rowMessage(112)];
     const remapped = JSON.parse(JSON.stringify(notifications), (_key, value) =>
       value === capturedOwningTurn ? nativeTurnId
         : steerCommand && value === capturedSteerCommand ? steerCommand : value);
     await writeFile(`${nativeNotificationPath}.complete`, JSON.stringify(remapped));
     await rename(`${nativeNotificationPath}.complete`, nativeNotificationPath);
-    await events.until('turn-cancelled', { signal: fixture.context.signal });
-    expect(events.canonicalEvents()).toContainEqual(expect.objectContaining({
-      kind: 'turn-cancelled', turnId: 'owning-turn',
-      cause: control === 'cancel' ? 'user' : 'providerInterrupted',
+    await events.until(control === 'steer' ? 'turn-complete' : 'turn-cancelled', { signal: fixture.context.signal });
+    if (control === 'cancel') expect(events.canonicalEvents()).toContainEqual(expect.objectContaining({
+      kind: 'turn-cancelled', turnId: 'owning-turn', cause: 'user',
     }));
     await operations.resetOrDisposeRuntime('session_closed'); operations = undefined;
     const audit = await fixture.readAudit();
@@ -74,7 +73,9 @@ it.each(['steer', 'cancel'] as const)('routes %s to the actual owning native tur
     expect(audit.methods.filter(method => method === 'turn/start')).toHaveLength(1);
     expect(audit.methods.filter(method => method === 'turn/unqueue')).toEqual([]);
     events.expectExactlyOneTerminalEvent({ turnId: 'owning-turn' });
-    expect(events.canonicalEvents().filter(event => event.kind === 'turn-rollback-boundary')).toEqual([]);
+    expect(events.canonicalEvents().filter(event => event.kind === 'turn-rollback-boundary')).toEqual(control === 'steer'
+      ? [expect.objectContaining({ turnId: 'owning-turn', agentTurnId: nativeTurnId, providerCheckpoint: { lastTurnId: steerCommand } })]
+      : []);
     events.expectAllEventsValidated();
     expect(events.canonicalEvents().filter(event => event.kind === 'turn-start')).toHaveLength(1);
     expect(events.canonicalEvents().filter(event => event.kind === 'transcript-message-committed' && event.role === 'user'))
@@ -85,6 +86,52 @@ it.each(['steer', 'cancel'] as const)('routes %s to the actual owning native tur
     events.dispose();
     await fixture?.dispose();
     await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it('stops the native continuation of an already accepted steer', async () => {
+  const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/advanced.json', import.meta.url), 'utf8')));
+  if (!Array.isArray(capture.rows)) throw new Error('Expected captured native rows');
+  const source = capture.rows;
+  const params = (index: number) => readMuseRecord(readMuseRecord(readMuseRecord(source[index]).message).params);
+  const incumbent = params(104).turnId;
+  const successor = params(118).turnId;
+  const interruptCommand = params(104).commandId;
+  const interruptSuccessor = [104, 105, 112].map(index => JSON.parse(JSON.stringify(source[index]), (_key, value) =>
+    value === incumbent ? successor : value === interruptCommand ? 'interrupt-successor' : value));
+  const rows = [...source.slice(0, 3)];
+  const playbackSteps: Array<{ requestRow: number; receiveUntilRow: number }> = [];
+  function step(...frames: typeof rows) {
+    const requestRow = rows.length;
+    rows.push(...frames);
+    playbackSteps.push({ requestRow, receiveUntilRow: rows.length });
+  }
+  step(...source.slice(6, 11));
+  step(...source.slice(78, 84));
+  step(...source.slice(97, 99));
+  step(source[104], source[105], source[112], ...source.slice(117, 120));
+  step(...interruptSuccessor);
+  const events = createAgentSessionRuntimeHarness();
+  const fixture = await createAdmittedMuseSessionFixture({ native: { recording: { rows }, playbackSteps } });
+  try {
+    const sessionId = fixture.host.sessionId;
+    const session = await fixture.open({ kind: 'create', sessionId, cwd: process.cwd() });
+    session.watch(events.recordRuntimeEvent);
+    await session.send({ inputIds: ['first-input'], input: { text: 'Start working' },
+      delivery: { kind: 'newTurn', turnId: 'working-turn' } });
+    const started = await events.until('turn-start');
+    await expect(session.send({ inputIds: ['steer-input'], input: { text: 'Add a test' },
+      delivery: { kind: 'steer', turnId: 'working-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+    if (!session.cancel) throw new Error('Expected Muse cancel support');
+    await expect(session.cancel({ turnId: 'working-turn', reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+    await expect(events.until('turn-cancelled')).resolves.toMatchObject({ turnId: 'working-turn', cause: 'user' });
+    const { commandTargets } = await fixture.readAudit();
+    expect(commandTargets.filter(target => target.method === 'turn/interrupt').map(target => target.turnId))
+      .toEqual([started.agentTurnId, commandTargets.find(target => target.method === 'turn/steer')?.commandId]);
+    events.expectExactlyOneTerminalEvent({ turnId: 'working-turn' });
+  } finally {
+    events.dispose();
+    await fixture.dispose();
   }
 });
 

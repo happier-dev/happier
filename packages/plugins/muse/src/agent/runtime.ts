@@ -437,30 +437,64 @@ async function openMuseConversation<SessionId extends string | undefined>(
       }
     }
 
+    async function waitForSteerTurn(hostTurnId: string, previous: string | undefined, signal: AbortSignal | undefined) {
+      // An accepted steer can outlive an interrupt of the preceding native
+      // turn. Follow its native start or the host turn's terminal outcome.
+      const readSuccessor = () => {
+        const current = projection.readOwningTurn(hostTurnId);
+        return current !== previous ? current : undefined;
+      };
+      const successor = readSuccessor();
+      if (successor || !projection.readTurnAwaitingSteer(hostTurnId)) return successor;
+      let wake = () => {};
+      const handoff = new Promise<void>(resolve => { wake = resolve; });
+      const observation = projection.watch(() => {
+        if (ended || readSuccessor() || !projection.readTurnAwaitingSteer(hostTurnId)) wake();
+      });
+      signal?.addEventListener('abort', wake, { once: true });
+      try {
+        if (!signal?.aborted) await Promise.race([handoff, msp.wait()]);
+        return signal?.aborted || closing || ended ? undefined : readSuccessor();
+      } finally {
+        observation.dispose();
+        signal?.removeEventListener('abort', wake);
+      }
+    }
+
     async function interruptTurn(hostTurnId?: string, options?: Readonly<{ signal?: AbortSignal }>,
       reason: Parameters<NonNullable<AgentSessionRuntime['cancel']>>[0]['reason'] = 'user'): Promise<AgentSessionCancelResult> {
-        const turnId = projection.readOwningTurn(hostTurnId);
-        if (!turnId) return { status: 'notRunning' };
-        // Native terminal notifications can arrive before the interrupt acknowledgement.
-        projection.setCancellationCause(turnId, reason);
-        try {
+      const signal = options?.signal ?? context.signal;
+      const steerTurnId = projection.readTurnAwaitingSteer(hostTurnId);
+      let turnId = projection.readOwningTurn(hostTurnId);
+      let interrupted: string | undefined;
+      try {
+        if (!turnId && steerTurnId) turnId = await waitForSteerTurn(steerTurnId, undefined, signal);
+        while (turnId) {
+          signal?.throwIfAborted();
+          const awaitingSteer = projection.readTurnAwaitingSteer(hostTurnId);
+          // Native terminal notifications can arrive before the interrupt acknowledgement.
+          projection.setCancellationCause(turnId, reason);
           const result = readMuseRecord(await msp.command('turn/interrupt', { sessionId: nativeSessionId, turnId },
-            { signal: options?.signal }));
-          if (result.status === 'accepted') {
-            // Stop and send abandons the same old turn. Only that turn's native item IDs are eligible.
-            void stopTurnTasks(turnId);
-            return { status: 'requested', turnId: hostTurnId ?? turnId };
+            { signal }));
+          if (result.status !== 'accepted') {
+            projection.setCancellationCause(turnId, undefined);
+            return { status: 'unavailable', diagnostic: { code: 'PLUGIN_EXEC_PROTOCOL_ERROR', severity: 'error' } };
           }
-          projection.setCancellationCause(turnId, undefined);
-          return { status: 'unavailable', diagnostic: { code: 'PLUGIN_EXEC_PROTOCOL_ERROR', severity: 'error' } };
-        } catch (error) {
-          projection.setCancellationCause(turnId, undefined);
-          const failure = classifyJsonRpcSubmissionFailure(error, { method: 'turn/interrupt', effectObserved: false });
-          return { status: 'unavailable', diagnostic: {
-            code: failure.kind === 'rejected_before_effect' ? 'provider_request_rejected' : 'PLUGIN_EXEC_FAILED',
-            severity: 'error', ...(failure.kind === 'rejected_before_effect' ? { details: { ...failure.details } } : {}),
-          } };
+          interrupted ??= turnId;
+          // Stop and send abandons the same old turn. Only that turn's native item IDs are eligible.
+          void stopTurnTasks(turnId);
+          turnId = awaitingSteer ? await waitForSteerTurn(awaitingSteer, turnId, signal) : undefined;
         }
+        signal?.throwIfAborted();
+        return interrupted ? { status: 'requested', turnId: hostTurnId ?? steerTurnId ?? interrupted } : { status: 'notRunning' };
+      } catch (error) {
+        if (turnId) projection.setCancellationCause(turnId, undefined);
+        const failure = classifyJsonRpcSubmissionFailure(error, { method: 'turn/interrupt', effectObserved: false });
+        return { status: 'unavailable', diagnostic: {
+          code: failure.kind === 'rejected_before_effect' ? 'provider_request_rejected' : 'PLUGIN_EXEC_FAILED',
+          severity: 'error', ...(failure.kind === 'rejected_before_effect' ? { details: { ...failure.details } } : {}),
+        } };
+      }
     }
     inputBinding = sessionServices?.activeInput.bind({
       isTurnInFlight: () => activity === 'active',
@@ -617,7 +651,7 @@ async function openMuseConversation<SessionId extends string | undefined>(
           const result = await msp.command(method, { sessionId: nativeSessionId,
             ...(expectedTurnId ? { expectedTurnId } : {}),
             input: nativeInput }, { signal: options?.signal,
-            onCommandId(id) { commandId = id; projection.admit(input, id); },
+            onCommandId(id) { commandId = id; projection.admit(input, id, expectedTurnId); },
           });
           if (commandId) {
             projection.accept(commandId, result);

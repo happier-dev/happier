@@ -23,10 +23,11 @@ function readTaskKind(item: NativeRecord): TaskKind {
   return 'tool';
 }
 
-type Admission = { commandId: string; request: AgentSessionSendRequest; accepted: boolean; startedAtMs?: number; terminal?: boolean;
+type Admission = { commandId: string; request: AgentSessionSendRequest; accepted: boolean;
+  agentTurnId?: string; startedAtMs?: number; terminal?: boolean; deferredTerminal?: NativeRecord;
   cancelCause?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-cancelled' }>['cause'];
   mcpCallCounts?: Map<string, number>;
-  continuations?: Set<string>; steerCommandIds?: Set<string> };
+  continuations?: Set<string>; pendingSteers?: Set<string> };
 type NativeItem = { value: NativeRecord; revision: number; streamedText: string; committed: boolean;
   compaction?: Pick<AgentSessionCompactRequest, 'compactionId' | 'trigger'>;
   presentation?: Readonly<{ toolCallId: string; toolName: string; input: JsonValue }> };
@@ -89,7 +90,7 @@ export function createMuseEventProjection<SessionId extends string | undefined =
   function correlation(nativeTurn: JsonValue | undefined) {
     if (typeof nativeTurn !== 'string') return {};
     const admission = turns.get(nativeTurn);
-    return admission ? { turnId: admission.request.delivery.turnId, agentTurnId: nativeTurn } : {};
+    return admission ? { turnId: admission.request.delivery.turnId, agentTurnId: admission.agentTurnId ?? nativeTurn } : {};
   }
 
   function toolCorrelation(item: NativeRecord, itemId: string) {
@@ -106,6 +107,21 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     publish({ kind: 'input-accepted', inputIds, delivery: { kind: delivery.kind, turnId: delivery.turnId } });
   }
 
+  function settleSteer(admission: Admission, commandId: string) {
+    if (!admission.pendingSteers?.delete(commandId) || admission.pendingSteers.size) return;
+    const terminal = admission.deferredTerminal;
+    if (terminal) observe({ method: 'turn/completed', params: terminal });
+  }
+
+  function retireCommand(commandId: string) {
+    const admission = commands.get(commandId);
+    commands.delete(commandId);
+    if (admission?.request.delivery.kind === 'steer' && !admission.accepted) {
+      for (const owner of turns.values()) settleSteer(owner, commandId);
+    }
+    return admission?.accepted;
+  }
+
   function observeSession(value: JsonValue | undefined) {
     const session = readMuseRecord(value);
     if (typeof session.status === 'string') activity(session.status);
@@ -119,6 +135,62 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     const state = status === 'running' ? 'active' : status === 'idle' ? 'idle' : 'unknown';
     options.onActivity?.(state);
     publish({ kind: 'runtime-activity-snapshot', state, activeCount: state === 'active' ? 1 : 0 });
+    if (state === 'idle') {
+      for (const [nativeTurnId, admission] of turns) {
+        if (!admission.deferredTerminal) continue;
+        admission.pendingSteers?.clear();
+        settleTerminal(nativeTurnId, admission.deferredTerminal);
+      }
+    }
+  }
+
+  function settleTerminal(nativeTurnId: string, params: NativeRecord) {
+    const admission = turns.get(nativeTurnId);
+    if (!admission || admission.terminal) return;
+    if (params.terminal !== 'completed' && params.terminal !== 'failed'
+      && params.terminal !== 'interrupted' && params.terminal !== 'cancelled') return;
+    delete admission.deferredTerminal;
+    admission.terminal = true;
+    const owner = { turnId: admission.request.delivery.turnId, agentTurnId: admission.agentTurnId ?? nativeTurnId };
+    if (params.terminal === 'interrupted' || params.terminal === 'cancelled') {
+      publish({ kind: 'turn-cancelled', ...owner, cause: admission.cancelCause ?? 'providerInterrupted' });
+    } else if (params.terminal === 'failed') {
+      const error = readMuseRecord(params.error);
+      // MSP TurnError.quota exists only for a provider quota failure. The
+      // published reset is already in epoch milliseconds.
+      const quota = readMuseRecord(error.quota);
+      // MSP reports this key refusal in the terminal message. The status from a
+      // separate connection check is not part of the turn's native evidence.
+      const rejectedApiKey = error.message === 'your API key from META_API_KEY was rejected — update or unset it';
+      publish({ kind: 'turn-failed', ...owner, diagnostic: typeof quota.limitKind === 'string' && quota.limitKind
+        ? buildAgentProviderLimitDiagnostic({
+          message: typeof error.message === 'string' ? error.message : 'Muse quota exhausted.',
+          limitCategory: 'usage_limit',
+          quotaScope: quota.limitKind === 'tierLimit' ? 'account' : 'unknown',
+          resetAtMs: typeof quota.resetsAtMs === 'number' ? quota.resetsAtMs : null,
+        })
+        : {
+        code: rejectedApiKey ? 'provider_endpoint_auth_required' : 'PLUGIN_EXEC_FAILED', severity: 'error',
+        ...(typeof error.message === 'string' ? { message: error.message } : {}),
+        ...(rejectedApiKey ? { details: { failureCause: {
+          phase: 'authentication', failureReason: 'authentication_required',
+        } } } : {}),
+      } });
+    } else {
+      const { startedAtMs, mcpCallCounts } = admission;
+      if (startedAtMs !== undefined && mcpCallCounts?.size) {
+        const endMs = Math.max(startedAtMs, Date.now());
+        publish({ kind: 'mcp-tool-usage', ...owner, window: { startMs: startedAtMs, endMs },
+          // MSP exposes observed calls but no evidence of delivered, unused tools.
+          coverage: 'partial',
+          servers: [...mcpCallCounts].map(([serverName, toolCallCount]) => ({ serverName, toolCallCount, schemaBytes: null })),
+        }, endMs);
+      }
+      publish({ kind: 'turn-complete', ...owner });
+      publish({ kind: 'turn-rollback-boundary', ...owner, providerCheckpoint: { lastTurnId: nativeTurnId } });
+    }
+    delete admission.mcpCallCounts;
+    if (!admission.continuations?.size) turns.delete(nativeTurnId);
   }
 
   function textItem(itemId: string, state: NativeItem, completed: boolean, initialReplay = false) {
@@ -135,9 +207,17 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     if (!completed || state.committed) return;
     state.committed = true;
     const admission = typeof item.turnId === 'string' ? turns.get(item.turnId) : undefined;
-    if (role === 'user' && admission && typeof item.commandId === 'string'
-      && (item.commandId === admission.commandId || admission.steerCommandIds?.has(item.commandId))) {
-      return options.onHostPromptEcho?.(itemId);
+    if (role === 'user' && admission && typeof item.commandId === 'string') {
+      const { commandId } = item;
+      if (admission.pendingSteers?.has(commandId)) {
+        const command = commands.get(commandId);
+        if (command) accepted(command);
+        const consumed = options.onHostPromptEcho?.(itemId);
+        if (consumed) return consumed.finally(() => settleSteer(admission, commandId));
+        settleSteer(admission, commandId);
+        return undefined;
+      }
+      if (commandId === admission.commandId) return options.onHostPromptEcho?.(itemId);
     }
     const owner = correlation(item.turnId);
     publish({ kind: 'transcript-message-committed', messageId: itemId, role, text,
@@ -473,10 +553,31 @@ export function createMuseEventProjection<SessionId extends string | undefined =
     if (message.method === 'session/started') { observeSession(params.session); return; }
     if (message.method === 'turn/started') {
       if (typeof params.turnId !== 'string') return;
-      const admission = (typeof params.commandId === 'string' ? commands.get(params.commandId) : undefined)
-        ?? turns.get(params.turnId);
+      const command = typeof params.commandId === 'string' ? commands.get(params.commandId) : undefined;
+      if (typeof params.commandId === 'string' && !turns.has(params.turnId)) {
+        for (const [nativeTurnId, owner] of turns) {
+          if (!owner.deferredTerminal || !owner.pendingSteers?.has(params.commandId)) continue;
+          // MSP can continue an accepted steer in a new native turn. Keep the
+          // host turn and its admission, while controls target this native turn.
+          const successor = { ...owner, deferredTerminal: undefined, continuations: undefined };
+          if (owner.continuations?.size) {
+            owner.terminal = true;
+            delete owner.deferredTerminal;
+            delete owner.pendingSteers;
+            delete owner.mcpCallCounts;
+          } else turns.delete(nativeTurnId);
+          turns.set(params.turnId, successor);
+          if (command) accepted(command);
+          publish({ kind: 'turn-progress', turnId: owner.request.delivery.turnId,
+            agentTurnId: owner.agentTurnId ?? nativeTurnId });
+          return;
+        }
+      }
+      const admission = command ?? turns.get(params.turnId);
       if (!admission || admission.startedAtMs !== undefined) return;
+      if (admission.request.delivery.kind === 'steer') return;
       const startedAtMs = admission.startedAtMs = Date.now();
+      admission.agentTurnId = params.turnId;
       turns.set(params.turnId, admission);
       accepted(admission);
       publish({ kind: 'turn-start', turnId: admission.request.delivery.turnId, agentTurnId: params.turnId,
@@ -492,47 +593,12 @@ export function createMuseEventProjection<SessionId extends string | undefined =
       if (typeof params.turnId !== 'string') return;
       const admission = turns.get(params.turnId);
       if (!admission || admission.terminal) return;
-      const owner = { turnId: admission.request.delivery.turnId, agentTurnId: params.turnId };
-      if (params.terminal === 'interrupted' || params.terminal === 'cancelled') {
-        publish({ kind: 'turn-cancelled', ...owner, cause: admission.cancelCause ?? 'providerInterrupted' });
-      } else if (params.terminal === 'failed') {
-        const error = readMuseRecord(params.error);
-        // MSP TurnError.quota exists only for a provider quota failure. The
-        // published reset is already in epoch milliseconds.
-        const quota = readMuseRecord(error.quota);
-        // MSP reports this key refusal in the terminal message. The status from a
-        // separate connection check is not part of the turn's native evidence.
-        const rejectedApiKey = error.message === 'your API key from META_API_KEY was rejected — update or unset it';
-        publish({ kind: 'turn-failed', ...owner, diagnostic: typeof quota.limitKind === 'string' && quota.limitKind
-          ? buildAgentProviderLimitDiagnostic({
-            message: typeof error.message === 'string' ? error.message : 'Muse quota exhausted.',
-            limitCategory: 'usage_limit',
-            quotaScope: quota.limitKind === 'tierLimit' ? 'account' : 'unknown',
-            resetAtMs: typeof quota.resetsAtMs === 'number' ? quota.resetsAtMs : null,
-          })
-          : {
-          code: rejectedApiKey ? 'provider_endpoint_auth_required' : 'PLUGIN_EXEC_FAILED', severity: 'error',
-          ...(typeof error.message === 'string' ? { message: error.message } : {}),
-          ...(rejectedApiKey ? { details: { failureCause: {
-            phase: 'authentication', failureReason: 'authentication_required',
-          } } } : {}),
-        } });
-      } else if (params.terminal === 'completed') {
-        const { startedAtMs, mcpCallCounts } = admission;
-        if (startedAtMs !== undefined && mcpCallCounts?.size) {
-          const endMs = Math.max(startedAtMs, Date.now());
-          publish({ kind: 'mcp-tool-usage', ...owner, window: { startMs: startedAtMs, endMs },
-            // MSP exposes observed calls but no evidence of delivered, unused tools.
-            coverage: 'partial',
-            servers: [...mcpCallCounts].map(([serverName, toolCallCount]) => ({ serverName, toolCallCount, schemaBytes: null })),
-          }, endMs);
-        }
-        publish({ kind: 'turn-complete', ...owner });
-        publish({ kind: 'turn-rollback-boundary', ...owner, providerCheckpoint: { lastTurnId: params.turnId } });
-      } else return;
-      admission.terminal = true;
-      delete admission.mcpCallCounts;
-      if (!admission.continuations?.size) turns.delete(params.turnId);
+      if (admission.pendingSteers?.size && (params.terminal === 'completed'
+        || params.terminal === 'interrupted' || params.terminal === 'cancelled')) {
+        admission.deferredTerminal = params;
+        return;
+      }
+      settleTerminal(params.turnId, params);
       return;
     }
     if (message.method === 'item/delta') {
@@ -575,20 +641,30 @@ export function createMuseEventProjection<SessionId extends string | undefined =
         },
       };
     },
-    admit(request: AgentSessionSendRequest, commandId: string) { commands.set(commandId, { commandId, request, accepted: false }); },
-    retireCommand(commandId: string) {
-      const admission = commands.get(commandId);
-      commands.delete(commandId);
-      return admission?.accepted;
+    admit(request: AgentSessionSendRequest, commandId: string, expectedTurnId?: string) {
+      commands.set(commandId, { commandId, request, accepted: false });
+      const owner = expectedTurnId === undefined ? undefined : turns.get(expectedTurnId);
+      if (owner) (owner.pendingSteers ??= new Set()).add(commandId);
     },
+    retireCommand,
     setCancellationCause(nativeTurnId: string, cause: Admission['cancelCause']) {
       const admission = turns.get(nativeTurnId);
       if (admission) admission.cancelCause = cause;
     },
     readOwningTurn(hostTurnId?: string) {
       for (const [nativeTurnId, admission] of turns) {
-        if (!admission.terminal && (hostTurnId === undefined || admission.request.delivery.turnId === hostTurnId)) {
+        if (!admission.terminal && !admission.deferredTerminal
+          && (hostTurnId === undefined || admission.request.delivery.turnId === hostTurnId)) {
           return nativeTurnId;
+        }
+      }
+      return undefined;
+    },
+    readTurnAwaitingSteer(hostTurnId?: string) {
+      for (const admission of turns.values()) {
+        const turnId = admission.request.delivery.turnId;
+        if (!admission.terminal && admission.pendingSteers?.size && (hostTurnId === undefined || turnId === hostTurnId)) {
+          return turnId;
         }
       }
       return undefined;
@@ -624,14 +700,11 @@ export function createMuseEventProjection<SessionId extends string | undefined =
       const response = readMuseRecord(result);
       if (response.status === 'accepted' && typeof response.turnId === 'string') {
         if (!admission.accepted) {
-          const owner = turns.get(response.turnId);
-          if (admission.request.delivery.kind === 'steer' && owner) {
-            (owner.steerCommandIds ??= new Set()).add(commandId);
-          } else turns.set(response.turnId, admission);
+          if (admission.request.delivery.kind !== 'steer') turns.set(response.turnId, admission);
           accepted(admission);
         }
       }
-      commands.delete(commandId);
+      retireCommand(commandId);
     },
     observe,
     presentNativeInteraction(params: NativeRecord, detail: JsonValue) {

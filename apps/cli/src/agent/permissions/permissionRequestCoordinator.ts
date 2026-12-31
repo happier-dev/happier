@@ -692,6 +692,7 @@ export class PermissionRequestCoordinator<TResult> {
         }
         // The Session may already hold the person's answer while the Run is
         // still waiting for its dispatch. Only that answer can settle the card.
+        if (this.responseClaims.has(context.requestId)) return false;
         if (this.store.hasPermissionResponseClaim?.(context.requestId)) return false;
         return await this.persistObservedResponse(entry, context, completion);
     }
