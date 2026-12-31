@@ -47,7 +47,7 @@ import {
 } from '@/testkit/lightSqliteHarness';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { inTx } from '@/storage/inTx';
+import { inTx, type Tx } from '@/storage/inTx';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
@@ -57,6 +57,7 @@ import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { projectSessionInputRepliesFromTurnInTx } from '@/app/session/messages/sessionMessageReply';
+import { isOwnWorkAskedByColleagueInTx } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
 import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { deriveSessionFollowInputLocalIdV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
@@ -1269,7 +1270,7 @@ describe('Agent Session message to a Session on another Machine', () => {
   });
 
   it.each([
-    'colleague quiet Follow', 'owner only', 'visitor note', 'earlier turn', 'Run',
+    'colleague quiet Follow', 'colleague quiet Follow accepted between reads', 'owner only', 'visitor note', 'earlier turn', 'Run',
   ] as const)('marks a first-act message for its claimed context (%s)', async context => {
     const f = await journey('plain', { sameMachine: false, allowAgentSend: true });
     const close: Array<() => void | Promise<void>> = [];
@@ -1281,9 +1282,11 @@ describe('Agent Session message to a Session on another Machine', () => {
         session, agentTargetKey: 'agent:happier.agent.codex/codex', initialPermissionMode: 'default',
       }).messageQueue;
       let messageQueue = createPromptQueue(sender.client);
-      const expectsMark = context === 'colleague quiet Follow' || context === 'visitor note';
+      const acceptBetweenReads = context === 'colleague quiet Follow accepted between reads';
+      const hasColleagueFollow = context === 'colleague quiet Follow' || acceptBetweenReads;
+      const expectsMark = hasColleagueFollow || context === 'visitor note';
       let contextId: string | undefined;
-      if (context === 'colleague quiet Follow' || context === 'earlier turn') {
+      if (hasColleagueFollow || context === 'earlier turn') {
         await grantSharedCollectionAccess(f, source.sessionId);
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.foreign.id,
           createdByAccountId: f.foreign.accountId, accountId: f.account.id, accessLevel: 'view', canApprovePermissions: false } });
@@ -1387,6 +1390,38 @@ describe('Agent Session message to a Session on another Machine', () => {
         sessionId_localId: { sessionId: source.sessionId, localId: turn.inputId },
       } });
       expect(opening.acceptedTurnId).toBeNull();
+
+      if (acceptBetweenReads) {
+        const localId = contextId;
+        if (!localId) throw new Error('Home did not claim the quiet Follow');
+        let accepted = false;
+        async function acceptAfterFirstRead<T>(read: PromiseLike<T>): Promise<T> {
+          const rows = await read;
+          if (!accepted) {
+            expect(await resolveAcceptedPendingDelivery({ ...source, localId,
+              acceptedTurn: { kind: 'newTurn', turnId: turn.turnId } })).toMatchObject({ ok: true, didResolve: true });
+            accepted = true;
+          }
+          return rows;
+        }
+        // Separate SQLite statements let each read see the latest commit, as Read Committed would.
+        // The extension only wraps the reader. Provider acceptance uses Home's own transaction.
+        const reads = db.$extends({
+          query: {
+            sessionMessage: { findMany: ({ args, query }) => acceptAfterFirstRead(query(args)) },
+            sessionPendingMessage: { findMany: ({ args, query }) => acceptAfterFirstRead(query(args)) },
+          },
+        });
+        const askedByColleague = await isOwnWorkAskedByColleagueInTx(reads as unknown as Tx, {
+          accountId: f.account.id, sourceSessionId: source.sessionId, turnId: turn.turnId, includeClaimedInputs: true,
+        });
+        const key = { sessionId_localId: { sessionId: source.sessionId, localId } };
+        expect(await db.sessionPendingMessage.findUnique({ where: key })).toBeNull();
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: key })).toMatchObject({
+          acceptedTurnId: turn.turnId, inputAdmissionReceipt: { followSetByAnotherPerson: true },
+        });
+        expect(askedByColleague).toBe(true);
+      }
 
       const destination = await registerCollectionPublisher(f);
       const receiver = await connectFirstActAgent(f, destination);

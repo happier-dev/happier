@@ -184,16 +184,15 @@ function isInputByOrAskedForByColleague(
 export async function isOwnWorkAskedByColleagueInTx(tx: Tx, input: OwnReportedWork & Readonly<{
     accountId: string; includeClaimedInputs?: boolean;
 }>): Promise<boolean> {
-    const found = (await readOwnWorkAskedByColleagueInTx(tx, { accountId: input.accountId, reports: [input] })).has(input);
-    if (found || !input.includeClaimedInputs) return found;
-
-    // Before the named input is accepted, the other originals can still be in the publisher's queue custody.
-    const claimed = await tx.sessionPendingMessage.findMany({
+    // Acceptance stamps the turn and removes the claimed row in one transaction. Read the queue first
+    // so an acceptance between statements remains visible under Read Committed.
+    const claimed = input.includeClaimedInputs ? await tx.sessionPendingMessage.findMany({
         where: { sessionId: input.sourceSessionId, session: { accountId: input.accountId },
             status: 'queued', deliveryState: 'delivering', targetExecutionRunId: null },
         select: { inputAdmissionReceipt: true, replyProgress: true },
-    });
-    return claimed.some(row => isInputByOrAskedForByColleague(row, input.accountId));
+    }) : undefined;
+    const accepted = await readOwnWorkAskedByColleagueInTx(tx, { accountId: input.accountId, reports: [input] });
+    return accepted.has(input) || (claimed?.some(row => isInputByOrAskedForByColleague(row, input.accountId)) ?? false);
 }
 
 /** The same question for one followed transcript message: who wrote it or, for what the Agent posted, who asked for its latest work. */
