@@ -465,7 +465,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     router.replace(pendingHref as never);
   }, [allowSavedNavigation, pendingHref, router]);
 
-  const savedReview = useSavedDocumentReview({ artifactId: props.artifactId, bodyVersion: savedVersion, scope: editingScope,
+  const savedReview = useSavedDocumentReview({ artifactId: props.artifactId ?? undefined, bodyVersion: savedVersion, scope: editingScope,
     canChange: canEdit && !changed && !saving });
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     if (!props.artifactId) {

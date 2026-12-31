@@ -28,7 +28,7 @@ export function readDocumentFindingPassageId(id: string): string | null {
 }
 
 /** The version of this Document a finding is about: its sentence names it, else the round that first said it. */
-export function documentFindingVersion(comment: ReviewCommentV1, artifactId: string, rounds: ReviewArtifactV1['rounds']): number | undefined {
+export function documentFindingVersion(comment: ReviewCommentV1, artifactId: string, rounds: Readonly<ReviewArtifactV1['rounds']>): number | undefined {
     if (!comment.finding) return undefined;
     const { anchor } = comment;
     if (anchor.kind === 'doc_passage') return anchor.passage.ref.artifactId === artifactId ? anchor.passage.revision.bodyVersion : undefined;
