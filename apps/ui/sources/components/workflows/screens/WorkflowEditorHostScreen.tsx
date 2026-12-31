@@ -1705,6 +1705,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         includesUnsavedEdits: runRetained === null && (definitionDraftDirty || descriptionDraftDirty),
         machineId: reviewProject?.machineId ?? null,
         directory: reviewProject?.directory ?? null,
+        startDisabled: runRetained === null && !reviewProject?.directory.trim(),
+        startNeedsFolder: reviewProject !== null && !reviewProject.directory.trim(),
         ...(runRetained || fixedReviewProject || runPool ? {} : { onChangeDirectory: (directory: string) => {
             if (runFolderProject) setRunPlaceOverride(withWorkflowRunDirectory(runFolderProject, directory, projectDirectoryContext));
         } }),

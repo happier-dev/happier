@@ -4444,6 +4444,20 @@ describe('editor workflow composer', () => {
         await screen.unmount();
     });
 
+    it('holds a Test run without a machine and says what is missing', async () => {
+        getStorage().setState({ machines: {} });
+        const definitionId = '8fab3a81-5e64-4000-8000-000000000002';
+        await seedSavedDefinition(definitionId);
+        const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>, {
+            createNodeMock: () => ({ measureInWindow: (receive: (x: number, y: number, width: number, height: number) => void) => receive(600, 100, 160, 40) }),
+        });
+        await screen.pressByTestIdAsync('workflow-editor-test-run');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.start.addToStart'));
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        expect(startRequests()).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('carries the Test Run footer onto an editable agent step (REVIEW-2 R6)', async () => {
         const definitionId = '8fab3a81-5e64-4000-8000-000000000002';
         await seedSavedDefinition(definitionId);

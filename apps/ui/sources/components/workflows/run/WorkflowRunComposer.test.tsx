@@ -680,6 +680,17 @@ describe('workflow composer admission', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.unmount();
     });
+    it('says a machine still to choose in the one readiness row and holds Start', async () => {
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId={null} inputs={[]} values={{}}
+            definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} startDisabled
+            startPlacement={{ target: null, machineName: null, machineHomeDir: null, machines: [], onChange: () => {} }}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
+            .toBe('workflows.start.addToStart:{"name":"newSession.wizardSection.machine"}'));
+        expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+        await screen.unmount();
+    });
     it('says a Team still to choose in the one readiness row, after a missing input (M2)', async () => {
         await offerTeams(['team-a', 'team-b']);
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({ artifactId: 'saved-workflow', ownerAccountId: 'account-a', access: 'owner',

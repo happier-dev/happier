@@ -825,7 +825,10 @@ export function WorkflowRunComposer(
   const teamUnavailable = retained === null && visibility.selectionUnavailable;
   const teamMissing = retained === null && visibility.status === 'ready' && !visibility.resolution?.ok && !teamUnavailable;
   const teamTitle = teamMissing ? t('workflows.start.visibility.team') : null;
+  const machineMissing = retained === null && props.startDisabled === true && props.startPlacement?.onChange !== undefined
+    && !props.startPlacement.target && !props.startPlacement.pool;
   const placeTitles = [
+    ...(machineMissing ? [t('newSession.wizardSection.machine')] : []),
     ...(retained === null && props.startNeedsFolder === true ? [t('newSession.wizardSection.folder')] : []),
     ...(teamTitle === null ? [] : [teamTitle]),
     ...(retained === null && noTestChosen ? [t('workflows.start.tests.atLeastOne')] : []),
