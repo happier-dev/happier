@@ -13740,7 +13740,6 @@ class Sync {
                 hasDeferredNewer: this.hasDeferredNewerMessages(sessionId),
                 thresholds: {
                     largeGapSeq: this.syncTuning.messageLargeGapSeq,
-                    incrementalPageSize: SESSION_MESSAGES_PAGE_SIZE,
                     maxIncrementalPagesOnResume: this.syncTuning.messageMaxIncrementalPagesOnResume,
                     forceSnapshotOfflineMs: this.syncTuning.messageForceSnapshotOfflineMs,
                 },
