@@ -9521,6 +9521,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.lookUpMetrics'
     | 'plugins.seo.ui.low'
     | 'plugins.seo.ui.manyImpressionsCtrWellUnder'
+    | 'plugins.seo.ui.manyImpressionsFewClicks'
     | 'plugins.seo.ui.marketExample'
     | 'plugins.seo.ui.measureAiMentions'
     | 'plugins.seo.ui.measuresOnePageTheSame'
@@ -9674,6 +9675,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.position3'
     | 'plugins.seo.ui.positionsAndClicksFromGoogle'
     | 'plugins.seo.ui.positionsClicksAndTargetPages'
+    | 'plugins.seo.ui.post'
     | 'plugins.seo.ui.present'
     | 'plugins.seo.ui.previewTheCardOf'
     | 'plugins.seo.ui.priorPeriodNotObserved'
@@ -9687,6 +9689,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.queue'
     | 'plugins.seo.ui.quoteYourPagesInAi'
     | 'plugins.seo.ui.rankedByTheTimeEach'
+    | 'plugins.seo.ui.rate'
     | 'plugins.seo.ui.readFromThe1PageAlready'
     | 'plugins.seo.ui.readFromThePagesAlready'
     | 'plugins.seo.ui.readingBotVisits'
@@ -9868,6 +9871,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.visits2'
     | 'plugins.seo.ui.visitsAndConversionsThatStarted'
     | 'plugins.seo.ui.visitsByPostAppearOnce'
+    | 'plugins.seo.ui.visitsColumn'
     | 'plugins.seo.ui.visitsFromAiAnswersAnd'
     | 'plugins.seo.ui.visitsFromPostsAndProfiles'
     | 'plugins.seo.ui.volume'
@@ -9965,6 +9969,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.campaigns.empty'
     | 'plugins.social.campaigns.empty.description'
     | 'plugins.social.cancel.cleanup'
+    | 'plugins.social.cancel.cleanupApproval'
     | 'plugins.social.column.campaign'
     | 'plugins.social.column.post'
     | 'plugins.social.column.reply'
@@ -10312,6 +10317,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.calendarDateRangeDescription'
     | 'plugins.social.text.calendarRange'
     | 'plugins.social.text.cancelAScheduledSocialPost'
+    | 'plugins.social.text.cancelTheScheduledPostConsequence'
     | 'plugins.social.text.cancelTheScheduledPostQuestion'
     | 'plugins.social.text.confirmTheOriginalSendHasStoppedBefore'
     | 'plugins.social.text.deleteASocialDraft'
@@ -10345,6 +10351,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.text.readWhatNextPostsCanBuildOn'
     | 'plugins.social.text.reconcileAScheduledSocialPost'
     | 'plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion'
+    | 'plugins.social.text.removeScheduledPost'
     | 'plugins.social.text.reply'
     | 'plugins.social.text.replyToASocialPost'
     | 'plugins.social.text.result'
@@ -12146,6 +12153,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.deleteJob'
     | 'plugins.triage.tasks.job.deletePhase'
     | 'plugins.triage.tasks.job.deleted'
+    | 'plugins.triage.tasks.job.deletedJobTasks.one'
+    | 'plugins.triage.tasks.job.deletedJobTasks.other'
     | 'plugins.triage.tasks.job.deletedTasks.one'
     | 'plugins.triage.tasks.job.deletedTasks.other'
     | 'plugins.triage.tasks.job.directly'
@@ -22214,6 +22223,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.lookUpMetrics",
   "plugins.seo.ui.low",
   "plugins.seo.ui.manyImpressionsCtrWellUnder",
+  "plugins.seo.ui.manyImpressionsFewClicks",
   "plugins.seo.ui.marketExample",
   "plugins.seo.ui.measureAiMentions",
   "plugins.seo.ui.measuresOnePageTheSame",
@@ -22367,6 +22377,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.position3",
   "plugins.seo.ui.positionsAndClicksFromGoogle",
   "plugins.seo.ui.positionsClicksAndTargetPages",
+  "plugins.seo.ui.post",
   "plugins.seo.ui.present",
   "plugins.seo.ui.previewTheCardOf",
   "plugins.seo.ui.priorPeriodNotObserved",
@@ -22380,6 +22391,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.queue",
   "plugins.seo.ui.quoteYourPagesInAi",
   "plugins.seo.ui.rankedByTheTimeEach",
+  "plugins.seo.ui.rate",
   "plugins.seo.ui.readFromThe1PageAlready",
   "plugins.seo.ui.readFromThePagesAlready",
   "plugins.seo.ui.readingBotVisits",
@@ -22561,6 +22573,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.visits2",
   "plugins.seo.ui.visitsAndConversionsThatStarted",
   "plugins.seo.ui.visitsByPostAppearOnce",
+  "plugins.seo.ui.visitsColumn",
   "plugins.seo.ui.visitsFromAiAnswersAnd",
   "plugins.seo.ui.visitsFromPostsAndProfiles",
   "plugins.seo.ui.volume",
@@ -22658,6 +22671,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.campaigns.empty",
   "plugins.social.campaigns.empty.description",
   "plugins.social.cancel.cleanup",
+  "plugins.social.cancel.cleanupApproval",
   "plugins.social.column.campaign",
   "plugins.social.column.post",
   "plugins.social.column.reply",
@@ -23005,6 +23019,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.calendarDateRangeDescription",
   "plugins.social.text.calendarRange",
   "plugins.social.text.cancelAScheduledSocialPost",
+  "plugins.social.text.cancelTheScheduledPostConsequence",
   "plugins.social.text.cancelTheScheduledPostQuestion",
   "plugins.social.text.confirmTheOriginalSendHasStoppedBefore",
   "plugins.social.text.deleteASocialDraft",
@@ -23038,6 +23053,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.text.readWhatNextPostsCanBuildOn",
   "plugins.social.text.reconcileAScheduledSocialPost",
   "plugins.social.text.recordTheVerifiedPublicationOutcomeQuestion",
+  "plugins.social.text.removeScheduledPost",
   "plugins.social.text.reply",
   "plugins.social.text.replyToASocialPost",
   "plugins.social.text.result",
@@ -24839,6 +24855,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.deleteJob",
   "plugins.triage.tasks.job.deletePhase",
   "plugins.triage.tasks.job.deleted",
+  "plugins.triage.tasks.job.deletedJobTasks.one",
+  "plugins.triage.tasks.job.deletedJobTasks.other",
   "plugins.triage.tasks.job.deletedTasks.one",
   "plugins.triage.tasks.job.deletedTasks.other",
   "plugins.triage.tasks.job.directly",
