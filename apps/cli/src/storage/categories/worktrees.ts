@@ -136,7 +136,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const verdict = worktreeVerdict({ isMain: worktree.isMain, isOrphan: worktree.retentionKind === 'orphan',
                 inUse: context.inUse.reliable ? inUse : 'unknown',
                 scm: worktree.facts, draft, pullRequest: worktree.pullRequestState === 'open' ? 'open'
-                    : worktree.pullRequestState === undefined ? 'unknown' : 'none' });
+                    : worktree.pullRequestState === undefined ? 'unknown' : 'none', pullRequestNumber: worktree.pullRequestNumber });
             const retirementKind = worktree.retentionKind ?? (worktree.isMain ? 'main' as const : undefined);
             const trashAvailable = worktree.retentionSupported === true && (retirementKind !== undefined || worktree.facts?.hasSubmodules === false);
             const loses = worktree.isMain ? mainLosses(worktree) : undefined;

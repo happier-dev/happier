@@ -246,7 +246,7 @@ describe('Storage worktree read launches', () => {
         expect(fingerprintPeak).toBeLessThanOrEqual(4);
 
         // The narrower reads still carry each worktree's own facts to Storage.
-        expect(f.find(worktrees, f.paths[1]!)).toMatchObject({ pullRequestState: 'open', facts: { mergeStatus: 'unmerged' } });
+        expect(f.find(worktrees, f.paths[1]!)).toMatchObject({ pullRequestState: 'open', pullRequestNumber: 7, facts: { mergeStatus: 'unmerged' } });
         expect(f.find(worktrees, f.paths[2]!)?.pullRequestState).toBeNull();
         expect(f.find(worktrees, f.paths[3]!)?.pullRequestState).toBeUndefined();
         expect(f.find(worktrees, f.paths[0]!)?.facts).toMatchObject({ mergedIntoDefault: true, mergedByPatchId: true, mergeStatus: 'merged_patch_id' });

@@ -25,7 +25,8 @@ it('uses current SCM facts and ordered Keep reasons, and never treats missing fa
     const worktrees: StorageWorktree[] = names.map(name => ({ path: join(root, '.dev', 'worktree', name), repositoryRoot: root,
         isMain: name === 'main', facts: { path: join(root, '.dev', 'worktree', name), changeCount: name === 'dirty' ? 2 : 0,
             ahead: name === 'ahead' ? 1 : 0, upstream: 'origin/main', upstreamGone: name === 'gone', mergedIntoDefault: name === 'merged',
-            headOid: '123456', isLocked: false }, pullRequestState: name === 'pr' ? 'open' : name === 'pr-unknown' ? undefined : null }));
+            headOid: '123456', isLocked: false }, pullRequestState: name === 'pr' ? 'open' : name === 'pr-unknown' ? undefined : null,
+        ...(name === 'pr' ? { pullRequestNumber: 331 } : {}) }));
     const missing = worktrees.find(w => w.path.endsWith('/missing'))!;
     const facts = worktrees.map(w => w === missing ? { ...w, facts: undefined } : w);
     for (const w of worktrees) await mkdir(w.path, { recursive: true });
@@ -44,6 +45,8 @@ it('uses current SCM facts and ordered Keep reasons, and never treats missing fa
         loses: [{ code: 'changed_files', detail: { count: 2 } }] });
     expect(items.find(value => value.title === 'ahead')).toMatchObject({ reason: { code: 'unpushed_commits', detail: { count: 1 } },
         loses: [{ code: 'unpushed_commits', detail: { count: 1 } }] });
+    expect(items.find(value => value.title === 'pr')).toMatchObject({ reason: { code: 'open_pr', detail: { number: 331 } },
+        loses: [{ code: 'open_pr', detail: { number: 331 } }] });
     expect(items.find(value => value.title === 'main')).toMatchObject({
         reason: { code: 'unsupported', detail: { cause: 'checkout_reference_owner_unavailable' } },
         loses: [{ code: 'main_checkout' }],
