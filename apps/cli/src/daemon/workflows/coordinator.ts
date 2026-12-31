@@ -4119,7 +4119,6 @@ async function resolveRecordedConversationBinding(
   const binding = createWorkflowProducerBinding({ runId: context.runId, store, frame: structure.frame, inputs: structure.inputs });
   const { leaf, producerBinding } = await resolveInvocationLeaf({
     ...context, definition: structure.definition, authoredDefinition: structure.definition,
-    workSuggestionReadActions: readWorkSuggestionActionBindings(structure.definition),
     sourceKey: structure.sourceKey, itemValue: structure.frame.item?.value, inputs: structure.inputs,
   }, structure.step, structure.frame, binding, execution);
   if (leaf.executionTarget.kind !== 'detached_run') return undefined;
