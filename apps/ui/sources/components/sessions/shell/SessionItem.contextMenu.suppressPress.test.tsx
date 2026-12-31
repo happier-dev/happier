@@ -160,6 +160,8 @@ async function renderScreen(element: Parameters<typeof renderCanonicalScreen>[0]
 // Collect the real owner before test execution. A cold graph transform inside
 // a timed test can finish after cleanup and contaminate the next renderer.
 const { SessionItem } = await import('./SessionItem');
+// Prepare the real lazy owner during collection, before the menu-open assertion is timed.
+await import('@/components/sessions/fork/openSessionForkStrategyFlow');
 const { readSessionStopComputer, useSessionStopComputers } = await import('../actions/useSessionStopComputer');
 const { createSessionActionTarget } = await import('../actions/sessionActionContext');
 const { listSessionBulkActionDescriptors } = await import('../actions/sessionBulkActionPresentation');
@@ -353,22 +355,8 @@ describe('SessionItem context menu press suppression', () => {
         const optionId = menuOptionTestId(actionId);
         await vi.waitFor(() => expect(screen.findHostByTestId(optionId)).toBeTruthy());
 
-        // Commit the menu dismissal before the platform delivers the next frame.
-        const frames: FrameRequestCallback[] = [];
-        const originalFrameScheduler = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
-        globalThis.requestAnimationFrame = callback => frames.push(callback);
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-        try {
-            await screen.pressByTestIdAsync(optionId);
-            expect(screen.findHostByTestId(optionId)).toBeNull();
-            await act(async () => {
-                for (const frame of frames.splice(0)) frame(performance.now());
-            });
-        } finally {
-            vi.useRealTimers();
-            if (originalFrameScheduler) Object.defineProperty(globalThis, 'requestAnimationFrame', originalFrameScheduler);
-            else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
-        }
+        await screen.pressByTestIdAsync(optionId);
+        expect(screen.findHostByTestId(optionId)).toBeNull();
 
         await vi.waitFor(() => {
             expect(modalAlertSpy.mock.calls).toEqual([]);
@@ -1049,6 +1037,9 @@ describe('SessionItem context menu press suppression', () => {
     it('opens the shared fork flow from the session row dropdown', async () => {
         platformState.os = 'web';
         const SessionItem = await importSessionItem();
+        piMachineRow = createPlainMachineRowFixture({ id: 'machine_a', accountId: 'row-account' });
+        machineCensusRow = piMachineRow;
+        await settleInitialHomeReadsForTest();
         const session = createSessionFixture({
             id: 'sess_fork',
             serverId: account.serverId,
