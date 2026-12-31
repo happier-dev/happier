@@ -81,6 +81,27 @@ export function readModelOnlyConnectedAccountServiceIds(
     return modelServices;
 }
 
+type ConnectedAccountModelPoolScope = Readonly<{ serviceId: string; groupId?: string | null }>;
+
+export function matchesConnectedAccountModelPool(
+    scope: ConnectedAccountModelPoolScope,
+    pool: ConnectedAccountModelPoolScope,
+): boolean {
+    return scope.serviceId === pool.serviceId
+        && (pool.groupId === undefined || scope.groupId === pool.groupId);
+}
+
+/** Keep other declared uses in scope even when the current model uses a different pool. */
+export function connectedAccountPoolAppliesToModel(
+    scope: ConnectedAccountModelPoolScope,
+    pool: ConnectedAccountModelPoolScope | undefined,
+    modelOnlyServices: ReadonlySet<string>,
+): boolean {
+    return !pool
+        || (scope.serviceId !== pool.serviceId && !modelOnlyServices.has(scope.serviceId))
+        || matchesConnectedAccountModelPool(scope, pool);
+}
+
 /** Read the configured Account route from the same model namespaces used by the Model Picker. */
 export function readNativeModelConnectedAccountServiceId(input: Readonly<{
     modelId: string | undefined;

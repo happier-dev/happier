@@ -23429,31 +23429,48 @@ describe('startDaemonSessionControlRuntime', () => {
         'duplicate notification', 'first application fails', 'pool empty', 'same account renewed',
         'missed during disconnect', 'missed before reattachment', 'lent member active at reconnect',
         'Home unavailable at qualified lookup', 'Home unavailable at profile lookup',
+        'Pi unused pool deleted while away', 'Pi used pool deleted while away',
+        'Pi unused pool deleted while live', 'Pi used pool moves alone',
     ] as const)(
-    'applies a qualified OpenAI pool change from Home to an already-running Copilot (%s)', async (scenario) => {
-        await serveBundledAgents('happier.agent.copilot');
-        const { OPENAI_CONNECTED_ACCOUNT_SERVICE: service } = await import('@happier-dev/plugin-sdk/connected-accounts');
+    'applies a qualified OpenAI pool change from Home to an already-running Session (%s)', async (scenario) => {
+        const pi = scenario.startsWith('Pi ');
+        const livePi = scenario === 'Pi unused pool deleted while live';
+        const usedPoolDeleted = scenario === 'Pi used pool deleted while away';
+        const secondPool = pi && scenario !== 'Pi used pool moves alone';
+        const agent = pi ? 'pi' : 'copilot';
+        await serveBundledAgents(`happier.agent.${agent}`);
+        const { OPENAI_CONNECTED_ACCOUNT_SERVICE: service, CLAUDE_CONNECTED_ACCOUNT_SERVICE: unusedService } =
+            await import('@happier-dev/plugin-sdk/connected-accounts');
+        const unusedServiceId = buildQualifiedPluginContributionKey(unusedService);
+        const unusedGroupId = 'alternate';
         const serviceId = buildQualifiedPluginContributionKey(service);
         const groupId = 'two-keys';
         const credentialRevision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
-        const sessionId = 'copilot-pool-session';
+        const sessionId = pi ? 'pi-pool-session' : 'copilot-pool-session';
         const bindings = { v: 2 as const, bindingsByServiceId: {
             [serviceId]: { source: 'connected' as const, selection: 'group' as const, groupId, profileId: 'oaA01' },
+            ...(secondPool ? { [unusedServiceId]: {
+                source: 'connected' as const, selection: 'group' as const, groupId: unusedGroupId, profileId: 'other',
+            } } : {}),
         } };
         const tracked: TrackedSession = {
             trackingKey: legacyPidSessionTrackingKey(7788), startedBy: 'daemon', happySessionId: sessionId, pid: 7788,
+            ...(pi && !livePi ? { reattachedFromDiskMarker: true } : {}),
             spawnOptions: {
                 directory: '/tmp/workspace-copilot-pool',
-                backendTarget: { kind: 'backend', backendId: 'copilot', sourceKind: 'built_in' },
+                backendTarget: { kind: 'backend', backendId: agent, sourceKind: 'built_in' },
                 connectedServices: bindings,
                 connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
                 environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
                     kind: 'group', serviceId, groupId, activeProfileId: 'oaA01', fallbackProfileId: 'oaA01', generation: 1,
-                }]) },
+                }, ...(secondPool ? [{
+                    kind: 'group', serviceId: unusedServiceId, groupId: unusedGroupId,
+                    activeProfileId: 'other', fallbackProfileId: 'other', generation: 1,
+                }] : [])]) },
             },
         };
         const registry = new ConnectedServiceRuntimeRegistry();
-        const runtime = await startDaemonSessionControlRuntime({
+        const startRuntime = (registry: ConnectedServiceRuntimeRegistry, tracked: TrackedSession) => startDaemonSessionControlRuntime({
             machineId: 'machine-copilot-pool', credentials: { token: 'token-daemon', encryption: null },
             api: {} as never, connectedServicesMaterializationBaseDir: '/tmp/connected-services',
             getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
@@ -23464,6 +23481,16 @@ describe('startDaemonSessionControlRuntime', () => {
             connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
             onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
         });
+        const runtime = await startRuntime(registry, tracked);
+        if (pi) {
+            fetchSessionByIdCompatMock.mockResolvedValue({
+                id: sessionId, metadataVersion: 1, encryptionMode: 'plain',
+                metadata: JSON.stringify({ modelSelectionIntentV2: { v: 2, updatedAt: 1,
+                    ref: { source: 'native', agentTargetKey: 'agent:happier.agent.pi/pi', modelId: 'openai/gpt-5.4' },
+                } }),
+            });
+        }
+        let changed = !pi;
         const lentMemberActive = scenario === 'lent member active at reconnect';
         const outageAtStartup = scenario === 'Home unavailable at profile lookup' ? 'profile'
             : scenario === 'Home unavailable at qualified lookup' ? 'qualified' : null;
@@ -23476,23 +23503,33 @@ describe('startDaemonSessionControlRuntime', () => {
             }
             if (String(url).includes('/v4/connect/qualified/accounts?')) {
                 if (unavailableHomeRead === 'qualified') throw connectionRefused();
-                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service,
-                    accounts: ['oaA01', 'oaB02'].map(accountId => ({ ref: { service, accountId }, status: 'connected',
+                const alternate = new URL(String(url)).searchParams.get('service')?.includes(unusedService.pluginId);
+                const requestedService = alternate ? unusedService : service;
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service: requestedService,
+                    accounts: (alternate ? ['other'] : ['oaA01', 'oaB02']).map(accountId => ({
+                        ref: { service: requestedService, accountId }, status: 'connected',
                         authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
                         configurationReady: true, configurationRevision: null, scopes: [] })),
                 }) };
             }
             if (!String(url).includes('/v4/connect/qualified/group?')) return { status: 404, data: null };
+            const alternate = JSON.parse(new URL(String(url)).searchParams.get('group') ?? '{}').groupId === unusedGroupId;
+            if (pi && changed && (alternate ? !usedPoolDeleted : usedPoolDeleted)) {
+                return { status: 404, data: { error: 'connect_group_not_found' } };
+            }
+            const requestedGroup = alternate ? unusedGroupId : groupId;
+            const requestedService = alternate ? unusedService : service;
+            const accountIds = alternate ? ['other'] : ['oaA01', 'oaB02'];
             return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
-                v: 1, ref: { service, groupId }, incarnation: 'two-keys', displayName: 'OpenAI',
+                v: 1, ref: { service: requestedService, groupId: requestedGroup }, incarnation: 'two-keys', displayName: 'OpenAI',
                 policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
                 activeConnectedAccountId: lentMemberActive || scenario === 'pool empty' ? null
-                    : scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
+                    : alternate ? 'other' : !changed || scenario === 'same account renewed' ? 'oaA01' : 'oaB02',
                 ...(lentMemberActive ? { activeTeamCredentialMemberKey: 'lent-member' } : {}),
-                generation: scenario === 'same account renewed' ? 1 : 2,
+                generation: alternate || !changed || scenario === 'same account renewed' ? 1 : 2,
                 runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
                 members: [
-                    ...['oaA01', 'oaB02'].map((connectedAccountId, priority) => ({
+                    ...accountIds.map((connectedAccountId, priority) => ({
                         v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
                     })),
                     ...(lentMemberActive ? [{
@@ -23504,21 +23541,25 @@ describe('startDaemonSessionControlRuntime', () => {
         });
         answerPlainAccountCurrentness();
         try {
-            if (!outageAtStartup && scenario !== 'missed before reattachment') {
-                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'copilot', spawnTrackingKey: tracked.trackingKey,
+            if ((!pi || livePi) && !outageAtStartup && scenario !== 'missed before reattachment') {
+                registry.registerTarget({ pid: tracked.pid, sessionId, agentId: agent, spawnTrackingKey: tracked.trackingKey,
                     connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
                     connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
             }
             const holds: string[] = [];
+            const missingPoolHolds: string[] = [];
             vi.mocked(callSessionRpc).mockImplementation(async ({ method, request }) => {
                 expect(method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION)).toBe(true);
                 const action = Reflect.get(request as object, 'action');
                 if (action === 'enforce') {
                     const reason = Reflect.get(request as object, 'reason');
                     holds.push(reason);
+                    if (reason === 'group_missing') missingPoolHolds.push(Reflect.get(request as object, 'serviceId'));
                     return { status: 'enforced' };
                 }
-                expect(request).toMatchObject({ action: 'clear', serviceId, groupId, applicationSettled: true });
+                expect(request).toMatchObject(pi
+                    ? { action: 'clear' }
+                    : { action: 'clear', serviceId, groupId, applicationSettled: true });
                 return { status: 'cleared' };
             });
             const applicationEntered = Promise.withResolvers<void>();
@@ -23541,8 +23582,53 @@ describe('startDaemonSessionControlRuntime', () => {
             });
             const notifyHome = () => runtime.reconcileConnectedServicesProjection({
                 source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
-                connectedServiceRefs: [service], ...emptyConnectedServicesProjection,
+                connectedServiceRefs: livePi ? [unusedService, service] : [service], ...emptyConnectedServicesProjection,
             });
+            if (pi) {
+                changed = true;
+                releaseApplication.resolve();
+                if (livePi) await notifyHome();
+                else {
+                    await runtime.initializeReattachedSessions();
+                    await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+                }
+                expect(missingPoolHolds).toEqual(usedPoolDeleted ? [serviceId] : []);
+                if (usedPoolDeleted) {
+                    expect(applications).not.toHaveBeenCalled();
+                    return;
+                }
+                const applied = registry.getBySessionId(sessionId);
+                expect(applied?.activeBindings).toContainEqual(
+                    expect.objectContaining({ serviceId, groupId, profileId: 'oaB02', groupGeneration: 2 }),
+                );
+                await reconnect();
+                expect(applications).toHaveBeenCalledTimes(1);
+                expect(missingPoolHolds).toEqual([]);
+                if (scenario === 'Pi unused pool deleted while away') {
+                    await runtime.stopControlServer();
+                    const nextRegistry = new ConnectedServiceRuntimeRegistry();
+                    const nextRuntime = await startRuntime(nextRegistry, {
+                        ...tracked,
+                        spawnOptions: {
+                            ...tracked.spawnOptions!,
+                            environmentVariables: applied?.connectedServiceSelectionsEnv,
+                        },
+                    });
+                    try {
+                        const reapplied = vi.spyOn(nextRuntime.connectedServiceAuthGroupPreTurnSwitchCoordinator, 'applyCommittedGeneration');
+                        await nextRuntime.initializeReattachedSessions();
+                        await nextRuntime.reconcileReattachedConnectedServiceCredentialProjection();
+                        expect(nextRegistry.getBySessionId(sessionId)?.activeBindings).toContainEqual(
+                            expect.objectContaining({ serviceId, groupId, profileId: 'oaB02', groupGeneration: 2 }),
+                        );
+                        expect(reapplied).not.toHaveBeenCalled();
+                        expect(missingPoolHolds).toEqual([]);
+                    } finally {
+                        await nextRuntime.stopControlServer();
+                    }
+                }
+                return;
+            }
             if (scenario === 'same account renewed') {
                 await expect(notifyHome()).resolves.toBeUndefined();
                 expect(holds).toEqual([]);
@@ -23615,6 +23701,309 @@ describe('startDaemonSessionControlRuntime', () => {
             readGroup.mockRestore();
             await runtime.stopControlServer();
         }
+    });
+
+    it.each(['live runner', 'reattached runner'] as const)(
+    'Pi uses the current member of the newly selected model pool (%s)', async (lifecycle) => {
+        const { CLAUDE_CONNECTED_ACCOUNT_SERVICE, OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE } =
+            await import('@happier-dev/plugin-sdk/connected-accounts');
+        const { readQualifiedConnectedAccountGroupV4 } = await import('@/api/client/qualifiedConnectedAccountApi');
+        const { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } =
+            await import('../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn');
+        const { scopeConnectedAccountPurposeBindingLease } =
+            await import('../connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner');
+        const { createSessionModelTransitionAuthorizer } = await import('@/providers/sessions/authorizeSessionModelTransitionTarget');
+        const { createSessionModelTransitionCoordinator } = await import('@/providers/sessions/sessionModelTransitionCoordinator');
+        const { createSessionModelTransitionRpc } = await import('@/agent/runtime/session/loop/createSessionModelTransitionRpc');
+        const { MessageQueue2 } = await import('@/agent/runtime/modeMessageQueue');
+        const { createSessionProviderInputConsumer, ProviderInputGroupUnavailableError } =
+            await import('@/agent/runtime/session/input/sessionProviderInputConsumer');
+        const { registerSessionProviderInputAdmissionRpc } =
+            await import('@/agent/runtime/session/input/sessionProviderInputAdmissionRpc');
+        const { startPiPoolVendor, piPoolVendorToken } = await import('./piPoolMoveVendor.test-support');
+        const home = await mkdtemp(join(tmpdir(), 'pi-model-pool-'));
+        const originalScope = { happyHomeDir: configuration.happyHomeDir, activeServerDir: configuration.activeServerDir };
+        Object.assign(configuration, { happyHomeDir: home, activeServerDir: join(home, 'server') });
+        onTestFinished(async () => {
+            Object.assign(configuration, originalScope);
+            await rm(home, { recursive: true, force: true, maxRetries: 5 });
+        });
+
+        const sessionId = 'running-pi-model-pool';
+        const agentTargetKey = 'agent:happier.agent.pi/pi';
+        const credentials = { token: 'token-daemon', encryption: null };
+        const x = { service: OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE, groupId: 'codex-pool' };
+        const y = { service: CLAUDE_CONNECTED_ACCOUNT_SERVICE, groupId: 'claude-pool' };
+        const xKey = buildQualifiedPluginContributionKey(x.service);
+        const yKey = buildQualifiedPluginContributionKey(y.service);
+        const codexAccount = 'codex-primary';
+        const claudeA = 'claude-account-a';
+        const claudeB = 'claude-account-b';
+        const revision = 'csr_aaaaaaaaaaaaaaaaaaaaaa';
+        const bindings = { v: 2 as const, bindingsByServiceId: {
+            [xKey]: { source: 'connected' as const, selection: 'group' as const, groupId: x.groupId, profileId: codexAccount },
+            [yKey]: { source: 'connected' as const, selection: 'group' as const, groupId: y.groupId, profileId: claudeA },
+        } };
+        let activeClaudeAccount = claudeA;
+        const groupReads: string[] = [];
+        vi.spyOn(axios, 'get').mockImplementation(async (raw) => {
+            const url = new URL(String(raw));
+            if (url.pathname === '/v1/account/profile') {
+                return { status: 200, data: { id: 'pool-owner', connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [] } };
+            }
+            if (url.pathname === '/v4/connect/qualified/accounts') {
+                const alternate = url.searchParams.get('service')?.includes(y.service.pluginId);
+                const service = alternate ? y.service : x.service;
+                return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({
+                    service, accounts: (alternate ? [claudeA, claudeB] : [codexAccount]).map(accountId => ({
+                        ref: { service, accountId }, status: 'connected',
+                        authenticationModeId: alternate ? 'setup-token' : 'oauth', revisionSemantics: 'revisioned',
+                        credentialRevision: revision, configurationReady: true, configurationRevision: null, scopes: [],
+                    })),
+                }) };
+            }
+            if (url.pathname !== '/v4/connect/qualified/group') return { status: 404, data: null };
+            const alternate = JSON.parse(url.searchParams.get('group') ?? '{}').groupId === y.groupId;
+            const ref = alternate ? y : x;
+            groupReads.push(ref.groupId);
+            return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref, incarnation: ref.groupId, displayName: ref.groupId,
+                policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+                activeConnectedAccountId: alternate ? activeClaudeAccount : codexAccount,
+                generation: alternate && activeClaudeAccount === claudeB ? 2 : 1,
+                runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 2,
+                members: (alternate ? [claudeA, claudeB] : [codexAccount]).map((connectedAccountId, priority) => ({
+                    v: 1, connectedAccountId, priority, enabled: true, state: {}, createdAt: 1, updatedAt: 1,
+                })),
+            }) } };
+        });
+        answerPlainAccountCurrentness();
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected account operation'); };
+        const accounts = createConnectedAccountPurposeBindingOwner({
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            resolveCredentialRevision: async () => revision,
+            resolveTarget: async (target, signal) => {
+                if (target.kind !== 'group') return null;
+                const group = await readQualifiedConnectedAccountGroupV4({
+                    token: credentials.token, group: { service: target.service, groupId: target.groupId }, signal,
+                });
+                if (!group?.activeConnectedAccountId) return null;
+                return {
+                    account: { service: target.service, accountId: group.activeConnectedAccountId },
+                    displayName: group.displayName, group: { groupId: target.groupId, generation: group.generation },
+                };
+            },
+            materializeAccount: async ({ request, account, credentialRevisionBasis }): Promise<ConnectedAccountMaterialization> => {
+                if (request.kind !== 'httpHeaders') throw new Error('Expected request-time bearer material');
+                const codex = buildQualifiedPluginContributionKey(account.service) === xKey;
+                const token = piPoolVendorToken(codex ? 'openai-codex' : 'anthropic', account.accountId);
+                credentialRevisionBasis?.captureCredentialRevision(revision);
+                return { kind: 'httpHeaders', headers: {
+                    authorization: 'Bearer ' + token, ...(codex ? { 'chatgpt-account-id': account.accountId } : {}),
+                } };
+            },
+        });
+        const plugins = await serveBundledAgentsWithAccounts(['happier.agent.pi', x.service.pluginId, y.service.pluginId], accounts);
+        const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId: 'pi', bindings, contributions: plugins.contributes });
+        if (!snapshot) throw new Error('Missing Pi Connected Account purposes');
+        const purposeLease = accounts.activateSessionPurposeBindings({ sessionId, ...snapshot });
+        onTestFinished(() => purposeLease.dispose());
+        const subject = scopeConnectedAccountPurposeBindingLease({
+            lease: purposeLease, subjectId: purposeLease.subjectId, parentSessionId: sessionId,
+            uses: snapshot.requestAuthUses ?? [], registerRedaction() {},
+        });
+        expect(subject.listPurposeUses()).toHaveLength(2);
+        const retainedAgent = createAgentSessionRunnerFactoryBinding({
+            v: 1, pluginId: 'happier.agent.pi', pluginVersion: '1.0.0', agentId: 'pi', localAgentId: 'pi',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'pi-model-pool', installSource: 'localPath' },
+            locator: { module: './runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
+            normalizedModulePath: '/immutable/runtime.mjs', loadMode: 'immutable-js',
+        });
+        const { hashProcessCommand, readSessionMarker } = await vi.importActual<typeof import('../sessionRegistry')>('../sessionRegistry');
+        const command = 'happier pi --started-by daemon';
+        const runner = { pid: 7788, processStartTimeMs: 200, processCommandHash: hashProcessCommand(command), processCommand: command };
+        const tracked: TrackedSession = {
+            ...runner, trackingKey: legacyPidSessionTrackingKey(runner.pid), startedBy: 'daemon', happySessionId: sessionId,
+            runnerProcessIdentity: runner,
+            spawnOptions: {
+                directory: home, existingSessionId: sessionId, backendTarget: { kind: 'backend', backendId: 'pi', sourceKind: 'built_in' },
+                connectedServices: bindings, connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity,
+                environmentVariables: { [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([
+                    { serviceId: xKey, groupId: x.groupId, activeProfileId: codexAccount },
+                    { serviceId: yKey, groupId: y.groupId, activeProfileId: claudeA },
+                ].map(selection => ({ ...selection, kind: 'group', fallbackProfileId: selection.activeProfileId, generation: 1,
+                    credentialRevision: revision }))) },
+            },
+        };
+        await installTrackedRunnerProcfsBoundary(tracked, () => true);
+        let registry = new ConnectedServiceRuntimeRegistry();
+        const startRuntime = (trackedSessionsByKey: Map<SessionTrackingKey, TrackedSession>) => startDaemonSessionControlRuntime({
+            machineId: 'machine-pi-model-pool', credentials, api: { getAccountEncryptionMode: async () => 'plain' } as never,
+            connectedServicesMaterializationBaseDir: home, activatePurposeBindings: accounts.activatePurposeBindings,
+            getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+            resolveQualifiedConnectedAccountV4Support: () => 'advertised',
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: vi.fn(),
+            onHappySessionWebhook: vi.fn(), requestShutdown: vi.fn(), processEnv: {},
+        });
+        let trackedRunner = tracked;
+        let runtime = await startRuntime(new Map([[tracked.trackingKey, tracked]]));
+        onTestFinished(() => runtime.stopControlServer());
+        registry.registerTarget({ pid: tracked.pid, sessionId, agentId: 'pi', spawnTrackingKey: tracked.trackingKey,
+            connectedServicesBindingsRaw: bindings, connectedServiceSelectionsEnv: tracked.spawnOptions?.environmentVariables,
+            connectedServiceMaterializationIdentityV1: connectedServiceMaterializationIdentity });
+        const pi = await startPiPoolVendor({
+            initialProvider: 'openai-codex', providerIds: ['openai-codex', 'anthropic'],
+            lookup: async request => await runtime.connectedAccountProviderRequestAuth.lookupRequestAuth({ ...request, subject }),
+        });
+        onTestFinished(() => pi.close());
+        // The two fixture pools are exclusively used by their own native models.
+        const currentPool = () => pi.readModelId() === pi.modelId('anthropic') ? yKey : xKey;
+        const input = createSessionProviderInputConsumer({
+            messageQueue: new MessageQueue2<never, string>(() => ''),
+            session: { waitForMetadataUpdate: async () => false },
+            appliesToProviderInput: ({ serviceId }) => serviceId === currentPool() || serviceId === 'host-runtime',
+        });
+        let handleAdmission: import('@/api/rpc/types').RpcHandler | undefined;
+        registerSessionProviderInputAdmissionRpc({
+            consumer: input, rpcHandlerRegistrar: { registerHandler: (_method, handler) => { handleAdmission = handler; } },
+        });
+        vi.mocked(callSessionRpc).mockImplementation(async ({ method, request }) => {
+            if (!method.endsWith(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION) || !handleAdmission) {
+                throw new Error('Expected the runner input admission RPC');
+            }
+            return await handleAdmission(request);
+        });
+        const nativeSelection = (modelId: string) => ({ source: 'native' as const, agentTargetKey, modelId });
+        const initialModel = pi.modelId('openai-codex');
+        let modelIntent = { v: 2 as const, updatedAt: 1, ref: nativeSelection(initialModel) };
+        const publishModel = (modelId: string, version: number) => {
+            modelIntent = { v: 2, updatedAt: version, ref: nativeSelection(modelId) };
+            fetchSessionByIdCompatMock.mockResolvedValue({
+                id: sessionId, metadataVersion: version, encryptionMode: 'plain',
+                metadata: JSON.stringify({
+                    connectedServices: bindings,
+                    modelSelectionIntentV2: modelIntent,
+                }),
+            });
+        };
+        publishModel(initialModel, 1);
+        const authorizeTurn = async (seq: number) => {
+            const dispatch = vi.mocked(startDaemonControlServer).mock.calls.at(-1)![0].agentRuntimeDaemonServices!.dispatch;
+            return await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
+                v: 1, context: { token: 'e'.repeat(43), sessionId },
+                operation: { kind: 'turn.admission.authorize', requestId: `input-${seq}`, keepsGitName: true,
+                    witness: { turnId: `turn-${seq}`, inputId: `input-${seq}`, userMessageSeq: seq, userMessageSeqs: [seq] } },
+            }), {
+                sessionId, trackedSession: trackedRunner, runner: { ...runner, snapshotIdentity: 'snapshot:pi-model-pool' },
+                retainedAgent, invocationContext: { cwd: home, environment: {}, providerBindingActive: false },
+                isCurrent: async () => true,
+            });
+        };
+        await expect(authorizeTurn(1)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+        await pi.send('First turn on Codex');
+        activeClaudeAccount = claudeB;
+        groupReads.length = 0;
+        if (lifecycle === 'reattached runner') {
+            await runtime.stopControlServer();
+            const { persistAcceptedSpawnMarker } = await import('../spawn/persistAcceptedSpawnMarker');
+            const { adoptSessionsFromMarkers } = await import('../reattach');
+            const { readOrCreateDeviceLocalSecretStorage } = await import('../deviceLocalSecretStorage');
+            const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-key.json') });
+            const observedIdentity = { pid: runner.pid, processStartTimeMs: runner.processStartTimeMs, command };
+            await persistAcceptedSpawnMarker({ trackedSession: tracked, deviceLocalSecretStorage,
+                readProcessIdentityByPidFn: async () => observedIdentity });
+            const marker = await readSessionMarker(tracked.trackingKey);
+            if (!marker) throw new Error('Missing Pi runner marker');
+            const retained = new Map<SessionTrackingKey, TrackedSession>();
+            await adoptSessionsFromMarkers({
+                markers: [marker], trackedSessionsByKey: retained, deviceLocalSecretStorage,
+                happyProcesses: [{ pid: runner.pid, command, type: 'daemon-spawned-session' }],
+                processIdentityByPid: new Map([[runner.pid, observedIdentity]]),
+            });
+            trackedRunner = retained.get(tracked.trackingKey)!;
+            expect(trackedRunner?.reattachedFromDiskMarker).toBe(true);
+            registry = new ConnectedServiceRuntimeRegistry();
+            runtime = await startRuntime(retained);
+            await runtime.initializeReattachedSessions();
+            await runtime.reconcileReattachedConnectedServiceCredentialProjection();
+            expect(groupReads).toContain(x.groupId);
+        } else {
+            await runtime.reconcileConnectedServicesProjection({
+                source: 'changes', executionAuthority: 'runtime_recovery', signal: new AbortController().signal,
+                connectedServiceRefs: [x.service, y.service], ...emptyConnectedServicesProjection,
+            });
+        }
+        // Record whether daemon reconciliation visited Y while the runner still used X.
+        const beforeModelChange = groupReads.includes(y.groupId);
+        const initialTarget = {
+            selection: { agentTargetKey, providerConnectionId: null, modelId: initialModel },
+            policy: 'live' as const, providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null,
+            revalidateBeforeEffect: async () => true,
+        };
+        let readActiveTarget: () => import('@/providers/sessions/sessionModelTransitionCoordinator').AuthorizedSessionModelTransitionTarget = () => initialTarget;
+        const authorizer = createSessionModelTransitionAuthorizer({
+            sessionId, machineId: 'machine-pi-model-pool', agentId: 'pi', agentTargetKey, nativeModelApplyPolicy: 'live',
+            readActiveTarget: () => readActiveTarget(),
+        });
+        const transition = createSessionModelTransitionCoordinator({
+            runId: 'running-pi', agentTargetKey, initialActiveTarget: initialTarget, initialActiveTargetConfirmed: true,
+            conversation: { agentId: 'pi', hasMessages: true },
+            readModelSelectionIntent: () => modelIntent,
+            isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
+            authorize: async selection => {
+                const target = await authorizer(selection);
+                const unavailable = input.findUnavailableGroup(scope => scope.serviceId === yKey);
+                if (unavailable) throw new ProviderInputGroupUnavailableError(unavailable.reason);
+                return target;
+            },
+            publishIntent: async selection => {
+                if ('source' in selection || selection.providerConnectionId !== null) throw new Error('Expected a native Pi selection');
+                publishModel(selection.modelId, 2);
+                return { accepted: true, updatedAt: 2 };
+            },
+            applyRuntime: async target => {
+                await pi.selectModel(target.selection.modelId);
+                return { status: 'applied' };
+            },
+            readRuntimeModelId: pi.readModelId,
+            async publishActive() {},
+            async revokeActiveSelectionProof() {},
+            async fencePromptAdmission(epochId, enforcement) {
+                await input.enforceProviderInputAdmission({
+                    kind: 'action_required', reason: 'generation_pending', serviceId: 'host-runtime', groupId: 'model-transition', epochId,
+                }, enforcement);
+            },
+            async clearPromptAdmission(epochId) {
+                await input.clearProviderInputAdmission({ serviceId: 'host-runtime', groupId: 'model-transition', epochId });
+            },
+            transferPromptAdmission: unexpected,
+        });
+        onTestFinished(() => transition.dispose());
+        readActiveTarget = transition.readActiveTarget;
+        const modelRpc = createSessionModelTransitionRpc({
+            signal: new AbortController().signal, readAuthorityPreparation: async () => ({ status: 'claimed' }),
+        });
+        modelRpc.settle(transition);
+        await expect(modelRpc.handler({
+            v: 1, selection: { agentTargetKey, providerConnectionId: null, modelId: pi.modelId('anthropic') }, applyTiming: 'immediate',
+        })).resolves
+            .toMatchObject({ ok: true, status: 'applied' });
+        await expect(authorizeTurn(2)).resolves.toMatchObject({ ok: true, result: { status: 'admitted' } });
+        expect(input.readProviderInputAdmission()).toEqual({ kind: 'admitted' });
+        groupReads.length = 0;
+        await expect(input.runProviderInputDispatch({
+            abortSignal: new AbortController().signal, dispatch: async () => pi.send('First turn on Claude'),
+        })).resolves.toMatchObject({ status: 'dispatched' });
+        expect(groupReads).toContain(y.groupId);
+        expect(pi.requests).toEqual([
+            { prompt: 'First turn on Codex', authorization: 'Bearer ' + piPoolVendorToken('openai-codex', codexAccount), accountId: codexAccount },
+            { prompt: 'First turn on Claude', authorization: 'Bearer ' + piPoolVendorToken('anthropic', claudeB), accountId: null },
+        ]);
+        console.info(`Pi model pool (${lifecycle}): Home read Y before model change: ${beforeModelChange}`);
     });
 
     it.each(['passive_projection', 'runtime_recovery'] as const)(

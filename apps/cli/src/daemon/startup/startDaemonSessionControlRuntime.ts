@@ -685,6 +685,8 @@ import { keepOpenedModel, startedOnManagedModel, type SharedSessionModelRef } fr
 import { prepareRunnerProviderTransition } from '../spawn/prepareRunnerProviderTransition';
 import { admitDaemonConnectedServices } from '../spawn/prepareDaemonConnectedServices';
 import { prepareDaemonProviderLaunch } from '../spawn/prepareDaemonProviderLaunch';
+import { resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 import { readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeDaemonBackendTargetV2Input } from '../backendTargetRouting';
 import { createSpawnConcurrencyGate } from '../spawn/createSpawnConcurrencyGate';
@@ -756,6 +758,12 @@ import {
   resolveQualifiedPurposeBindingSnapshotForAgentSpawn,
   resolveQualifiedRequestAuthPurposeBindingsFromSnapshot,
 } from '../connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
+import {
+  connectedAccountPoolAppliesToModel,
+  readModelOnlyConnectedAccountServiceIds,
+  readNativeModelConnectedAccountServiceId,
+  resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
+} from '../connectedServices/requestAuth/agentPurposeDeclarations';
 import {
   scopeConnectedAccountSessionPurposeBindingLease,
   type ConnectedAccountPurposeBindingOwner,
@@ -2639,6 +2647,44 @@ export async function startDaemonSessionControlRuntime(
     }
     return isCurrentTrackedSession(params.trackedSessionsByKey, tracked) ? member : null;
   }));
+  const readSessionModelPoolScope = async (
+    tracked: TrackedSession,
+    bindings: unknown,
+    readMetadata: () => Readonly<Record<string, unknown>> | null | undefined
+      | Promise<Readonly<Record<string, unknown>> | null | undefined>,
+  ): Promise<((serviceId: ConnectedAccountServiceKey) => boolean) | undefined> => {
+    const configuredServices = new Set(parseConnectedServiceBindingSelections(bindings).map(binding => binding.serviceId));
+    const agentId = resolveTrackedSessionCatalogAgentId(tracked);
+    const backendTarget = tracked.spawnOptions?.backendTarget;
+    if (configuredServices.size < 2 || !agentId || !backendTarget) return;
+    const metadata = await readMetadata();
+    const lease = await acquireDaemonPluginRuntimeRegistryLease();
+    try {
+      const contributions = lease.registry.contributes;
+      const { resolveExecutionRunCanonicalBackendTargetKey } = await import('@/agent/runtime/bridges/executionRun/backendTargets');
+      const targetKey = resolveExecutionRunCanonicalBackendTargetKey(backendTarget, contributions);
+      if (!targetKey) return;
+      const selection = resolveSessionModelSelectionFromMetadata(metadata, targetKey)
+        ?? tracked.spawnOptions?.modelSelection;
+      const ref = selection?.ref;
+      if (!ref || ('source' in ref ? ref.source !== 'native' : ref.providerConnectionId !== null)) return;
+      const authorizedPurposes = resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn({
+        agentId, contributions,
+      })?.authorizedPurposes;
+      const serviceId = readNativeModelConnectedAccountServiceId({
+        modelId: ref.modelId, configuredServiceIds: configuredServices, authorizedPurposes,
+      });
+      if (!serviceId) return;
+      const modelOnlyServices = readModelOnlyConnectedAccountServiceIds(authorizedPurposes);
+      return candidate => connectedAccountPoolAppliesToModel({ serviceId: candidate }, { serviceId }, modelOnlyServices);
+    } catch (error) {
+      // An unreadable or different Agent's choice gives no basis to omit a pool.
+      if (!(error instanceof SessionModelSelectionResolutionError)) throw error;
+      return;
+    } finally {
+      await lease.release();
+    }
+  };
   const reattachedRunnersWithSettledPools = new WeakSet<TrackedSession>();
   // A retained runner can finish preparation before reattachment has held input.
   // Read its current binding, with the accepted spawn selection as the pre-registration witness.
@@ -2657,7 +2703,17 @@ export async function startDaemonSessionControlRuntime(
         .flatMap(selection => selection.kind === 'group'
           ? [{ serviceId: selection.serviceId, groupId: selection.groupId, profileId: selection.activeProfileId, generation: selection.generation }]
           : []);
-    const currentness = await Promise.all(groups.filter(group => parseQualifiedPluginContributionKey(group.serviceId))
+    const qualifiedGroups = groups.filter(group => parseQualifiedPluginContributionKey(group.serviceId));
+    const appliesToModel = qualifiedGroups.length > 0
+      ? await readSessionModelPoolScope(
+          tracked, target?.connectedServicesBindingsRaw ?? resolveTrackedConnectedServiceBindingsRaw(tracked),
+          () => readPersistedConnectedServiceSwitchSessionMetadata(sessionId, signal).catch(() => {
+            signal?.throwIfAborted();
+            return null;
+          }),
+        )
+      : undefined;
+    const currentness = await Promise.all(qualifiedGroups.filter(group => appliesToModel?.(group.serviceId) !== false)
       .map(async (binding) => {
         // Request-time auth selects the current account for each request. Its launch selection is not materialized auth.
         if (await readsPoolForEveryRequest(tracked, binding.serviceId)) return true;
@@ -13200,11 +13256,11 @@ export async function startDaemonSessionControlRuntime(
           if (admission.status === 'rejected') throw admission.reason;
           if (admission.value.status === 'failed') throw new Error(admission.value.result.errorCode);
         }
-        const projectsService = (serviceId: ConnectedAccountServiceKey) =>
+        const hasProjection = (serviceId: ConnectedAccountServiceKey) =>
           qualifiedPoolChanges?.has(serviceId) === true || projectionSnapshot.projectsService(serviceId);
         let effectiveSessionMetadata = sessionMetadata;
         if (!effectiveSessionMetadata && hasConnectedServiceAuthGroupGenerationScope(
-          runtimeGenerationTarget(target), projectsService,
+          runtimeGenerationTarget(target), hasProjection,
         )) {
           const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
           const [rawSession, accountEncryptionCurrentness] = await Promise.all([
@@ -13239,6 +13295,12 @@ export async function startDaemonSessionControlRuntime(
               effectiveSessionMetadata,
             ).map((entry) => entry.providerAdoptedTarget)
           : [];
+        const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, target.pid, sessionId);
+        const appliesToModel = tracked
+          ? await readSessionModelPoolScope(tracked, target.connectedServicesBindingsRaw, () => effectiveSessionMetadata)
+          : undefined;
+        const projectsService = (serviceId: ConnectedAccountServiceKey) =>
+          hasProjection(serviceId) && appliesToModel?.(serviceId) !== false;
         const generationTarget = runtimeGenerationTarget(target);
         // A named V4 change only carries the service. In particular, omission from
         // the legacy Account profile is not evidence that the qualified pool is empty.
@@ -13312,7 +13374,8 @@ export async function startDaemonSessionControlRuntime(
         if (reattachedRunner && qualifiedGroupServicesRead.size > 0 && !signal?.aborted &&
           resolveCurrentRuntimeGenerationTarget(target)?.pid === reattachedRunner.pid &&
           target.activeBindings.every(binding => !binding.groupId || binding.groupGeneration === null ||
-            !parseQualifiedPluginContributionKey(binding.serviceId) || qualifiedGroupServicesRead.has(binding.serviceId))) {
+            !parseQualifiedPluginContributionKey(binding.serviceId) ||
+            appliesToModel?.(binding.serviceId) === false || qualifiedGroupServicesRead.has(binding.serviceId))) {
           reattachedRunnersWithSettledPools.add(reattachedRunner);
         }
         return { projectionSnapshot };

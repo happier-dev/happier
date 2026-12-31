@@ -248,6 +248,8 @@ import {
   ProviderInputGroupUnavailableError,
 } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import {
+  connectedAccountPoolAppliesToModel,
+  matchesConnectedAccountModelPool,
   readModelOnlyConnectedAccountServiceIds,
   readNativeModelConnectedAccountServiceId,
   resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn,
@@ -2802,11 +2804,6 @@ async function runHostedSessionRuntime(
     });
     return serviceId ? { serviceId, groupId: undefined } : undefined;
   };
-  const admissionMatchesModelPool = (
-    scope: Readonly<{ serviceId: string; groupId: string }>,
-    pool: NonNullable<ReturnType<typeof readModelPool>>,
-  ) => scope.serviceId === pool.serviceId
-    && (pool.groupId === undefined || scope.groupId === pool.groupId);
   const readAppliedConnectedAccount = (): ConnectedServiceFailureSelection | null => {
     const activeTarget = modelTransitionCoordinator?.readActiveTarget();
     const purposeTarget = activeTarget?.connectedAccountBinding?.target;
@@ -3118,12 +3115,9 @@ async function runHostedSessionRuntime(
   });
   inputConsumer = createSessionProviderInputConsumer({
     messageQueue,
-    appliesToProviderInput: (scope) => {
-      const pool = readModelPool(modelTransitionCoordinator?.readActiveTarget());
-      return !pool
-        || (scope.serviceId !== pool.serviceId && !nativeModelServices.has(scope.serviceId))
-        || admissionMatchesModelPool(scope, pool);
-    },
+    appliesToProviderInput: (scope) => connectedAccountPoolAppliesToModel(
+      scope, readModelPool(modelTransitionCoordinator?.readActiveTarget()), nativeModelServices,
+    ),
     readInputLocalIds: normalizePermissionModeQueuedPromptLocalIds,
     session: createSessionProviderInputConsumerSessionAdapter(currentLifecycleSession, {
       readNativeRuntimeActivitySnapshot: () => runtimeActivityProjection?.readAgentRuntimeSnapshot()
@@ -4469,7 +4463,7 @@ async function runHostedSessionRuntime(
     authorize: async (selection, constraints) => {
       const target = await authorizeModelTransition(selection, constraints);
       const pool = readModelPool(target);
-      const unavailable = pool && inputConsumer?.findUnavailableGroup(scope => admissionMatchesModelPool(scope, pool));
+      const unavailable = pool && inputConsumer?.findUnavailableGroup(scope => matchesConnectedAccountModelPool(scope, pool));
       if (unavailable) throw new ProviderInputGroupUnavailableError(unavailable.reason);
       return target;
     },
