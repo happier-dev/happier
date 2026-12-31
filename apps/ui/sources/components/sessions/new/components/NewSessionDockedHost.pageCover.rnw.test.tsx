@@ -763,6 +763,47 @@ it.each([
   }
 });
 
+it.each([
+  { place: 'open', namesake: undefined, name: 'work' },
+  { place: 'open', namesake: '/Users/tester/old/work', name: 'shop/work' },
+  { place: 'settled', namesake: undefined, name: null },
+] as const)('leads with the folder by its name while the place is $place (namesake $namesake)', async ({ place, namesake, name }) => {
+  const { createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } =
+    await import('@/dev/testkit/harness/providerSettingsHarness');
+  const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+  const { storage } = await import('@/sync/domains/state/storage');
+  const { WorkspaceRefV1Schema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
+  const { openOrdinaryNewSessionSeed } = await import('../newSessionSeedNavigation');
+  const rpc = createProviderSettingsHarness();
+  installProviderSettingsRpcBoundary(rpc);
+  installBundledProviderDeclarationsRpcBoundary(rpc);
+  const machine = rpc.state.machines[0]!;
+  const page = await renderDockedPage(null, { machines: [machine] });
+  try {
+    await React.act(async () => {
+      if (namesake) applyProjectAccountRowsFixture(storage, { workspaceRefs: [WorkspaceRefV1Schema.parse({
+        id: 'other', serverId: page.scope.serverId, machineId: machine.id, rootPath: namesake, createdAtMs: 1 })] });
+      expect((await openOrdinaryNewSessionSeed({
+        seed: { prompt: 'Fix this.', placement: { kind: 'exactTarget', serverId: page.scope.serverId, machineId: machine.id, directory: '/Users/tester/shop/work' } },
+        scope: page.scope, isCurrent: () => true, pageOwned: { title: 'Fix #7', ...(place === 'open' ? { placeOpen: true } : {}) },
+      })).kind).toBe('opened');
+    });
+    const find = (id: string) => page.host.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    await vi.waitFor(() => expect(find('agent-input-machine-chip')).toBeTruthy());
+    if (name === null) {
+      expect(find('agent-input-path-chip')).toBeNull();
+      return;
+    }
+    await vi.waitFor(() => expect(find('agent-input-path-chip')?.textContent).toBe(name));
+    // A screen reader still gets the whole path, and the computer comes right after the folder.
+    expect(find('agent-input-path-chip')!.getAttribute('aria-label')).toContain('shop/work');
+    const chips = [...page.host.querySelectorAll<HTMLElement>('[data-testid="agent-input-path-chip"], [data-testid="agent-input-machine-chip"]')];
+    expect(chips.map(chip => chip.dataset.testid)).toEqual(['agent-input-path-chip', 'agent-input-machine-chip']);
+  } finally {
+    await page.close();
+  }
+});
+
 it('cancels and then confirms deleting a page-owned draft from the + menu', async () => {
   const { ModalProvider } = await import('@/modal/ModalProvider');
   const restoreLayout = mockPageOwnedMenuBrowserLayout();

@@ -176,7 +176,7 @@ it('opens the chosen Task when one issue has several Tasks', async () => {
   expect(lens.filters.tasks).toBe('mine');
 });
 
-async function mountTaskChoice(todos: readonly TodoItemV1[]): Promise<void> {
+async function mountTaskChoice(todos: readonly TodoItemV1[], finishedSessionId?: string): Promise<void> {
   await mountBar({
     kind: 'settled', results: [choiceStart('Issue A', ['First', 'Second'])],
     selectionKeys: ['Issue A'], unavailableKeys: [], refusals: [],
@@ -187,7 +187,7 @@ async function mountTaskChoice(todos: readonly TodoItemV1[]): Promise<void> {
         todos: todos.map(todo => ({ ...todo, version: 1 })), undoneOrder: [], completedOrder: [] }));
     },
     readSession: ({ sessionId }) => ({ sessionId, title: 'Fix', lifecycle: 'active', runtime: 'idle', operational: 'ready',
-      agent: { agentId: 'claude', displayName: 'Claude' },
+      agent: { agentId: 'claude', displayName: 'Claude' }, ...(sessionId === finishedSessionId ? { settled: true } : {}),
       workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [] }),
   } });
 }
@@ -203,6 +203,18 @@ it('tells Tasks with the same title apart by their state, agent and age', async 
   await vi.waitFor(() => {
     expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
     expect(document.body.textContent).toContain('Done · 5 days ago');
+  });
+});
+
+it('says a Task is ready for review once the agent that has it is finished, as its row does', async () => {
+  const now = Date.now();
+  const day = 86_400_000;
+  const taken = (id: string, sessionId: string) => bindTodoClaimV1(
+    createTodoItemV1({ id, title: 'Accept every postcode' }, now - 9 * day), { sessionId }, now - 2 * day);
+  await mountTaskChoice([taken('first', 'finished'), taken('second', 'worker')], 'finished');
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain('Ready for review · Claude · 2 days ago');
+    expect(document.body.textContent).toContain('In progress · Claude · 2 days ago');
   });
 });
 

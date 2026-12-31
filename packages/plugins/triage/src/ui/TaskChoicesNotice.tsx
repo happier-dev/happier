@@ -1,9 +1,10 @@
 import * as React from 'react';
-import { Item, ItemGroup, Stack, Status, usePluginTranslation, useSessionStates, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { formatTriageTimestampV1, presentTriageStatusWordV1 } from '@happier-dev/triage-protocol/v1';
+import { Item, ItemGroup, Stack, Status, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { formatTriageTimestampV1 } from '@happier-dev/triage-protocol/v1';
 
-import { internalTaskStateV1, type IssueTaskFacts } from '../internalTasks/source.js';
+import type { IssueTaskFacts } from '../internalTasks/source.js';
 import { TRIAGE_SEVERAL_TASKS_COPY_V1 } from './list/bulkSessionOutcome.js';
+import { useIssueTaskStates } from './useIssueTaskStates.js';
 
 export type TriageTaskChoiceNoticeItemV1 = Readonly<{ id: string; title: string; facts?: IssueTaskFacts; open(): void }>;
 
@@ -11,13 +12,11 @@ export type TriageTaskChoiceNoticeItemV1 = Readonly<{ id: string; title: string;
 export function TriageTaskChoicesNotice({ tasks }: Readonly<{ tasks: readonly TriageTaskChoiceNoticeItemV1[] }>) {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
-  const sessionIds = React.useMemo(
-    () => [...new Set(tasks.flatMap(({ facts }) => facts?.sessionId ?? []))], [tasks]);
-  const { sessions } = useSessionStates(sessionIds, { includeActivity: false });
+  const { agentOf, wordOf } = useIssueTaskStates(React.useMemo(() => tasks.flatMap(({ facts }) => facts ?? []), [tasks]));
   const nowMs = Date.now();
   const describe = (facts: IssueTaskFacts, when: string) => [
-    presentTriageStatusWordV1(internalTaskStateV1(facts.state).nativeLabel, text),
-    facts.sessionId === undefined ? undefined : sessions.get(facts.sessionId)?.state?.agent?.displayName,
+    wordOf(facts),
+    agentOf(facts)?.agent?.displayName,
     when,
   ].filter(Boolean).join(' · ');
   const lines = tasks.map(({ facts }) => (

@@ -106,10 +106,10 @@ function projectDescriptors(params: ProjectionInput, definitions: readonly Admit
         const { allowedPlacements, ...field } = getAgentInputFieldAccessoryPlacement(accessory.id, accessory.pending);
         add('shortcuts', { ...field, ...accessory }, 'fieldAccessory', allowedPlacements);
     }
-    return orderDescriptors(descriptors, registry);
+    return orderDescriptors(descriptors, registry, params.pinnedControlIds);
 }
 
-function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[], registry: ReturnType<typeof getAgentInputControlRegistry>): readonly AgentInputPlacementDescriptor[] {
+function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[], registry: ReturnType<typeof getAgentInputControlRegistry>, pinnedControlIds: readonly AgentInputControlId[] = []): readonly AgentInputPlacementDescriptor[] {
     const groups = new Map<AgentInputControlId, AgentInputPlacementDescriptor[]>();
     const plugins: AgentInputPlacementDescriptor[] = [];
     const accessories: AgentInputPlacementDescriptor[] = [];
@@ -124,7 +124,9 @@ function orderDescriptors(descriptors: readonly AgentInputPlacementDescriptor[],
             else groups.set(descriptor.controlId, [descriptor]);
         }
     }
-    return [...registry.flatMap(control => groups.get(control.id) ?? []), ...plugins, ...accessories];
+    // A preset's own controls stand in the order it names them; the rest keep the catalog's.
+    const order = new Set([...pinnedControlIds, ...registry.map(control => control.id)]);
+    return [...[...order].flatMap(id => groups.get(id) ?? []), ...plugins, ...accessories];
 }
 
 function getStaticFactoryDefinitions(context: AgentInputPlacementContext): readonly AdmittedDefinition[] {

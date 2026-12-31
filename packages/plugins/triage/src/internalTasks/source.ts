@@ -85,7 +85,7 @@ function taskRef(id: string, ownerAccountId: string, viewerAccountId: string): T
 export type TaskLinkEntry = Pick<TriageDetailSurfaceInputV1['observation'], 'entryRef' | 'locator'>;
 /** A Task taken from the issue has no link on it that could be removed. Another person's names who it is with. */
 export type IssueLinkedTask = Readonly<{
-  address: TriageEntryRefV1; title: string; state: Task['state']; taken?: true; responsibleAccountId?: string;
+  address: TriageEntryRefV1; title: string; state: Task['state']; facts: IssueTaskFacts; taken?: true; responsibleAccountId?: string;
 }>;
 
 export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
@@ -106,16 +106,19 @@ export type DetailTaskMerge = Readonly<{
 }>;
 
 /** What tells Tasks about one issue apart, since each takes the issue's title. */
-export type IssueTaskFacts = Readonly<Pick<Task, 'state' | 'createdAt' | 'updatedAt'> & { sessionId?: string }>;
+/** `atWork`: that Session has the Task now, so how far it is speaks for the Task's own state. */
+export type IssueTaskFacts = Readonly<Pick<Task, 'state' | 'createdAt' | 'updatedAt' | 'readiness'> & { sessionId?: string; atWork?: true }>;
 
 export function readIssueTaskFacts(task: Task): IssueTaskFacts {
   const sessionId = task.attemptBinding?.sessionId ?? task.lastReturned?.by.sessionId
     ?? (task.assignee?.kind === 'session' ? task.assignee.sessionId : undefined);
-  return { state: task.state, createdAt: task.createdAt, updatedAt: task.updatedAt, ...(sessionId === undefined ? {} : { sessionId }) };
+  return { state: task.state, createdAt: task.createdAt, updatedAt: task.updatedAt,
+    ...(task.readiness === undefined ? {} : { readiness: task.readiness }),
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(task.group !== true && readInternalTaskStatusFacts(task).takenBySessionId !== undefined ? { atWork: true } : {}) };
 }
 
 export type IssueOwnTask = IssueLinkedTask & Readonly<{
-  facts: IssueTaskFacts;
   version: Task['version'];
   ownership: 'own' | 'shared';
   ownerAccountId: string;
@@ -182,10 +185,10 @@ export function projectDetailTaskLinks(pass: TaskList | null, webUrl: string | u
       });
     }
     if (issueRef === undefined) continue;
-    const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state };
+    const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state, facts: readIssueTaskFacts(task) };
     if (isAbout) {
       const ownTask: IssueOwnTask = {
-        ...projected, facts: readIssueTaskFacts(task), version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
+        ...projected, version: task.version, ownership: owner === pass.scope.accountId ? 'own' : 'shared',
         ownerAccountId: owner, ownerDisplayName: task.ownerDisplayName, responsibleAccountId: task.owner,
         assignee: task.assignee, inJob: task.parentId !== undefined,
         ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding, claimedAt: task.claimedAt } }),

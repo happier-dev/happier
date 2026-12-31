@@ -94,7 +94,8 @@ export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldA
 export const AGENT_INPUT_COMPACT_CONTROL_IDS = ['engine'] as const satisfies readonly AgentInputHostControlId[];
 const PAGE_OWNED_PHONE_CONTROL_IDS = [...AGENT_INPUT_COMPACT_CONTROL_IDS, 'permission', 'machine'] as const;
 const PAGE_OWNED_DESKTOP_CONTROL_IDS = [...PAGE_OWNED_PHONE_CONTROL_IDS, 'path'] as const;
-const PAGE_OWNED_OPEN_PLACE_CONTROL_IDS = [...PAGE_OWNED_DESKTOP_CONTROL_IDS, 'checkout'] as const;
+/** The place is the question here: its folder leads, then the computer it lies on. */
+const PAGE_OWNED_OPEN_PLACE_CONTROL_IDS = [...AGENT_INPUT_COMPACT_CONTROL_IDS, 'permission', 'path', 'machine', 'checkout'] as const;
 
 /** A headed field keeps to the phone's controls on every width: its folder waits behind +, unless it is still open where the work runs. */
 export function getPageOwnedAgentInputPinnedControls(phone: boolean, headed: boolean, placeOpen: boolean): readonly AgentInputHostControlId[] {

@@ -18,6 +18,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { HappierPressable, HappierSkeletonBlock, isHappierFocusVisible, type HappierPressableProps } from '@happier-dev/plugin-ui/presentation';
 
 import { Icon } from '@/components/ui/icons/Icon';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
@@ -54,7 +55,8 @@ export type AgentInputFolderChipState =
     | ProjectFolderChipLabel
     | Readonly<{ kind: 'code'; repository: string }>
     | Readonly<{ kind: 'environment'; id: string | null }>
-    | Readonly<{ kind: 'folder'; path: string }>
+    /** With a `name` the chip shows that, and its path on hover or hold. */
+    | Readonly<{ kind: 'folder'; path: string; name?: string }>
     | Readonly<{ kind: 'none' }>
     | Readonly<{ kind: 'resolving'; lastKnownPath: string | null }>
     | Readonly<{ kind: 'failed'; reason: string }>
@@ -63,7 +65,7 @@ export type AgentInputFolderChipState =
     | Readonly<{ kind: 'machine_required' }>
     | Readonly<{
         kind: 'machine_unavailable';
-        label: ProjectFolderChipLabel | Readonly<{ kind: 'folder'; path: string }> | Readonly<{ kind: 'none' }>;
+        label: ProjectFolderChipLabel | Readonly<{ kind: 'folder'; path: string; name?: string }> | Readonly<{ kind: 'none' }>;
         /** The machine's own unavailable reason, read to assistive tech as the hint. */
         reason: string;
     }>;
@@ -235,7 +237,8 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
     ), [reducedMotion]);
 
     const labelState = state.kind === 'machine_unavailable' ? state.label : state;
-    const isPathLabel = labelState.kind === 'folder' || labelState.kind === 'resolving';
+    const folderName = labelState.kind === 'folder' ? labelState.name : undefined;
+    const isPathLabel = folderName === undefined && (labelState.kind === 'folder' || labelState.kind === 'resolving');
     const webStartEllipsis = Platform.OS === 'web' && isPathLabel;
     const foreground = disabled ? theme.colors.text.tertiary : props.tint;
     const glyph = labelState.kind === 'environment' ? 'cloud' : labelState.kind === 'code' ? 'git-branch' : labelState.kind === 'none' || labelState.kind === 'failed' ? 'folder-plus' : 'folder';
@@ -251,6 +254,59 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
                     homeLabel: t('workspacePresentation.homeFolder'),
                 });
 
+    const chip = (
+        <HappierPressable
+            controlRef={setOpenRef}
+            testID="agent-input-path-chip"
+            accessibilityLabel={resolveChipAccessibilityLabel(state)}
+            accessibilityHint={state.kind === 'machine_unavailable' ? state.reason
+                : state.kind === 'failed' ? t('newSession.folder.addFolder') : undefined}
+            accessibilityActions={accessibilityActions}
+            onAccessibilityAction={removable ? handleAccessibilityAction : undefined}
+            disabled={disabled}
+            onPress={props.onPress}
+            onKeyDown={handleKeyDown}
+            onFocusChange={handleChipFocusChange}
+            hitReach={railReach}
+            style={({ pressed, focused }) => [
+                props.chipStyle(pressed),
+                SHRINK_STYLE,
+                focusRingStyle({ focused, color: theme.colors.border.focus }),
+            ]}
+        >
+            <Animated.View key={labelState.kind} entering={labelEntering} style={[ROW_STYLE, SHRINK_STYLE, { gap: 6 }]}>
+                <Animated.View style={folderGlyphStyle}>
+                    <Icon name={glyph} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={foreground} style={AGENT_INPUT_CHIP_ICON_STYLE} />
+                </Animated.View>
+                {/* The folder stays label-visible even in icon-only chip density. */}
+                {labelText !== null ? (
+                    <Text
+                        numberOfLines={1}
+                        ellipsizeMode={isPathLabel ? 'head' : labelState.kind === 'project_folder' || folderName !== undefined ? 'tail' : 'middle'}
+                        style={[
+                            props.textStyle,
+                            SHRINK_STYLE,
+                            disabled ? { color: foreground } : null,
+                            webStartEllipsis ? WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE : null,
+                        ]}
+                    >
+                        {webStartEllipsis ? <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{labelText}</Text> : folderName ?? labelText}
+                    </Text>
+                ) : (
+                    <View aria-hidden={true} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+                        <HappierSkeletonBlock
+                            color={theme.colors.surface.skeleton}
+                            width={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.width}
+                            height={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.height}
+                            radius={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.height / 2}
+                            reducedMotion={reducedMotion}
+                        />
+                    </View>
+                )}
+            </Animated.View>
+        </HappierPressable>
+    );
+
     return (
         <Animated.View
             testID="agent-input-path-chip-region"
@@ -258,56 +314,7 @@ export const AgentInputFolderChip = React.memo(function AgentInputFolderChip(pro
             style={[ROW_STYLE, props.layout === 'wrap' ? WRAP_STYLE : SHRINK_STYLE, { maxWidth }]}
             {...(offersRemove ? hoverRegion.hoverProps : {})}
         >
-            <HappierPressable
-                controlRef={setOpenRef}
-                testID="agent-input-path-chip"
-                accessibilityLabel={resolveChipAccessibilityLabel(state)}
-                accessibilityHint={state.kind === 'machine_unavailable' ? state.reason
-                    : state.kind === 'failed' ? t('newSession.folder.addFolder') : undefined}
-                accessibilityActions={accessibilityActions}
-                onAccessibilityAction={removable ? handleAccessibilityAction : undefined}
-                disabled={disabled}
-                onPress={props.onPress}
-                onKeyDown={handleKeyDown}
-                onFocusChange={handleChipFocusChange}
-                hitReach={railReach}
-                style={({ pressed, focused }) => [
-                    props.chipStyle(pressed),
-                    SHRINK_STYLE,
-                    focusRingStyle({ focused, color: theme.colors.border.focus }),
-                ]}
-            >
-                <Animated.View key={labelState.kind} entering={labelEntering} style={[ROW_STYLE, SHRINK_STYLE, { gap: 6 }]}>
-                    <Animated.View style={folderGlyphStyle}>
-                        <Icon name={glyph} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={foreground} style={AGENT_INPUT_CHIP_ICON_STYLE} />
-                    </Animated.View>
-                    {/* The folder stays label-visible even in icon-only chip density. */}
-                    {labelText !== null ? (
-                        <Text
-                            numberOfLines={1}
-                            ellipsizeMode={isPathLabel ? 'head' : labelState.kind === 'project_folder' ? 'tail' : 'middle'}
-                            style={[
-                                props.textStyle,
-                                SHRINK_STYLE,
-                                disabled ? { color: foreground } : null,
-                                webStartEllipsis ? WEB_START_ELLIPSIS_CONTAINER_TEXT_STYLE : null,
-                            ]}
-                        >
-                            {webStartEllipsis ? <Text style={WEB_START_ELLIPSIS_CONTENT_TEXT_STYLE}>{labelText}</Text> : labelText}
-                        </Text>
-                    ) : (
-                        <View aria-hidden={true} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-                            <HappierSkeletonBlock
-                                color={theme.colors.surface.skeleton}
-                                width={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.width}
-                                height={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.height}
-                                radius={AGENT_INPUT_FOLDER_CHIP_RESOLVING_SIZE.height / 2}
-                                reducedMotion={reducedMotion}
-                            />
-                        </View>
-                    )}
-                </Animated.View>
-            </HappierPressable>
+            {folderName === undefined ? chip : <Tooltip label={labelText ?? ''} focusable={false} style={SHRINK_STYLE}>{chip}</Tooltip>}
             {offersRemove ? (
                 <FolderChipRemoveButton
                     visible={showRemove}
