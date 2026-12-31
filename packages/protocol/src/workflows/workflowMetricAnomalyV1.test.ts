@@ -252,6 +252,7 @@ test('a later cooldown or recovery reading leads the notice from one look', () =
   ] as const) {
     const result = foldWorkflowMetricAlertObservations(read(count, firstLook.state), firstLook.state);
     assert.equal(result.kind, 'deliver');
+    assert.deepEqual('crossings' in result ? result.crossings : undefined, [2 * day]);
     assert.deepEqual(result.latestReading, { kind, value, periodFrom: (count - 1) * day, periodTo: count * day });
     assert.deepEqual(result.earlierReadings.map(reading => reading.value), earlier);
   }

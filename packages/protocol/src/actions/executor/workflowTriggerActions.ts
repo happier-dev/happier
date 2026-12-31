@@ -1,5 +1,6 @@
 import { subtractUsageMoney, usageMoneyFromDecimalText } from '../../usage/usageMoney.js';
 import type { WorkSpendingLimitV1 } from '../../usage/workSpendingLimitV1.js';
+import { isHomeViewCheckReachedEventV1 } from '../../dataViews/homeViewCheckV1.js';
 import { isPluginAutomationActionSubjectV1, readPluginAutomationSubjectV1 } from '../../automations/automationPluginSubjectV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { SESSION_WORK_STATE_GET_ACTION_ID_V1 } from '../actionIds.js';
@@ -70,9 +71,10 @@ import {
   summarizeWorkflowTriggerRowsV1,
   isWorkflowTriggerUnavailableAccountSourceV1, readWorkflowTriggerSubjectProjectV1,
   SessionInitialTriggerV1Schema, type SessionInitialTriggerV1, type SessionInitialTriggerDefinitionV1,
+  supportsStandaloneWorkflowSpendingLimitV1,
 } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { SessionInitialTriggerAdmissionV1Schema, type SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
-import { isAccountSessionLifecycleTriggerV1, AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema, type AutomationScheduleTriggerInput, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
+import { isAccountSessionLifecycleTriggerV1, AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema, type AutomationScheduleTriggerInput, type AutomationPluginEventDefinitionTrigger, type AutomationTriggerDefinition, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
 import { ActionIdSchema } from '../actionIds.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
@@ -1027,7 +1029,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return declaration ? [declaration] : [];
     });
   };
-  const readPluginEventDeclaration = async (trigger: Pick<Extract<AutomationTriggerDefinition, { kind: 'pluginEvent' }>, 'eventRef' | 'observationTransport'>) =>
+  const readPluginEventDeclaration = async (trigger: Pick<AutomationPluginEventDefinitionTrigger, 'eventRef' | 'observationTransport'>) =>
     await readTriggerEventDeclarations([{ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport }]);
   /** Where strangers write the text, somebody says once how the trigger's Runs act; nothing decides it for them. */
   const requireStrangerChoice = async (trigger: AutomationTriggerDefinition | undefined) => {
@@ -1060,7 +1062,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (trigger.kind === 'action' && 'phase' in trigger) return [createWorkflowActionTriggerEventDeclarationV1(trigger.phase)];
       const attention = readWorkflowSessionAttentionEventDeclarationV1(trigger);
       if (attention) return [attention];
-      if (trigger.kind !== 'pluginEvent') return [];
+      if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) return [];
       return 'observationTransport' in trigger
         ? [{ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport }]
         : [{ event: trigger.eventRef, payloadSchema: trigger.payloadSchema ?? null }];
@@ -1773,7 +1775,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         triggers.push(occurrence?.runState !== undefined && occurrence.triggerRevision === trigger.revision
           && occurrence.scheduledFor === trigger.schedule.scheduledAt
           ? { ...trigger, spentOnceRun: { runState: occurrence.runState, startedAt: occurrence.startedAt } } : trigger);
-      } else if (trigger.kind === 'pluginEvent') {
+      } else if (trigger.kind === 'pluginEvent' && !isHomeViewCheckReachedEventV1(trigger.eventRef)) {
         try {
           if (!deps.openPluginEventTrigger) refuse('source_unavailable');
           const definition = options?.openedEvent?.triggerId === trigger.id
@@ -2928,8 +2930,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       }
       const { target: nextTarget, project: nextProject, cloudDataView: _cloudDataView, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, spendingLimit, ...contextPatch } = patch;
       const previousTrigger = row.triggers.find(item => item.id === input.triggerId);
-      if (spendingLimit !== undefined && (row.scopeSessionId != null || scope || previousTrigger?.kind !== 'schedule'
-        || (trigger && trigger.kind !== 'schedule') || row.executionPlacement === 'cloud')) {
+      if (spendingLimit !== undefined && (row.scopeSessionId != null || scope || !previousTrigger
+        || !supportsStandaloneWorkflowSpendingLimitV1(previousTrigger)
+        || (trigger && !supportsStandaloneWorkflowSpendingLimitV1(trigger)) || row.executionPlacement === 'cloud')) {
         refuse('invalid_input');
       }
       const limitChanged = spendingLimit !== undefined && previousTrigger !== undefined
@@ -3049,7 +3052,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const triggers = retainedTriggers(row).map((item, index) => {
         if (item.triggerId === input.triggerId) return { ...item,
           ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }),
-          ...(limitChanged ? { clearSpendingLimitPause: true as const } : {}) };
+          ...(limitChanged && previousTrigger?.kind === 'schedule' ? { clearSpendingLimitPause: true as const } : {}) };
         if (enablingDisabledSet && row.triggers[index]?.enabled) {
           disabledSiblings.add(item.triggerId);
           return { ...item, enabled: false };

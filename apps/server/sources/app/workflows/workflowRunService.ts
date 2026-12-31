@@ -91,7 +91,7 @@ import { AUTOMATION_RUN_RELEASED_STATES, AUTOMATION_RUN_TERMINAL_STATES, isRelea
 import { readAutomationRunsWithoutMachineInTx } from "@/app/automations/automationRunMachineLoss";
 import { setRunWaitForPresetComputerInTx } from "@/app/automations/automationRunClaimEligibility";
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
-import { automationRunCauseSelect, automationRunWithoutExecutionWhere, isManualObservationComparison, latestObservedManualRunQuery, latestObservedTriggerRunQuery, MANUAL_OBSERVATION_COMPARISON_PENDING, manualObservationReservationKeys, releasedObservationReservationKey } from "@/app/automations/automationPersistenceSelect";
+import { automationRunCauseSelect, automationRunWithoutExecutionWhere, standaloneWorkflowSpendingCauseWhere, isManualObservationComparison, latestObservedManualRunQuery, latestObservedTriggerRunQuery, MANUAL_OBSERVATION_COMPARISON_PENDING, manualObservationReservationKeys, releasedObservationReservationKey } from "@/app/automations/automationPersistenceSelect";
 import { decodeAutomationRunCause, isAutomationCauseRow } from "@/app/automations/automationRunCauseCodec";
 import { automationRunCancellationSelect, cancelAutomationRunRowTx } from "@/app/automations/automationRunCancellation";
 import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudClaimService";
@@ -4227,7 +4227,7 @@ export async function readWorkflowScheduleSpendingUsage(claim: WorkflowPaidWorkC
                 ...automationRunWithoutExecutionWhere, id: claim.runId, accountId: claim.accountId,
                 state: "claimed", claimedByMachineId: claim.machineId, attempt: claim.parentAttempt,
                 leaseExpiresAt: workerLeaseActiveWhere(new Date()),
-                originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule",
+                originKind: "automation", AND: [...automationRunWithoutExecutionWhere.AND, standaloneWorkflowSpendingCauseWhere],
                 assignments: { some: { machineId: claim.machineId, admittedMachineInstallationId: claim.installationId } },
             },
             select: { automationId: true, triggerId: true },
@@ -4239,7 +4239,7 @@ export async function readWorkflowScheduleSpendingUsage(claim: WorkflowPaidWorkC
         const runs = await tx.automationRun.findMany({
             where: {
                 accountId: claim.accountId, automationId: run.automationId, triggerId: run.triggerId,
-                originKind: "automation", causeKind: "trigger", causeTriggerKind: "schedule",
+                originKind: "automation", AND: [standaloneWorkflowSpendingCauseWhere],
                 createdAt: { lt: end },
                 OR: [
                     { createdAt: { gte: start } },

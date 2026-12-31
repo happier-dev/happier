@@ -4,12 +4,13 @@ import { validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1 } from '
 import { normalizeAutomationTemplateEnvelopeStoredRead } from '@happier-dev/protocol/automations/automationTemplateEnvelope';
 import { parseAutomationRunExecutionRecipeV1, readPublicHomeMonitorEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+import { isHomeViewCheckTrigger } from './homeViewCheckTrigger';
 
 /** Physical-row adapter for the canonical private-definition discriminator. */
 export function automationTriggerHasPrivateDefinition(row: Readonly<{
     kind: string; consentForAutomationId?: string | null; eventPluginId?: string | null; eventLocalId?: string | null;
 }>): boolean {
-    return !isHomeMonitorTrigger(row) && automationTriggerHasPrivateDefinitionV1({ kind: row.kind,
+    return !isHomeMonitorTrigger(row) && !isHomeViewCheckTrigger(row) && automationTriggerHasPrivateDefinitionV1({ kind: row.kind,
         ...(row.consentForAutomationId == null ? {} : { consentFor: row.consentForAutomationId }) });
 }
 

@@ -3,6 +3,7 @@ import type { AutomationTriggerId } from '../../automations/automationTriggerIde
 import * as z from '../../zodRuntimePolicy.js';
 import { automationCreateHeaderMatches, AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepLabel.js';
+import { isHomeViewCheckReachedEventV1 } from '../../dataViews/homeViewCheckV1.js';
 import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
@@ -157,7 +158,7 @@ async function openRetainedAccountDefinition<T>(readHistory: ReadRetainedAccount
 }
 
 function bindSavedHealthTransitionHome<T extends AutomationTriggerDefinition>(trigger: T): T {
-  if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger || !trigger.subject
+  if (trigger.kind !== 'pluginEvent' || !('sourceInstanceId' in trigger) || !trigger.subject
     || !isMachineHealthCheckEventSourceV1(trigger)) return trigger;
   const selected = SavedHealthTransitionSourceV1Schema.safeParse(trigger.sourceConfig);
   if (!selected.success || selected.data.serverId === trigger.subject.serverId) return trigger;
@@ -230,7 +231,7 @@ export function projectWorkflowRequesterScopeTargets(row: Pick<AutomationDefinit
     if (definition.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(definition)) return [];
     if ('observationTransport' in definition) {
       const transport = definition.observationTransport;
-      return transport.kind === 'checkpointedPull'
+      return transport.kind === 'checkpointedPull' && 'watcherMaterializationRef' in transport
         ? [{ scopeId: id, machineId: transport.watcherMaterializationRef.machineId, automationId: row.id }] : [];
     }
     const watcher = definition.observation.kind === 'checkpointedPull' ? definition.observation.watcher : null;
@@ -729,7 +730,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     trigger.observation.kind === 'durablePush' ? null : trigger.observation.watcher;
   const requestedEvent = (automationId: string, triggerId: string, revision: number,
     trigger: AutomationTriggerDefinitionInput, current: AvailableAutomationAccountEncryptionV1): ConfiguredEvent | null => {
-    if (trigger.kind !== 'pluginEvent') return null;
+    if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) return null;
     const definition = 'triggerDefinitionEnvelope' in trigger
       ? openEvent(eventBinding(automationId, triggerId, revision, trigger.eventRef, trigger.sourceSelectorId),
           trigger.triggerDefinitionEnvelope, current)
@@ -755,7 +756,8 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     if (!candidates.length) return;
     // The Home worker retains server-placed monitor state outside the Account Event definition format.
     const matchesRetainedSource = (trigger: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>) =>
-      !isHomeMonitorEventSourceV1(trigger) && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef));
+      !isHomeMonitorEventSourceV1(trigger) && !isHomeViewCheckReachedEventV1(trigger.eventRef)
+      && candidates.some(candidate => sameSourcePlugin(candidate.eventRef, trigger.eventRef));
     const retained: ConfiguredEvent[] = [];
     let reusable: AutomationDefinitionDetail | undefined;
     let cursor: string | undefined;
@@ -863,7 +865,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     trigger: AutomationTriggerDefinitionInput, current: AdmittedAutomationAccountEncryptionV1,
     previous?: ReturnType<typeof readAccountStoredPluginEventTriggerV1>,
     deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): AutomationTriggerDefinitionInput => {
-    if (trigger.kind !== 'pluginEvent') return trigger;
+    if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) return trigger;
     if ('triggerDefinitionEnvelope' in trigger) {
       openEvent(eventBinding(automationId, triggerId, triggerRevision, trigger.eventRef, trigger.sourceSelectorId),
         trigger.triggerDefinitionEnvelope, current);
@@ -883,7 +885,7 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
   const prepareObservationTrigger = (automationId: string, triggerId: string, triggerRevision: number,
     trigger: AutomationTriggerDefinitionInput, display: AutomationDefinitionDisplayV1,
     current: AdmittedAutomationAccountEncryptionV1): AutomationTriggerDefinitionInput => {
-    if (trigger.kind !== 'pluginEvent') unavailable('invalid_input');
+    if (trigger.kind !== 'pluginEvent' || 'homeViewCheck' in trigger) unavailable('invalid_input');
     const eventRef = isMachineHealthCheckEventSourceV1(trigger) ? HEALTH_CHECK_EVENT_REFS_V1.status : trigger.eventRef;
     if (!('triggerDefinitionEnvelope' in trigger)) {
       return AutomationPluginEventDefinitionTriggerInputSchema.parse({ ...trigger, eventRef, automationDisplay: display });
@@ -1002,7 +1004,7 @@ if (trigger.kind === 'sessionLifecycle') {
   const isPrivateTrigger = automationTriggerHasPrivateDefinitionV1;
   // The Home reads and writes its own check, so an edit beside it neither opens nor reseals it.
   const isAccountEvent = (trigger: AutomationDefinitionDetail['triggers'][number]) =>
-    trigger.kind === 'pluginEvent' && !isHomeMonitorEventSourceV1(trigger);
+    trigger.kind === 'pluginEvent' && !isHomeMonitorEventSourceV1(trigger) && !isHomeViewCheckReachedEventV1(trigger.eventRef);
   const privateTriggerMatches = async (row: AutomationDefinitionDetail, retained: AutomationDefinitionDetail['triggers'][number],
     requested: AutomationTriggerDefinitionInput, current: AvailableAutomationAccountEncryptionV1,
     deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): Promise<boolean> => {
@@ -1026,7 +1028,7 @@ if (trigger.kind === 'sessionLifecycle') {
         && pluginJsonValuesEqual((await storedPullRequest(row, retained.id, current)).definition,
         projectAutomationPullRequestTriggerDefinitionV1(requested));
     }
-    if (requested.kind !== 'pluginEvent' || retained.kind !== 'pluginEvent'
+    if (requested.kind !== 'pluginEvent' || 'homeViewCheck' in requested || retained.kind !== 'pluginEvent'
       || !pluginJsonValuesEqual(retained.eventRef, requested.eventRef)
       || retained.sourceContractVersion !== requested.sourceContractVersion
       || retained.observation.kind !== requested.observationTransport.kind) return false;
@@ -1243,9 +1245,9 @@ if (trigger.kind === 'sessionLifecycle') {
         const environment = input.observationOnly?.deploymentEnvironment;
         const requested = triggers.length === 1 ? triggers[0]!.trigger : undefined;
         const savedHealthCheck = input.observationOnly !== undefined && requested?.kind === 'pluginEvent'
-          && !('triggerDefinitionEnvelope' in requested) && isMachineHealthCheckEventSourceV1(requested)
+          && 'sourceInstanceId' in requested && isMachineHealthCheckEventSourceV1(requested)
           && HealthCheckSourceConfigV1Schema.safeParse(requested.sourceConfig).success;
-        const reuse = current && environment && requested?.kind === 'pluginEvent' && !('triggerDefinitionEnvelope' in requested)
+        const reuse = current && environment && requested?.kind === 'pluginEvent' && 'sourceInstanceId' in requested
           ? (row: AutomationDefinitionDetail, definition: Pick<ConfiguredEvent, 'sourceInstanceId' | 'sourceConfig'>) => {
             const trigger = row.triggers[0];
             if (!pluginJsonValuesEqual(row.observationOnly?.deploymentEnvironment, environment)
@@ -1419,7 +1421,8 @@ if (trigger.kind === 'sessionLifecycle') {
               ...(item.managedGithubRepositoryId === undefined ? {} : { managedGithubRepositoryId: item.managedGithubRepositoryId }) };
           }
           if (requested !== undefined) {
-            const previous = retained.kind === 'pluginEvent' ? await storedEvent(row, item.triggerId, current) : undefined;
+            const previous = retained.kind === 'pluginEvent' && !isHomeViewCheckReachedEventV1(retained.eventRef)
+              ? await storedEvent(row, item.triggerId, current) : undefined;
             const { enabled: _enabled, ...trigger } = await preparePrivateTrigger(automationId, item.triggerId, item.expectedRevision + 1,
               requested, current, previous, row.workflowDefinitionId, deploymentPreview);
             return { ...item, trigger: AutomationTriggerDefinitionSchema.parse(trigger) };

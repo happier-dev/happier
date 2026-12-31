@@ -25,7 +25,7 @@ import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/bro
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { z } from 'zod';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -66,6 +66,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { decryptString } from '@/modules/encrypt';
 import { inTx } from '@/storage/inTx';
 import { logger } from '@/utils/logging/log';
 import { db } from '@/storage/db';
@@ -121,6 +122,7 @@ it.each([
     ['tells a plain Account about a crossing and recovery without a chat', 'plain', false, true, undefined],
     ['tells an E2EE Account about a crossing and recovery without a chat', 'e2ee', false, true, undefined],
     ['settles a full Inbox without a Channel and retries on a later look', 'plain', false, true, 'inboxOnly'],
+    ['drops plain crossing facts and curve from an owed notice after encryption turns on', 'plain', false, true, 'encryptionSwitch'],
     ['settles a full Inbox when the Channel delivered the alert', 'plain', false, false, 'withChannel'],
     ['pauses a private Home check until tomorrow and resumes with the same approval', 'e2ee', false, true, undefined, true],
     ['opens Home check History for a plain Account', 'plain', false, false, undefined, false, true],
@@ -342,11 +344,11 @@ it.each([
             return () => db.artifact.delete({ where: { id: filler.id } });
         }
         const phoneAlerts = () => push.mock.calls.flatMap(([batch]) => batch).filter(message => message.body);
-        async function openNotice(notice: Awaited<ReturnType<typeof inbox>>[number]) {
+        async function openNotice(notice: Awaited<ReturnType<typeof inbox>>[number], mode = encryptionMode) {
             const read = await readArtifactForCaller({ actorAccountId: accountId, artifactId: notice.id });
             if (!read.ok) throw new Error(read.error);
             const bytes = read.artifact;
-            if (encryptionMode === 'plain') {
+            if (mode === 'plain') {
                 return { header: decodePlainArtifactStoredContent(encodeBase64(bytes.header)),
                     body: decodePlainArtifactStoredContent(encodeBase64(bytes.body)) };
             }
@@ -978,6 +980,47 @@ it.each([
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
             }
             const fellAt = analyticsStartsAt + (inboxOnly ? hourMs : analyticsCadence);
+            if (fullInbox === 'encryptionSwitch') {
+                const freeBudget = await fillInboxBudget();
+                async function readOwedNotices(runId: string) {
+                    const event = await db.automationRunEvent.findFirstOrThrow({
+                        where: { runId, type: hostedAlertObservationEvent },
+                    });
+                    const { sealedInboxOwed } = z.object({ sealedInboxOwed: z.string() }).parse(event.payload);
+                    return z.object({ notices: z.array(z.unknown()) }).parse(JSON.parse(decryptString(
+                        ['storage', 'dataViews', accountId, 'alert-observation', runId], decodeBase64(sealedInboxOwed),
+                    ))).notices;
+                }
+                const refused = await runDue(analyticsAutomation, fellAt, 'failed');
+                expect(refused.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                expect(await readOwedNotices(refused.id)).toEqual([expect.objectContaining({
+                    kind: 'deliver', time: fellAt, facts: [expect.objectContaining({ value: observedValue, limit })],
+                    metricCurve: expect.anything(),
+                })]);
+                expect(await inbox()).toHaveLength(0);
+                expect(phoneAlerts()).toHaveLength(0);
+
+                // Exercise notice publication after the switch. Account migration is covered separately.
+                await db.account.update({ where: { id: accountId }, data: { encryptionMode: 'e2ee', encryptionModeUpdatedAt: new Date() } });
+                await enrollE2eeFixtureAccount(accountId, recoverySecret);
+                const stillOwed = await runDue(analyticsAutomation, fellAt + analyticsCadence, 'failed');
+                expect(stillOwed.errorCode).toBe('hosted_data_view_alert_inbox_not_delivered');
+                await freeBudget();
+                await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
+                const opened = await Promise.all((await inbox()).map(notice => openNotice(notice, 'e2ee')));
+                const crossing = opened.map(notice => ({ header: notice.header, body: readNoticeBody(notice.body) }))
+                    .filter(notice => notice.body.type === 'blocked');
+                expect(crossing).toHaveLength(1);
+                expect(crossing[0]!.header).toMatchObject({ title: 'Your alert was reached' });
+                expect(crossing[0]!.body).not.toHaveProperty('body');
+                expect(crossing[0]!.body).not.toHaveProperty('metricCurve');
+                expect(phoneAlerts().filter(message => message.body === 'Your alert was reached.')).toEqual([
+                    expect.objectContaining({ to: pushToken, title: 'Happier' }),
+                ]);
+                expect(JSON.stringify(phoneAlerts())).not.toContain(String(observedValue));
+                expect(await readOwedNotices(stillOwed.id)).toEqual([{ kind: 'deliver', time: fellAt }]);
+                return;
+            }
             if (fullInbox === 'inboxOnly') {
                 const freeBudget = await fillInboxBudget();
                 const refused = await runDue(analyticsAutomation, fellAt, 'failed');
@@ -986,9 +1029,7 @@ it.each([
                 await freeBudget();
                 const retried = await runDue(analyticsAutomation, fellAt + analyticsCadence, 'succeeded');
                 expect(retried.errorCode).toBeNull();
-                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
-                    ok: true, result: { decision: 'deliver', observation: { lastObservedPeriodTo: fellAt } },
-                });
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'skip' } });
                 expect(await inbox()).toHaveLength(1);
                 await runDue(analyticsAutomation, fellAt + hourMs, 'succeeded');
                 expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({
@@ -1611,6 +1652,7 @@ it.each([
                     observation: { lastDeliveredAt: expect.any(Number) },
                 } });
                 expect(outgoingAlerts).toHaveLength(1);
+                expect(await inbox()).toHaveLength(inboxBefore.length + 1);
                 return;
             }
             const phoneBeforeTelegram = phoneAlerts().length;
@@ -1739,6 +1781,7 @@ it.each([
                     reading: expect.anything(),
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
                         conditionFingerprint: expect.any(String) },
+                    ...(decision === 'deliver' ? { crossings: [due] } : {}),
                     ...(decision === 'deliver' && encryptionMode === 'plain'
                         ? { facts: [{ value: 2, limit: 10, direction: 'below', periodStart: due - hour, periodEnd: due }] }
                         : {}),

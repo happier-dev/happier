@@ -1,3 +1,4 @@
+import { isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1 } from '../dataViews/homeViewCheckV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { hmac } from '@noble/hashes/hmac.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
@@ -147,7 +148,8 @@ export const AutomationPluginEventOccurrenceEvidenceV1Schema = lazyZodSchema(() 
   occurrenceId: OCCURRENCE_ID_SCHEMA,
   occurredAt: AutomationOccurredAtV1Schema,
   payload: asProtocolZod(AutomationEventPayloadV1Schema),
-}));
+}).check(z.refine((evidence) => !isHomeViewCheckReachedEventV1(evidence.eventRef)
+  || isPublicHomeViewCheckReachedEvidenceV1(evidence))));
 export type AutomationPluginEventOccurrenceEvidenceV1 = z.infer<
   typeof AutomationPluginEventOccurrenceEvidenceV1Schema
 >;

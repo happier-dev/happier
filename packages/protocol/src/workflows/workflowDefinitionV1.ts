@@ -376,6 +376,8 @@ export const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.st
 }));
 
 const WorkflowAcceptedSnapshotAutomationV1Schema = lazyZodSchema(() => z.strictObject({
+  /** The pinned View read admitted by the Computer and reused when the Run resumes. */
+  homeViewCheckCurrentValue: z.optional(z.number()),
   checkNow: z.optional(WorkflowSeriesConditionV1Schema),
   subject: z.optional(asProtocolZod(TriageEntryRefV1Schema)),
   ...workflowMaterializationFields(),

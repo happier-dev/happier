@@ -1,3 +1,4 @@
+import { HomeViewCheckLocatorV1Schema, HomeViewCheckReachedEventRefV1Schema } from '../dataViews/homeViewCheckV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { Sep3415ManagedWebhookSourceInstanceIdV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '../mcp/protocol2026V1.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
@@ -275,6 +276,22 @@ export type AutomationPluginEventEncryptedDefinitionTrigger = z.infer<
   typeof AutomationPluginEventEncryptedDefinitionTriggerSchema
 >;
 
+export const AutomationHomeViewCheckDefinitionTriggerSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('pluginEvent'),
+  eventRef: HomeViewCheckReachedEventRefV1Schema,
+  sourceSelectorId: AutomationSourceSelectorIdV1Schema,
+  sourceContractVersion: z.literal(1),
+  observationTransport: z.strictObject({ kind: z.literal('checkpointedPull') }),
+  homeViewCheck: HomeViewCheckLocatorV1Schema,
+}));
+export type AutomationHomeViewCheckDefinitionTrigger = z.infer<typeof AutomationHomeViewCheckDefinitionTriggerSchema>;
+
+export const AutomationHomeViewCheckDefinitionTriggerInputSchema = lazyZodSchema(() => z.strictObject({
+  ...AutomationHomeViewCheckDefinitionTriggerSchema.shape,
+  enabled: z.boolean(),
+}));
+export type AutomationHomeViewCheckDefinitionTriggerInput = z.infer<typeof AutomationHomeViewCheckDefinitionTriggerInputSchema>;
+
 export const AutomationPluginEventDefinitionTriggerInputSchema =
   lazyZodSchema(() => z.union([
     (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPluginEventDefinitionTriggerSchema, { enabled: z.boolean() })),
@@ -288,6 +305,7 @@ export const AutomationTriggerDefinitionSchema = lazyZodSchema(() => z.union([
   AutomationScheduleTriggerSchema,
   AutomationPluginEventDefinitionTriggerSchema,
   AutomationPluginEventEncryptedDefinitionTriggerSchema,
+  AutomationHomeViewCheckDefinitionTriggerSchema,
   AutomationSessionLifecycleTriggerSchema,
   AutomationSessionLifecycleEncryptedTriggerSchema,
   AutomationRunLifecycleTriggerSchema,
@@ -302,6 +320,7 @@ export type AutomationTriggerDefinition = z.infer<typeof AutomationTriggerDefini
 export const AutomationTriggerDefinitionInputSchema = lazyZodSchema(() => z.union([
   AutomationScheduleTriggerInputSchema,
   AutomationPluginEventDefinitionTriggerInputSchema,
+  AutomationHomeViewCheckDefinitionTriggerInputSchema,
   AutomationSessionLifecycleTriggerInputSchema,
   AutomationRunLifecycleTriggerInputSchema,
   AutomationPullRequestTriggerInputSchema,

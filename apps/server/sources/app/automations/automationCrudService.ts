@@ -137,6 +137,8 @@ import { StoredCloudMediaHandoffsSchema, type StoredCloudMediaHandoff } from './
 import { invalidateCloudAutomationRunsInTx } from './automationCloudClaimService';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { homeViewCheckStartsSubjectKind, homeViewCheckSubjectKey, homeViewCheckSubjectKind, isHomeViewCheckTrigger, readStoredHomeViewCheckTrigger, StoredHomeViewCheckTriggerSchema } from './homeViewCheckTrigger';
 import { validateConvertedExistingSessionAutomationTargetTx, validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
 import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness, fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
 import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -932,7 +934,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
  * every writer sets the whole group here rather than patching one arm.
  */
 async function resolveAutomationDurablePushServerIdentityId(
-    input: Pick<AutomationPluginEventWriteInput, "observationTransport"> | null | undefined,
+    input: Pick<Extract<AutomationTriggerDefinitionInput, { kind: "pluginEvent" }>, "observationTransport"> | null | undefined,
 ): Promise<string | null> {
     return input?.observationTransport.kind === "durablePush"
         ? await getOrCreateServerIdentityId()
@@ -1160,6 +1162,12 @@ function automationTriggerInputMatches(params: Readonly<{
         } catch { return false; }
     }
     if (requested.trigger.kind !== "pluginEvent") return false;
+    if ("homeViewCheck" in requested.trigger) {
+        const stored = readStoredHomeViewCheckTrigger(existing.definitionEnvelope);
+        return isHomeViewCheckTrigger(existing) && stored !== null
+            && existing.sourceSelectorId === requested.trigger.sourceSelectorId
+            && pluginJsonValuesEqual(stored.homeViewCheck, requested.trigger.homeViewCheck);
+    }
     if (
         existing.eventPluginId !== requested.trigger.eventRef.pluginId
         || existing.eventLocalId !== requested.trigger.eventRef.localId
@@ -2616,8 +2624,8 @@ function assertAutomationRunStoredContentForAccountMode(params: Readonly<{
             );
         }
         let evidenceMode = params.mode;
-        if (cause.kind === "trigger" && isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
-            && params.row.triggerEvidenceEnvelope !== null) {
+        if (cause.kind === "trigger" && (isHomeMonitorTransitionEventV1(cause.evidence.eventRef)
+            || isHomeViewCheckReachedEventV1(cause.evidence.eventRef)) && params.row.triggerEvidenceEnvelope !== null) {
             const retained = validateAutomationStoredContentEnvelopeOuterForMode({
                 raw: params.row.triggerEvidenceEnvelope,
                 mode: "plain",
@@ -3086,6 +3094,12 @@ function assertAutomationDefinitionStoredContentForAccountMode(params: Readonly<
     for (const trigger of params.row.triggers) {
         if (isHomeMonitorTrigger(trigger)) {
             if (!readStoredHomeMonitor(trigger.definitionEnvelope)) throw new AutomationValidationError("Home monitor definition is invalid");
+            continue;
+        }
+        if (isHomeViewCheckTrigger(trigger)) {
+            if (!readStoredHomeViewCheckTrigger(trigger.definitionEnvelope)) {
+                throw new AutomationStoredContentReadError("contentInvalid");
+            }
             continue;
         }
         if (automationTriggerHasPrivateDefinition(trigger) && !automationTriggerHasAccountDefinition(trigger)) continue;
@@ -4406,6 +4420,13 @@ async function validateRetainedSessionLifecycleTriggerTargetTx(
     });
 }
 
+async function readHomeViewCheckStartsWriteInTx(tx: Tx, accountId: string) {
+    const account = await tx.account.findUniqueOrThrow({
+        where: { id: accountId }, select: { encryptionModeUpdatedAt: true },
+    });
+    return { subjectKind: homeViewCheckStartsSubjectKind, subjectKey: String(account.encryptionModeUpdatedAt.getTime()) };
+}
+
 function assertAutomationTriggerKindsForDefinition(
     definition: Pick<AutomationListItem, "templateCiphertext" | "cloudDataViewId" | "workflowDefinitionId">,
     triggers: readonly (AutomationTriggerDefinitionInput | AutomationTriggerDefinition | AutomationTriggerItem | undefined)[],
@@ -4618,6 +4639,41 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
 
     if (params.input.kind !== "pluginEvent") {
         throw new AutomationValidationError("Unsupported Automation trigger kind");
+    }
+    if ("homeViewCheck" in params.input) {
+        const { homeViewCheck, eventRef, sourceSelectorId, sourceContractVersion } = params.input;
+        if (!params.automation.workflowDefinitionId || params.automation.cloudDataViewId !== null
+            || parseAutomationStoredWorkflowDefinitionRecipeV2(params.automation.templateCiphertext).kind !== "available") {
+            throw new AutomationValidationError("A Home check trigger requires a saved Workflow");
+        }
+        const check = await params.tx.automationTrigger.findFirst({
+            where: { id: homeViewCheck.triggerId, automationId: homeViewCheck.automationId, kind: "schedule",
+                enabled: true, deletedAt: null, automation: {
+                    accountId: params.accountId, enabled: true, deletedAt: null, cloudJobKind: "data_view_run",
+                    cloudDataViewRevision: homeViewCheck.viewRevision,
+                } },
+            select: { automation: { select: { cloudDataViewId: true, templateCiphertext: true } } },
+        });
+        const hostedViewId = check?.automation.cloudDataViewId;
+        if (!check || !hostedViewId
+            || !parseAutomationObservationOnlyDefinitionV1(check.automation.templateCiphertext)?.brokerDelivery) {
+            throw new AutomationValidationError("The saved Home check is unavailable");
+        }
+        const view = await params.tx.dataView.findFirst({
+            where: { id: hostedViewId, accountId: params.accountId, viewArtifactId: homeViewCheck.viewId,
+                revision: homeViewCheck.viewRevision, sourceKind: "broker_delivery", invalidatedAt: null },
+            select: { id: true },
+        });
+        if (!view) throw new AutomationValidationError("The saved Home check View revision is unavailable");
+        return { isEvent: false, data: { ...common, kind: "pluginEvent",
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceSelectorId, sourceContractVersion,
+            observationTransport: "checkpointedPull", subjectKind: homeViewCheckSubjectKind,
+            subjectKey: homeViewCheckSubjectKey(homeViewCheck),
+            definitionEnvelope: JSON.stringify(StoredHomeViewCheckTriggerSchema.parse({ homeViewCheck })),
+        } };
+    }
+    if (isHomeViewCheckReachedEventV1(params.input.eventRef)) {
+        throw new AutomationValidationError("A Home check trigger requires its saved source");
     }
     const observationEnvironment = parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment;
     let allowSharedEnvironmentWatcher = false;
@@ -5515,6 +5571,8 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
     let hasCreatedScheduleCursor = false;
     const createdTriggers: AutomationTriggerItem[] = [];
     const signedStart = readBrokerSignedIntervalStart(armedWorkflowGrant);
+    const homeCheckStarts = brokerDelivery && currentUpsert?.observationOnly?.brokerDeliveryReview && created.enabled
+        ? await readHomeViewCheckStartsWriteInTx(tx, params.accountId) : undefined;
     for (const { triggerId, trigger: input, intervalStartsAt: reviewedStart } of triggerInputs) {
         const intervalStartsAt = signedStart?.triggerId === triggerId && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === 0)
             && input.kind === "schedule" && input.schedule.kind === "interval" ? signedStart.startsAt : reviewedStart;
@@ -5539,6 +5597,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                 automationId: created.id,
                 revision: 0,
                 ...normalized.data,
+                ...(input.kind === "schedule" && input.enabled ? homeCheckStarts : undefined),
                 ...(intervalStartsAt === undefined ? {} : { nextRunAt: new Date(intervalStartsAt) }),
             },
             select: automationTriggerSelect,
@@ -6592,6 +6651,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 )?.existingSessionId }
                 : {}),
         });
+        const homeCheckStarts = cloudDataView && params.input.observationOnly?.brokerDelivery
+            && params.input.observationOnly.brokerDeliveryReview && params.input.enabled
+            ? await readHomeViewCheckStartsWriteInTx(tx, params.accountId) : undefined;
         const changedTriggerIds = new Set<string>();
         for (const item of params.input.triggers) {
             if (item.kind === "new") {
@@ -6617,7 +6679,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 if (reviewedDataView) assertReviewedHostedDataViewStart(item.trigger.schedule, item.intervalStartsAt, new Date());
             }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
-            if (!unchanged) changedTriggerIds.add(item.triggerId);
+            if (!unchanged || (homeCheckStarts && item.trigger?.kind === "schedule" && (item.enabled ?? trigger.enabled))) {
+                changedTriggerIds.add(item.triggerId);
+            }
 
             // A changed definition or re-arm checks the target during registration.
             if (unchanged || (!item.trigger && (trigger.enabled || item.enabled !== true))) {
@@ -6787,6 +6851,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                         automationId: existing.id,
                         revision: 0,
                         ...normalized.data,
+                        ...(item.trigger.kind === "schedule" && item.trigger.enabled ? homeCheckStarts : undefined),
                     },
                 });
                 if (normalized.isEvent) eventProjectionChanged ||= params.input.enabled && item.trigger.enabled;
@@ -6814,7 +6879,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     now,
                     existing: trigger,
                 });
-                data = { ...normalized.data, revision: nextRevision, updatedAt: now };
+                data = { ...normalized.data, revision: nextRevision, updatedAt: now,
+                    ...(item.trigger.kind === "schedule" && nextEnabled ? homeCheckStarts : undefined) };
                 if (intervalStartsAt !== undefined) {
                     const startsAt = new Date(intervalStartsAt);
                     const policyEnvelope = normalized.data.schedulePolicyEnvelope;
@@ -6843,7 +6909,9 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     enabled: nextEnabled,
                     revision: nextRevision,
                     updatedAt: now,
-                    ...(!nextEnabled ? { nextRunAt: null } : {}),
+                    ...(!nextEnabled ? { nextRunAt: null,
+                        ...(trigger.kind === "schedule" && trigger.subjectKind === homeViewCheckStartsSubjectKind
+                            ? { subjectKind: null, subjectKey: null } : {}) } : {}),
                 };
                 if (trigger.kind === "sessionLifecycle" && !trigger.enabled && nextEnabled) {
                     await validateSessionLifecycleTriggerRegistrationTx({
@@ -7266,7 +7334,9 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                 enabled: resolvedNextEnabled,
                 revision: nextRevision,
                 updatedAt: now,
-                ...(!resolvedNextEnabled ? { nextRunAt: null } : {}),
+                ...(!resolvedNextEnabled ? { nextRunAt: null,
+                    ...(existing.kind === "schedule" && existing.subjectKind === homeViewCheckStartsSubjectKind
+                        ? { subjectKind: null, subjectKey: null } : {}) } : {}),
             };
             if (params.triggerDefinitionEnvelope?.t === "encrypted") {
                 await assertAutomationAccountCiphertextWriteInTx(tx, automationAccountId, accountFence, {

@@ -56,6 +56,20 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+it('preserves the authorized Home check source and exact read pin in the saved Workflow', () => {
+  const homeViewCheck = {
+    automationId: 'source-automation', triggerId: 'source-trigger',
+    viewRef: { artifactId: 'owner-view', revision: { headerVersion: 4, bodyVersion: 3 } },
+    granularity: 'day',
+  };
+  const definition = { version: 1, inputs: [], defaults: {}, homeViewCheck, blocks: [textStep('look', 'Look into it')] };
+  const document = { kind: 'happier.workflow', version: 1, definition };
+  expect(WorkflowDefinitionSchema.safeParse(definition)).toMatchObject({ success: true, data: { homeViewCheck } });
+  expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ definition: { homeViewCheck } });
+  expect(WorkflowDefinitionSchema.safeParse({ ...definition, homeViewCheck: { ...homeViewCheck, number: 42 } }).success)
+    .toBe(false);
+});
+
 it('refuses turn purpose supplied in an authored Workflow step', () => {
   const definition = { version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
     blocks: [textStep('fix', 'Apply changes', { turnPurpose: 'improve_fix' })] };

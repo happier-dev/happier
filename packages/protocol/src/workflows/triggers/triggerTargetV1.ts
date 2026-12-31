@@ -1,3 +1,4 @@
+import { HOME_VIEW_CHECK_BINDING_MISMATCH_V1 } from '../../dataViews/homeViewCheckV1.js';
 import { WORKSPACE_FILE_UNSUPPORTED } from '../../workspaces/manifestSchema.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -32,6 +33,7 @@ export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1,
   WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1,
   WORKSPACE_FILE_UNSUPPORTED,
+  HOME_VIEW_CHECK_BINDING_MISMATCH_V1,
   ...WORKFLOW_PROJECT_FILES_COPY_REFUSALS_V1,
 ]));
 

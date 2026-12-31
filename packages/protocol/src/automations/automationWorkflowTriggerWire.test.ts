@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationV3WorkerClaimedRunSchema, AutomationTriggerReconcileExistingItemSchema } from './automationApiV3.js';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationV3WorkerClaimedRunSchema, AutomationTriggerDetailSchema, AutomationTriggerReconcileExistingItemSchema } from './automationApiV3.js';
 import { AutomationActionEncryptedTriggerSchema, ActionAutomationIndexV1Schema } from './automationActionTriggerV1.js';
 import { AutomationRunCauseSchema } from './automationRunCause.js';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '../dataViews/homeViewCheckV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListSelectionV1.js';
-import { AutomationScheduleTriggerInputSchema } from './automationTriggerDefinition.js';
+import { AutomationScheduleTriggerInputSchema, AutomationTriggerDefinitionInputSchema } from './automationTriggerDefinition.js';
 
 describe('workflow trigger wire contract', () => {
   it('carries shared Workflow-key Action definitions in writes, reseals and the actor index', () => {
@@ -17,6 +18,36 @@ describe('workflow trigger wire contract', () => {
       triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'owner',
       phase: 'after', actionIds: ['session.archive'], reachesOthers: true, sharedDefinitionEnvelope: content }] }).success).toBe(true);
   });
+  it('admits a Home check locator without a provider watcher or private measurement', () => {
+    const trigger = {
+      kind: 'pluginEvent', enabled: true,
+      eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', sourceContractVersion: 1,
+      observationTransport: { kind: 'checkpointedPull' },
+      homeViewCheck: { automationId: 'source-automation', triggerId: 'source-trigger',
+        viewId: 'owner-view', viewRevision: 3 },
+    };
+    expect(AutomationTriggerDefinitionInputSchema.safeParse(trigger)).toMatchObject({ success: true, data: trigger });
+    expect(AutomationTriggerDefinitionInputSchema.safeParse({
+      ...trigger, eventRef: { ...trigger.eventRef, localId: 'issue-opened' },
+    }).success).toBe(false);
+    expect(AutomationTriggerDefinitionInputSchema.safeParse({
+      ...trigger, homeViewCheck: { ...trigger.homeViewCheck, limit: 30 },
+    }).success).toBe(false);
+  });
+
+  it('returns the saved Home check locator on an ordinary trigger detail', () => {
+    const homeViewCheck = { automationId: 'source-automation', triggerId: 'source-trigger',
+      viewId: 'owner-view', viewRevision: 3 };
+    expect(AutomationTriggerDetailSchema.parse({
+      kind: 'pluginEvent', id: 'companion-trigger', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+      eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, sourceContractVersion: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+      homeViewCheck, triggerDefinitionEnvelope: JSON.stringify({ homeViewCheck }),
+    })).toMatchObject({ homeViewCheck });
+  });
+
   it('preserves an absolute one-time instant and refuses an unrepresentable Date', () => {
     const trigger = { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.UTC(2026, 10, 10, 9) } };
     expect(AutomationScheduleTriggerInputSchema.parse(trigger)).toEqual(trigger);

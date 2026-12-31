@@ -20,6 +20,7 @@ import { readWorkflowLocatorRepairSearchStepV1 } from './workflowLocatorRepairV1
 
 import {
   WorkflowBlockSchema,
+  WorkflowIngressSchema,
   WorkflowDefinitionPurposeV1Schema,
   WorkflowPullRequestPolicyV1Schema,
   WorkflowTestPathPatternsV1Schema,
@@ -104,6 +105,7 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   alwaysAtEnd: z.optional(z.array(z.unknown())),
   finalOutput: z.optional(WorkflowAuthoredResultReferenceSchema),
   observationFingerprint: z.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: WorkflowIngressSchema.shape.homeViewCheck,
 }));
 
 const WorkflowIngressBlocksSchema = lazyZodSchema(() => {
@@ -361,6 +363,7 @@ function normalizeIngressShape(
     ...(alwaysAtEnd === undefined ? {} : { alwaysAtEnd }),
     ...(envelope.finalOutput === undefined ? {} : { finalOutput: envelope.finalOutput }),
     ...(envelope.observationFingerprint === undefined ? {} : { observationFingerprint: envelope.observationFingerprint }),
+    ...(envelope.homeViewCheck === undefined ? {} : { homeViewCheck: envelope.homeViewCheck }),
   };
 
   return { kind: 'parsed', definition: candidate };

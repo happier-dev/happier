@@ -27,6 +27,13 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from "
 import { updateAutomation } from "./automationCrudService";
 
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
+import { applyAccountEncryptionTransitionInTx } from "@/app/encryption/accountEncryptionTransition";
+import { initEncrypt } from "@/modules/encrypt";
+import { settleCloudAutomationRun } from "./automationCloudClaimService";
+import { createAutomation, createAutomationTrigger, getAutomation, reconcileAutomationDefinition } from "./automationCrudService";
+import { toAutomationDefinitionDetailApiDto, toAutomationDefinitionListItemApiDto } from "./automationApiProjection";
+import { AutomationDefinitionCreateRequestSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from "@happier-dev/protocol/dataViews/homeViewCheckV1";
 
 const provider = String(
     process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "",
@@ -161,6 +168,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 );
             }
             process.env.HAPPIER_SERVER_IDENTITY_ID = SERVER_IDENTITY_ID;
+            await initEncrypt("home-view-check-postgres-contract");
             initDbPostgres();
             await db.$connect();
             dbConnected = true;
@@ -172,6 +180,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
             await db.accountChange.deleteMany({ where: { accountId } });
             await db.automationRun.deleteMany({ where: { accountId } });
             await db.automation.deleteMany({ where: { accountId } });
+            await db.dataView.deleteMany({ where: { accountId } });
             await db.artifact.deleteMany({ where: { accountId } });
             await db.pluginMachineMaterialization.deleteMany({ where: { accountId } });
             await db.accountPluginIntent.deleteMany({ where: { accountId } });
@@ -188,6 +197,135 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 process.env.HAPPIER_SERVER_IDENTITY_ID = originalServerIdentityId;
             }
             if (dbConnected) await db.$disconnect();
+        });
+
+        it("admits a Home crossing once and keeps future crossings stopped after either withdrawal", async () => {
+            const owner = await db.account.create({ data: {
+                encryptionMode: "plain", encryptionModeUpdatedAt: new Date(0),
+            } });
+            accountId = owner.id;
+            const view = await db.dataView.create({ data: {
+                accountId, viewArtifactId: randomUUID(), sourceKind: "broker_delivery",
+                sourceRef: {}, revision: 1, hostedSourceCiphertext: Buffer.alloc(0),
+                rowLimit: 1000, outputBytesLimit: 65536,
+            } });
+            const due = new Date(Date.now() - 10_000);
+            const checkTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+            const cloudDataView = { dataViewId: view.id, revision: view.revision };
+            const authentication = { authenticationAuthority: "present_user" } as const;
+            const observationOnly = {
+                kind: "observationOnly", templateVersion: 1, brokerDeliveryReview: "YQ",
+                brokerDelivery: {
+                    brokerId: "schedule-broker",
+                    permission: { permissionId: randomUUID(), permissionDigest: Buffer.alloc(32, 0xaa).toString("base64url") },
+                    input: { sealedOperand: { keyId: "broker-key", ciphertext: "YQ" } },
+                },
+            } as const;
+            const schedule = { kind: "interval", scheduleExpr: null, everyMs: 900_000, timezone: null } as const;
+            const check = await createAutomation({ accountId, authentication, input: AutomationDefinitionCreateRequestSchema.parse({
+                automationId: randomUUID(), name: "Home check", enabled: true, cloudDataView, assignments: [], observationOnly,
+                triggers: [{ triggerId: checkTriggerId, trigger: { kind: "schedule", enabled: true, schedule } }],
+            }) });
+            const workflowId = randomUUID();
+            await db.artifact.create({ data: { id: workflowId, accountId,
+                header: Buffer.from(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }), "base64"),
+                body: Buffer.from(encodePlainArtifactStoredContent({}), "base64"),
+                dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
+            } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: "{}" } });
+            const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+                v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: "plain", v: { workspace: { directory: "/repo" }, executionTarget: { kind: "session" } } },
+            });
+            if (recipe.kind !== "available") throw new Error("Expected a Workflow execution recipe");
+            const workflow = await db.automation.create({ data: {
+                accountId, name: "Look into the Home check", workflowDefinitionId: workflowId,
+                templateCiphertext: recipe.serialized, templateVersion: 1,
+                assignments: { create: { machineId: machine.id, enabled: true } },
+            } });
+            const homeViewCheck = { automationId: check.id, triggerId: checkTriggerId, viewId: view.viewArtifactId, viewRevision: view.revision };
+            await createAutomationTrigger({ accountId, authentication, automationId: workflow.id, triggerId: randomUUID(),
+                trigger: { kind: "pluginEvent", enabled: true, eventRef: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1,
+                    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(randomUUID()), sourceContractVersion: 1,
+                    observationTransport: { kind: "checkpointedPull" },
+                    homeViewCheck,
+                },
+            });
+            const configuredWorkflow = await getAutomation({ accountId, automationId: workflow.id });
+            if (!configuredWorkflow) throw new Error("Expected the saved Workflow");
+            const currentness = { mode: "plain", version: 0, contentKeyFingerprint: null } as const;
+            expect(toAutomationDefinitionListItemApiDto(configuredWorkflow, null).triggers).toMatchObject([{ homeViewCheck }]);
+            expect(toAutomationDefinitionDetailApiDto(configuredWorkflow, currentness, null).triggers).toMatchObject([{
+                homeViewCheck, triggerDefinitionEnvelope: JSON.stringify({ homeViewCheck }),
+            }]);
+            const workerId = randomUUID();
+            const attempt = 1;
+            const crossing = due.getTime() - 1000;
+            async function seedAttempt(ordinal: number) {
+                const checkTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId },
+                    select: { id: true, revision: true } });
+                const scheduledAt = new Date(due.getTime() + ordinal);
+                return await db.automationRun.create({ data: {
+                    accountId: owner.id, linkedAccountId: owner.id, automationId: check.id,
+                    cloudJobKind: "data_view_run", cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+                    triggerId: checkTrigger.id, causeTriggerRevision: checkTrigger.revision,
+                    causeKind: "trigger", causeTriggerKind: "schedule", causeOccurredAt: scheduledAt,
+                    causeScheduledFor: scheduledAt, scheduledAt, dueAt: scheduledAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: checkTrigger.id,
+                        evidence: { v: 1, kind: "schedule", scheduledFor: scheduledAt.getTime() } }),
+                    state: "running", startedAt: scheduledAt, claimedByWorkerId: workerId, attempt,
+                    leaseExpiresAt: new Date(Date.now() + 60_000),
+                } });
+            }
+            const settle = (runId: string, periodEnd: number) => {
+                const settlement = { runId, workerId, attempt, outcome: { kind: "succeeded", alertObservation: { conditionFingerprint: "alert-condition",
+                        signal: "active", lastDeliveredAt: null, lastObservedPeriodTo: periodEnd } } as const,
+                    dataViewCrossings: [periodEnd] };
+                return settleCloudAutomationRun(settlement);
+            };
+            const first = await seedAttempt(1);
+            const repeat = await seedAttempt(2);
+            await expect(Promise.all([settle(first.id, crossing), settle(repeat.id, crossing)])).resolves.toEqual([true, true]);
+            const admitted = await db.automationRun.findMany({ where: { automationId: workflow.id }, select: { id: true, state: true } });
+            expect(admitted).toHaveLength(1);
+
+            async function saveCheck(enabled: boolean, reviewed = false) {
+                const saved = await db.automation.findUniqueOrThrow({ where: { id: check.id }, select: { templateVersion: true } });
+                const currentTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: checkTriggerId }, select: { revision: true } });
+                return await reconcileAutomationDefinition({ accountId, authentication, automationId: check.id, input: {
+                    expectedTemplateVersion: saved.templateVersion, name: "Home check", description: null, enabled,
+                    cloudDataView, assignments: [], removedTriggers: [],
+                    ...(reviewed ? { observationOnly: { ...observationOnly, templateVersion: saved.templateVersion + 1 } } : {}),
+                    triggers: [{ kind: "existing", triggerId: checkTriggerId, expectedRevision: currentTrigger.revision,
+                        ...(reviewed ? { enabled: true, trigger: { kind: "schedule", schedule, advanceRevision: true } } : {}) }],
+                } });
+            }
+            await saveCheck(false);
+            const afterStop = await seedAttempt(3);
+            await expect(settle(afterStop.id, crossing + 1)).resolves.toBe(true);
+            expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(1);
+
+            await saveCheck(true);
+            const afterResume = await seedAttempt(4);
+            await expect(settle(afterResume.id, crossing + 2)).resolves.toBe(true);
+            expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(1);
+
+            await saveCheck(true, true);
+            const afterSave = await seedAttempt(5);
+            await expect(settle(afterSave.id, crossing + 3)).resolves.toBe(true);
+            expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(2);
+
+            for (const toMode of ["e2ee", "plain"] as const) {
+                const account = await db.account.findUniqueOrThrow({ where: { id: owner.id }, select: { seq: true } });
+                await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+                    accountId: owner.id, expectedVersion: account.seq, toMode, contentKey: { kind: "preserve" },
+                }));
+            }
+            const afterSwitch = await seedAttempt(6);
+            await expect(settle(afterSwitch.id, crossing + 4)).resolves.toBe(true);
+            expect(await db.automationRun.count({ where: { automationId: workflow.id } })).toBe(2);
+            expect(await db.automationRun.findUnique({ where: { id: admitted[0]!.id }, select: { state: true } }))
+                .toEqual({ state: admitted[0]!.state });
         });
 
         it("admits and rejoins a verified webhook for a Workflow with a direct Artifact reader", async () => {

@@ -87,6 +87,7 @@ const brokerDataViewTelegramResultSchema = lazyZodSchema(() => z.strictObject({
 export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.strictObject({
     decision: z.enum(['deliver', 'deliverRecovery', 'recovery', 'cooldown', 'recordAvailability', 'skip']),
     missingUpdatesSince: z.optional(z.number().check(z.int(), z.nonnegative())),
+    crossings: z.optional(z.array(z.number().check(z.int(), z.nonnegative())).check(z.minLength(1))),
     reading: z.optional(WorkflowCheckReadingV1Schema),
     sealedReading: z.optional(BrokerDataViewSealedReadingV1Schema),
     runProjection: z.optional(brokerDataViewRunProjectionSchema),
@@ -103,9 +104,11 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
         z.strictObject({ kind: z.literal('failed'), code: z.string() }),
     ])),
     cleanupCode: z.optional(z.string()),
-}).check(z.refine(({ decision, observation, facts, metricCurve, channel, missingUpdatesSince }) => {
+}).check(z.refine(({ decision, observation, facts, metricCurve, channel, missingUpdatesSince, crossings }) => {
     if ((decision === 'skip') !== (observation === undefined)) return false;
     if (missingUpdatesSince !== undefined && observation?.missingUpdatesSince !== missingUpdatesSince) return false;
+    if (crossings && (decision !== 'deliver' || crossings.some((at, index) =>
+        at > (observation?.lastObservedPeriodTo ?? -1) || (index > 0 && at <= crossings[index - 1]!)))) return false;
     const delivers = decision === 'deliver' || decision === 'deliverRecovery';
     if ((facts !== undefined || metricCurve !== undefined || channel !== undefined) && !delivers) return false;
     return facts?.every(({ periodEnd, limit, direction, secondLimit }, index) =>

@@ -9,6 +9,8 @@ import { validateAutomationReplyHandoffStoredEnvelopeOuterForModeV1 } from '@hap
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { isHomeMonitorTransitionEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { isHomeViewCheckTrigger, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 
 import type { AutomationEventStatusProjection } from "./automationEventStatusProjection";
 import type { AutomationSessionLifecycleTriggerStatus } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
@@ -140,6 +142,11 @@ function triggerProjection(
                 endpointMaterializationRef: status?.durablePushEndpointMaterializationRef ?? null,
                 observationStartsAt: required(trigger.observationStartsAt, "observationStartsAt").getTime(),
             };
+    let homeViewCheck: ReturnType<typeof readStoredHomeViewCheckTrigger> = null;
+    if (trigger.definitionEnvelope !== undefined && isHomeViewCheckTrigger(trigger)) {
+        homeViewCheck = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
+        if (!homeViewCheck) throw new AutomationStoredContentReadError('contentInvalid');
+    }
     const exposesDefinition = includeDefinition || includeObservationDisplayCarrier;
     let definitionEnvelope = exposesDefinition ? required(trigger.definitionEnvelope, "definitionEnvelope") : undefined;
     if (definitionEnvelope && isHomeMonitorTrigger(trigger)) {
@@ -155,6 +162,7 @@ function triggerProjection(
         sourceSelectorId: required(trigger.sourceSelectorId, "sourceSelectorId"),
         sourceContractVersion: required(trigger.sourceContractVersion, "sourceContractVersion"),
         observation,
+        ...homeViewCheck,
         ...(status?.sourceSetupRequired ? { sourceSetupRequired: status.sourceSetupRequired } : {}),
         sourceStatus: status?.sourceStatus ?? null,
         sourceCatalogStatus: status?.sourceCatalogStatus ?? null,
@@ -565,7 +573,8 @@ export function toAutomationRunV3DetailApiDto(
     };
     const cause = listItem.cause;
     const pluginCause = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent' ? cause : null;
-    const evidenceMode = pluginCause && isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef) ? 'plain' : mode;
+    const evidenceMode = pluginCause && (isHomeMonitorTransitionEventV1(pluginCause.evidence.eventRef)
+        || isHomeViewCheckReachedEventV1(pluginCause.evidence.eventRef)) ? 'plain' : mode;
     if (item.workflowCustodyState != null) {
         // Workflow custody keeps the execution recipe separate. The exact Run
         // detail can still carry an Account-mode retained Event or Conversation

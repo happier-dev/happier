@@ -65,6 +65,7 @@ import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/acti
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1748,6 +1749,46 @@ describe('scoped workflow claim admission', () => {
     await expect(admissionHarness().coordinate(claim(definition, previousCheckpoint('F-b')))).rejects.toBe(captured);
     expect(read).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { viewId: 'other-view', viewRevision: 7, limitReached: false },
+    { viewId: 'saved-view', viewRevision: 8, limitReached: false },
+    { viewId: 'saved-view', viewRevision: 7, limitReached: true },
+  ])('refuses a Home crossing for $viewId at revision $viewRevision with limit reached $limitReached',
+    async ({ viewId, viewRevision, limitReached }) => {
+      const triggerId = AutomationTriggerIdSchema.parse('investigate-home-view');
+      const request = claim({ ...definition, homeViewCheck: {
+        automationId: 'saved-check', triggerId: 'metric-trigger', granularity: 'day',
+        viewRef: { artifactId: 'saved-view', revision: { headerVersion: 3, bodyVersion: 7 } },
+      } });
+      const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+      const occurredAt = Date.UTC(2026, 11, 24);
+      vi.spyOn(Date, 'now').mockReturnValue(occurredAt);
+      const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
+      const occurrence = {
+        v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurredAt, occurrenceId: 'first-crossing',
+        payload: { automationId: 'saved-check', triggerId: 'metric-trigger', viewId, viewRevision, at: occurredAt, reached: true },
+      };
+      const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+        ...occurrence, sourceInstanceId: 'saved-check', observationReceivedAt: occurredAt,
+        sourceContractVersion: 1, filter: { version: null, result: 'matched' },
+      });
+      const { coordinate, snapshots, effects } = admissionHarness(
+        () => { throw new Error('Workspace must remain unopened after refusal'); },
+      );
+      const recipe = JSON.parse(request.definitionEnvelope);
+      recipe.v.spendingLimits = { [triggerId]: monthlyLimit };
+      await expect(coordinate({ ...request, scopeSessionId: null, definitionEnvelope: JSON.stringify(recipe),
+        automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }), evidence: { eventRef, sourceSelectorId } },
+        automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      })).resolves.toMatchObject(limitReached
+        ? { state: 'skipped', reason: 'work_spending_limit_reached', admission: 'refused', spendingLimitPausedUntil: Date.UTC(2027, 0, 1) }
+        : { state: 'failed', reason: 'home_view_check_binding_mismatch', admission: 'refused' });
+      expect(effects).toEqual(limitReached ? ['usage.spending'] : []);
+      expect(snapshots).toEqual([]);
+    },
+  );
 
   it('admits a webhook Session creation default separately from retained delivery and explicit Event profiles', async () => {
     const triggerId = AutomationTriggerIdSchema.parse('profile-source-trigger');

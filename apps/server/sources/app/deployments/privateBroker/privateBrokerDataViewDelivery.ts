@@ -266,7 +266,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 : { decision: 'skip' };
             return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
-        const { kind, state, readings, latestReading, earlierReadings } = decision;
+        const { kind, state, readings, latestReading, earlierReadings, crossings } = decision;
         const includeHomeFacts = includeFacts === true;
         type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
         function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
@@ -286,6 +286,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             : undefined;
         const result: BrokerDataViewPrivateAlertResultV1 = {
             decision: kind, observation: availability.state ?? state, ...reading, ...missingUpdates, ...cleanup,
+            ...(crossings.length > 0 ? { crossings } : {}),
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, ...reading } };

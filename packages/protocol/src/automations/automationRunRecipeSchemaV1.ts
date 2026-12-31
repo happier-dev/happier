@@ -7,6 +7,8 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { PluginJsonValueV2Schema } from '../plugins/contributions/publicTypes.js';
 
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { isHomeViewCheckReachedEventV1, isPublicHomeViewCheckReachedEvidenceV1 } from '../dataViews/homeViewCheckV1.js';
+import { isJsonObject } from '../json/strictJsonValue.js';
 import { HOME_MONITOR_EVENT_REFS_V1, HomeMonitorTransitionPayloadV1Schema, isHomeMonitorTransitionEventV1 } from '../deployments/healthCheckV1.js';
 import {
   AutomationConversationOccurrenceEvidenceV1Schema,
@@ -113,9 +115,9 @@ export const AutomationRunTemplateV1ReadSchema: typeof AutomationRunTemplateV1Sc
  * bounded before a repeated template token can expand it.
  */
 export const AutomationRunPluginEventTriggerEvidenceV1Schema =
-  lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationPluginEventOccurrenceEvidenceV1Schema, {
+  lazyZodSchema(() => z.strictObject({
+    ...AutomationPluginEventOccurrenceEvidenceV1Schema.shape,
     subjectContexts: z.optional(z.array(AutomationSubjectContextV1Schema)),
-    payload: asProtocolZod(AutomationEventPayloadV1Schema),
     sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
     sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
     observationReceivedAt: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -123,7 +125,8 @@ export const AutomationRunPluginEventTriggerEvidenceV1Schema =
       version: z.nullable(z.literal(1)),
       result: z.literal('matched'),
     }),
-  })));
+  }).check(z.refine((evidence) => !isHomeViewCheckReachedEventV1(evidence.eventRef)
+    || isPublicHomeViewCheckReachedEvidenceV1(evidence))));
 export type AutomationRunPluginEventTriggerEvidenceV1 = z.infer<
   typeof AutomationRunPluginEventTriggerEvidenceV1Schema
 >;
@@ -162,7 +165,10 @@ const automationRunTriggerEvidenceEnvelopeRead = createStoredReadSchema(automati
 export const AutomationRunTriggerEvidenceEnvelopeV1ReadSchema = lazyZodSchema(() =>
   z.pipe(automationRunTriggerEvidenceEnvelopeRead, z.transform((envelope, context) => {
     if (envelope.t === 'encrypted') return envelope;
-    const evidence = AutomationRunTriggerEvidenceV1ReadSchema.safeParse(envelope.v);
+    const raw = envelope.v;
+    const evidenceSchema = isJsonObject(raw) && isJsonObject(raw.eventRef) && isHomeViewCheckReachedEventV1(raw.eventRef)
+      ? AutomationRunTriggerEvidenceV1Schema : AutomationRunTriggerEvidenceV1ReadSchema;
+    const evidence = evidenceSchema.safeParse(raw);
     if (!evidence.success) {
       for (const issue of evidence.error.issues) {
         context.issues.push({ ...issue, path: ['v', ...issue.path], input: ('input' in issue ? issue.input ?? context.value : context.value) } as z.core.$ZodRawIssue);
@@ -748,24 +754,25 @@ function envelopeMatchesCurrentness(
     : envelope.t === 'encrypted';
 }
 
-/** A Home-authored status is public metadata even when the Run's template is E2EE. */
+/** Bounded Home-authored evidence is public even when the Run's template is E2EE. */
 export function readPublicHomeMonitorEvidenceV1(envelope: AutomationRunExecutionRecipeV1['triggerEvidence']): AutomationRunPluginEventTriggerEvidenceV1 | null {
   if (envelope?.t !== 'plain') return null;
   const parsed = AutomationRunPluginEventTriggerEvidenceV1Schema.safeParse(envelope.v);
   // Subject contexts can hold any text and the Home never writes them, so they are not its public status.
-  return parsed.success && parsed.data.subjectContexts === undefined && isPublicHomeMonitorStatus(parsed.data) ? parsed.data : null;
+  return parsed.success && parsed.data.subjectContexts === undefined && isPublicHomeWorkflowEvidence(parsed.data) ? parsed.data : null;
 }
 
-/** The same status as a Workflow Run keeps it: the occurrence without the recipe's execution fields. */
+/** Bounded Home-authored evidence retained without the recipe's execution fields. */
 export function readPublicHomeMonitorOccurrenceEvidenceV1(
   envelope: Readonly<{ t: 'plain'; v?: unknown }> | Readonly<{ t: 'encrypted' }>,
 ): AutomationPluginEventOccurrenceEvidenceV1 | null {
   if (envelope.t !== 'plain') return null;
   const parsed = AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(envelope.v);
-  return parsed.success && isPublicHomeMonitorStatus(parsed.data) ? parsed.data : null;
+  return parsed.success && isPublicHomeWorkflowEvidence(parsed.data) ? parsed.data : null;
 }
 
-function isPublicHomeMonitorStatus(evidence: AutomationPluginEventOccurrenceEvidenceV1): boolean {
+function isPublicHomeWorkflowEvidence(evidence: AutomationPluginEventOccurrenceEvidenceV1): boolean {
+  if (isHomeViewCheckReachedEventV1(evidence.eventRef)) return true;
   if (!isHomeMonitorTransitionEventV1(evidence.eventRef)) return false;
   const localId = evidence.eventRef.localId;
   const daemonOffline = localId === HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId;

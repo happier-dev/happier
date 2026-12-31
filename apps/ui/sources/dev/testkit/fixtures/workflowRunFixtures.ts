@@ -223,5 +223,9 @@ export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 
         alwaysAtEnd: [{ ...step, id: 'cleanup' }],
         finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: [] },
         observationFingerprint: { kind: 'input', name: 'revision' },
+        homeViewCheck: {
+            automationId: 'source-automation', triggerId: 'source-trigger',
+            viewRef: { artifactId: 'owner-view', revision: { headerVersion: 4, bodyVersion: 3 } }, granularity: 'day',
+        },
     });
 }

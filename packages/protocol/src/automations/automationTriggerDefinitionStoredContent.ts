@@ -41,9 +41,10 @@ import {
 export const AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1 =
   'automation_trigger_definition' as const;
 
-/** The private-content owner distinguishes matching Actions from reference-only consent. */
-export function automationTriggerHasPrivateDefinitionV1(trigger: Readonly<{ kind: string; consentFor?: unknown }>): boolean {
-  return trigger.kind === 'sessionLifecycle' || trigger.kind === 'pluginEvent' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed'
+/** The private-content owner excludes reference-only consent and Home check routing. */
+export function automationTriggerHasPrivateDefinitionV1(trigger: Readonly<{ kind: string; consentFor?: unknown; homeViewCheck?: unknown }>): boolean {
+  return trigger.kind === 'sessionLifecycle' || trigger.kind === 'prComment' || trigger.kind === 'ciFailed'
+    || trigger.kind === 'pluginEvent' && trigger.homeViewCheck === undefined
     || trigger.kind === 'action' && trigger.consentFor === undefined;
 }
 

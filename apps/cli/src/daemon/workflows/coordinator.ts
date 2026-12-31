@@ -140,6 +140,7 @@ import {
   isWorkflowJsonObject,
   WorkflowInputResolutionError,
   type MaterializedWorkflowStepInput,
+  type WorkflowHomeViewCheckContext,
   type WorkflowJsonValue,
   type WorkflowValueResolutionRuntime,
 } from './input';
@@ -1473,6 +1474,7 @@ export type WorkflowCoordinatorDependencies = Readonly<{
   storageSignal?: AbortSignal;
   requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   store: WorkflowCoordinatorStore;
+  homeViewCheck?: WorkflowHomeViewCheckContext;
   /** Origin-owned context readers. Their content is retained in the existing invocation input. */
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>;
   executeStep: WorkflowStepExecutor;
@@ -6152,6 +6154,7 @@ async function executeStepBlock(
     const inputRuntime = createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext);
     input = step.inputMode === 'none' ? { text: '', references: [], attachments: [], values: [] } : await materializeWorkflowStepInput({
       automationCause: context.automationCause,
+      ...(context.sourceKey === '$root' ? { homeViewCheck: context.deps.homeViewCheck } : {}),
       document: persistedInput?.document ?? effectiveStep.document,
       ...(persistedInput ? { retainedInput: persistedInput } : {}),
       imageReferences: step.imageInputs,

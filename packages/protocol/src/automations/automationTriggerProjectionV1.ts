@@ -4,6 +4,7 @@ import { AutomationEventSourceStatusV1Schema, AutomationEventSourceCatalogStatus
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
 import { AutomationPluginEventRefSchema, AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from './automationTriggerIdentity.js';
 import { AutomationScheduleTriggerSchema } from './automationTriggerDefinition.js';
+import { HomeViewCheckLocatorV1Schema } from '../dataViews/homeViewCheckV1.js';
 import { AutomationOnceScheduleSchema } from './automationSchedule.js';
 import { AutomationActionTriggerStructuralV1Schema, AutomationActionConsentTriggerSchema } from './automationActionTriggerV1.js';
 import { AutomationSessionLifecycleStructuralConfigurationSchema } from './automationSessionLifecycle.js';
@@ -75,6 +76,7 @@ export const AutomationPluginEventTriggerSchema = lazyZodSchema(() => z.strictOb
   eventRef: AutomationPluginEventRefSchema,
   sourceSelectorId: IDENTIFIER_SCHEMA,
   sourceContractVersion: AutomationEventPositiveSafeIntegerV1Schema,
+  homeViewCheck: z.optional(HomeViewCheckLocatorV1Schema),
   observation: z.union([
     AutomationCheckpointedPullObservationSchema,
     AutomationSocketObservationSchema,

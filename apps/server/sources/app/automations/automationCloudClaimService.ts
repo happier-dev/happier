@@ -9,6 +9,10 @@ import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/ac
 import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/sessionManagerFence';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { disableAutomationInTx } from './automationCrudService';
+import { admitHomeViewCheckCrossingsInTx, readHomeViewCheckTriggerCandidatesInTx } from './automationEventAdmissionService';
+import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
+import { HostedDataViewInboxNoticeSchema, type HostedDataViewInboxNotice } from '@/app/dataViews/hostedDataViewInboxNotice';
+import { BrokerPermissionRefV1Schema, type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionReferenceV1';
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { settleCloudWorkflowTemplateOutputInTx, type CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { CloudGrowthLearningOccurrenceSchema, isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -754,8 +758,9 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
         const { templateVersion, templateCiphertext } = run.automation;
         const observation = parseAutomationObservationOnlyDefinitionV1(templateCiphertext);
         if (observation?.brokerDelivery) {
-            const previousObservation = await readPreviousHostedDataViewAlertObservation(tx, claim);
-            return { kind: 'broker' as const, pin: observation.brokerDelivery, previousObservation,
+            const prior = await readPreviousHostedDataViewAlertObservation(tx, claim, observation.brokerDelivery.permission);
+            return { kind: 'broker' as const, pin: observation.brokerDelivery,
+                previousObservation: prior?.observation ?? null, inboxOwed: prior?.inboxOwed ?? [],
                 plainName: fence.account.currentness.encryptionMode === 'plain' ? run.automation.name : undefined };
         }
         const ready = await (async () => {
@@ -811,24 +816,35 @@ export async function decideHostedDataViewAlertObservation(input: Readonly<{
     if (periodTo === undefined || (evaluation.kind !== 'anomaly' && evaluation.kind !== 'normal')) {
         return { kind: 'skip' } as const;
     }
-    const prior = await readPreviousHostedDataViewAlertObservation(db, claim);
+    const prior = (await readPreviousHostedDataViewAlertObservation(db, claim))?.observation ?? null;
     return decideWorkflowMetricAlertObservation({ ...input, prior, now: Date.now() });
 }
 
-async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'automationRun'>, claim: CloudDataViewClaim) {
+async function readPreviousHostedDataViewAlertObservation(reader: Pick<Tx, 'automationRun'>,
+    claim: CloudDataViewClaim, permission?: BrokerPermissionRefV1) {
     const previous = await reader.automationRun.findFirst({
         where: {
             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
             cloudJobKind: claim.jobKind, events: { some: { type: hostedAlertObservationEvent } },
         },
         orderBy: [{ finishedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
-        select: { id: true, events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
+        select: { id: true, causeTriggerRevision: true, cloudDataViewId: true, cloudDataViewRevision: true,
+            events: { where: { type: hostedAlertObservationEvent }, select: { payload: true }, take: 1 } },
     });
     if (!previous) return null;
-    const { sealed } = z.object({ sealed: z.string() }).parse(previous.events[0]?.payload);
-    return WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(
-        hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id), decodeBase64(sealed),
-    )));
+    const { sealed, sealedInboxOwed } = z.object({
+        sealed: z.string(), sealedInboxOwed: z.string().optional(),
+    }).parse(previous.events[0]?.payload);
+    const keyPath = hostedAlertObservationKeyPath(claim.requesterAccountId, previous.id);
+    const observation = WorkflowAlertConditionStateV1Schema.parse(JSON.parse(decryptString(keyPath, decodeBase64(sealed))));
+    const inboxOwed = permission && sealedInboxOwed !== undefined && previous.causeTriggerRevision === claim.causeTriggerRevision
+        && previous.cloudDataViewId === claim.dataViewId && previous.cloudDataViewRevision === claim.dataViewRevision
+        ? z.strictObject({ permission: BrokerPermissionRefV1Schema, notices: z.array(HostedDataViewInboxNoticeSchema) })
+            .parse(JSON.parse(decryptString(keyPath, decodeBase64(sealedInboxOwed))))
+        : null;
+    return { observation, inboxOwed: inboxOwed !== null && permission
+        && inboxOwed.permission.permissionId === permission.permissionId
+        && inboxOwed.permission.permissionDigest === permission.permissionDigest ? inboxOwed.notices : [] };
 }
 
 export async function heartbeatCloudAutomationRun(params: { runId: string; workerId: string; attempt: number }): Promise<boolean> {
@@ -863,6 +879,9 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     reading?: WorkflowCheckReadingV1;
     sealedReading?: BrokerDataViewSealedReadingV1;
+    dataViewCrossings?: readonly number[];
+    dataViewInboxOwed?: readonly HostedDataViewInboxNotice[];
+    dataViewInboxOwedPermission?: BrokerPermissionRefV1;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
     )>;
@@ -880,20 +899,28 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             leaseExpiresAt: workerLeaseActiveWhere(now) }, select: { accountId: true, revision: true,
             cloudDataViewId: true, cloudDataViewRevision: true, startedAt: true, cloudJobKind: true,
             cloudSiteId: true, cloudScheduledPostId: true, cloudTeamId: true, cloudGrowthTarget: true,
-            causeTriggerRevision: true, automationId: true, causeKind: true, admittedPresetPlacement: true } });
+            triggerId: true, causeTriggerRevision: true, automationId: true, causeKind: true,
+            admittedPresetPlacement: true } });
         if (!run) return false;
         const isVersionClose = run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND;
         if (params.deploymentVersionClose) {
             if (!isVersionClose || (params.outcome.kind !== 'succeeded' && params.outcome.kind !== 'failed')) return false;
         } else if (isVersionClose && params.outcome.kind === 'succeeded') return false;
         const preparedVersionClose = await params.deploymentVersionClose?.prepare(tx);
-        const intent = params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
+        const check = run.cloudJobKind === 'data_view_run' && params.outcome.kind !== 'retry'
+            && params.outcome.alertObservation && params.dataViewCrossings?.length && run.automationId && run.triggerId && run.causeTriggerRevision !== null
+            ? { automationId: run.automationId, triggerId: run.triggerId, triggerRevision: run.causeTriggerRevision,
+                crossings: params.dataViewCrossings }
+            : null;
+        const crossingCandidates = check ? await readHomeViewCheckTriggerCandidatesInTx(tx, run.accountId, check) : [];
+        const intent = check ? 'exclusive' : params.workflowOutput?.document || params.deploymentVersionClose?.writesNotice
             ? await resolveArtifactPublicationAdmissionIntent(tx) : 'content';
+        const retainSourceLock = check || retiresManualSocialSchedule({ state: params.outcome.kind,
+            errorCode: params.outcome.errorCode ?? null, run });
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: run.accountId, runIds: [params.runId],
             additionalAccountIds: preparedVersionClose?.accountIds,
-            ...(run.automationId && retiresManualSocialSchedule({ state: params.outcome.kind,
-                errorCode: params.outcome.errorCode ?? null, run })
-                ? { automationIds: [run.automationId] } : {}) }, { intent });
+            automationIds: [...(run.automationId && retainSourceLock ? [run.automationId] : []),
+                ...crossingCandidates.map(trigger => trigger.automationId)] }, { intent });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, run.accountId, intent);
         if (fence.status !== 'ready') return false;
         const postIds = run.cloudJobKind === 'social_publish' ? readCloudSocialRunTarget(run)?.postIds : undefined;
@@ -978,16 +1005,48 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
         if (settled) await preparedVersionClose?.apply();
         if (settled && run.cloudJobKind === 'data_view_run' && (params.outcome.alertObservation || params.reading)) {
             const observation = params.outcome.alertObservation;
-            const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, fence.account.currentness.encryptionMode);
+            const { encryptionMode } = fence.account.currentness;
+            const reading = params.reading && projectBrokerDataViewReadingV1(params.reading, encryptionMode);
+            const inboxOwed = encryptionMode === 'plain' ? params.dataViewInboxOwed
+                : params.dataViewInboxOwed?.map(({ kind, time }) => ({ kind, time }));
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
                 type: observation ? hostedAlertObservationEvent : hostedAlertReadingEvent,
                 payload: {
                     ...(observation ? { sealed: encodeBase64(encryptString(
                         hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(observation),
                     )) } : {}),
+                    ...(observation && params.dataViewInboxOwedPermission && inboxOwed?.length ? { sealedInboxOwed: encodeBase64(encryptString(
+                        hostedAlertObservationKeyPath(run.accountId, params.runId),
+                        JSON.stringify({ permission: params.dataViewInboxOwedPermission, notices: inboxOwed }),
+                    )) } : {}),
                     ...(reading ? { reading, ...(params.sealedReading ? { sealedReading: params.sealedReading } : {}) } : {}),
                 },
             } });
+        }
+        if (settled && check && run.cloudDataViewId !== null && run.cloudDataViewRevision !== null) {
+            const account = await tx.account.findUniqueOrThrow({
+                where: { id: run.accountId }, select: { encryptionModeUpdatedAt: true },
+            });
+            const source = await tx.automationTrigger.findFirst({
+                where: { id: check.triggerId, automationId: check.automationId, revision: check.triggerRevision,
+                    kind: 'schedule', enabled: true, deletedAt: null,
+                    subjectKind: homeViewCheckStartsSubjectKind, subjectKey: String(account.encryptionModeUpdatedAt.getTime()),
+                    automation: { accountId: run.accountId, enabled: true, deletedAt: null, cloudJobKind: 'data_view_run',
+                        cloudDataViewId: run.cloudDataViewId, cloudDataViewRevision: run.cloudDataViewRevision },
+                },
+                select: { id: true },
+            });
+            const view = source && await tx.dataView.findFirst({
+                where: { id: run.cloudDataViewId, accountId: run.accountId, revision: run.cloudDataViewRevision,
+                    sourceKind: 'broker_delivery', invalidatedAt: null },
+                select: { viewArtifactId: true },
+            });
+            if (view) await admitHomeViewCheckCrossingsInTx({
+                tx, accountId: run.accountId, accountFence: fence, now,
+                source: { automationId: check.automationId, triggerId: check.triggerId, viewId: view.viewArtifactId,
+                    viewRevision: run.cloudDataViewRevision },
+                crossings: check.crossings,
+            });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
         if (settled && growth && outcome.kind === 'succeeded') return 'growth_committed' as const;

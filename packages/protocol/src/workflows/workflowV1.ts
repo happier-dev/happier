@@ -1,3 +1,4 @@
+import { HomeViewCheckBindingV1Schema, type HomeViewCheckBindingV1 } from '../dataViews/homeViewCheckV1.js';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { BrowserOpenViewCommandV1Schema } from '../browser/control/v1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
@@ -1104,6 +1105,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
   /** Typed value reference compared and claimed atomically per Workflow revision to deduplicate unchanged observations. */
   observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: z.optional(HomeViewCheckBindingV1Schema),
 }));
 
 export type WorkflowDefinitionV1 = Readonly<{
@@ -1117,6 +1119,7 @@ export type WorkflowDefinitionV1 = Readonly<{
   alwaysAtEnd?: readonly WorkflowBlock[];
   finalOutput?: z.infer<typeof WorkflowAuthoredResultReferenceSchema>;
   observationFingerprint?: WorkflowValueReference;
+  homeViewCheck?: HomeViewCheckBindingV1;
 } & z.infer<typeof WorkflowTestFieldsSchema>>;
 
 /** Root and group handlers extend the owner's existing invocation slots. */
@@ -1200,6 +1203,7 @@ export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   alwaysAtEnd: z.optional(z.array(WorkflowIngressBlockSchema)),
   finalOutput: zMini.optional(WorkflowAuthoredResultReferenceSchema),
   observationFingerprint: zMini.optional(WorkflowValueReferenceSchema),
+  homeViewCheck: z.optional(HomeViewCheckBindingV1Schema),
 }));
 export type WorkflowIngressV1 = z.infer<typeof WorkflowIngressSchema>;
 /** Epoch-neutral alias consumed by the workflow Action request schemas. */

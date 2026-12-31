@@ -1612,6 +1612,85 @@ const productionMaterializationHost: NonNullable<Parameters<typeof createProduct
   }),
 });
 
+it('sends the Home crossing time and a current owner-read View number to the Agent after reclaim', async () => {
+  const { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/dataViews/homeViewCheckV1');
+  const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
+  const { ACTION_INVOKE_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const viewRef = { artifactId: 'owner-view', revision: { headerVersion: 3, bodyVersion: 7 } };
+  const homeViewCheck = { automationId: 'home-check', triggerId: 'view-check-trigger', viewRef, granularity: 'day' as const };
+  const automationId = 'investigation-workflow';
+  const triggerId = AutomationTriggerIdSchema.parse('home-crossing-trigger');
+  const occurredAt = Date.UTC(2026, 11, 24, 9);
+  const updatedAt = Date.UTC(2026, 11, 26, 12);
+  const range = { from: Date.UTC(2026, 11, 25), to: Date.UTC(2026, 11, 26) };
+  vi.spyOn(Date, 'now').mockReturnValue(updatedAt);
+  const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef,
+    sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631', occurredAt, occurrenceId: 'home-crossing',
+    payload: { automationId: homeViewCheck.automationId, triggerId: homeViewCheck.triggerId,
+      viewId: viewRef.artifactId, viewRevision: viewRef.revision.bodyVersion, at: occurredAt, reached: true } };
+  const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+    occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+    evidence: { eventRef, sourceSelectorId: occurrence.sourceSelectorId } });
+  const automationEvidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({
+    ...occurrence, sourceInstanceId: homeViewCheck.automationId, sourceContractVersion: 1,
+    observationReceivedAt: occurredAt, filter: { version: null, result: 'matched' },
+  });
+  const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const stored = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+    origin: { kind: 'automation', automationId, cause: automationCause } });
+  const lostSnapshotAcknowledgement = new Error('lost_snapshot_acknowledgement');
+  const storage: Pick<typeof stored, 'execute' | 'observeChanges'> = { ...stored, async execute(operation, options) {
+    const response = await stored.execute(operation, options);
+    if (operation.operation === 'accepted-snapshot.resolve') throw lostSnapshotAcknowledgement;
+    return response;
+  } };
+  const sessionId = 'session-1';
+  const sent: string[] = [];
+  const execution = productionExecution({
+    enqueue: async request => {
+      sent.push(request.text);
+      return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) };
+    },
+    observe: async ({ sessionId: observedSession, localId }) => ({
+      ok: true, sessionId: observedSession, localId, result: { kind: 'final_text', text: 'investigated' },
+    }),
+  });
+  const resolveControllerContext = vi.fn<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveControllerContext']>(
+    async () => ({ surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId, callerPermissionMode: 'yolo' }),
+  );
+  const readView = vi.fn<WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute']>(
+    async (actionId, input, context) => {
+      expect(actionId).toBe(ACTION_INVOKE_ACTION_ID_V1);
+      expect(input).toMatchObject({ action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true, input: { viewRef, range } });
+      expect(context).toMatchObject({ runtimeAccountId: accountId });
+      return { ok: true, result: { periods: [{ period: range, value: 91.25 }],
+        provenance: { queryRef: viewRef.artifactId, completeness: { complete: true } } } };
+    },
+  );
+  const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+    workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    resolveControllerContext, resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+    isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: productionMaterializationHost,
+    prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+    execution: { ...execution, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readView } } },
+  });
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], homeViewCheck, defaults: {}, blocks: [{ ...onlyStep,
+    execution: { conversation: { kind: 'existing_session', sessionId, machineId } } }] };
+  await expect(coordinate()({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: witness, automationId,
+    automationCause, causeWorkDepth: 0, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: automationEvidence }),
+    definitionEnvelope: JSON.stringify({ t: 'plain', v: { inlineDefinition: definition,
+      workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
+  })).rejects.toBe(lostSnapshotAcknowledgement);
+  expect(sent).toEqual([]);
+  const acceptedEnvelope = stored.acceptedEnvelope();
+  if (!acceptedEnvelope) throw new Error('Expected the Home Workflow admission to survive');
+  await expect(coordinate()({ runId, attempt: 0, expectedRevision: stored.run().revision,
+    accountCurrentness: witness, acceptedEnvelope })).resolves.toMatchObject({ state: 'succeeded' });
+  expect(readView).toHaveBeenCalledTimes(1);
+  expect(sent).toEqual([expect.stringContaining('2026-12-24T09:00:00.000Z')]);
+  expect(sent[0]).toContain('91.25');
+});
+
 it('continues a chosen counter reading only from the same trigger and operands', async () => {
   const { randomUUID } = await import('node:crypto');
   const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/invokeActionIdV1');

@@ -84,6 +84,7 @@ export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): Wo
     ...(draft.roles === undefined ? {} : { roles: draft.roles }),
     ...(draft.finalOutput === undefined ? {} : { finalOutput: draft.finalOutput }),
     ...(draft.observationFingerprint === undefined ? {} : { observationFingerprint: draft.observationFingerprint }),
+    ...(draft.homeViewCheck === undefined ? {} : { homeViewCheck: draft.homeViewCheck }),
   };
 }
 

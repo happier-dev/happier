@@ -26,7 +26,7 @@ import { cancelWorkflowRunTx, WorkflowRunServiceError } from "@/app/workflows/wo
 
 import { emitAutomationRunTransition, markAutomationRunSummaryChangedTx } from "./automationChangePublisher";
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
-import { automationRunItemSelect } from "./automationPersistenceSelect";
+import { automationRunItemSelect, standaloneWorkflowSpendingCauseWhere } from "./automationPersistenceSelect";
 import {
     decodeAutomationRunCause,
     projectAutomationOriginRun,
@@ -1235,10 +1235,9 @@ async function failAutomationRunInternal(params: {
                     ...(params.spendingLimitDisposition === undefined ? [{ workflowCustodyState: null }] : []),
                     { workflowCustodyState: "pending", state: "claimed", startedAt: null,
                         workflowAcceptedSnapshotEnvelope: null },
-                ] }],
+                ] }, ...(params.spendingLimitDisposition === undefined ? [] : [standaloneWorkflowSpendingCauseWhere])],
                 ...(params.spendingLimitDisposition === undefined ? {} : {
-                    causeKind: "trigger", causeTriggerKind: "schedule", triggerId: { not: null },
-                    causeTriggerRevision: { not: null }, causeScheduledFor: { not: null },
+                    triggerId: { not: null }, causeTriggerRevision: { not: null },
                     workflowCheckpointEnvelope: null,
                     automation: { is: { scopeSessionId: null } },
                     assignments: { some: { machineId: params.machineId,
@@ -1436,7 +1435,8 @@ async function failAutomationRunInternal(params: {
             revision: previousRun.revision + 1,
             updatedAt: now,
         };
-        if (params.spendingLimitDisposition && params.spendingLimitDisposition.pausedUntil > now.getTime()) {
+        if (failedRun.causeTriggerKind === "schedule" && params.spendingLimitDisposition
+            && params.spendingLimitDisposition.pausedUntil > now.getTime()) {
             await pauseScheduleAtSpendingLimitTx(tx, failedRun, now, params.spendingLimitDisposition.pausedUntil);
         }
         return await applyAutomationRunTerminalEffectsTx({ tx, accountId: params.accountId,

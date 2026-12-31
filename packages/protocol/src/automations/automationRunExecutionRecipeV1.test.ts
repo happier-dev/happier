@@ -340,6 +340,37 @@ describe('AutomationRunExecutionRecipeV1', () => {
     });
   });
 
+  it('carries only the exact Home check crossing in either Account mode', () => {
+    const eventRef = { pluginId: 'happier.analytics-views', localId: 'home-view-check-reached' };
+    const payload = {
+      automationId: 'source-automation', triggerId: 'source-trigger',
+      viewId: 'owner-view', viewRevision: 3, at: pluginEventEvidence.occurredAt, reached: true,
+    };
+    const evidence = { ...pluginEventEvidence, eventRef, payload };
+    const check = (v: unknown, mode: 'plain' | 'e2ee') => validateAutomationRunExecutionRecipeOuterV1({
+      recipe: {
+        ...plainRecipe, triggerEvidence: { t: 'plain', v },
+        template: mode === 'e2ee' ? { t: 'encrypted', c: 'opaque-template' } : plainRecipe.template,
+      },
+      accountCurrentness: mode === 'e2ee'
+        ? { mode, version: 8, contentKeyFingerprint: 'current-content-key' }
+        : plainCurrentness,
+    });
+    for (const mode of ['plain', 'e2ee'] as const) {
+      expect(check(evidence, mode)).toMatchObject({ kind: 'available' });
+      for (const invalid of [{ ...payload, title: 'Private name' }, { ...payload, value: 42, limit: 30 },
+        { ...payload, reached: false }, { ...payload, at: payload.at + 1 }]) {
+        expect(check({ ...evidence, payload: invalid }, mode)).toEqual({ kind: 'contentInvalid' });
+      }
+    }
+    const { v, kind, sourceSelectorId, occurrenceId, occurredAt } = evidence;
+    const retained = { v, kind, eventRef, sourceSelectorId, occurrenceId, occurredAt, payload };
+    expect(readPublicHomeMonitorOccurrenceEvidenceV1({ t: 'plain', v: retained })).toEqual(retained);
+    expect(readPublicHomeMonitorOccurrenceEvidenceV1({
+      t: 'plain', v: { ...retained, payload: { ...payload, limit: 30 } },
+    })).toBeNull();
+  });
+
   it('permits bounded encrypted recipe framing above the rendered prompt ceiling', () => {
     expect(AutomationRunExecutionRecipeV1Schema.safeParse({
       ...plainRecipe,

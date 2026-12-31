@@ -3,6 +3,7 @@ import { MACHINE_REQUEST_REACHABILITY_FAILURE_CODES_V1 } from '../../machines/ma
 import { arePluginMachineMaterializationRefsEqual } from '../../machines/administration/pluginMachineExecutionOriginV1.js';
 import type { PluginMachineMaterializationRefV1 } from '../../plugins/availability/materializationRefV1.js';
 import * as zMini from '../../zodRuntimePolicy.js';
+import { isHomeViewCheckReachedEventV1 } from '../../dataViews/homeViewCheckV1.js';
 import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
@@ -391,9 +392,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
   spendingLimit: z.optional(StandaloneScheduleSpendingLimitV1Schema),
 }).check(z.superRefine((value, ctx) => {
-  if (value.spendingLimit !== undefined && (value.trigger.kind !== 'schedule' || value.lifetimeSession !== undefined
+  if (value.spendingLimit !== undefined && (!supportsStandaloneWorkflowSpendingLimitV1(value.trigger) || value.lifetimeSession !== undefined
     || value.cloudGrowth !== undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['spendingLimit'], message: 'A spending limit needs a standalone Workflow schedule' });
+    ctx.addIssue({ code: 'custom', path: ['spendingLimit'], message: 'A spending limit needs a standalone Workflow schedule or Home check' });
   }
   if (value.armingIssuer !== undefined && value.armingCustody !== 'hosted') {
     ctx.addIssue({ code: 'custom', path: ['armingIssuer'], message: 'A private provision issuer requires hosted custody' });
@@ -404,7 +405,8 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   }
   const environment = value.deploymentEnvironment;
   const hostedDeployment = value.cloudGrowth?.jobKind === 'seo_crawl' && value.trigger.kind === 'pluginEvent'
-    && value.deployment === undefined && environment !== undefined && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
+    && !('homeViewCheck' in value.trigger) && value.deployment === undefined && environment !== undefined
+    && isCloudDeploymentReceiptTriggerV1(value.trigger, environment);
   const cloudSchedule = value.trigger.kind === 'schedule'
     && (value.cloudGrowth?.jobKind !== 'social_publish' || value.trigger.schedule.kind === 'once');
   const learningTarget = value.cloudGrowth?.jobKind === 'workflow_template' ? value.cloudGrowth : undefined;
@@ -553,9 +555,9 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     ctx.addIssue({ code: 'custom', path: ['patch', 'pausedUntil'], message: 'A deadline edit needs its exact trigger, without other edits' });
   }
   if (patch.spendingLimit !== undefined && (value.triggerId === undefined
-    || (patch.trigger !== undefined && patch.trigger.kind !== 'schedule')
+    || (patch.trigger !== undefined && !supportsStandaloneWorkflowSpendingLimitV1(patch.trigger))
     || patch.cloudGrowth !== undefined)) {
-    ctx.addIssue({ code: 'custom', path: ['patch', 'spendingLimit'], message: 'A spending limit needs its exact standalone Workflow schedule' });
+    ctx.addIssue({ code: 'custom', path: ['patch', 'spendingLimit'], message: 'A spending limit needs the exact standalone Workflow schedule or Home check trigger' });
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
@@ -874,6 +876,14 @@ export const WorkflowTriggerRemoveResultV1Schema = lazyZodSchema(() => z.union([
     brokerPermissionWithdrawal: z.optional(brokerPermissionWithdrawalSchema) }),
 ]));
 export type WorkflowTriggerListRequestV1 = z.infer<typeof WorkflowTriggerListRequestV1Schema>;
+export function supportsStandaloneWorkflowSpendingLimitV1(trigger: Readonly<{
+  kind: string;
+  eventRef?: Readonly<{ pluginId?: unknown; localId?: unknown }>;
+}>): boolean {
+  return trigger.kind === 'schedule' || (trigger.kind === 'pluginEvent' && trigger.eventRef !== undefined
+    && isHomeViewCheckReachedEventV1(trigger.eventRef));
+}
+
 export type WorkflowTriggerAddRequestV1 = z.infer<typeof WorkflowTriggerAddRequestV1Schema>;
 export type WorkflowTriggerUpdateRequestV1 = z.infer<typeof WorkflowTriggerUpdateRequestV1Schema>;
 export type WorkflowTriggerRemoveRequestV1 = z.infer<typeof WorkflowTriggerRemoveRequestV1Schema>;

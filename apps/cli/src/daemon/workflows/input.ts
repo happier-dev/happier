@@ -576,6 +576,11 @@ export type MaterializedWorkflowStepInput = Readonly<{
   discussionReplyTo?: import('@happier-dev/protocol/workflows/workflowDestinationsV1').WorkflowDiscussionOriginV1;
 }>;
 
+export type WorkflowHomeViewCheckContext = Readonly<{
+  reportedAt: number;
+  currentValue: number;
+}>;
+
 export async function materializeWorkflowStepInput(params: Readonly<{
   document: WorkflowStepComposerDocument;
   references: readonly WorkflowValueReference[];
@@ -586,6 +591,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   reviewContext?: Readonly<{ runId: string; invocationRecordId: string }>;
   /** Immutable Automation origin, carried only for prompt presentation. */
   automationCause?: AutomationRunCause;
+  homeViewCheck?: WorkflowHomeViewCheckContext;
 }>): Promise<MaterializedWorkflowStepInput> {
   const retained = params.retainedInput;
   if (retained?.renderedText !== undefined) {
@@ -646,9 +652,12 @@ export async function materializeWorkflowStepInput(params: Readonly<{
   const promptContext = (await Promise.all(resolvedInputs.map(async entry => projectWorkflowPromptContext({ ...entry,
     ...(entry.reference.kind === 'result' && runtime.resolveResultSource
       ? { resultSource: await runtime.resolveResultSource(entry.reference.producer, entry.reference.path) } : {}) })))).flat();
+  const homeViewCheck = params.homeViewCheck;
+  const authoredText = homeViewCheck === undefined ? params.document.text
+    : `${params.document.text}\n\nThe Home check reported a crossing at ${new Date(homeViewCheck.reportedAt).toISOString()}. The number is now ${homeViewCheck.currentValue}.`;
   const render = (projection = promptContext) => {
-    const authored = values.length === 0 ? params.document.text
-      : `${params.document.text}\n\n${renderWorkflowPromptContext(projection)}`;
+    const authored = values.length === 0 ? authoredText
+      : `${authoredText}\n\n${renderWorkflowPromptContext(projection)}`;
     return params.reviewContext === undefined ? authored
       : `${authored}\n\nThis step requires human review. You may publish a provisional result with workflow.run.invocations.publish_draft using ${JSON.stringify({ runId: params.reviewContext.runId, invocation: { recordId: params.reviewContext.invocationRecordId } })} and value. Read the exact invocation and use its current content revision as expectedContentRevision. Publishing does not approve the result or continue the workflow.`;
   };

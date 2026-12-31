@@ -19,6 +19,7 @@ type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome'
     privateAlertMetricCurve?: BrokerDataViewPrivateAlertResultV1['metricCurve'];
     privateAlertChannelDelivered?: boolean;
     privateAlertMissingUpdatesSince?: number;
+    privateAlertCrossings?: readonly number[];
 };
 
 function refused(errorCode: string, cleanupCode?: string): Settlement {
@@ -70,7 +71,7 @@ export async function runBrokerHostedDataViewDelivery(
         }
     };
     if ('decision' in result.data) {
-        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, sealedReading, missingUpdatesSince } = result.data;
+        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, sealedReading, missingUpdatesSince, crossings } = result.data;
         const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
         const plain = mode === 'plain';
         const outcome: Settlement['outcome'] = channel?.kind === 'failed'
@@ -80,6 +81,7 @@ export async function runBrokerHostedDataViewDelivery(
         const settlement = {
             outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
             privateAlertMissingUpdatesSince: missingUpdatesSince,
+            privateAlertCrossings: crossings,
             ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
             ...(sealedReading === undefined ? {} : { sealedReading }),
             ...(facts && plain ? { privateAlertFacts: facts } : {}),

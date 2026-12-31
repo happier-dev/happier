@@ -653,6 +653,8 @@ export function foldWorkflowMetricAlertObservations(
     kind: 'breach' | 'severe' | 'recovery'; periodTo: number; value: number; crossedLimit?: number;
   }>> = [];
   const earlierReadings: WorkflowMetricNoticeObservation[] = [];
+  const crossings: number[] = [];
+  let previousState = prior;
   let latestReading: WorkflowMetricNoticeObservation | undefined;
   let latest: Exclude<AlertDecision, { kind: 'skip' }> | undefined;
   let delivery: 'deliver' | 'deliverRecovery' | undefined;
@@ -668,6 +670,9 @@ export function foldWorkflowMetricAlertObservations(
       };
     }
     if (decision.kind === 'deliver') {
+      if (previousState?.conditionFingerprint !== decision.state.conditionFingerprint || previousState.signal !== 'active') {
+        crossings.push(period.to);
+      }
       delivery = 'deliver';
       readings.push({ kind: evaluation.severe ? 'severe' : 'breach', periodTo: period.to, value,
         ...(evaluation.crossedLimit === undefined ? {} : { crossedLimit: evaluation.crossedLimit }) });
@@ -675,11 +680,12 @@ export function foldWorkflowMetricAlertObservations(
       delivery ??= 'deliverRecovery';
       readings.push({ kind: 'recovery', periodTo: period.to, value });
     }
+    previousState = decision.state;
   }
   if (!latest) return { kind: 'skip' as const };
   // The per-period pass assumes delivery to evaluate subsequent readings. Only the sender confirms it.
   const lastDeliveredAt = prior?.conditionFingerprint === latest.state.conditionFingerprint ? prior.lastDeliveredAt : null;
-  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings, latestReading, earlierReadings };
+  return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings, latestReading, earlierReadings, crossings };
 }
 
 export function formatWorkflowMetricAlertPeriodLabel(periodTo: number, periodFrom?: number): string {

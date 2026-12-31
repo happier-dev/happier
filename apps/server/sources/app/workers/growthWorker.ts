@@ -2,7 +2,6 @@ import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
-import { projectWorkflowMetricAvailabilityState } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { randomUUID } from 'node:crypto';
@@ -339,56 +338,65 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     let outcome = result.outcome;
                     const observed = outcome.alertObservation;
                     const noticeKind = result.privateAlertDecision;
-                    const notices: { kind: 'deliver' | 'deliverRecovery' | 'missingUpdates'; time: number }[] = [];
+                    const crossingTimes = result.privateAlertCrossings;
+                    const notices = [...delivery.inboxOwed];
                     if (observed && (noticeKind === 'deliver' || noticeKind === 'deliverRecovery')) {
-                        notices.push({ kind: noticeKind, time: observed.lastObservedPeriodTo });
+                        notices.push({
+                            kind: noticeKind,
+                            time: crossingTimes?.at(-1) ?? observed.lastObservedPeriodTo,
+                            facts: result.privateAlertFacts,
+                            metricCurve: result.privateAlertMetricCurve,
+                        });
                     }
                     if (result.privateAlertMissingUpdatesSince !== undefined) {
                         notices.push({ kind: 'missingUpdates', time: result.privateAlertMissingUpdatesSince });
                     }
+                    const inboxOwed: typeof notices = [];
+                    const attempted = new Set<string>();
+                    const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
+                    let inboxRefused = false;
+                    let phoneFailed = false;
+                    let delivered = false;
+                    let numericDelivered = result.privateAlertChannelDelivered === true;
                     for (const effect of notices) {
+                        const key = `${effect.kind}:${effect.time}`;
+                        if (attempted.has(key)) continue;
+                        attempted.add(key);
+                        if (signal.aborted) return;
                         const { publishHomeDataViewNotice } = await import('./homeMonitorNotices');
-                        const missing = effect.kind === 'missingUpdates';
                         const notice = await publishHomeDataViewNotice({
                             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
-                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision, ...effect,
-                            plainName: delivery.plainName,
-                            facts: missing ? undefined : result.privateAlertFacts,
-                            metricCurve: missing ? undefined : result.privateAlertMetricCurve,
+                            runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
+                            plainName: delivery.plainName, ...effect,
                         });
-                        const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
-                        if (notice === 'inbox_retry') {
-                            // The expired lease replays the retained Broker decision for this same occurrence.
-                            warn({ module: 'growth-worker', runId: claim.runId, code: inboxErrorCode },
-                                'Data View Inbox notice will be retried');
-                            return;
-                        }
-                        if (notice === 'inbox_refused' && (missing || !result.privateAlertChannelDelivered)) {
-                            const current = outcome.alertObservation;
-                            const alertObservation = !missing || !current ? undefined : noticeKind === 'recordAvailability'
-                                ? delivery.previousObservation ?? undefined
-                                : projectWorkflowMetricAvailabilityState(current.conditionFingerprint, current);
-                            outcome = !missing || outcome.kind === 'succeeded'
-                                ? { kind: 'failed', errorCode: inboxErrorCode, alertObservation }
-                                : { ...outcome, alertObservation };
+                        if (notice === 'inbox_retry' || notice === 'inbox_refused') {
+                            inboxOwed.push(effect);
+                            inboxRefused = true;
                         } else {
-                            if (missing && observed && !outcome.alertObservation) {
-                                // Keep what reached the Inbox without advancing the refused numeric crossing.
-                                outcome = { ...outcome, alertObservation: projectWorkflowMetricAvailabilityState(
-                                    observed.conditionFingerprint, delivery.previousObservation, effect.time,
-                                ) };
-                            } else if (!missing && outcome.alertObservation) {
-                                outcome = { ...outcome, alertObservation: { ...outcome.alertObservation, lastDeliveredAt: Date.now() } };
-                            }
-                            if (outcome.kind === 'succeeded') {
-                                outcome = { ...outcome, deliveryOutcome: 'delivered',
-                                    errorCode: notice === 'inbox_refused' ? inboxErrorCode : outcome.errorCode
-                                        ?? (notice === 'phone_failed' ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
-                            }
+                            delivered = true;
+                            numericDelivered ||= effect.kind !== 'missingUpdates';
+                            phoneFailed ||= notice === 'phone_failed';
+                        }
+                    }
+                    const alertObservation = observed ?? (notices.length > 0 ? delivery.previousObservation ?? undefined : undefined);
+                    if (alertObservation) {
+                        outcome = { ...outcome, alertObservation: numericDelivered
+                            ? { ...alertObservation, lastDeliveredAt: Date.now() } : alertObservation };
+                    }
+                    if (outcome.kind === 'succeeded') {
+                        if (inboxRefused && !delivered && !result.privateAlertChannelDelivered) {
+                            outcome = { kind: 'failed', errorCode: inboxErrorCode, alertObservation: outcome.alertObservation };
+                        } else {
+                            outcome = { ...outcome,
+                                deliveryOutcome: delivered ? 'delivered' : outcome.deliveryOutcome,
+                                errorCode: inboxRefused ? inboxErrorCode : outcome.errorCode
+                                    ?? (phoneFailed ? 'hosted_data_view_alert_phone_not_delivered' : undefined) };
                         }
                     }
                     if (!signal.aborted) await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome, projection: result.projection, reading: result.reading, sealedReading: result.sealedReading });
+                        outcome, projection: result.projection, reading: result.reading, sealedReading: result.sealedReading,
+                        dataViewCrossings: crossingTimes, dataViewInboxOwed: inboxOwed,
+                        dataViewInboxOwedPermission: delivery.pin.permission });
                     return;
                 }
                 if (view.sourceKind === 'broker_delivery') {

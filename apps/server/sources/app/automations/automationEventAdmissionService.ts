@@ -1,3 +1,8 @@
+import {
+    HOME_VIEW_CHECK_REACHED_EVENT_REF_V1, HomeViewCheckReachedEvidenceV1Schema,
+    isHomeViewCheckReachedEventV1, type HomeViewCheckLocatorV1,
+} from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { homeViewCheckSubjectKey, homeViewCheckSubjectKind, readStoredHomeViewCheckTrigger } from './homeViewCheckTrigger';
 import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
     databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId, type CapturedDatabaseFindingV1 } from '@happier-dev/database-protocol';
@@ -135,6 +140,73 @@ export async function admitCloudSeoDeployInTx(params: {
     const entries: AutomationTriggerDispositionWrite[] = [];
     for (const [index, result] of results.entries()) {
         if (result) collectTriggerRunDisposition(entries, triggers[index]!, result, { key: admissions[index]!.cause.occurrenceKey });
+    }
+    await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
+}
+
+export function readHomeViewCheckTriggerCandidatesInTx(tx: Tx, accountId: string,
+    source: Pick<HomeViewCheckLocatorV1, 'automationId' | 'triggerId'>) {
+    const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+    return tx.automationTrigger.findMany({
+        where: {
+            enabled: true, deletedAt: null, kind: 'pluginEvent',
+            eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, sourceContractVersion: 1,
+            subjectKind: homeViewCheckSubjectKind, subjectKey: homeViewCheckSubjectKey(source),
+            automation: { accountId, workflowDefinitionId: { not: null }, cloudJobKind: null, enabled: true, deletedAt: null },
+        },
+        select: {
+            id: true, automationId: true, revision: true, enabled: true, kind: true, scheduleKind: true,
+            eventPluginId: true, eventLocalId: true, sourceSelectorId: true, definitionEnvelope: true,
+            automation: { select: { scopeSessionId: true } },
+        },
+    });
+}
+
+export async function admitHomeViewCheckCrossingsInTx(params: {
+    tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence;
+    source: HomeViewCheckLocatorV1; now: Date;
+    crossings: readonly number[];
+}) {
+    const { tx, accountId, accountFence, source, now } = params;
+    const eventRef = HOME_VIEW_CHECK_REACHED_EVENT_REF_V1;
+    const candidates = await readHomeViewCheckTriggerCandidatesInTx(tx, accountId, source);
+    if (!candidates.length) return;
+    const triggers = candidates.filter(trigger => {
+        const stored = readStoredHomeViewCheckTrigger(trigger.definitionEnvelope);
+        return stored?.homeViewCheck.automationId === source.automationId && stored.homeViewCheck.triggerId === source.triggerId
+            && stored.homeViewCheck.viewId === source.viewId && stored.homeViewCheck.viewRevision === source.viewRevision;
+    });
+    const starts = triggers.flatMap(trigger => [...new Set(params.crossings)].map(at => {
+        const payload = HomeViewCheckReachedEvidenceV1Schema.parse({ ...source, at, reached: true });
+        const triggerId = AutomationTriggerIdSchema.parse(trigger.id);
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
+            eventRef, sourceSelectorId: trigger.sourceSelectorId ?? '', occurredAt: at,
+            occurrenceId: JSON.stringify([source.automationId, source.triggerId, at]), payload,
+        });
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        return { trigger, occurrenceKey, admission: {
+            automationId: trigger.automationId, now,
+            queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
+                triggerKind: 'pluginEvent', distinctOccurrence: true, activeRuns: [],
+            }).queuedRunDisposition,
+            triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
+            executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
+                ...evidence, sourceInstanceId: source.triggerId, sourceContractVersion: 1,
+                observationReceivedAt: now.getTime(), filter: { version: null, result: 'matched' },
+            }),
+            cause: { kind: 'trigger' as const, triggerId, triggerRevision: trigger.revision,
+                triggerKind: 'pluginEvent' as const, occurrenceKey, occurredAt: at,
+                evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } },
+        } };
+    }));
+    const results = await admitAutomationRunsTx({ tx, accountId, accountFence,
+        admissions: starts.map(start => start.admission),
+        preloadedTriggers: new Map(triggers.map(trigger => [trigger.id, toPreloadedAdmissionTrigger(trigger)])),
+    });
+    const entries: AutomationTriggerDispositionWrite[] = [];
+    for (const [index, result] of results.entries()) {
+        const { trigger, occurrenceKey } = starts[index]!;
+        if (result) collectTriggerRunDisposition(entries, trigger, result, { key: occurrenceKey });
     }
     await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
 }
@@ -1779,7 +1851,8 @@ export async function admitAutomationEventV1(
         ), { transactionClass: "automation-event-admit-webhook-ingress" }));
     }
     const admission = AutomationEventAdmitHttpRequestV1Schema.parse(params.request);
-    if (isHomeMonitorTransitionEventV1('input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef)) {
+    const eventRef = 'input' in admission ? admission.input.eventRef : admission.hostEvidence.eventRef;
+    if (isHomeMonitorTransitionEventV1(eventRef) || isHomeViewCheckReachedEventV1(eventRef)) {
         throw new AutomationEventAdmissionError('event_contribution_not_current');
     }
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);

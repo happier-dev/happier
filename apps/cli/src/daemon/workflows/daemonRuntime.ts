@@ -637,9 +637,10 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         isAcceptedAuthorizationCurrent,
         ...(admissionDrain ? { waitForNewWorkAdmission: (signal?: AbortSignal) =>
           waitForDaemonAdmission(admissionDrain, signal) } : {}),
-        resolveControllerContext: async ({ runId, accepted, signal }) => {
+        resolveControllerContext: async ({ runId, accepted, automation, signal }) => {
           const context = await resolveWorkflowActionContext({
             runId, source: accepted.source, authorization: accepted.authorization, workspace: accepted.workspaceTarget.project,
+            ...(automation ? { sourceKey: '$root', automationId: automation.id, automationCause: automation.cause } : {}),
             workDepth: accepted.workDepth,
             ...(accepted.origin ? { origin: accepted.origin } : {}),
             ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),

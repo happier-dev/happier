@@ -2,6 +2,7 @@ import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTrigg
 import type { AutomationRun, Prisma } from "@prisma/client";
 
 import { AUTOMATION_V3_RUN_DETAIL_MAX_EVENTS } from '@happier-dev/protocol/automations/automationApiV3';
+import { HOME_VIEW_CHECK_REACHED_EVENT_REF_V1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
 import { automationActionTriggerConfigurationSelect } from './automationActionTriggerConfiguration';
 
 /** The predecessor started transaction committed before any Session effect.
@@ -19,6 +20,16 @@ export const automationRunWithoutExecutionWhere = {
     } } },
     events: { none: { type: "run_started" } },
     AND: [{ OR: [{ executionDispatchState: null }, { executionDispatchState: "notStarted" }] }],
+} satisfies Prisma.AutomationRunWhereInput;
+
+export const standaloneWorkflowSpendingCauseWhere = {
+    causeKind: "trigger",
+    OR: [
+        { causeTriggerKind: "schedule", causeScheduledFor: { not: null } },
+        { causeTriggerKind: "pluginEvent", causeOccurredAt: { not: null },
+            causeEventPluginId: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1.pluginId,
+            causeEventLocalId: HOME_VIEW_CHECK_REACHED_EVENT_REF_V1.localId },
+    ],
 } satisfies Prisma.AutomationRunWhereInput;
 
 export const automationTriggerSelect = {

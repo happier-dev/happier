@@ -15,7 +15,7 @@ import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, Analy
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import {
   ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, isSessionMessageApprovalActionV1, REVIEW_START_ACTION_ID_V1,
-  SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1,
+  SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -67,6 +67,9 @@ import { AutomationEventAdmitDefinitionSelectorV1Schema, AutomationEventTriggerD
 import { AutomationSessionLifecycleTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { readAutomationTriggerDefinitionStoredPayloadV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { isHomeMonitorEventV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HOME_VIEW_CHECK_BINDING_MISMATCH_V1, HomeViewCheckReachedEvidenceV1Schema, isHomeViewCheckReachedEventV1 } from '@happier-dev/protocol/dataViews/homeViewCheckV1';
+import { metricPeriodAlignment, readCompleteWorkflowMetricWindowV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import { readAdmittedEventTriageEntryV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automations/pullRequestTrigger';
 import { AutomationConversationOccurrenceEvidenceV1Schema, AutomationPluginEventOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -2619,6 +2622,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   /** Fresh host policy for trigger admission; Resume consumes its actual Action caller. */
   resolveControllerContext: (input: Readonly<{
     runId: string; accepted: ReturnType<typeof WorkflowAcceptedSnapshotV1Schema.parse>; signal?: AbortSignal;
+    automation?: Readonly<{ id: string; cause: WorkflowClaimForCoordination['automationCause'] }>;
   }>) => Promise<ActionExecutorContext & Readonly<{ paidAutomaticWorkV1?: AccountSettings['paidAutomaticWorkV1'] }>>;
   execution: WorkflowProductionExecutionDeps;
   resolveMaterializationHost?: (input: Readonly<{
@@ -3054,8 +3058,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       const isHomeMonitor = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
         && isHomeMonitorEventV1(cause.evidence.eventRef);
-      // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
-      if (isHomeMonitor && !matchedOccurrence) return refuse('trigger_evidence', 'content_unavailable');
+      const isHomeViewCheck = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && isHomeViewCheckReachedEventV1(cause.evidence.eventRef);
+      // A Home event starts with the saved approvals and requires the Home's matched occurrence.
+      const isHomeEvent = isHomeMonitor || isHomeViewCheck;
+      if (isHomeEvent && !matchedOccurrence) return refuse('trigger_evidence', 'content_unavailable');
+      const homeViewCrossing = isHomeViewCheck
+        ? HomeViewCheckReachedEvidenceV1Schema.safeParse(matchedOccurrence?.payload) : undefined;
+      if (homeViewCrossing?.success === false) return refuse('trigger_evidence', 'content_unavailable');
       let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
       let expectedHeadSha: string | undefined;
       let repositoryBaseCommit: string | undefined;
@@ -3357,7 +3367,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         || !Number.isSafeInteger(claim.causeWorkDepth) || claim.causeWorkDepth < 0) {
         return refuse('source', 'source_unavailable');
       }
-      const spendingLimit = cause.kind === 'trigger' && cause.triggerKind === 'schedule' && scopeSessionId == null
+      const homeViewCheck = homeViewCrossing?.success ? source.definition.homeViewCheck : undefined;
+      if (homeViewCrossing?.success) {
+        const crossing = homeViewCrossing.data;
+        if (!homeViewCheck || homeViewCheck.automationId !== crossing.automationId || homeViewCheck.triggerId !== crossing.triggerId
+          || homeViewCheck.viewRef.artifactId !== crossing.viewId || homeViewCheck.viewRef.revision.bodyVersion !== crossing.viewRevision) {
+          return refuse('trigger_evidence', HOME_VIEW_CHECK_BINDING_MISMATCH_V1);
+        }
+      }
+      const spendingLimit = cause.kind === 'trigger' && (cause.triggerKind === 'schedule' || isHomeViewCheck) && scopeSessionId == null
         ? storedDefinition.data.spendingLimits?.[cause.triggerId] : undefined;
       if (spendingLimit !== undefined) {
         const nowMs = Date.now();
@@ -3554,7 +3572,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const approvalCause = claim.automationCause;
       // The Home keeps its check definition. Other encrypted events need the saved private definition.
       if (accountWitness.mode === 'e2ee' && triggerDefContent === null && !claim.inlineAutomationAction
-        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor) {
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeEvent) {
         return refuse('trigger_definition', 'content_unavailable');
       }
       if (verifiedFindingTrigger !== undefined) {
@@ -3593,7 +3611,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       });
       const chosenProfile = approvalSelection.from === 'trigger' ? approvalSelection.profileId : undefined;
       if (chosenProfile !== null && !getBuiltInApprovalProfileV1(chosenProfile)
-        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeEvent
         && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true)) {
         const { credentials } = params.execution;
         const held = restricted !== undefined || credentials.heldWorkflowRun !== undefined
@@ -4013,6 +4031,30 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         return { state: 'failed', reason: error.code, preInitializationFailure: true, recipientReason: error.reason };
       }
       if (!prepared) return refuse('run_key', 'content_unavailable');
+      if (homeViewCheck) {
+        try {
+          const context = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,
+            automation: { id: claim.automationId, cause }, ...atHome });
+          const alignment = metricPeriodAlignment(homeViewCheck.granularity);
+          const to = alignment.floor(Date.now());
+          const range = { from: to - alignment.duration, to };
+          const result = await params.execution.detachedRun.actionExecutor.execute(ACTION_INVOKE_ACTION_ID_V1, {
+            action: WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, requiredReadOnly: true,
+            input: { viewRef: homeViewCheck.viewRef, range, pricing: { kind: 'free' } },
+          }, context);
+          if (!result.ok) return refuse('home_view_check_read', result.errorCode, undefined, result.details, result);
+          const series = WorkflowMetricSeriesV1Schema.safeParse(result.result);
+          if (!series.success) {
+            const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(result.result);
+            return refuse('home_view_check_read', unavailable.success ? unavailable.data.unavailable : 'series_unavailable');
+          }
+          const observed = readCompleteWorkflowMetricWindowV1(series.data, range);
+          if (observed.kind !== 'complete') return refuse('home_view_check_read', 'series_unavailable');
+          created = { ...created, snapshot: { ...created.snapshot, homeViewCheckCurrentValue: observed.latest.value } };
+        } catch (error) {
+          return refuseSourceRead('home_view_check_read', error);
+        }
+      }
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'
         ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId)
@@ -4816,7 +4858,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
       ...reportAccount, machineId: params.machineId,
     }));
+    const acceptedCause = automationOrigin?.cause;
     const coordinator = createWorkflowCoordinator({
+      ...('homeViewCheckCurrentValue' in accepted && accepted.homeViewCheckCurrentValue !== undefined
+        && acceptedCause?.kind === 'trigger' ? { homeViewCheck: {
+          reportedAt: acceptedCause.occurredAt, currentValue: accepted.homeViewCheckCurrentValue,
+        } } : {}),
       retainAnswerRecording(recording) { answerRecording = recording; },
       serverId: params.execution.serverId,
       browserAccountId: initial.keyCensus.ownerAccountId,

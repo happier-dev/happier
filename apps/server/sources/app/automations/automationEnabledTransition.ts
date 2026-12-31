@@ -1,3 +1,4 @@
+import { homeViewCheckStartsSubjectKind } from './homeViewCheckTrigger';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
@@ -139,7 +140,9 @@ export async function applyAutomationEnabledTransitionTx(params: Readonly<{
                 kind: "schedule",
                 deletedAt: null,
             },
-            data: { nextRunAt: null },
+            data: { nextRunAt: null,
+                ...(existing.triggers.some(trigger => trigger.subjectKind === homeViewCheckStartsSubjectKind)
+                    ? { subjectKind: null, subjectKey: null } : {}) },
         });
     }
 }
