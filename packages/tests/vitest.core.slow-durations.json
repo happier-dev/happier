@@ -66,7 +66,6 @@
     "suites/core-e2e/claude.switch.argsAndPermissions.slow.e2e.test.ts": 237.718,
     "suites/core-e2e/claude.taskoutput.sidechains.slow.e2e.test.ts": 60.509,
     "suites/core-e2e/claudeTerminalResume.slow.e2e.test.ts": 452.559,
-    "suites/core-e2e/cliSourceSnapshot.codexActivation.slow.e2e.test.ts": 45.721,
     "suites/core-e2e/codex.acp.inFlightSteer.pendingQueue.slow.e2e.test.ts": 68.339,
     "suites/core-e2e/codex.appAndTerminal.slow.e2e.test.ts": 68.6515,
     "suites/core-e2e/codex.appServer.goalRoundtrip.feat.agents.codex.appServer.goals.slow.e2e.test.ts": 122.1205,

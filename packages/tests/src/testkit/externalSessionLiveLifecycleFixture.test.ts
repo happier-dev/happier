@@ -36,16 +36,11 @@ describe('external-session live lifecycle fixture', () => {
     })).toEqual({
       HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
       HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy',
       HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1',
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
       HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
     });
-
-    expect(buildPreAttestedExternalSessionLiveEnv({
-      HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'copy',
-    }).HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE).toBe('copy');
 
     const lostAckHarnessSource = await readFile(
       new URL(
