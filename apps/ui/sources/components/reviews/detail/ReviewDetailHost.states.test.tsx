@@ -37,6 +37,8 @@ async function renderReview(
     comments: readonly ReviewCommentV1[];
     requestedBy?: ActionActorV1;
     onPrincipalResolve?: (body: unknown) => void;
+    /** Another person's Review, as the Home's read names them. */
+    owner?: Readonly<{ accountId: string; name: string }>;
     metadataResponse?: () => Response;
     round?: Readonly<Record<string, unknown>>;
     earlierRound?: Readonly<Record<string, unknown>>;
@@ -89,8 +91,9 @@ async function renderReview(
         },
       ],
     }),
-    ownerAccountId: 'alice',
-    access: 'owner',
+    ownerAccountId: params.owner?.accountId ?? 'alice',
+    ...(params.owner ? { ownerDisplayName: params.owner.name } : {}),
+    access: params.owner ? 'view' : 'owner',
     storageMode: 'plain',
     headerVersion: 1,
     bodyVersion: 1,
@@ -99,7 +102,7 @@ async function renderReview(
     updatedAt: 1,
   };
   fixture.artifacts.replaceStoredRow(
-    createPlainArtifactHttpFixture(artifact, 'alice'),
+    createPlainArtifactHttpFixture(artifact, params.owner?.accountId ?? 'alice'),
   );
   return await fixture.render(
     <ReviewDetailHost
@@ -119,6 +122,15 @@ it('names the admitted requester on a Review whose Machine belongs to another pe
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('Requested by QA TH B'));
     expect(screen.getTextContent()).not.toContain('Requested by alice');
     expect(principalReads).toEqual([{ v: 1, subjects: [{ kind: 'account', accountId: 'd71dfd69-e2d9-4f92-8453-d4fd74f8f2b1' }] }]);
+  } finally { await screen.unmount(); }
+});
+
+it('names the owner who shared a Review after the common Team is gone', async () => {
+  const screen = await renderReview({ reviewId: 'shared-after-team', state: 'completed', comments: [],
+    owner: { accountId: 'maya', name: 'Maya Kiln' },
+    requestedBy: { actorKind: 'person', accountId: 'maya' } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Requested by Maya Kiln'));
   } finally { await screen.unmount(); }
 });
 

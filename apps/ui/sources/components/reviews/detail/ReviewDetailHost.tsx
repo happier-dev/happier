@@ -762,7 +762,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const requester = reviewRequesterPrincipal(record?.requestedBy, scope?.serverId);
   const requesterAccountId = requester?.accountId ?? null;
   const principals = React.useMemo(() => humanPrincipals(human, requesterAccountId, scope?.accountId ?? null), [human, requesterAccountId, scope?.accountId]);
-  const { names: currentNames } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null);
+  // The Review's own read names its owner, also to somebody who shares no Team with them any more.
+  const ownerNames = React.useMemo(() => artifact.ownerAccountId && artifact.ownerDisplayName
+    ? new Map([[sharePrincipalKey({ kind: 'account', accountId: artifact.ownerAccountId }), artifact.ownerDisplayName]])
+    : undefined, [artifact.ownerAccountId, artifact.ownerDisplayName]);
+  const { names: currentNames } = useSharePrincipalNames(!embedded && !personPending && principals.length > 0 ? principals : null, scope?.serverId ?? null, ownerNames);
   // The Review's own read says whom the current round asked; an earlier round's requests are read when it is opened.
   const earlierRound = useScopedSharingRead(!embedded && human && selectedRound < human.roundOrdinal
     ? JSON.stringify([artifact.id, selectedRound]) : null, scope?.serverId ?? null,
