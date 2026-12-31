@@ -40,6 +40,7 @@ export function toWorkflowClaimForCoordination(claim: AutomationClaimedRunPayloa
     lastSucceededRun: claim.run.lastSucceededRun,
     automationEvidenceEnvelope: claim.run.automationEvidenceEnvelope,
     ...(claim.run.triggerDefinitionEnvelope === undefined ? {} : { triggerDefinitionEnvelope: claim.run.triggerDefinitionEnvelope }),
+    ...(claim.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
     ...(claim.run.subject === undefined ? {} : { subject: claim.run.subject }),
     ...(claim.run.workflowAdmission === undefined ? {} : { workflowAdmission: claim.run.workflowAdmission }),
     automationCause: claim.run.cause,
@@ -125,6 +126,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   automationEvidenceEnvelope?: string | null;
   /** Automation origin only: trigger definition envelope carrying per-source defaults. */
   triggerDefinitionEnvelope?: string | null;
+  requiresSealedReportOnly?: true;
   /** Automation origin only: immutable bounded cause captured at admission. */
   automationCause?: AutomationRunCause;
   sharedChartCheckArtifactId?: string;

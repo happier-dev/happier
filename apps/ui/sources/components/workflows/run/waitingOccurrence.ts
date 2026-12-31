@@ -24,11 +24,11 @@ export type WaitingOccurrence = WaitingForComputer & Readonly<{
     /** "Waiting for Shop computer" and "Since Monday": the same under its own schedule, where the day leads. */
     title: string;
     day: string;
-    /** A Bot works in its own chat, on that chat's computer: only a date without a chat can run somewhere else. */
+    /** The Run's admitted scope allows it to move to another computer. */
     movable: boolean;
 }>;
 
-type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId'>;
+type OccurrenceSummary = Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'machineId' | 'automationScopeSessionId' | 'moveScopeEligible'>;
 
 /** The date a schedule started this Run for. */
 export function readScheduleDate(summary: Pick<OccurrenceSummary, 'origin'>): number | null {
@@ -78,7 +78,7 @@ export function readWaitingForComputer(summary: Pick<WorkflowRunSummaryV1, 'stat
 export function readWaitingOccurrence(summary: OccurrenceSummary, machine: MachinePresenceSummary, nowMs = Date.now()): WaitingOccurrence | null {
     const sinceMs = readScheduleDate(summary);
     const waiting = sinceMs === null ? null : readWaitingForComputer(summary, machine, sinceMs, nowMs);
-    return waiting && sinceMs !== null ? { ...waiting, sinceMs, day: describeSince(DAY_WORDS, sinceMs, nowMs), movable: worksWithoutAChat(summary),
+    return waiting && sinceMs !== null ? { ...waiting, sinceMs, day: describeSince(DAY_WORDS, sinceMs, nowMs), movable: summary.moveScopeEligible === true,
         title: t('workflows.waiting.waitsFor', { machine: machine.sentenceName ?? t('machine.thisMachineInSentence') }) } : null;
 }
 
@@ -90,17 +90,15 @@ function worksWithoutAChat(summary: Pick<OccurrenceSummary, 'origin' | 'automati
 /** A date its computer gave back before the first step, because the Project isn't there: it can still run somewhere else. */
 export function isDateWithoutItsProject(summary: OccurrenceSummary & Pick<WorkflowRunSummaryV1, 'errorCode'>): boolean {
     return summary.state === 'failed' && summary.errorCode === WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1
-        && readScheduleDate(summary) !== null && worksWithoutAChat(summary);
+        && readScheduleDate(summary) !== null && summary.moveScopeEligible === true;
 }
 
-/** A schedule date stopped before a computer took it. Only older Homes need the previous history-row fallback. */
+/** A schedule date a person stopped before a computer took it. */
 export function isSkippedScheduleDate(
-    summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'wasTaken' | 'stepProgressCurrentness'>,
-    useLegacyStepProgress = false,
+    summary: Pick<WorkflowRunSummaryV1, 'state' | 'origin' | 'wasTaken' | 'errorCode'>,
 ): boolean {
     return summary.state === 'cancelled' && readScheduleDate(summary) !== null
-        && (summary.wasTaken === false
-            || (summary.wasTaken === undefined && useLegacyStepProgress && !summary.stepProgressCurrentness));
+        && summary.wasTaken === false && summary.errorCode == null;
 }
 
 /**

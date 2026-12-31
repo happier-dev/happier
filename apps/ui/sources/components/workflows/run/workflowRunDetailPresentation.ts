@@ -964,7 +964,8 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
     }
     if (run.state === 'cancelled' || run.state === 'outcome_uncertain') {
         const machine = { machine: params.machine?.name };
-        if (run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1) return t('workflows.run.machineEnded', machine);
+        const problem = resolveWorkflowRunProblemPresentation(run, undefined, machine.machine);
+        if (problem !== null) return problem.message;
         if (run.errorCode === WORKFLOW_RUN_MACHINE_HOURS_USED_V1) return t('workflows.run.machineHoursUsed', machine);
         if (run.errorCode === WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1) return t('workflows.run.machineTimeLimit', machine);
         if (run.errorCode === 'spend_limit_reached') return t('session.startFailure.cause.spend_limit_reached');

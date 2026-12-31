@@ -131,3 +131,33 @@ it.each(modes)('persists source placement for an Account lifecycle trigger witho
   expect(opened).toMatchObject({ kind: 'available' });
   if (opened.kind === 'available') expect(opened.definition).not.toHaveProperty('workspace');
 });
+
+it.each(modes)('seals report-only Move eligibility for a fresh Session schedule on its own computer ($witness.mode)', async mode => {
+  let created: Parameters<WorkflowTriggerAccountHostParams['automations']['create']>[0] | undefined;
+  const refused = async (): Promise<never> => { throw new Error('Only the create is expected'); };
+  let nextId = 0;
+  const project = { machineId: 'session-machine', directory: '/workspace' };
+  const fresh = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { conversation: { kind: 'fresh' },
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+    blocks: [{ kind: 'step', id: 'report', document: { text: 'Write the report', attachments: [], references: [] },
+      input: [], result: { kind: 'text' } }] });
+  const actions = createAccountWorkflowTriggerActions({
+    resolveEncryption: async () => mode, randomBytes: length => new Uint8Array(length).fill(3),
+    newId: () => `schedule-${++nextId}`, resolveWorkflow: async () => ({ definition: fresh }),
+    resolveSession: async () => ({ project, nativeGoalOwner: false }),
+    automations: { list: async () => ({ automations: [], nextCursor: null }),
+      listDetails: async () => ({ automations: [], nextCursor: null }), get: async () => null,
+      create: async input => { created = input; throw new Error('captured'); }, reconcile: refused, delete: refused },
+  });
+  const result = await actions.add({ lifetimeSession: { sessionId: 'origin-session' }, project,
+    target: { kind: 'inline', definition: fresh },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, everyMs: 3_600_000, timezone: null } },
+  }).catch((error: unknown) => error);
+  expect(created, result instanceof Error ? result.stack : String(result)).toMatchObject({ scopeSessionId: 'origin-session', executionRecipe: { reportOnly: true,
+    workflow: { t: mode.witness.mode === 'plain' ? 'plain' : 'encrypted' },
+  } });
+  const recipe = AutomationStoredWorkflowDefinitionRecipeV2Schema.parse(created?.executionRecipe);
+  expect(openAutomationStoredWorkflowDefinitionV2({ workflow: recipe.workflow, encryption: mode })).toMatchObject({
+    kind: 'available', definition: { scopeSessionId: 'origin-session', reportOnly: true },
+  });
+});

@@ -414,8 +414,8 @@ describe('opened habit History result', () => {
         { wasTaken: false, offersWaitingChoices: false, word: 'skipped' },
         { wasTaken: true, offersWaitingChoices: true, word: 'cancelled' },
         { wasTaken: undefined, offersWaitingChoices: false, word: 'cancelled' },
-        { wasTaken: undefined, offersWaitingChoices: true, word: 'skipped' },
-    ] as const)('labels a cancelled date from the claim fact ($wasTaken) or the older Home fallback ($offersWaitingChoices)', async ({
+        { wasTaken: undefined, offersWaitingChoices: true, word: 'cancelled' },
+    ] as const)('labels a cancelled date from the claim fact ($wasTaken) whether or not waiting choices are offered ($offersWaitingChoices)', async ({
         wasTaken, offersWaitingChoices, word,
     }) => {
         const { home } = await initializeRun();

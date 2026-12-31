@@ -3290,6 +3290,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         scopeSessionId }, definitionContent);
       if (target.kind !== 'available') return refuse('definition_payload', target.code);
       if (!storedDefinition.success) return refuse('definition_payload', 'source_unavailable');
+      if (claim.requiresSealedReportOnly && storedDefinition.data.reportOnly !== true) {
+        return refuse('definition_payload', 'session_trigger_project_mismatch');
+      }
       const checkNow = checkNowRequested && !restricted && claim.automationCause.kind === 'manual'
         && target.target.kind === 'inline' && !storedDefinition.data.deploymentPreview
         ? selectWorkflowMetricCheckNow(target.target.definition) : undefined;

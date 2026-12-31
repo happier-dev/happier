@@ -12,6 +12,7 @@ import {
     readWorkflowOperationProblemCopyV1,
     WORKFLOW_CODE_TIMEOUT_BEFORE_POSSIBLE_REPLY_V1,
     WORKFLOW_CODE_TIMEOUT_PHASE_V1,
+    WORKFLOW_RUN_MACHINE_ENDED_V1,
     WORKFLOW_RUN_REQUESTER_MACHINE_ACCESS_REDUCED_V1,
     WORKFLOW_OPERATION_PROBLEM_COPY_V1,
     WORKFLOW_TEST_EVENT_VALUE_MISSING,
@@ -89,7 +90,7 @@ import {
 
 export type WorkflowProblemRepair = 'retry' | 'refresh' | 'settings' | 'agent_setup' | 'none';
 
-type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING;
+type WorkflowProblemCode = WorkflowOperationErrorCodeV1 | typeof WORKFLOW_TEST_EVENT_VALUE_MISSING | typeof WORKFLOW_RUN_MACHINE_ENDED_V1;
 
 export type WorkflowProblemPresentation = Readonly<{
     /** Only an owner-reported missing definition uses the missing-link recovery. */
@@ -411,6 +412,9 @@ export function resolveSkipUndoProblem(error: unknown, current: WorkflowRunSumma
         // Nothing took it, yet its schedule no longer names a computer that could.
         case 'ineligible_state': return current === null || current === 'cancelled'
             ? t('workflows.waiting.undoRefused.setUpAgain') : t('workflows.waiting.undoRefused.taken');
+        // A stopped one-time Run has no computer left to choose, so keep its date skipped and say why.
+        case 'target_unavailable': return current === null || current === 'cancelled'
+            ? t('workflows.run.machineEnded', { machine: undefined }) : resolveWaitingOccurrenceProblem(error);
         case 'automation_rearm_required': return t('workflows.waiting.undoRefused.setUpAgain');
         case 'automation_later_occurrence_taken': return t('workflows.waiting.undoRefused.laterTaken');
         default: return resolveWaitingOccurrenceProblem(error);
@@ -845,6 +849,12 @@ export function resolveWorkflowRunProblemPresentation(
                 : 'workflows.triggers.once.missed',
         repair: 'none', accessibilitySemantics: 'status',
     });
+    if ((run.state === 'cancelled' || run.state === 'outcome_uncertain' || run.state === 'failed') && code === WORKFLOW_RUN_MACHINE_ENDED_V1) {
+        return {
+            ...present(code, { ...GENERIC_RUN_FAILURE, repair: 'none' }),
+            message: t('workflows.run.machineEnded', { machine: machineLabel ?? undefined }),
+        };
+    }
     if (code === null || (run.state !== 'failed' && run.state !== 'interrupted' && run.state !== 'dispatch_failed')) return null;
     if (cause?.errorCode === code) {
         if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 && cause.phase === WORKFLOW_TRIGGER_PREVIEW_SOURCE_PHASE_V1) {

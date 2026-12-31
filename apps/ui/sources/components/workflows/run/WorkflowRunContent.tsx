@@ -35,6 +35,7 @@ import {
 import {
     isWorkflowNotSetUpCodeV1,
     WORKFLOW_NOT_SET_UP,
+    WORKFLOW_RUN_MACHINE_ENDED_V1,
     WORKFLOW_TESTS_FAILED,
     type WorkflowInvocationRecoveryV1,
     type WorkflowInvocationRecoveryAvailabilityV1,
@@ -1254,8 +1255,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     // The failed attempt's cause belongs under the Run status unless the same cause is in the open card beside it.
     // While interruption history is loading, the aggregate code cannot explain which attempt stopped the Run.
     const interruptedFailurePending = props.run.state === 'interrupted' && props.firstFailedInvocationResolution === 'loading';
-    const runProblem = failurePresentation == null && !interruptedFailurePending
+    const runProblem = (failurePresentation == null && !interruptedFailurePending) || props.run.errorCode === WORKFLOW_RUN_MACHINE_ENDED_V1
         ? resolveWorkflowRunProblemPresentation(props.run, props.failureCause, props.machineName) : null;
+    const machineEndedReason = runProblem?.code === WORKFLOW_RUN_MACHINE_ENDED_V1 ? runProblem.message : null;
     const stoppedOrigin = props.run.state === 'paused' && failurePresentation?.recovery.failureCause?.kind === 'reported_failure'
         && failurePresentation.recovery.failureCause.code === 'held_by_person';
     // The service and address an app asked for with no prepared answer stands on the Run itself, not on a test.
@@ -1263,18 +1265,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         ? [...structureProgressById?.values() ?? []].find((progress) => progress.reason?.code === 'browser_request_unanswered')?.reason?.message
         : undefined;
     const unansweredReason = unansweredRequest ? t('workflowSuites.unanswered', { request: unansweredRequest }) : null;
-    const failureReason = props.errorIsFailureReason ? null : unansweredReason !== null ? unansweredReason
-        // Each test's row says its own cause.
-        : suiteCounts.failed + suiteCounts.not_set_up > 0 ? null
-        : testStop !== null ? failureOpen && !phone ? null : testStop.cause
-        : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
-        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
-            // A cause this device can't open was still recorded.
-            || props.mapUnavailable === 'locked'
-            ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));
-    const failureReasonPending = failureReason === null && !props.errorIsFailureReason
-        && (props.run.state === 'failed' || props.run.state === 'interrupted')
-        && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
     const failureRecovery = failurePresentation?.recovery;
     const failureConversationChoices = props.run.state === 'interrupted' && !failureCardSaysRecovery && failureRecovery
         ? [
@@ -1370,7 +1360,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const machineWaitIsWhole = outcomeWord === machineWait;
     const outcomeLine = formatWorkflowRunOutcomeLine({
         word: outcomeWord,
-        sentence: holdNamedBelow || machineWaitIsWhole ? outcomeWord : formatWorkflowRunOutcomeSentence({
+        sentence: holdNamedBelow || machineWaitIsWhole ? outcomeWord : machineEndedReason ?? formatWorkflowRunOutcomeSentence({
             loopOutcome: props.loopOutcome,
             catalogRef: props.catalogRef,
             dateWait,
@@ -1409,6 +1399,20 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const headlineWord = testHeadline?.word ?? outcomeWord;
     const headlineLine = testHeadline === null ? outcomeLine : testHeadline.sentence === '' ? testHeadline.word
         : t('workflows.run.outcomeLine', testHeadline);
+    const failureReason = props.errorIsFailureReason ? null
+        : machineEndedReason !== null ? (testHeadline === null ? null : machineEndedReason)
+        : unansweredReason !== null ? unansweredReason
+        // Each test's row says its own cause.
+        : suiteCounts.failed + suiteCounts.not_set_up > 0 ? runProblem?.message ?? null
+        : testStop !== null ? failureOpen && !phone ? null : testStop.cause
+        : runProblem?.message ?? (stoppedOrigin ? t('errors.sessionHeldByPerson')
+        : ((props.run.state !== 'failed' && props.run.state !== 'interrupted') || failurePresentation == null || failureStepBeside
+            // A cause this device can't open was still recorded.
+            || props.mapUnavailable === 'locked'
+            ? null : formatWorkflowRunFailureCauseLine(failurePresentation)));
+    const failureReasonPending = failureReason === null && machineEndedReason === null && !props.errorIsFailureReason
+        && (props.run.state === 'failed' || props.run.state === 'interrupted')
+        && props.firstFailedInvocationResolution === 'loading' && (phone || props.selectedInvocationId === null);
     const testRow = (test: WorkflowSuiteTest): WorkflowSuiteTestRow => {
         const entry = test.invocationId === null ? undefined : derivedStructure.get(test.invocationId);
         return {

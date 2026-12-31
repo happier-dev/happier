@@ -257,7 +257,7 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     const status = resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(summary,
         // The line beneath already says what the Run waits for.
         waiting ? { word: waiting.since } : computerStart ? {} : { machineReachable, machineName,
-            ...(isSkippedScheduleDate(summary, props.offersWaitingChoices) ? { word: t('workflows.runState.skipped') } : {}) }) });
+            ...(isSkippedScheduleDate(summary) ? { word: t('workflows.runState.skipped') } : {}) }) });
     const word = status.word;
     const destinationProgress = props.destinationSessionId
         ? describeWorkflowRunDestinationProgress(summary.stepProgress, props.destinationSessionId, name) : [];
@@ -267,9 +267,10 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     // A Writes-here row leads with the step that writes into this Session, then the Run's aggregate
     // progress; when the Run began is not what this row is for. Without a known destination step the
     // work row keeps its start time, so it never reads bare.
-    const runProblem = props.outcomeStated === true
+    const runProblem = props.outcomeStated === true && summary.state !== 'cancelled'
         ? null : resolveWorkflowRunProblemPresentation(summary, undefined, machineName);
-    const context = [props.outcomeStated === true ? null : waiting?.detail ?? computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
+    const context = [props.outcomeStated === true && summary.state !== 'cancelled'
+        ? null : waiting?.detail ?? computerStart ?? quietOutcome ?? runProblem?.message, ...destinationProgress,
         props.presentation === 'work' && destinationProgress.length === 0 ? formatAsOfTime(Date.parse(summary.createdAt)) : null,
         describeWorkflowRunProgress(summary.stepProgress),
         props.presentation !== 'work' ? starterLabel : null, props.outcomeStated === true ? null : unreadable].filter(Boolean).join(' · ');

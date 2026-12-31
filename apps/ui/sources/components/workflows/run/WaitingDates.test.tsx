@@ -3,7 +3,7 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -62,7 +62,7 @@ function queuedDate(at: number, overrides: Parameters<typeof createWorkflowRunSu
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'schedule',
         occurrenceKey: 'A'.repeat(43), occurredAt: at, evidence: { scheduledFor: at } });
     return createWorkflowRunSummaryFixture({ id: 'date-1', ownerAccountId: 'account-a', state: 'queued', revision: 4, machineId: 'shop',
-        origin: { kind: 'automation', automationId, cause }, ...overrides });
+        origin: { kind: 'automation', automationId, cause }, moveScopeEligible: overrides.automationScopeSessionId == null, ...overrides });
 }
 
 function machine(id: string, displayName: string, on: boolean, managedInputRuntime?: ReturnType<typeof createMachineFixture>['managedInputRuntime']) {
@@ -146,6 +146,27 @@ it('History says since when a date waits and for which computer, moves it, and n
 });
 
 it.each([
+    { scope: 'chat', eligible: true, showsSharedMachine: false },
+    { scope: null, eligible: true, showsSharedMachine: true },
+    { scope: null, eligible: false, showsSharedMachine: false },
+    { scope: null, eligible: undefined, showsSharedMachine: false },
+] as const)('History shows the admitted Move choices for scope $scope and eligibility $eligible', async ({ scope, eligible, showsSharedMachine }) => {
+    runs = [queuedDate(Date.now() - 2 * DAY, { automationScopeSessionId: scope, moveScopeEligible: eligible })];
+    await publishMachines(machine('shop', 'Shop computer', false), machine('studio', 'Studio Mac', true), {
+        ...machine('shared', 'Shared laptop', true), isShared: true,
+        access: { custodian: { accountId: 'account-b', displayName: 'Ben' }, role: 'use', resourceMode: 'plain', accessState: 'ready' },
+    });
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
+    const move = 'waiting-occurrence:date-1:move';
+    expect(screen.findHostByTestId(move) !== null).toBe(eligible === true);
+    if (!eligible) return;
+    await screen.pressByTestIdAsync(move);
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(option('studio'))).not.toBeNull());
+    expect(screen.findHostByTestId(option('shared')) !== null).toBe(showsSharedMachine);
+});
+
+it.each([
     { kind: 'workflow', ref: 'repo:.happier/workflows/report.yaml' },
     { kind: 'inline', definition: { version: 1, inputs: [], blocks: [] } },
 ] as const)('a Project date can move to a computer with its checkout ($kind)', async target => {
@@ -202,6 +223,15 @@ it('History offers no repair while a cloud computer wakes by itself, and reads a
     await waitForHomeGovernance(() => expect(after.findHostByTestId(row)).not.toBeNull());
     expect(after.getTextContent()).toContain('Skipped');
     expect(after.getTextContent()).not.toContain('Stopped');
+});
+
+it('History names a computer that was removed before it took a scheduled date', async () => {
+    runs = [{ ...queuedDate(Date.now() - 2 * DAY, { state: 'cancelled', revision: 5, finishedAt: new Date().toISOString(),
+        errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1 }), wasTaken: false }];
+    const screen = await renderHistory();
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(row)).not.toBeNull());
+    expect(screen.getTextContent()).toContain('was stopped or removed before this finished');
+    expect(screen.getTextContent()).not.toContain('Skipped');
 });
 
 it('a time that has come is said once, by the date that waits for it', async () => {
@@ -338,6 +368,7 @@ it.each([
     { error: 'currentness_conflict', now: { state: 'queued', revision: 7 }, says: 'This one changed somewhere else.', row: 'Waiting for Shop computer' },
     { error: 'automation_rearm_required', now: null, says: 'Its schedule has to be set up again first.', row: 'Skipped' },
     { error: 'automation_later_occurrence_taken', now: null, says: 'This date stays skipped because a computer already took a later one.', row: 'Skipped' },
+    { error: 'target_unavailable', now: { state: 'cancelled', revision: 7, wasTaken: false }, says: 'was stopped or removed before this finished', row: 'Skipped' },
 ] as const)('an Undo refused with $error says why and shows the date as it is now ($row)', async ({ error, now, says, row: word }) => {
     const monday = Date.now() - 2 * DAY;
     const screen = await skipInHistory(monday);
@@ -348,6 +379,7 @@ it.each([
     await screen.pressByTestIdAsync('current-session-presentation-notice-undo');
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(says));
     expect(screen.getTextContent()).toContain(word);
+    if (error === 'target_unavailable') expect(screen.getTextContent()).not.toContain('Choose another one');
 });
 
 it('Home names the Bot whose date waits, once and with the same words, and opens it', async () => {

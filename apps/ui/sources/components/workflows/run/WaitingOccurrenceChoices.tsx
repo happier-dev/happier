@@ -27,7 +27,7 @@ const NO_ITEMS: readonly never[] = [];
 const ignoreItem = () => {};
 
 type WaitingOccurrenceChoicesProps = Readonly<{
-    summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin'>;
+    summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin' | 'automationScopeSessionId'>;
     movable: boolean;
     serverId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
@@ -77,7 +77,7 @@ export function useWaitingOccurrenceChoices(props: WaitingOccurrenceChoicesProps
                 items={NO_ITEMS} onSelect={ignoreItem} matchTriggerWidth={false} minWidth={MENU_WIDTH_PX}
                 popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflows.waiting.runThisOneOn')}
                 renderContent={({ maxHeight }) => <OtherMachines maxHeight={maxHeight} testID={testID} serverId={props.serverId} accountLifetime={accountLifetime}
-                    automationId={automationId}
+                    automationId={automationId} ownedMachinesOnly={summary.automationScopeSessionId != null}
                     // A computer that gave the date back can take it again once the Project is there.
                     leftOutMachineId={summary.state === 'queued' ? summary.machineId : null} onSelect={move} />}
                 trigger={({ toggle }) => <RoundButton testID={`${testID}:move`} size="small" display="secondary" title={t('workflows.waiting.runSomewhereElse')}
@@ -97,9 +97,10 @@ export const WaitingOccurrenceChoices = React.memo(function WaitingOccurrenceCho
 
 /** New Session's own computer list without the one this date waits for; one that is off or lacks the Project stays in sight and can't be chosen. */
 function OtherMachines(props: Readonly<{ testID: string; serverId: string; accountLifetime: ServerAccountScopeLifetime | null; automationId: string;
-    leftOutMachineId: string | null; maxHeight: number; onSelect: (machine: Machine) => void }>) {
+    leftOutMachineId: string | null; ownedMachinesOnly: boolean; maxHeight: number; onSelect: (machine: Machine) => void }>) {
     const machines = useMachineListForServer(props.serverId);
-    const others = React.useMemo(() => machines?.filter(machine => machine.id !== props.leftOutMachineId) ?? [], [machines, props.leftOutMachineId]);
+    const others = React.useMemo(() => machines?.filter(machine => machine.id !== props.leftOutMachineId
+        && (!props.ownedMachinesOnly || machine.isShared !== true)) ?? [], [machines, props.leftOutMachineId, props.ownedMachinesOnly]);
     // A phone's sheet already has this title in its header.
     const phone = useDeviceType() === 'phone';
     const resolveUnavailableReason = useMissingProjectReason(props.automationId, props.accountLifetime);

@@ -14,7 +14,7 @@ import { readScheduleDate, type WaitingOccurrence } from './waitingOccurrence';
 import { useWaitingOccurrenceChoices } from './WaitingOccurrenceChoices';
 
 type WaitingDateRowProps = Readonly<{
-    summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin'>;
+    summary: Pick<WorkflowRunSummaryV1, 'id' | 'state' | 'revision' | 'machineId' | 'availability' | 'origin' | 'automationScopeSessionId'>;
     serverId: string;
     accountLifetime: ServerAccountScopeLifetime | null;
     href: string;

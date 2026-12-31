@@ -142,6 +142,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         ? { triggerDefinitionEnvelope: response.run.triggerDefinitionEnvelope }
         : {}),
       ...(response.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: response.run.sharedChartCheckArtifactId } : {}),
+      ...(response.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
       triggerId: response.run.triggerId,
       ...(response.run.subject === undefined ? {} : { subject: response.run.subject }),
       cause: response.run.cause,

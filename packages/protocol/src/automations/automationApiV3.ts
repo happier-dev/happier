@@ -1601,6 +1601,8 @@ const AutomationV3WorkerClaimedAutomationRunBaseSchema = lazyZodSchema(() => z.s
   triggerDefinitionEnvelope: z.optional(z.nullable(AutomationRunExecutionInputEnvelopeSchema)),
   /** This occurrence was admitted for a saved Chart Check. */
   sharedChartCheckArtifactId: z.optional(z.string().check(z.minLength(1))),
+  /** The Home admitted a report-only placement. A first start must find the mark in the sealed definition. */
+  requiresSealedReportOnly: z.optional(z.literal(true)),
   /** Absent before daemon materialization; subsequent claims reuse the admitted Run snapshot. */
   workflowAcceptedSnapshotEnvelope: z.optional(WorkflowRunStoredEnvelopeStringSchema),
   /** Run-owned timing for the first accepted Workflow snapshot. */

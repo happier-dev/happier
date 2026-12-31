@@ -28,6 +28,7 @@ export type AutomationV3ClaimedRun = Readonly<{
   automationEvidenceEnvelope?: string | null;
   triggerDefinitionEnvelope?: string | null;
   sharedChartCheckArtifactId?: string;
+  requiresSealedReportOnly?: true;
   /** Present only after the Run's one-time accepted-snapshot materialization. */
   workflowAcceptedSnapshotEnvelope?: string;
   workflowAdmission?: AutomationV3WorkerWorkflowAdmission;

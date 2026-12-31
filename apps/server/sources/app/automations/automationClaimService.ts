@@ -39,7 +39,8 @@ import { MachineAccessRoleV1Schema } from '@happier-dev/protocol/machines/machin
 
 import { emitAutomationRunTransition, emitAutomationRunUpdatedToMachineOnly, markRunPickupChangedTx } from "./automationChangePublisher";
 import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
-import { lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
+import { readAutomationRunsWithoutMachineInTx } from "./automationRunMachineLoss";
+import { isAutomationPlacementCustodyAllowed, lockScopedAutomationTriggersInTx } from "./automationScopedTrigger";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { AUTOMATION_RUN_RELEASED_STATES } from "./automationTypes";
 import {
@@ -57,7 +58,7 @@ import {
 } from "./automationAccountCurrentness";
 import { isUnstartedRetainedAutomationRun, readRetainedAutomationRunHoldInTx, readRetainedAutomationRunInput } from './automationRetainedRunReadiness';
 import { prepareUnstartedPredecessorInputTx } from "./automationRunAdmissionService";
-import { readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
+import { allowsScheduledAutomationRunScopeMove, hasAdmittedReportOnlyPlacement, readAdmittedSchedulePeriodMs, readAdmittedChartCheckArtifactId, readAdmittedTriggerDefinition, readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { readSharedChartCheckRecipients } from './sharedChartCheckConsent';
 import {
     automationRunCauseSelect,
@@ -137,6 +138,7 @@ type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
     lastSucceededRun?: Readonly<{ runId: string; checkpointEnvelope: string }>;
     machineAdmission?: AutomationV3WorkerClaimedRun['machineAdmission'];
     sharedChartCheckArtifactId?: string;
+    requiresSealedReportOnly?: true;
     subjectKind: string | null;
     subjectKey: string | null }>;
 
@@ -278,6 +280,7 @@ function projectAutomationV3ClaimReceiptResult(
             : {}),
         cause,
         ...(result.run.sharedChartCheckArtifactId ? { sharedChartCheckArtifactId: result.run.sharedChartCheckArtifactId } : {}),
+        ...(result.run.requiresSealedReportOnly ? { requiresSealedReportOnly: true } : {}),
         ...(subject ? { subject } : {}),
         ...(result.run.causeInvokedByOwner && result.run.workflowCustodyState !== null ? { invokedByOwner: true } : {}),
         causeWorkDepth: result.run.causeWorkDepth,
@@ -607,6 +610,9 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             });
             if (laterTaken) return { error: "automation_later_occurrence_taken" } as const;
 
+            if ((await readAutomationRunsWithoutMachineInTx(tx, [runId])).length > 0) {
+                return { error: "target_unavailable" } as const;
+            }
             const restoreFields = {
                 state: "queued", finishedAt: null, updatedAt: new Date(),
                 workflowCustodyState: candidate.workflowCustodyState === null ? null : "pending",
@@ -641,8 +647,7 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
         if ((!waiting && !retryCheckout && !claimedReplay)
             || (!claimedReplay && (candidate.startedAt !== null || candidate.producedSessionId !== null
                 || candidate.workflowAcceptedSnapshotEnvelope !== null || candidate.workflowCheckpointEnvelope !== null))
-            || !candidate.automationScopeCaptured
-            || candidate.automationScopeSessionId !== null || candidate.originSessionId !== null
+            || !allowsScheduledAutomationRunScopeMove(candidate)
             || candidate.replyHandoffTargetMachineId !== null || candidate.cloudSiteId !== null
             || candidate.executionInputEnvelope === null || candidate.assignments.length === 0) {
             return { error: "ineligible_state" } as const;
@@ -668,9 +673,12 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
         const target = await resolveMachineAdmissionInTx(tx, {
             actorAccountId: accountId, machineId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
         });
-        // The V1 worker uses its own Account credential. Only the V2 Workflow worker can use retained requester custody.
         if (target.kind !== "admitted" || target.availability !== "available" || target.installationId === null
-            || target.effectiveAccessClass === "restricted" || (!workflow && target.custodianAccountId !== accountId)) {
+            || target.effectiveAccessClass === "restricted"
+            || !isAutomationPlacementCustodyAllowed({
+                accountId, scopeSessionId: candidate.automationScopeSessionId,
+                custodianAccountId: target.custodianAccountId, executionKind: workflow ? "workflow" : "legacy",
+            })) {
             return { error: "target_unavailable" } as const;
         }
         if (target.custodianAccountId !== accountId) {
@@ -743,6 +751,11 @@ function mutateScheduledAutomationRun(params: (MoveQueuedAutomationRun & { kind:
             runId, machineId, ...(workflow ? { admittedMachineInstallationId: target.installationId, admittedMachineRole: target.role } : {}),
         }, select: { machineId: true } });
         const moved = { ...run, ...retryFields, executionInputEnvelope, revision: expectedRevision + 1, updatedAt };
+        if (moved.workflowCustodyState !== null) {
+            await publishOwnedAutomationWorkflowRunSummaryChangeTx(tx, {
+                accountId, runId, automationId: moved.automationId, sourceArtifactId: candidate.sourceArtifactId,
+            });
+        }
         const cursor = await markRunPickupChangedTx(tx, { accountId, automationId: run.automationId, runId });
         await publishManagedRunWakeInTx(tx, { accountId, runId, cursor, prefetchedRun: { ...moved, assignments: [assignment] } });
         await publishWorkflowRunMachineWakeInTx(tx, { accountId, run: moved, cursor, admittedTargets: [target] });
@@ -911,6 +924,8 @@ async function projectClaimedRunWithTriggerCurrentness(
         triggerRetired: run.triggerId !== null && currentTrigger === null,
         triggerDefinitionEnvelope: readAdmittedTriggerDefinition(run.admittedPresetPlacement),
         ...sharedChartRelay,
+        ...(run.workflowAcceptedSnapshotEnvelope === null && hasAdmittedReportOnlyPlacement(run.admittedPresetPlacement)
+            ? { requiresSealedReportOnly: true } : {}),
         ...lastSucceeded,
     };
 }

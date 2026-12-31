@@ -374,7 +374,9 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Retained Automation scope from the Run producer; null is Account scope, omission is unread. */
   automationScopeSessionId: zMini.optional(zMini.nullable(preservedBoundedNfcString(191, 'Session ids'))),
   state: WorkflowRunStateV1Schema,
-  /** Whether a worker ever claimed this cancelled schedule date. Older Homes may omit it. */
+  /** Whether this scheduled Run's admitted Session binding permits moving it to another computer. */
+  moveScopeEligible: z.optional(z.boolean()),
+  /** Whether a worker ever claimed this cancelled schedule date. */
   wasTaken: z.optional(z.boolean()),
   /** Typed reason when a Run settles in the `skipped` terminal state (e.g. `no_work`, `unchanged`, `overlap_coalesced`). */
   skippedReason: z.optional(z.nullable(WorkflowSkippedReasonV1Schema)),

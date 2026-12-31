@@ -446,6 +446,7 @@ type PreparedAutomationRunAdmission = Readonly<{
     triggerDefinitionEnvelope: string | null;
     chartCheckArtifactId?: string;
     workflowDefinitionEnvelope: string | null;
+    reportOnly?: true;
     cloudLearning?: NonNullable<Awaited<ReturnType<typeof freezeCloudGrowthLearningOccurrence>>>;
     automation: Omit<AutomationAdmissionDefinition, 'assignments'> & Readonly<{
         assignments: readonly Readonly<{ machineId: string; priority: number; admittedMachineRole?: MachineAccessRoleV1;
@@ -549,7 +550,7 @@ export function freezeAutomationRunInput(params: Readonly<{
     assignmentMachineIds: readonly string[];
     triggerEvidenceEnvelope: string | null | undefined;
     parsedTemplate?: ParsedAutomationTemplate;
-}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null }>
+}>): Readonly<{ kind: "available"; executionInputEnvelope: string; workflowDefinitionEnvelope: string | null; reportOnly?: true }>
     | Readonly<{ kind: "ineligible"; reason: "definitionInvalid" }> {
     const automation = params.definition;
     const cause = params.cause;
@@ -592,7 +593,8 @@ export function freezeAutomationRunInput(params: Readonly<{
             || !triggerEvidenceMatchesCause(cause, triggerEvidence)
         ) return { kind: "ineligible", reason: "definitionInvalid" };
         const workflowDefinitionEnvelope = createCanonicalJsonSigningInput(workflowRecipe.workflow);
-        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope };
+        return { kind: "available", executionInputEnvelope: workflowDefinitionEnvelope, workflowDefinitionEnvelope,
+            ...(workflowRecipe.reportOnly ? { reportOnly: true } : {}) };
     }
     const legacyCause = cause.kind === "manual" || (cause.kind === "trigger" && cause.triggerKind === "schedule");
     let legacyTemplate: unknown;
@@ -923,7 +925,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
 
-    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null }
+    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null, reportOnly: undefined }
         : freezeAutomationRunInput({
         definition: automation,
         cause,
@@ -953,6 +955,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
             ...(cause.kind === 'trigger' && workflowDefinitionEnvelope !== null && sourceTrigger?.chartArtifactId
                 ? { chartCheckArtifactId: sourceTrigger.chartArtifactId } : {}),
             workflowDefinitionEnvelope,
+            ...(frozen.reportOnly && automation.scopeSessionId !== null && cause.kind === "trigger" && cause.triggerKind === "schedule"
+                ? { reportOnly: true } : {}),
             automation: { ...admissionAutomation, cloudScheduledPostId: socialPost,
                 cloudMediaHandoffs: cloudMedia, cloudGrowthTarget: socialTargets },
             ...(params.cloudLearning ? { cloudLearning: params.cloudLearning } : {}),
@@ -1180,19 +1184,15 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: storedTriggerEvidenceEnvelope,
             executionInputEnvelope,
-            admittedPresetPlacement: {
-                ...withAdmittedTriggerDefinition(
-                    {
-                        ...(presetTarget && (!scheduledPreset || managedCreationId)
-                            ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
-                                ...(privateProvisionPress ? { privateProvisionPress } : {}) }
-                            : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) }),
-                        ...(params.admission.chartCheckArtifactId ? { chartCheckArtifactId: params.admission.chartCheckArtifactId } : {}),
-                    },
-                    terminal === null ? params.admission.triggerDefinitionEnvelope : null,
-                ),
+            admittedPresetPlacement: withAdmittedTriggerDefinition({
+                ...(presetTarget && (!scheduledPreset || managedCreationId)
+                    ? { ...projectAdmittedAutomationPresetPlacement(presetTarget, automation.templateVersion, params.admission.presetPoolId),
+                        ...(privateProvisionPress ? { privateProvisionPress } : {}) }
+                    : { kind: 'none', ...(socialBrokerPress ? { socialBrokerPress } : {}) }),
+                ...(params.admission.chartCheckArtifactId ? { chartCheckArtifactId: params.admission.chartCheckArtifactId } : {}),
                 ...(schedulePeriodMs === undefined ? {} : { schedulePeriodMs }),
-            },
+                ...(params.admission.reportOnly ? { reportOnly: true } : {}),
+            }, terminal === null ? params.admission.triggerDefinitionEnvelope : null),
             executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor

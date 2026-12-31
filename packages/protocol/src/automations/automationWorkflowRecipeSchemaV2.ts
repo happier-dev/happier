@@ -146,7 +146,7 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
   testSelection: z.optional(WorkflowTriggerTestSelectionV1Schema),
   /** Lifetime Session selected when this Trigger was saved. Earlier definitions omit it. */
   scopeSessionId: z.optional(z.string().check(z.minLength(1))),
-  /** An alternate execution place uses the lifetime Session only as the report address. */
+  /** The schedule uses its lifetime Session only as the report address. */
   reportOnly: z.optional(z.literal(true)),
   /** Preview Environment selected when this Trigger was saved, including whose it is. */
   deploymentPreview: z.optional(z.strictObject({
@@ -204,7 +204,7 @@ export const AutomationStoredWorkflowDefinitionV2ReadSchema: typeof AutomationSt
  * context and an inline target's definition. Workflow references resolve live
  * at claim and are never copied into this payload.
  */
-function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown }>) {
+function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema: z.ZodMiniType<{ workspace?: unknown; reportOnly?: true }>) {
   return z.strictObject({
     v: z.literal(2),
     templateVersion: z.number().check(z.int(), z.nonnegative(), z.int()),
@@ -220,6 +220,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
     })),
     /** Content-free Machine Pool of the trigger's own Account. The Pool chooses the Run's computer at admission. */
     poolTarget: z.optional(lazyZodSchema(() => zMini.pick(WorkflowPoolPlacementV1Schema, { homeId: true, poolId: true }))),
+    /** The writer's report-only schedule admission, readable without opening its private Workflow. */
+    reportOnly: z.optional(z.literal(true)),
     /** A private Broker may start this. Readable without its content, so it can be turned off when that can't be opened. */
     privateProvisionArm: z.optional(z.literal(true)),
     /** Selected Run audience, readable without opening the private trigger context. */
@@ -244,6 +246,8 @@ function createAutomationStoredWorkflowDefinitionRecipeV2Schema(definitionSchema
           path: ['workflow'],
           message: 'Automation workflow definition is invalid for its placement',
         });
+      } else if (value.reportOnly && !definition.data.reportOnly) {
+        context.addIssue({ code: 'custom', path: ['reportOnly'], message: 'Report-only metadata must match its Workflow' });
       }
     }
   }));

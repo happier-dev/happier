@@ -1694,19 +1694,21 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     caller?: Caller,
   ): Promise<PreparedTriggerProjection> => {
     const prepared = await prepareTriggerProjection(value, scope?.sessionId, source, resolveSelectedWorkflow(placement, caller));
-    if (!scope || readManagedMachineTriggerAction(value.target)
-      || sameStrictJsonValue(placement, scope.project, { omitUndefinedObjectMembers: true })) {
+    if (!scope || readManagedMachineTriggerAction(value.target)) {
       delete value.context.reportOnly;
       return prepared;
     }
 
     const destinations = prepared.fields.destinations;
-    if (!placement || !onlySchedules || !destinations || !isReportOnlyWorkflowV1(destinations)
-      || placement.sessionPlacement?.kind === 'preset'
-      || placement.machineId === undefined || placement.machineId === scope.project.machineId) {
-      refuseInput('session_trigger_project_mismatch');
+    const reportOnly = onlySchedules && destinations !== undefined && isReportOnlyWorkflowV1(destinations);
+    if (!sameStrictJsonValue(placement, scope.project, { omitUndefinedObjectMembers: true })) {
+      if (!placement || !reportOnly || placement.sessionPlacement?.kind === 'preset'
+        || placement.machineId === undefined || placement.machineId === scope.project.machineId) {
+        refuseInput('session_trigger_project_mismatch');
+      }
     }
-    value.context.reportOnly = true;
+    if (reportOnly) value.context.reportOnly = true;
+    else delete value.context.reportOnly;
     return prepared;
   };
   const readMissedSchedules = (row: AutomationDefinitionDetail, now: number) => {

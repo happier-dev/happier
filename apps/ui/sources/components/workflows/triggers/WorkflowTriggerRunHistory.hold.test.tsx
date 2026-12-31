@@ -2,6 +2,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationEventSourceStatusV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -449,6 +450,24 @@ it('states a missed one-time schedule once, then the one instruction, with no ou
   expect(text.indexOf(instruction)).toBeGreaterThan(text.indexOf(cause));
   expect(text).not.toContain(resolveWorkflowRunProblemPresentation(run)!.message);
   expect(text).not.toContain(t('workflows.readState.historyTitle'));
+});
+
+it('keeps the recorded machine-end reason on a stopped one-time Run row', async () => {
+  const run = createWorkflowRunSummaryFixture({
+    id: 'run-once', ownerAccountId: 'account-a', state: 'cancelled', errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1,
+    revision: 2, origin: { kind: 'automation', automationId: 'once' },
+  });
+  home.answer(serverId, route, { body: { runs: [run], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} } });
+  const { formatOnceScheduleInstant } = await import('./triggerSchedule');
+  const { resolveWorkflowRunProblemPresentation } = await import('../presentation/workflowProblemPresentation');
+  const trigger = { ...spentOnce, spentOnceRun: { runState: 'cancelled' as const, startedAt: onceAt } };
+  const screen = await renderScreen(
+    <WorkflowTriggerRunHistory automationId="once" triggerId={triggerId} nextRunAt={null} trigger={trigger} />,
+  );
+  await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+    resolveWorkflowRunProblemPresentation(run)!.message,
+  ));
+  expect(screen.getTextContent()).toContain(t('workflows.triggers.once.stoppedOn', { time: formatOnceScheduleInstant(onceAt) }));
 });
 
 it.each([

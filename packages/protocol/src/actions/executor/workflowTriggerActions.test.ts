@@ -5779,7 +5779,7 @@ describe('workflow trigger Automation composition', () => {
     const moved = await actions.update({ automationId, triggerId: added.triggerId,
       expectedRevision: updated.set.revision, patch: { project } });
     expect(moved.set).toMatchObject({ automationId, project });
-    expect(moved.set.context?.reportOnly).toBeUndefined();
+    expect(moved.set.context?.reportOnly).toBe(true);
     expect(f.rows.size).toBe(1);
   });
 

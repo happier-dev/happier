@@ -104,6 +104,7 @@ import { cancelCloudAutomationRunInTx } from "@/app/automations/automationCloudC
 import { discardSettledWorkflowRunStartMaterialInTx, keptWorkflowRunAssignmentWhere } from "./pressedWorkflowRunAdmission";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "@/app/automations/automationRunSucceeded";
 import { hasAutomationRunBeenTaken, tryClaimAutomationRunInTx } from '@/app/automations/automationRunClaim';
+import { allowsScheduledAutomationRunScopeMove } from '@/app/automations/automationRunPresetPlacement';
 import { readRetainedAutomationRunExecutionInputForWorkflowAdmission, validateAutomationStoredContentEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import { db } from "@/storage/db";
 import { decodeStoredText, encodeStoredText } from "@/storage/storedContent";
@@ -179,6 +180,7 @@ const workflowRunProjectionSelect = {
     automationId: true,
     automationScopeCaptured: true,
     automationScopeSessionId: true,
+    admittedPresetPlacement: true,
     originSessionId: true,
     state: true,
     errorCode: true,
@@ -301,6 +303,7 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
             cause: decodeAutomationRunCause(row) ?? undefined,
         }
         : { kind: "direct", ...(row.originSessionId !== null ? { originSessionId: row.originSessionId } : {}) };
+    const isScheduleDate = origin.kind === "automation" && origin.cause?.kind === "trigger" && origin.cause.triggerKind === "schedule";
     return {
         id: row.id,
         sourceArtifactId: row.sourceArtifactId,
@@ -317,8 +320,9 @@ function projectRun(row: WorkflowRunRow, viewerAccountId: string = row.accountId
         ...(origin.kind === "automation" && row.automationScopeCaptured
             ? { automationScopeSessionId: row.automationScopeSessionId } : {}),
         state,
-        ...(state === "cancelled" && origin.kind === "automation" && origin.cause?.kind === "trigger" && origin.cause.triggerKind === "schedule"
-            ? { wasTaken: hasAutomationRunBeenTaken(row) } : {}),
+        ...(isScheduleDate && viewerAccountId === row.accountId && (state === "queued" || state === "failed")
+            ? { moveScopeEligible: allowsScheduledAutomationRunScopeMove(row) } : {}),
+        ...(state === "cancelled" && isScheduleDate ? { wasTaken: hasAutomationRunBeenTaken(row) } : {}),
         ...(row.hasFailedSteps ? { hasFailedSteps: true as const } : {}),
         ...(state === "skipped" && row.errorCode !== null && WorkflowSkippedReasonV1Schema.safeParse(row.errorCode).success
             ? { skippedReason: row.errorCode as WorkflowSkippedReasonV1 }

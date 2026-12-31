@@ -1,4 +1,4 @@
-import { readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_MACHINE_ENDED_V1, readWorkflowOperationProblemCopyV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -209,6 +209,18 @@ describe('a suite of tests on its Run page', () => {
         const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: 'workflow_tests_failed', atEnd: { of: 'suite' },
             tests: [{ id: 'a', name: 'Checkout', outcome: 'failed' }] }));
         expect(screen.findHostByTestId('workflow-run-consequence')).toBeNull();
+    });
+
+    it('keeps the recorded machine-end reason under a suite failure headline', async () => {
+        const screen = await renderSuite(createWorkflowSuiteRunFixture({ state: 'failed', errorCode: WORKFLOW_RUN_MACHINE_ENDED_V1, tests: [
+            { id: 'red', name: 'Checkout', outcome: 'failed' },
+            { id: 'setup', name: 'Profile', outcome: 'not_set_up' },
+        ] }));
+        expect(outcomeOf(screen)).toContain('workflowSuites.headline.failed(1, 2)');
+        const reason = screen.findHostByTestId('workflow-run-failure-reason');
+        expect(reason).not.toBeNull();
+        expect(screen.getTextContent(reason!)).toContain('workflows.run.machineEnded');
+        expect(screen.getTextContent().split('workflows.run.machineEnded')).toHaveLength(2);
     });
 
     it('says what it can without the content, on a device that cannot open it', async () => {

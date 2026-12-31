@@ -77,6 +77,23 @@ export function projectAdmittedAutomationPresetPlacement(target: AdmittedManaged
     };
 }
 
+/** The origin address does not bind a Run to its chat's computer when admitted as a report-only schedule. */
+export function allowsScheduledAutomationRunScopeMove(run: Readonly<{
+    automationScopeCaptured: boolean;
+    automationScopeSessionId: string | null;
+    originSessionId: string | null;
+    admittedPresetPlacement: unknown;
+}>): boolean {
+    if (!run.automationScopeCaptured) return false;
+    if (run.automationScopeSessionId === null) return run.originSessionId === null;
+    return (run.originSessionId === null || run.originSessionId === run.automationScopeSessionId)
+        && hasAdmittedReportOnlyPlacement(run.admittedPresetPlacement);
+}
+
+export function hasAdmittedReportOnlyPlacement(document: unknown): boolean {
+    return typeof document === 'object' && document !== null && 'reportOnly' in document && document.reportOnly === true;
+}
+
 export function hasExplicitAutomationRunTarget(admittedPresetPlacement: unknown): boolean {
     const parsed = storedPlacement.safeParse(admittedPresetPlacement);
     return parsed.success && parsed.data.kind === 'none';
