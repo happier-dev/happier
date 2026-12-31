@@ -1295,4 +1295,71 @@ describe('ActionSettingsDetailView', () => {
             fullBuildSpy.mockRestore();
         }
     });
+
+    it('decodes route actionId via findActionSpec without scanning listActionSpecs, preserving unknown, contributed, and resource fallbacks', async () => {
+        const specsMod = await import('@happier-dev/protocol/actions/actionSpecs');
+        const listSpy = vi.spyOn(specsMod, 'listActionSpecs');
+        daemonProjection.byMachineId = {
+            'machine-a': {
+                phase: 'ready',
+                inputs: {
+                    pluginProjectionById: {
+                        'happier.inspector': {
+                            pluginId: 'happier.inspector',
+                            resources: [{ id: 'logs' }],
+                            actions: [{
+                                id: 'self-check',
+                                title: 'Run Inspector self-check',
+                                description: 'Checks the Inspector plugin.',
+                                icon: null,
+                                surfaces: ['ui'],
+                                placementBindings: ['toolbar'],
+                            }],
+                        },
+                    },
+                },
+            },
+        };
+        administrationTargetSelection.controller.select('machine-a');
+        const { ActionSettingsDetailView } = await import('./ActionSettingsDetailView');
+        try {
+            listSpy.mockClear();
+            capture.routeActionId = 'review.start';
+            const hostScreen = await renderScreen(<ActionSettingsDetailView />);
+            try {
+                expect(hostScreen.findByTestId('settings-actions:action:review.start:summary')).not.toBeNull();
+                expect(renderedProps(Item).some((item) => item.testID === 'settings-actions:action:review.start:target:cli')).toBe(true);
+            } finally {
+                await hostScreen.unmount();
+            }
+
+            capture.routeActionId = 'happier.inspector/actions/self-check';
+            const pluginScreen = await renderScreen(<ActionSettingsDetailView />);
+            try {
+                expect(pluginScreen.findByTestId('settings-actions:action:happier.inspector/actions/self-check:summary')).not.toBeNull();
+            } finally {
+                await pluginScreen.unmount();
+            }
+
+            capture.routeActionId = 'happier.inspector/resources/logs';
+            const resourceScreen = await renderScreen(<ActionSettingsDetailView />);
+            try {
+                expect(resourceScreen.findByTestId('settings-actions:action:happier.inspector/resources/logs:summary')).not.toBeNull();
+            } finally {
+                await resourceScreen.unmount();
+            }
+
+            capture.routeActionId = 'unknown.nonexistent.action';
+            const unknownScreen = await renderScreen(<ActionSettingsDetailView />);
+            try {
+                expect(unknownScreen.findByTestId('settings-actions:action:unknown.nonexistent.action:summary')).toBeNull();
+            } finally {
+                await unknownScreen.unmount();
+            }
+
+            expect(listSpy).not.toHaveBeenCalled();
+        } finally {
+            listSpy.mockRestore();
+        }
+    });
 });

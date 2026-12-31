@@ -2,7 +2,7 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, workflowGroup
 import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { projectWorkflowPromptLabelsV1, readWorkflowSetupInstallPackagesV1, workflowStepPromptLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
-import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
+import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { formatWorkflowWaitRule } from './workflowWaitDate';
 import { t } from '@/text';
 import { resolveWorkflowActionTitle } from './workflowActionPresentation';
@@ -24,7 +24,7 @@ export function workflowBlockReferenceLabel(block: WorkflowBlock, fallbackLabel?
       // A Machine setup leaf is named after the software it installs, not the Action's generic title.
       const packages = readWorkflowSetupInstallPackagesV1(block)?.requested;
       if (packages !== undefined) return t('workflows.run.setupInstallStep', { name: packages[0]!, count: packages.length });
-      return resolveWorkflowActionTitle(block.actionId, listActionSpecs().find(spec => spec.id === block.actionId) ?? null);
+      return resolveWorkflowActionTitle(block.actionId, findActionSpec(block.actionId) ?? null);
     }
     case 'workflow': {
       const builtin = getBuiltinWorkflowCatalogV1().find(entry => entry.id === block.workflowRef);
@@ -81,7 +81,7 @@ export function workflowStepNamesPreview(blocks: readonly WorkflowBlock[]): stri
 /** A step that a saved schedule names without its Workflow: under its own name, its Action's, or its kind's. */
 export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowFailingStepV1): string {
   if (name) return name;
-  return actionId ? resolveWorkflowActionTitle(actionId, listActionSpecs().find(spec => spec.id === actionId) ?? null) : workflowBlockKindLabel(kind);
+  return actionId ? resolveWorkflowActionTitle(actionId, findActionSpec(actionId) ?? null) : workflowBlockKindLabel(kind);
 }
 
 /**

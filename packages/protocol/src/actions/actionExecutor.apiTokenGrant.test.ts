@@ -972,4 +972,33 @@ describe('ActionExecutor API token grant admission', () => {
     expect(approvalsCreate).toHaveBeenCalledTimes(1);
     expect(read).not.toHaveBeenCalled();
   });
+
+  it('checks explicit-actionId dynamic option grants via findActionSpec without scanning listActionSpecs', async () => {
+    const specsMod = await import('./actionSpecs.js');
+    const listSpy = vi.spyOn(specsMod, 'listActionSpecs');
+    const agentsBackendsList = vi.fn(async () => ({ items: [{ value: 'claude', label: 'Claude' }] }));
+    const executor = createActionExecutor({ agentsBackendsList } as unknown as ActionExecutorDeps);
+    try {
+      listSpy.mockClear();
+      // Refused explicit actionId (not granted / mismatched source) must fail closed without full catalog scan.
+      expect(await executor.execute('action.options.resolve', {
+        actionId: 'session.title.set', fieldPath: 'title', optionsSourceId: 'agents.backends.enabled',
+      }, context(['session.title.set']))).toMatchObject({
+        ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' },
+      });
+      // Unknown explicit actionId must also fail closed without full catalog scan.
+      expect(await executor.execute('action.options.resolve', {
+        actionId: 'unknown.action.id', fieldPath: 'agentTarget', optionsSourceId: 'agents.backends.enabled',
+      }, context(['session.spawn_new']))).toMatchObject({
+        ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' },
+      });
+      // Granted explicit actionId whose field declares the options source resolves without scanning listActionSpecs.
+      expect(await executor.execute('action.options.resolve', {
+        actionId: 'session.spawn_new', fieldPath: 'agentTarget', optionsSourceId: 'agents.backends.enabled',
+      }, context(['session.spawn_new']))).toMatchObject({ ok: true });
+      expect(listSpy).not.toHaveBeenCalled();
+    } finally {
+      listSpy.mockRestore();
+    }
+  });
 });

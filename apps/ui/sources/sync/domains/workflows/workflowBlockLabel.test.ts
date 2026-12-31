@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 import { workflowStepPromptLabel } from '@happier-dev/protocol/workflows';
-import { workflowBlockCardName, workflowBlockCardSubtitle, workflowBlockReferenceLabel, workflowDefinitionPromptTitle } from './workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockCardSubtitle, workflowBlockReferenceLabel, workflowDefinitionPromptTitle, workflowFailingStepName } from './workflowBlockLabel';
 import { t } from '@/text';
 
 const AGENT_TARGET = {
@@ -95,5 +95,23 @@ describe('workflowBlockLabel', () => {
         const finish = { kind: 'finish' as const, id: 'done', outcome: 'no_work' as const };
         expect(workflowDefinitionPromptTitle({ ...definition, blocks: [code, step] })).toBe('Review the release changes');
         expect(workflowDefinitionPromptTitle({ ...definition, blocks: [code, finish] })).toBeNull();
+    });
+
+    it('resolves single Action block and failing-step labels via findActionSpec without scanning listActionSpecs', async () => {
+        const specsMod = await import('@happier-dev/protocol/actions/actionSpecs');
+        const listSpy = vi.spyOn(specsMod, 'listActionSpecs');
+        try {
+            expect(workflowBlockReferenceLabel({ kind: 'action', id: 'a1', actionId: 'notifications.notify_me', input: {} }))
+                .toBe('Notify me');
+            expect(workflowBlockReferenceLabel({ kind: 'action', id: 'a2', actionId: 'unknown.action.id', input: {} }))
+                .toBe(t('workflows.page.blocks.menuAction'));
+            expect(workflowFailingStepName({ kind: 'action', actionId: 'notifications.notify_me' }))
+                .toBe('Notify me');
+            expect(workflowFailingStepName({ kind: 'action', actionId: 'unknown.action.id' }))
+                .toBe(t('workflows.page.blocks.menuAction'));
+            expect(listSpy).not.toHaveBeenCalled();
+        } finally {
+            listSpy.mockRestore();
+        }
     });
 });

@@ -12,7 +12,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActions
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1, isScopedDetachedRunActionIdV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -4134,11 +4134,21 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const childCaller = childSessionContext(childId, childInput, caller);
       const parentRequestId = normalizeId(childCaller.actionRequestId);
       const childRequestId = continuationSourceId ?? (parentRequestId ? nextChildRequestId(childId, parentRequestId) : undefined);
-      const derivedContext: SecondOpinionChildContext = { ...childCaller,
+      let derivedContext: SecondOpinionChildContext = { ...childCaller,
         ...(childRequestId ? { actionRequestId: childRequestId } : {}),
         [secondOpinionChildApproval]: continuationSourceId ? { actionId: childId, sourceId: continuationSourceId } : undefined,
       };
       childPositions.set(childId, (childPositions.get(childId) ?? 0) + 1);
+      // Accepting the repair confirms the conditional locator write
+      // derived by the repair owner. The new invocation uses its usual proof.
+      const parentApproval = childContext.presentUserApproval;
+      if (!hostInternal && actionId === WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1
+        && childId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1 && Array.isArray(readRecord(childInput).locatorEdits)
+        && parentApproval?.actionId === actionId && parentApproval.requestId === parentRequestId
+        && parentApproval.decidingAccountId === childCaller.runtimeAccountId
+        && isPresentUserHostInvocation(derivedContext)) {
+        derivedContext = bindPresentUserActionConfirmationV1(childId, childInput, derivedContext);
+      }
       if (!hostInternal && execute) {
         return rebindDerivedChildFailure(await execute(childId, childInput, derivedContext), parentRequestId, childRequestId);
       }
@@ -9443,12 +9453,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           if (discoveryGrant && !composerGrant && discoveryGrant.actions !== null && directOptionsSourceId
             && directOptionsSourceId !== MACHINE_VOLUMES_OPTIONS_SOURCE_ID
             && (!directInputTypeSource || 'hostType' in directInputTypeSource)) {
-            const visibleOwner = listActionSpecs().some((candidate) => (
-              (!actionIdRaw || candidate.id === actionIdRaw)
-              && isActionEnabled(candidate, ctx)
+            const isVisibleOptionOwner = (candidate: ActionSpec): boolean => (
+              isActionEnabled(candidate, ctx)
               && !credentialScopeFailure(candidate.id, ctx, undefined, true)
-              && candidate.inputHints?.fields.some((field) => readInputFieldOptionsSourceId(field) === directOptionsSourceId)
-            ));
+              && candidate.inputHints?.fields.some((field) => readInputFieldOptionsSourceId(field) === directOptionsSourceId) === true
+            );
+            const visibleOwner = actionIdRaw
+              ? (() => {
+                const candidate = findActionSpec(actionIdRaw);
+                return candidate ? isVisibleOptionOwner(candidate) : false;
+              })()
+              : listActionSpecs().some(isVisibleOptionOwner);
             if (!visibleOwner) {
               return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: 'action_not_granted' } };
             }
