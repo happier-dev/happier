@@ -122,7 +122,7 @@ import { canBorrowRetainedRunKeys, createWorkflowRunDataKeyOpener } from './work
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
-import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewBroker';
+import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 import { createEncryptionFromAuthCredentials, readKeptRotatedAccountBinding } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { parseCompatSessionByIdResponse } from '@/sync/engine/sessions/sessionHttpCompat';

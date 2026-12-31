@@ -26,11 +26,6 @@ import {
     DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
     DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerEffectV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
-import {
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerDataViewArmV1,
-    type SignedPrivateBrokerDataViewCancelV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1, PRIVATE_WEBHOOK_VERIFICATION_PATH_V1 }
     from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { isHappierCloudCredentialDeployment } from '@/app/serverUrls/effectiveServerUrls';
@@ -129,19 +124,14 @@ const streamingFetchOptions = () => process.versions.bun ? { timeout: false } : 
 
 /** This process authenticates only to the private transport. The worker decides broker authority. */
 export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
-    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1 | SignedPrivateBrokerDataViewArmV1
-        | z.output<typeof SignedPrivateBrokerDataViewCancelV1Schema>,
+    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1,
     resultSchema: T,
     signal: AbortSignal,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
-    if (!('operation' in signed.request)) {
-        return submitPrivateBrokerRequest(PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, signed, resultSchema, signal);
-    }
     const operation = signed.request.operation;
     const path = operation === 'vercel.inspect' ? DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1
         : operation === 'vercel.deploy' || operation === 'vercel.rollback' ? DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1
-            : operation.startsWith('dataView.') ? PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-                : DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1;
+            : DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1;
     return submitPrivateBrokerRequest(path, signed, resultSchema, signal);
 }
 
@@ -157,8 +147,6 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1
     | typeof PRIVATE_WEBHOOK_CREDENTIAL_PATH_V1 | typeof PRIVATE_WEBHOOK_VERIFICATION_PATH_V1
     | typeof import('./privateBrokerTeamStartPermissionWire').BROKER_TEAM_COMPUTE_PERMISSIONS_PATH
     | typeof BROKER_PERMISSIONS_PATH_V1 | typeof BROKER_WITHDRAW_PERMISSION_PATH_V1

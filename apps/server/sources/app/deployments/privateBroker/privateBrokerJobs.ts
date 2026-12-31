@@ -648,7 +648,9 @@ export function registerPrivateBrokerJobRoutes(
             }
             if (settlement.ok) {
                 const result = settlement.result;
-                if (!isJsonObject(result) || (result.decision === undefined && !('reading' in result))) return settlement;
+                if (!isJsonObject(result)) return settlement;
+                if (result.kind === 'read' && 'projection' in result) return brokerFailure('data_view_rearm_required');
+                if (result.decision === undefined && !('reading' in result)) return settlement;
                 const { reading, facts: _facts, metricCurve: _metricCurve, runProjection: _runProjection, ...other } = result;
                 return { ...settlement, result: { ...other, ...projectReading(reading) } };
             }
@@ -677,7 +679,9 @@ export function registerPrivateBrokerJobRoutes(
         const operand = await openPrivateBrokerDataViewDeliveryOperand(settings,
             { homeId: job.occurrence.homeId, permissionId: operandId }, input.data.sealedOperand);
         const { previousObservation } = runtime.data;
-        if (!operand) return reply.code(403).send(brokerUnavailable());
+        if (!operand || (operand.source.kind === 'analytics_view' && !authority.privateAnalytics)) {
+            return reply.code(403).send(brokerUnavailable());
+        }
         const progress = createPrivateBrokerJobProgress(store, operationId);
         const signal = closing.signal;
         return shareConsumed(reply, operationId, digest, () => runConsumedPrivateBrokerOperation({

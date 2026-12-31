@@ -1,4 +1,3 @@
-import type { FastifyReply } from 'fastify';
 import { z } from 'zod/mini';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
@@ -9,7 +8,7 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishRequestV1Schema,
     HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, HostedDataViewPrepareDeliveryInputV1Schema,
     HostedDataViewPrepareDeliverySuccessV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
     HOSTED_DATA_VIEW_RESULT_PATH_V1, HostedDataViewReadResultInputV1Schema, HostedDataViewReadResultSuccessV1Schema,
-    HostedDataViewReadResultFailureV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+    HostedDataViewReadResultFailureV1Schema, HostedDataViewSealedResultSuccessV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import type { Fastify } from '../../types';
 import { NotFoundSchema } from '@/app/api/schemas/notFoundSchema';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
@@ -20,12 +19,6 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import {
-    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1,
-    PrivateBrokerDataViewArmResultV1Schema, SignedPrivateBrokerDataViewArmV1Schema, SignedPrivateBrokerDataViewCancelV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { prepareHostedDataViewDelivery } from '@/app/automations/automationArmingGrant';
 
 const positiveInt = z.number().check(z.int(), z.positive());
@@ -61,47 +54,12 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
     }
 }
 
-const signedBrokerResponse = {
-    200: PrivateBrokerDataViewArmResultV1Schema,
-    403: z.union([ActionExecuteFailureSchema, PresentUserRequiredResponseSchema]),
-    409: ActionExecuteFailureSchema,
-};
-
-async function relaySignedDataViewRequest(
-    signed: z.output<typeof SignedPrivateBrokerDataViewArmV1Schema> | z.output<typeof SignedPrivateBrokerDataViewCancelV1Schema>,
-    userId: string,
-    reply: FastifyReply,
-) {
-    reply.header('Cache-Control', 'no-store');
-    if (userId !== signed.request.accountId) {
-        return reply.code(403).send({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
-    }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    reply.raw.once('close', abort);
-    if (reply.raw.destroyed) controller.abort();
-    try {
-        const result = await submitPrivateBrokerOperation(signed, PrivateBrokerDataViewArmResultV1Schema, controller.signal);
-        return reply.code(result.ok ? 200 : result.errorCode === 'broker_signer_unavailable' ? 403 : 409).send(result);
-    } finally {
-        reply.raw.off('close', abort);
-    }
-}
-
 export function registerHostedDataViewRoutes(app: Fastify, env = process.env): void {
-    app.post(PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, {
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
-        schema: { body: SignedPrivateBrokerDataViewArmV1Schema, response: signedBrokerResponse },
-    }, (request, reply) => relaySignedDataViewRequest(request.body, request.userId, reply));
-    app.post(PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, {
-        preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
-        schema: { body: SignedPrivateBrokerDataViewCancelV1Schema, response: signedBrokerResponse },
-    }, (request, reply) => relaySignedDataViewRequest(request.body, request.userId, reply));
     app.get(HOSTED_DATA_VIEW_RESULT_PATH_V1, {
         preHandler: app.authenticate,
         config: { allowApiToken: true, allowScopedApiToken: true },
         schema: { params: HostedDataViewReadResultInputV1Schema, response: {
-            200: HostedDataViewReadResultSuccessV1Schema,
+            200: z.union([HostedDataViewReadResultSuccessV1Schema, HostedDataViewSealedResultSuccessV1Schema]),
             403: AccountRouteAuthenticationForbiddenResponseSchema,
             404: z.union([HostedDataViewReadResultFailureV1Schema, NotFoundSchema]),
             409: HostedDataViewReadResultFailureV1Schema,

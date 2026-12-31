@@ -8403,7 +8403,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
         }
       }
       if (args.actionId === HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 && args.context?.surface === 'ui' && args.context.authority === 'present_user') {
-        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
         const { viewArtifactId } = HostedDataViewRemoveInputV1Schema.parse(args.input);
         await disarmHostedDataViewBrokerForArtifact(viewArtifactId, { accountLifetime: account.accountLifetime, signal: args.signal });
       }

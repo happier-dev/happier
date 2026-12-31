@@ -1,5 +1,8 @@
 import { DatabaseStatementResultV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 
+import { BrokerDataViewSealedRunProjectionV1Schema } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import type { z } from 'zod/mini';
+
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { HostedDataViewStoredProjectionV1Schema, serializeHostedDataViewRunProjection, type HostedDataViewRunProjection } from './hostedDataViewEffect';
 
@@ -13,8 +16,21 @@ export function sealHostedDataViewRunProjection(owner: ProjectionOwner, projecti
     return encryptString(projectionNamespace(owner), serializeHostedDataViewRunProjection(projection));
 }
 
-export function openHostedDataViewRunProjection(owner: ProjectionOwner, ciphertext: Uint8Array<ArrayBuffer>): HostedDataViewRunProjection | null {
+type SealedProjection = z.output<typeof BrokerDataViewSealedRunProjectionV1Schema>;
+
+export function retainSealedHostedDataViewRunProjection(owner: ProjectionOwner, projection: SealedProjection) {
+    return encryptString(projectionNamespace(owner), JSON.stringify({ sealedProjection: projection }));
+}
+
+export function openHostedDataViewRunProjection(owner: ProjectionOwner, ciphertext: Uint8Array<ArrayBuffer>): HostedDataViewRunProjection | null;
+export function openHostedDataViewRunProjection(owner: ProjectionOwner, ciphertext: Uint8Array<ArrayBuffer>,
+    includeSealed: true): HostedDataViewRunProjection | { sealedProjection: SealedProjection } | null;
+export function openHostedDataViewRunProjection(owner: ProjectionOwner, ciphertext: Uint8Array<ArrayBuffer>, includeSealed?: true) {
     const projection: unknown = JSON.parse(decryptString(projectionNamespace(owner), ciphertext));
+    if (includeSealed && typeof projection === 'object' && projection !== null && 'sealedProjection' in projection) {
+        const sealed = BrokerDataViewSealedRunProjectionV1Schema.safeParse(projection.sealedProjection);
+        return sealed.success ? { sealedProjection: sealed.data } : null;
+    }
     const stored = HostedDataViewStoredProjectionV1Schema.safeParse(projection);
     if (stored.success) {
         const { v: _version, ...payload } = stored.data;

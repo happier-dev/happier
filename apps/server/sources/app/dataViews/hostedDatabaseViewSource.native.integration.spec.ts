@@ -1,42 +1,45 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createConnection, createServer, type Socket } from 'node:net';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { createConnection, createServer, type Socket } from 'node:net';
-import { once } from 'node:events';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { promisify } from 'node:util';
 import { describe, expect, it, onTestFailed, vi } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
-import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
-import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
-import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, computePrivateBrokerDataViewSourceDigestV1,
-    type PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/src/testkit/process/databaseWorkbenchPostgres';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
+import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
+    type BrokerPermissionRefV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createBrokerDataViewDeliveryOperandContextV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { auth } from '@/app/auth/auth';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
-import { createBrokerTestAccount, createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
-import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { sealBrokerEntrySecret } from '@/app/deployments/privateBroker/privateBrokerEntrySecret';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
-import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { prepareInstalledBrokerEntry, prepareInstalledBrokerWithdrawal } from '../../../../ui/sources/sync/ops/actions/actionAccountAutomationArming';
+import { prepareInstalledBrokerPermission, signInstalledBrokerPermissionWithdrawal } from '../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 import { runHostedDatabaseViewEffect, type HostedDatabaseViewEngine } from './hostedDatabaseViewEffect';
 
 const execute = promisify(execFile);
 const owner = 'hosted-native-owner';
-type UntimedDataViewRequest<T = PrivateBrokerDataViewRequestV1> = T extends PrivateBrokerDataViewRequestV1
-    ? Omit<T, 'issuedAt' | 'expiresAt'> : never;
-
 const databaseDns = vi.hoisted(() => new Map<string, { address: string; family: number }>());
 vi.mock('node:dns/promises', async importOriginal => {
     const dns = await importOriginal<typeof import('node:dns/promises')>();
@@ -277,7 +280,6 @@ describe('hosted Data View native database transports', () => {
             } } });
         } finally { await fixture.stop(); }
     }, 120_000);
-
     it.each(['postgresql', 'mysql'] as const)('settles an offline scheduled %s View, then withdraws and renews its login', async engine => {
         const cleanup: { name: string; close: () => void | Promise<void> }[] = [];
         let phase = 'starting native database';
@@ -316,7 +318,9 @@ describe('hosted Data View native database transports', () => {
                     HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin, HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submissionToken },
             });
             cleanup.push({ name: 'Home database', close: harness.close });
-            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual' } });
+            const recoverySecret = randomBytes(32);
+            const binding = createSignedAccountContentBinding(undefined, deriveEd25519KeyPair(recoverySecret));
+            const account = await db.account.create({ data: { ...binding, encryptionMode: 'plain', plan: 'pro', planSource: 'manual' } });
             const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id, metadata: 'offline fixture',
                 active: false, lastActiveAt: new Date(Date.now() - 3_600_000) } });
             const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: account.id, kind: 'fixture', bodyVersion: 1,
@@ -325,32 +329,36 @@ describe('hosted Data View native database transports', () => {
             phase = 'starting private Broker';
             const storage = await createBrokerTestDatabase();
             cleanup.push({ name: 'broker database', close: storage.close });
-            const signer = await createBrokerTestAccount({ homeId, accountId: account.id });
             const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
             const key = { keyId: 'native-view-test', publicKey, privateKey };
-            const binding = { brokerId: 'native-view-broker', homeId, accountId: account.id, tenantId: account.id,
-                projectId: 'native-view-project', resourceId: 'broker:native-view', resourceRevision: 1 };
+            const brokerId = 'native-view-broker';
+            const wrappingKey = { keyId: key.keyId, publicKey: encodeBase64(publicKey, 'base64url') };
             const connectionRef = { ownerAccountId: account.id, connectionId: 'native-connection' };
             const savedQuery = { ownerAccountId: account.id, rowId: 'native-query', revision: 1 };
             const definition = { statement: { sql: 'SELECT sample FROM hosted_view_sample', parameters: [] }, connectionRef, parameters: [] };
-            const queryContentDigest = computeSavedDatabaseQueryContentDigestV1({ ...definition, sql: definition.statement.sql });
             const proofLifetimeMs = 60_000;
-            const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+            const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId, proofLifetimeMs,
                 submissionTokens: [{ homeId, token: submissionToken }], key,
                 databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: JSON.stringify({ hostnames: [hostname], cidrs: [`${host}/32`] }) },
             });
             cleanup.push({ name: 'broker app', close: broker.close });
-            vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            vi.stubGlobal('fetch', async (target: URL, init: RequestInit) => {
+                const url = new URL(String(target));
                 expect(url.origin).toBe(brokerOrigin);
-                const reply = await broker.app.inject({ method: 'POST', url: url.pathname,
-                    headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
-                return new Response(reply.body, { status: reply.statusCode });
+                const reply = await broker.app.inject({ method: 'POST', url: url.pathname + url.search,
+                    headers: Object.fromEntries(new Headers(init.headers)), payload: JSON.parse(String(init.body)) });
+                return new Response(reply.body, { status: reply.statusCode, headers: { 'content-type': 'application/json' } });
             });
             cleanup.push({ name: 'broker transport fixture', close: () => { vi.unstubAllGlobals(); } });
-            const headers = { authorization: `Bearer ${await auth.createToken(account.id, undefined,
-                { signIn: 'new', kind: 'account', authority: 'present_user' })}` };
+            const token = await createAccountTokenForTests(account.id, { signIn: 'new', kind: 'account', authority: 'present_user' });
+            const headers = { authorization: `Bearer ${token}` };
+            const authority = { homeId, accountId: account.id, isCurrent: () => true,
+                credentials: { token, secret: encodeBase64(recoverySecret, 'base64url') } };
 
-            await withAuthenticatedTestApp(automationRoutes, async app => {
+            await withAuthenticatedTestApp(app => {
+                automationRoutes(app);
+                registerHomeBrokerRoutes(app);
+            }, async app => {
                 const dataViewId = randomUUID();
                 const automationId = randomUUID();
                 const triggerId = randomUUID();
@@ -363,36 +371,39 @@ describe('hosted Data View native database transports', () => {
                 const thirdDue = secondDue + schedule.everyMs;
                 vi.useFakeTimers({ toFake: ['Date'] });
                 cleanup.push({ name: 'fixture clock', close: () => { vi.useRealTimers(); } });
-                const source = { kind: 'database_query' as const, engine, connectionRef, savedQuery,
-                    contentDigest: computePrivateBrokerDataViewSourceDigestV1(definition) };
-                const signedPost = async (request: UntimedDataViewRequest) => {
-                    const issuedAt = Date.now();
-                    const payload = await signer.signDataView({ ...request, issuedAt, expiresAt: issuedAt + proofLifetimeMs });
-                    const reply = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, headers, payload });
-                    expect(reply.statusCode, reply.body).toBe(200);
-                };
-                const enroll = async (credential: typeof binding) => {
-                    await registerPrivateBrokerCredential(storage.url, { binding: credential, proofLifetimeMs,
-                        target: { kind: source.kind, engine, connectionRef, savedQuery, queryContentDigest },
-                        accountRecoveryPublicKey: signer.enrollment.binding.ed25519Pk, enrollment: signer.enrollment });
-                    const envelope = await sealPrivateBrokerCredentialV1(key, credential, dsn.href, randomBytes);
-                    await signedPost({ ...credential, operation: 'dataView.enroll', envelope });
-                };
-                const arm = (credential: typeof binding, triggerRevision: number, startsAt: number) => signedPost({
-                    ...credential, operation: 'dataView.arm', automationId, triggerId, triggerRevision, dataViewId, dataViewRevision,
-                    schedule, startsAt, source,
-                });
-                const detail = async () => AutomationDefinitionDetailSchema.parse((await app.inject({ method: 'GET', url: automationPath, headers })).json());
-                const changeSchedule = async (enabled: boolean, startsAt?: number) => {
-                    const current = await detail();
-                    const revised = await app.inject({ method: 'PUT', url: automationPath, headers, payload: {
-                        expectedTemplateVersion: current.templateVersion, name: current.name, description: current.description,
-                        enabled, assignments: [], removedTriggers: [], ...(enabled ? { cloudDataView } : {}),
-                        triggers: [{ kind: 'existing', triggerId, expectedRevision: current.triggers[0].revision, enabled,
-                            ...(startsAt === undefined ? {} : { intervalStartsAt: startsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }) }],
-                    } });
-                    expect(revised.statusCode, revised.body).toBe(200);
-                };
+                const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
+                async function addLogin() {
+                    const login = await prepareInstalledBrokerEntry(authority, {
+                        brokerId, wrappingKey, entry: { entryId: randomUUID(), entryVersion: 1,
+                            authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, destination: null, settings: {},
+                            ref: { savedSecret: randomUUID(), revision: 1, purpose: 'data_view_query' } }, secret: dsn.href,
+                    });
+                    if (!login) throw new Error('Expected the App to seal the database login');
+                    const enrolled = await post(HOME_BROKER_ENTRIES_PATH_V1, login.enrollment);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    return login;
+                }
+                async function prepareDelivery(login: Awaited<ReturnType<typeof addLogin>>, triggerRevision: number, startsAt: number,
+                    replaces?: BrokerPermissionRefV1,
+                ) {
+                    const permissionId = randomUUID();
+                    const input = { sealedOperand: await sealBrokerEntrySecret(key,
+                        createBrokerDataViewDeliveryOperandContextV1(permissionId, key.keyId), {
+                            view: { id: dataViewId, revision: dataViewRevision },
+                            source: { kind: 'database_query', engine, definition, savedQuery, entryDigest: login.entryDigest },
+                            delivery: { kind: 'read' },
+                        }) };
+                    const permission = await prepareInstalledBrokerPermission(authority, {
+                        brokerId, wrappingKey, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, input, entries: [login], permissionId,
+                        startsAt, endsAt: Number.MAX_SAFE_INTEGER,
+                        subject: { kind: 'schedule', automationId, triggerId, triggerRevision, schedule },
+                        ...(replaces ? { replaces, withdrawsPredecessor: true } : {}),
+                    });
+                    if (!permission?.withdrawalSeed) throw new Error('Expected the App to sign the schedule permission');
+                    const enrolled = await post(HOME_BROKER_PERMISSIONS_PATH_V1, permission.enrollment);
+                    expect(enrolled.statusCode, enrolled.body).toBe(201);
+                    return { pin: { brokerId, permission: permission.ref, input }, withdrawalSeed: permission.withdrawalSeed };
+                }
                 const readResult = (runId: string) => app.inject({ method: 'GET', headers, url: HOSTED_DATA_VIEW_RESULT_PATH_V1.replace(':runId', runId) });
                 const assertResult = async (runId: string, value: string) => {
                     const result = await readResult(runId);
@@ -416,42 +427,59 @@ describe('hosted Data View native database transports', () => {
                 };
 
                 phase = 'publishing View and arming first occurrence';
-                const publication = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
-                    id: dataViewId, viewArtifactId: artifact.id, viewRevision: dataViewRevision,
-                    consent: { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true },
-                    sourceJson: JSON.stringify({ kind: source.kind, engine, savedQuery, contentDigest: queryContentDigest,
-                        credentialResourceId: binding.resourceId, credentialRevision: binding.resourceRevision, definition }),
-                } });
+                const publication = await post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
+                    id: dataViewId, viewArtifactId: artifact.id, viewRevision: dataViewRevision, source: { kind: 'broker_delivery' },
+                });
                 expect(publication.statusCode, publication.body).toBe(200);
-                const created = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
+                const login = await addLogin();
+                const prepared = await prepareDelivery(login, 0, firstDue);
+                const created = await post('/v3/automations', {
                     automationId, name: 'Hosted database View', enabled: true, assignments: [], cloudDataView,
-                    observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+                    observationOnly: { kind: 'observationOnly', templateVersion: 1, brokerDelivery: prepared.pin },
                     triggers: [{ triggerId, intervalStartsAt: firstDue, trigger: { kind: 'schedule', enabled: true, schedule } }],
-                } });
+                });
                 expect(created.statusCode, created.body).toBe(200);
-                await enroll(binding);
-                await arm(binding, (await detail()).triggers[0].revision, firstDue);
                 phase = 'reading the first occurrence';
                 const first = await runAt(firstDue);
                 expect(first).toMatchObject({ state: 'succeeded', errorCode: null });
                 await assertResult(first.id, 'before withdrawal');
 
                 phase = 'withdrawing and checking the next occurrence';
-                await signedPost({ ...binding, resourceRevision: binding.resourceRevision + 1, operation: 'dataView.withdraw' });
+                const withdrawal = await prepareInstalledBrokerWithdrawal(authority, { brokerId, proofLifetimeMs, wrappingKey, entry: login });
+                if (!withdrawal) throw new Error('Expected the App to sign the saved-secret withdrawal');
+                const ended = await broker.app.inject({
+                    method: 'POST', url: BROKER_WITHDRAW_ENTRY_PATH_V1,
+                    headers: { authorization: `Bearer ${submissionToken}` }, payload: withdrawal,
+                });
+                expect(ended.statusCode, ended.body).toBe(200);
                 await fixture.sql("UPDATE hosted_view_sample SET sample = 'after new permission'");
                 const withdrawn = await runAt(secondDue);
-                expect.soft(withdrawn).toMatchObject({ state: 'failed', errorCode: 'broker_operation_unavailable', dataViewResultCiphertext: null });
+                expect.soft(withdrawn).toMatchObject({ state: 'failed', errorCode: 'broker_credential_withdrawn', dataViewResultCiphertext: null });
                 const absent = await readResult(withdrawn.id);
                 expect(absent.statusCode, absent.body).toBe(409);
                 expect(absent.json()).toEqual({ ok: false, code: 'data_view_result_unavailable' });
                 await assertResult(first.id, 'before withdrawal');
 
                 phase = 'arming replacement permission and checking the final occurrence';
-                await changeSchedule(false);
-                const replacement = { ...binding, resourceId: 'broker:native-view-renewed' };
-                await enroll(replacement);
-                await arm(replacement, (await detail()).triggers[0].revision + 1, thirdDue);
-                await changeSchedule(true, thirdDue);
+                const detail = await app.inject({ method: 'GET', url: automationPath, headers });
+                expect(detail.statusCode, detail.body).toBe(200);
+                const current = AutomationDefinitionDetailSchema.parse(detail.json());
+                const triggerRevision = current.triggers[0]!.revision;
+                const replacement = await prepareDelivery(await addLogin(), triggerRevision + 1, thirdDue, prepared.pin.permission);
+                const revised = await app.inject({ method: 'PUT', url: automationPath, headers, payload: {
+                    name: current.name, description: current.description, enabled: true, assignments: [], removedTriggers: [], cloudDataView,
+                    expectedTemplateVersion: current.templateVersion,
+                    observationOnly: { kind: 'observationOnly', templateVersion: current.templateVersion + 1, brokerDelivery: replacement.pin },
+                    triggers: [{ kind: 'existing', triggerId, expectedRevision: triggerRevision, enabled: true,
+                        trigger: { kind: 'schedule', schedule, advanceRevision: true } }],
+                } });
+                expect(revised.statusCode, revised.body).toBe(200);
+                expect(revised.json()).toMatchObject({ triggers: [{ nextRunAt: thirdDue, revision: triggerRevision + 1 }] });
+                const withdrawPermission = await signInstalledBrokerPermissionWithdrawal({
+                    v: 1, brokerId, homeId, ownerAccountId: account.id, ...prepared.pin.permission,
+                }, prepared.withdrawalSeed);
+                if (!withdrawPermission) throw new Error('Expected the App to withdraw the previous review');
+                expect((await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, withdrawPermission)).statusCode).toBe(200);
                 const renewed = await runAt(thirdDue);
                 expect(renewed).toMatchObject({ state: 'succeeded', errorCode: null });
                 await assertResult(renewed.id, 'after new permission');

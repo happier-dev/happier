@@ -126,7 +126,7 @@ const validPermission = (permission: z.output<ReturnType<typeof scheduledPermiss
     permission.issuedAt <= permission.startsAt
     && (!('endsAt' in permission) || (permission.startsAt < permission.endsAt
         && (!permission.withdrawsPredecessor || permission.replaces !== undefined)
-        && (permission.entries.length === 0) === (permission.privateAnalytics !== undefined)
+        && (permission.entries.length > 0 || permission.privateAnalytics !== undefined)
         && (!permission.privateAnalytics || (!permission.computer
             && permission.actions.length === 1 && permission.actions[0]?.actionId === HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1))))
     && (permission.subject.kind !== 'machine' || (permission.subject.binding.accountId === permission.ownerAccountId

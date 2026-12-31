@@ -11,20 +11,17 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID } from '@happier-dev/plugins-channel-telegra
 import { backfillPluginCollectionUsageTotalsInTx } from '@/app/plugins/data/collections/usageTotals';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { openPluginCollectionPrivatePayloadV1, PluginCollectionContentEnvelopeV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../../../packages/tests/src/testkit/metricAlertSeriesFixture';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { EventEmitter } from 'node:events';
 import http from 'node:http';
-import { Readable } from 'node:stream';
 import { prismaRuntime } from '@/storage/prisma';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -45,11 +42,7 @@ import { createSavedSecretResourceInTx, updateSavedSecretResourceInTx } from '@/
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_REMOVE_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
-import { PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, createPrivateBrokerDataViewArmSigningInputV1,
-    type PrivateBrokerDataViewArmV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
-import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
-import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
+import { HOSTED_DATA_VIEW_REMOVE_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { AUTOMATION_WORKER_CLAIM_HTTP_PATH } from '@/app/api/routes/automations/automationWorkerPublisher';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -84,14 +77,12 @@ import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/
 import { readMachineIdsMadeForOneRunInTx } from '@/app/machines/machineAccess';
 import { bindPresetAcquiredMachineToAutomationRunInTx } from '@/app/machines/managed/managedWake';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
-import { encryptString, initEncrypt, readSealedKeyId } from '@/modules/encrypt';
+import { initEncrypt, readSealedKeyId } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { ensurePublicProfileRenderer } from '@/testkit/publicProfileRenderer';
-import * as sharpRuntime from '@/storage/blob/sharpRuntime';
 import { ManagedMachineError, storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { MachineRegistrationReplacementError } from '@/app/machines/applyVerifiedMachineRegistrationReplacement';
 import {
@@ -120,15 +111,9 @@ import { buildMachineProvisionerCloudInit } from '@happier-dev/plugin-sdk/machin
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { answerPlatformProbe, withPreparedImage } from './hostedPlainGuest.testkit';
-import { startGrowthWorker } from './growthWorker';
 import { setHomeMonitor } from './homeMonitorPlacement';
 import { startHomeMonitorWorker } from './homeMonitorWorker';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
-import { runAutomationNow } from '@/app/automations/automationCrudService';
-import { createHostedGrowthStore } from '@/app/growth/growthStore';
-import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol';
 
 const readyPlacementReads = vi.hoisted(() => ({ count: 0 }));
 vi.mock(import('@/app/machines/managed/hostedPresetController'), async importOriginal => {
@@ -534,9 +519,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const providerRequests: unknown[] = [];
             const providerMethods: string[] = [];
             const providerLogins = new Set<string>();
-            const documentRequests: FormData[] = [];
-            let retryOnFirstSend = mode === 'plain';
-            let retryResponseAt = 0;
+            let retryOnFirstSend = false;
             const fetchTelegram: typeof fetch = async (url, init) => {
                 const endpoint = new URL(String(url));
                 expect(endpoint.origin).toBe('https://api.telegram.org');
@@ -546,401 +529,15 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 if (method === 'getMe') return Response.json({
                     ok: true, result: { id: 123, is_bot: true, first_name: 'Fixture bot', username: 'FixtureBot' },
                 });
-                if (method === 'sendDocument') {
-                    documentRequests.push(await new Response(init?.body, { headers: init?.headers }).formData());
-                    return Response.json({ ok: true, result: { message_id: 124 } });
-                }
                 expect(method).toBe('sendMessage');
                 providerRequests.push(await new Response(init?.body).json());
                 if (retryOnFirstSend) {
                     retryOnFirstSend = false;
-                    retryResponseAt = Date.now();
                     return Response.json({ ok: false, error_code: 429, parameters: { retry_after: 1 } }, { status: 429 });
                 }
                 return Response.json({ ok: true, result: { message_id: 123 } });
             };
-            if (mode === 'plain') {
-                await ensurePublicProfileRenderer();
-                const bucketMs = 86_400_000;
-                const due = Date.now() - 1_000;
-                const until = Math.floor(due / bucketMs) * bucketMs;
-                const daily = metricAlertSeriesFixture(metricAlertScenarios[0], until);
-                const alertCondition = {
-                    kind: 'anomaly', series: condition.series, cooldownMs: condition.cooldownMs, ...daily.policy,
-                } as const;
-                const viewSource = await inTx(tx => createProjectSourceInTx(tx, accountId, {
-                    serverId: homeId, requestKey: randomUUID(), name: 'Alert analytics source', audience: [],
-                }));
-                if (!viewSource.ok) throw new Error(viewSource.error);
-                const machine = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: 'offline' } });
-                const content = await db.artifact.create({ data: { id: randomUUID(), accountId, kind: 'fixture', bodyVersion: 1,
-                    header: decodeBase64(encodePlainArtifactStoredContent({ kind: 'fixture' })),
-                    body: decodeBase64(encodePlainArtifactStoredContent({})),
-                    dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-                } });
-                const environment = await db.deploymentEnvironment.create({ data: {
-                    contentArtifactId: content.id, contentHeaderVersion: 1, contentBodyVersion: 1, projectSourceId: viewSource.source.id,
-                    createdByAccountId: accountId, controllerMachineId: machine.id, purpose: 'standard', protection: 'nonProduction',
-                    deployerMode: 'managers', telemetryEventsEnabled: true,
-                } });
-                const since = until - 2 * bucketMs;
-                const definition = { operation: 'trend' as const, measure: 'events' as const,
-                    input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs } };
-                await db.dataView.update({ where: { id: view.id }, data: {
-                    hostedSourceCiphertext: encryptString(['storage', 'dataViews', accountId, view.id], JSON.stringify(definition)),
-                } });
-                vi.stubEnv('HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL', 'http://clickhouse.test:8123');
-                const brokerOrigin = 'https://private-broker.invalid';
-                const submissionToken = randomBytes(32).toString('base64url');
-                const brokerBinding = { brokerId: 'data-view-broker', homeId, accountId,
-                    tenantId: accountId, projectId: environment.projectSourceId, resourceId: 'broker:analytics', resourceRevision: 1 };
-                const signingSeed = randomBytes(32);
-                const proofLifetimeMs = 60_000;
-                const brokerStorage = await createBrokerTestDatabase();
-                let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
-                const enrollSchedule = async (id: string, dataViewId: string, series: PrivateBrokerDataViewArmV1['series'],
-                    schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }, startsAt = due,
-                    triggerRevision?: number) => {
-                    if (!broker) throw new Error('Expected the private Data View broker');
-                    const trigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: id } });
-                    const issuedAt = Date.now();
-                    const request: PrivateBrokerDataViewArmV1 = { ...brokerBinding, operation: 'dataView.arm',
-                        issuedAt, expiresAt: issuedAt + proofLifetimeMs, automationId: id, triggerId: trigger.id,
-                        triggerRevision: triggerRevision ?? trigger.revision, dataViewId, dataViewRevision: 1,
-                        schedule, startsAt, series,
-                        source: { kind: 'analytics_view', definition } };
-                    const signature = encodeBase64(await signAccountMlDsa65(
-                        createPrivateBrokerDataViewArmSigningInputV1(request), signingSeed, randomBytes), 'base64url');
-                    const reply = await broker.app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1,
-                        headers: { authorization: `Bearer ${submissionToken}` }, payload: { request, signature } });
-                    expect(reply.json()).toEqual({ ok: true });
-                };
-                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
-                vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
-                vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1));
-                await db.account.update({ where: { id: accountId }, data: { plan: 'pro', planSource: 'manual' } });
-                const crawlOwner = await db.account.create({ data: {
-                    publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
-                } });
-                const siteId = randomUUID();
-                expect(await createHostedGrowthStore(crawlOwner.id).createPlacement(siteId, { kind: 'cloud' })).toMatchObject({ ok: true });
-                const crawl = await db.automation.create({ data: { accountId: crawlOwner.id, name: 'Held crawl',
-                    templateCiphertext: 'opaque-seo-definition', templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'seo_crawl',
-                    cloudGrowthTarget: { jobKind: 'seo_crawl', siteId, baseUrl: 'http://93.184.216.34', maxPages: 1 },
-                } });
-                const crawlRun = await runAutomationNow({ accountId: crawlOwner.id, automationId: crawl.id });
-                if (!crawlRun) throw new Error('Expected the crawl to be admitted');
-                let releaseCrawl!: () => void;
-                const heldCrawl = new Promise<void>(resolve => { releaseCrawl = resolve; });
-                let crawlEntered = false;
-                const crawlNetwork = vi.spyOn(http, 'request').mockImplementation(((options: http.RequestOptions, receive: (result: unknown) => void) =>
-                    Object.assign(new EventEmitter(), { end() {
-                        crawlEntered = true;
-                        void heldCrawl.then(() => receive(Object.assign(Readable.from(
-                            options.path === '/' ? [Buffer.from('<title>Held crawl</title>')] : []), {
-                            statusCode: options.path === '/' ? 200 : 404, headers: {},
-                        })));
-                    } })) as typeof http.request);
-                let analyticsReads = 0;
-                let analyticsRows = daily.rows;
-                const undisplayedActorCount = 998_877;
-                vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-                    const address = new URL(String(url));
-                    if (address.origin === brokerOrigin && broker) {
-                        const reply = await broker.app.inject({ method: 'POST', url: address.pathname,
-                            headers: Object.fromEntries(new Headers(init?.headers)), payload: String(init?.body) });
-                        return new Response(reply.body, { status: reply.statusCode });
-                    }
-                    if (address.origin === 'https://api.telegram.org') return fetchTelegram(url, init);
-                    expect(address.origin).toBe('http://clickhouse.test:8123');
-                    const sql = String(address.searchParams.get('query') ?? init?.body).trim();
-                    if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
-                    expect(sql).toContain('grouping(bucket)');
-                    analyticsReads++;
-                    const requestedSince = Number(address.searchParams.get('param_since'));
-                    const requestedUntil = Number(address.searchParams.get('param_until'));
-                    const rows = analyticsRows.filter(({ period }) => period.to > requestedSince && period.from < requestedUntil);
-                    return new Response([
-                        { isTotal: 1, bucket: 0, events: rows.reduce((sum, { value }) => sum + value, 0), actors: 0 },
-                        ...rows.map(({ period, value }) =>
-                            ({ isTotal: 0, bucket: period.from, events: value, actors: undisplayedActorCount })),
-                    ].map(row => JSON.stringify(row)).join('\n'));
-                });
-                const dispatch = startGrowthWorker({ env: { ...process.env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
-                try {
-                    const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
-                    await registerPrivateBrokerCredential(brokerStorage.url, { binding: brokerBinding, proofLifetimeMs,
-                        target: { kind: 'analytics_view', environmentId: environment.id },
-                        dataViewSigningPublicKey: encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url') });
-                    broker = await createPrivateDeploymentBroker({ databaseUrl: brokerStorage.url, brokerId: brokerBinding.brokerId,
-                        submissionTokens: [{ homeId, token: submissionToken }], key: { keyId: 'test-view-key', publicKey, privateKey },
-                        analyticsEnv: process.env });
-                    await vi.waitFor(async () => {
-                        const held = await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id },
-                            select: { state: true, errorCode: true, attempt: true } });
-                        expect(crawlEntered, JSON.stringify(held)).toBe(true);
-                    });
-                    const dispatchedId = randomUUID();
-                    const scheduled = await app.inject({ method: 'POST', url: '/v3/automations',
-                        headers: { 'x-test-user-id': accountId }, payload: {
-                            automationId: dispatchedId, name: 'Dispatched alert', enabled: true,
-                            cloudDataView: { dataViewId: view.id, revision: view.revision },
-                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewAlert: { destination, condition: alertCondition } },
-                            triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
-                                schedule: { kind: 'once', scheduledAt: due } } }],
-                        } });
-                    expect(scheduled.statusCode, scheduled.body).toBe(200);
-                    await enrollSchedule(dispatchedId, view.id, { kind: 'alert', seasonality: alertCondition.seasonality });
-                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-                    const run = await db.automationRun.findFirstOrThrow({ where: { automationId: dispatchedId } });
-                    await new Promise(resolve => setTimeout(resolve, 100));
-                    expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
-                        state: 'queued', claimedByWorkerId: null, attempt: 0,
-                        accountId, occurrenceKey: expect.any(String),
-                    });
-                    expect(analyticsReads).toBe(0);
-                    expect(providerMethods).toEqual([]);
-
-                    releaseCrawl();
-                    const deferred = await vi.waitFor(async () => {
-                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
-                        expect(current.attempt).toBe(1);
-                        expect(current.state).toBe('queued');
-                        return current;
-                    }, { timeout: 3_000 });
-                    expect(deferred).toMatchObject({ finishedAt: null, occurrenceKey: run.occurrenceKey });
-                    expect(deferred.dueAt.getTime()).toBeGreaterThanOrEqual(retryResponseAt + 1_000);
-                    expect(providerMethods).toEqual(['getMe', 'sendMessage']);
-                    const settled = await vi.waitFor(async () => {
-                        const current = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
-                        expect(current.finishedAt).not.toBeNull();
-                        return current;
-                    }, { timeout: 5_000 });
-                    expect(settled).toMatchObject({ state: 'succeeded', errorCode: null, attempt: 2,
-                        hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: daily.rows.length,
-                    });
-                    expect((await db.automationRun.findUniqueOrThrow({ where: { id: crawlRun.id } })).state).toBe('succeeded');
-                    await runAutomationScheduleWorkerPass({ now: new Date() });
-                    expect(await db.automationRun.count({ where: { automationId: dispatchedId } })).toBe(1);
-                    expect(await db.automationRunEvent.count({ where: { runId: run.id, type: 'run_succeeded' } })).toBe(1);
-                    expect(analyticsReads).toBe(1);
-                    expect(providerMethods.splice(0)).toEqual(['getMe', 'sendMessage', 'getMe', 'sendMessage']);
-                    const [firstRequest, retryRequest] = providerRequests.splice(0);
-                    expect(firstRequest).toMatchObject({ chat_id: destination.endpoint.id });
-                    expect(retryRequest).toEqual(firstRequest);
-
-                    const consentBinding = { connectionId, connectionRevision: connectionRow.revision,
-                        destinationDigest, credentialResourceId: resourceId, credentialRevision: resource.value.revision };
-                    const reportViewId = randomUUID();
-                    const publishDigest = (id: string, cloudMayReadSource: boolean) => app.inject({
-                        method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1,
-                        headers: { 'x-test-user-id': accountId }, payload: {
-                            id, viewArtifactId: artifact.id, viewRevision: 1, deliveryIntent: 'digest',
-                            consent: { cloudMayReadSource, deliveryBinding: consentBinding },
-                            sourceJson: JSON.stringify({ kind: 'analytics_view', definition: {
-                                operation: 'trend', measure: 'events', input: { serverId: homeId, environmentId: environment.id, since, until, bucketMs },
-                            } }),
-                        },
-                    });
-                    const admitted = await publishDigest(reportViewId, true);
-                    expect(admitted.statusCode, admitted.body).toBe(200);
-                    const ineligibleViewId = randomUUID();
-                    const refused = await publishDigest(ineligibleViewId, false);
-                    expect(refused.statusCode, refused.body).toBe(403);
-                    expect(refused.json()).toEqual({ ok: false, code: 'data_view_consent_required' });
-                    const scheduleDigest = (id: string, dataViewId: string,
-                        schedule: PrivateBrokerDataViewArmV1['schedule'] = { kind: 'once', scheduledAt: due }) => app.inject({
-                        method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': accountId }, payload: {
-                            automationId: id, name: 'Scheduled View digest', enabled: true,
-                            cloudDataView: { dataViewId, revision: 1 },
-                            observationOnly: { kind: 'observationOnly', templateVersion: 1, hostedDataViewDigest: { destination } },
-                            triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
-                                schedule } }],
-                        },
-                    });
-                    const deniedSchedule = await scheduleDigest(randomUUID(), ineligibleViewId);
-                    expect(deniedSchedule.statusCode, deniedSchedule.body).toBe(400);
-                    const settledIngress = async () => (await db.hostedUsageBucket.aggregate({
-                        where: { ownerKind: 'account', ownerId: accountId, metric: 'hosted_ingress_events' },
-                        _sum: { settled: true },
-                    }))._sum.settled ?? 0;
-                    const startingIngress = await settledIngress();
-                    const reportAutomationId = randomUUID();
-                    const acceptedSchedule = await scheduleDigest(reportAutomationId, reportViewId);
-                    expect(acceptedSchedule.statusCode, acceptedSchedule.body).toBe(200);
-                    await enrollSchedule(reportAutomationId, reportViewId, { kind: 'digest' });
-                    await runAutomationScheduleWorkerPass({ now: new Date() });
-                    const reportRun = await vi.waitFor(async () => {
-                        const current = await db.automationRun.findFirstOrThrow({ where: { automationId: reportAutomationId } });
-                        expect(current.finishedAt, JSON.stringify({
-                            state: current.state, error: current.errorCode, reads: analyticsReads, providerMethods,
-                        })).not.toBeNull();
-                        return current;
-                    }, { timeout: 30_000 }); // The first Home report render loads the bundled renderer and Sharp.
-                    expect(reportRun, JSON.stringify({ analyticsReads, providerMethods, documents: documentRequests.length })).toMatchObject({
-                        state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered', dataViewResultRowCount: 2, errorCode: null,
-                    });
-                    await runAutomationScheduleWorkerPass({ now: new Date() });
-                    expect(await db.automationRun.count({ where: { automationId: reportAutomationId } })).toBe(1);
-                    expect(await db.automationRunEvent.count({ where: { runId: reportRun.id, type: 'run_succeeded' } })).toBe(1);
-                    expect(analyticsReads).toBe(2);
-                    expect(documentRequests).toHaveLength(1);
-                    expect(documentRequests[0]?.get('chat_id')).toBe(destination.endpoint.id);
-                    expect(providerMethods).toEqual(['getMe', 'sendDocument']);
-                    expect(await settledIngress() - startingIngress).toBe(1);
-                    const document = documentRequests[0]?.get('document');
-                    expect(document).toBeInstanceOf(Blob);
-                    const html = await (document as Blob).text();
-                    expect(html).toContain('data:image/png;base64,');
-                    expect(html).not.toContain('Unique actors');
-                    expect(html).not.toContain(String(undisplayedActorCount));
-
-                    // A report that can't be drawn never reached the chat, so its Run says "not delivered".
-                    const brokenDrawing = vi.spyOn(sharpRuntime, 'loadSharp').mockRejectedValue(new Error('No image library'));
-                    const undrawnId = randomUUID();
-                    const undrawn = await scheduleDigest(undrawnId, reportViewId);
-                    expect(undrawn.statusCode, undrawn.body).toBe(200);
-                    await enrollSchedule(undrawnId, reportViewId, { kind: 'digest' });
-                    await runAutomationScheduleWorkerPass({ now: new Date() });
-                    await vi.waitFor(async () => {
-                        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: undrawnId } }))
-                            .toMatchObject({ state: 'failed', errorCode: 'hosted_data_view_digest_not_delivered' });
-                    }, { timeout: 10_000 });
-                    brokenDrawing.mockRestore();
-                    expect(documentRequests).toHaveLength(1);
-
-                    const intervalId = randomUUID();
-                    const intervalSchedule = { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } as const;
-                    vi.useFakeTimers({ toFake: ['Date'] });
-                    try {
-                        vi.setSystemTime(Date.now() - 2 * intervalSchedule.everyMs);
-                        const interval = await scheduleDigest(intervalId, reportViewId, intervalSchedule);
-                        expect(interval.statusCode, interval.body).toBe(200);
-                        const intervalTrigger = await db.automationTrigger.findFirstOrThrow({ where: { automationId: intervalId } });
-                        const firstDue = intervalTrigger.nextRunAt?.getTime();
-                        if (firstDue === undefined) throw new Error('Expected the first interval cursor');
-                        await enrollSchedule(intervalId, reportViewId, { kind: 'digest' }, intervalSchedule, firstDue);
-                        // Settle between signed timestamps, so completion-based advancement goes off cadence.
-                        vi.setSystemTime(firstDue + 1_000);
-                        const runDueInterval = async () => {
-                            await runAutomationScheduleWorkerPass({ now: new Date() });
-                            return vi.waitFor(async () => {
-                                const occurrence = await db.automationRun.findFirstOrThrow({
-                                    where: { automationId: intervalId }, orderBy: { causeScheduledFor: 'desc' },
-                                });
-                                expect(occurrence.finishedAt).not.toBeNull();
-                                return occurrence;
-                            }, { timeout: 10_000 });
-                        };
-                        const first = await runDueInterval();
-                        expect(first).toMatchObject({ state: 'succeeded', causeScheduledFor: new Date(firstDue) });
-                        const advanced = await db.automationTrigger.findUniqueOrThrow({ where: { id: intervalTrigger.id } });
-                        if (!advanced.nextRunAt) throw new Error('Expected the second interval cursor');
-                        vi.setSystemTime(advanced.nextRunAt);
-                        const second = await runDueInterval();
-                        expect(second.id).not.toBe(first.id);
-                        expect(second).toMatchObject({ state: 'succeeded', errorCode: null,
-                            causeScheduledFor: new Date(firstDue + intervalSchedule.everyMs) });
-                    } finally {
-                        vi.useRealTimers();
-                    }
-                    // Move through complete source periods while the real worker and HTTP routes stay active.
-                    vi.useFakeTimers({ toFake: ['Date'] });
-                    try {
-                        const alertId = randomUUID();
-                        const alertTriggerId = randomUUID();
-                        const firstDue = until - 3 * bucketMs;
-                        const parkedDue = firstDue + bucketMs;
-                        const resumeDue = parkedDue + bucketMs;
-                        const crossingDue = resumeDue + bucketMs;
-                        const schedule = { kind: 'interval', everyMs: bucketMs, scheduleExpr: null, timezone: null } as const;
-                        const cloudDataView = { dataViewId: view.id, revision: view.revision };
-                        const threshold = { kind: 'threshold', series: condition.series, seasonality: 'none',
-                            direction: 'above', threshold: 15, cooldownMs: condition.cooldownMs } as const;
-                        const brokerSeries = { kind: 'alert', seasonality: threshold.seasonality } as const;
-                        analyticsRows = [
-                            { period: { from: firstDue - bucketMs, to: firstDue }, value: 20 },
-                            { period: { from: firstDue, to: parkedDue }, value: 20 },
-                            { period: { from: parkedDue, to: resumeDue }, value: 10 },
-                            { period: { from: resumeDue, to: crossingDue }, value: 20 },
-                        ];
-                        const alertRuns = () => db.automationRun.count({ where: { automationId: alertId } });
-                        const createAlert = async () => {
-                            vi.setSystemTime(firstDue - 1_000);
-                            const reply = await app.inject({ method: 'POST', url: '/v3/automations', headers, payload: {
-                                automationId: alertId, name: 'Parked alert', enabled: true, cloudDataView,
-                                observationOnly: { kind: 'observationOnly', templateVersion: 1,
-                                    hostedDataViewAlert: { destination, condition: threshold } },
-                                triggers: [{ triggerId: alertTriggerId, intervalStartsAt: firstDue,
-                                    trigger: { kind: 'schedule', enabled: true, schedule } }],
-                            } });
-                            expect(reply.statusCode, reply.body).toBe(200);
-                            await enrollSchedule(alertId, view.id, brokerSeries, schedule, firstDue);
-                        };
-                        const changeAlert = async (enabled: boolean, startsAt?: number) => {
-                            const url = `/v3/automations/${alertId}`;
-                            const detail = AutomationDefinitionDetailSchema.parse((await app.inject({ method: 'GET', url, headers })).json());
-                            const trigger = detail.triggers[0];
-                            if (startsAt !== undefined) {
-                                await enrollSchedule(alertId, view.id, brokerSeries, schedule, startsAt, trigger.revision + 1);
-                            }
-                            const reply = await app.inject({ method: 'PUT', url, headers, payload: {
-                                expectedTemplateVersion: detail.templateVersion, name: detail.name, description: detail.description, enabled,
-                                assignments: [], removedTriggers: [], ...(enabled ? { cloudDataView } : {}),
-                                triggers: [{ kind: 'existing', triggerId: alertTriggerId, expectedRevision: trigger.revision, enabled,
-                                    ...(startsAt === undefined ? {} : { intervalStartsAt: startsAt, trigger: { kind: 'schedule', schedule, advanceRevision: true } }) }],
-                            } });
-                            expect(reply.statusCode, reply.body).toBe(200);
-                        };
-                        const settleAlert = async (scheduledFor: number) => {
-                            vi.setSystemTime(scheduledFor);
-                            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-                            await vi.waitFor(async () => {
-                                expect(await db.automationRun.findFirst({ where: {
-                                    automationId: alertId, causeScheduledFor: new Date(scheduledFor),
-                                } })).toMatchObject({ state: 'succeeded', hostedDataViewDeliveryOutcome: 'delivered' });
-                            }, { timeout: 10_000 });
-                        };
-                        providerRequests.length = 0;
-                        await createAlert();
-                        await settleAlert(firstDue);
-                        expect(providerRequests).toHaveLength(1);
-                        await changeAlert(false);
-                        const readsBeforeParking = analyticsReads;
-                        vi.setSystemTime(parkedDue);
-                        await runAutomationScheduleWorkerPass({ now: new Date() });
-                        expect(await alertRuns()).toBe(1);
-                        expect(analyticsReads).toBe(readsBeforeParking);
-                        expect(providerRequests).toHaveLength(1);
-                        await changeAlert(true, resumeDue);
-                        await settleAlert(resumeDue);
-                        expect(providerRequests).toHaveLength(2);
-                        expect(providerRequests[1]).toMatchObject({ text: expect.stringContaining('Back to normal') });
-                        await settleAlert(crossingDue);
-                        await runAutomationScheduleWorkerPass({ now: new Date() });
-                        expect(await alertRuns()).toBe(3);
-                        expect(providerRequests).toHaveLength(3);
-                        expect(providerRequests[2]).toMatchObject({ chat_id: destination.endpoint.id,
-                            text: expect.stringContaining(new Date(crossingDue).toISOString().slice(0, 16).replace('T', ' ') + ' UTC') });
-                    } finally {
-                        vi.useRealTimers();
-                    }
-                    providerMethods.length = 0;
-                    providerRequests.length = 0;
-                } finally {
-                    releaseCrawl();
-                    await dispatch.stop();
-                    await broker?.close();
-                    await brokerStorage.close();
-                    signingSeed.fill(0);
-                    crawlNetwork.mockRestore();
-                    vi.unstubAllGlobals();
-                    vi.unstubAllEnvs();
-                }
-            }
-
-            // The direct custody checks model a single active lease. The dispatched worker
-            // above uses wall time, and the explicit expiry and reclaim cases below change the lease.
+            // Use one active lease before the explicit expiry and reclaim cases.
             vi.useFakeTimers({ toFake: ['Date'] });
             onTestFinished(() => { vi.useRealTimers(); });
             const workerId = randomUUID();

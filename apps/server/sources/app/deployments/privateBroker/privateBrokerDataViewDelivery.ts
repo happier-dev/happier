@@ -11,7 +11,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
-    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
+    BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -197,7 +197,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
             });
             retained = kept?.projection ?? null;
             rowCount = kept?.rowCount ?? 0;
-        } else if (display || retainAlertProjection) {
+        } else if (display || retainAlertProjection || delivery.kind === 'read') {
             retained = retainProjection(body, body.projection, display);
             rowCount = body.rowCount;
         }
@@ -210,7 +210,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const body = effect.body;
         if (!body.ok) return failSourceLook(body.code, body.cleanupCode);
         queryResult = body;
-        if (delivery.kind === 'digest' || retainAlertProjection) {
+        if (delivery.kind === 'digest' || retainAlertProjection || delivery.kind === 'read') {
             retained = retainProjection(body, body.projection,
                 delivery.kind === 'digest' ? { kind: 'analytics', definition: source.definition } : undefined);
             rowCount = body.rowCount;
@@ -322,6 +322,21 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         }
         if (runProjection && result.channel?.kind !== 'failed') result.runProjection = runProjection;
         return { ok: true, result };
+    }
+
+    if (delivery.kind === 'read') {
+        if (!retained) return refuse('data_view_result_unavailable', cleanupCode);
+        if (!operand.answerKey) return { ok: true, result: { kind: 'read', projection: retained, rowCount, ...cleanup } };
+        const key = decodeBase64(operand.answerKey, 'base64url');
+        try {
+            const sealedAnswer = sealBrokerAnswerV1(key, input.readingOperation.operationId, BROKER_DATA_VIEW_RUN_ANSWER_KIND_V1,
+                { projection: retained, rowCount }, randomBytes);
+            return { ok: true, result: { kind: 'read', ...cleanup, sealedProjection: {
+                permissionId: input.permissionId, plannedAt: scheduledFor, sealedAnswer,
+            } } };
+        } finally {
+            key.fill(0);
+        }
     }
 
     if (!retained?.reportSnapshot) return refuse('data_view_result_unavailable', cleanupCode);

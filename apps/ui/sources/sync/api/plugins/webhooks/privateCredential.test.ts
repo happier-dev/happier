@@ -20,7 +20,7 @@ installHomeGovernanceBoundaries(homes);
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { prepareInstalledPrivateWebhookCredential } = await import('./privateCredential');
-const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+const { withInstalledBrokerJobSigningSeed } = await import('@/sync/ops/actions/actionAccountAutomationArming');
 
 afterEach(async () => {
     await homes.reset();
@@ -130,7 +130,10 @@ it('signs webhook consent with the enrolled Plain Account key', async () => {
     const account = await captureLazyActionAccountContext(serverId);
     const key = await createXWingDraft11Recipient(new Uint8Array(32).fill(19));
     try {
-        const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime });
+        const accountSigningPublicKey = await withInstalledBrokerJobSigningSeed({
+            homeId, accountId, credentials: account.credentials, encryptionMode: 'plain',
+            isCurrent: () => account.accountLifetime.isCurrent(),
+        }, true, async (_home, seed) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'));
         expect(accountSigningPublicKey).toBeTruthy();
         if (!accountSigningPublicKey) throw new Error('Expected the installed Plain Account key');
         const binding = { brokerId: 'broker-test', homeId, accountId, tenantId: 'tenant', projectId: 'project',

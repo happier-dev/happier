@@ -1335,7 +1335,6 @@ import * as m1330 from '../../dataViews/brokerDataViewDeliveryV1.js';
 import * as m1331 from '../../dataViews/homeViewCheckV1.js';
 import * as m1332 from '../../dataViews/hostedDataViewActionIdsV1.js';
 import * as m1333 from '../../dataViews/hostedDataViewActionsV1.js';
-import * as m1334 from '../../dataViews/privateBrokerDataViewV1.js';
 import * as m1335 from '../../databases/databaseAccessSummaryV1.js';
 import * as m1336 from '../../databases/databaseResourceIdentityV1.js';
 import * as m1337 from '../../databases/databaseTargetIdentityV1.js';
@@ -5373,7 +5372,6 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/dataViews/homeViewCheckV1': async () => m1331,
     '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1': async () => m1332,
     '@happier-dev/protocol/dataViews/hostedDataViewActionsV1': async () => m1333,
-    '@happier-dev/protocol/dataViews/privateBrokerDataViewV1': async () => m1334,
     '@happier-dev/protocol/databases/databaseAccessSummaryV1': async () => m1335,
     '@happier-dev/protocol/databases/databaseResourceIdentityV1': async () => m1336,
     '@happier-dev/protocol/databases/databaseTargetIdentityV1': async () => m1337,

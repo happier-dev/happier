@@ -34,7 +34,6 @@ import { SocketRpcMachineAdmissionContextV1Schema } from '../machines/machineAcc
 import { GROWTH_INDEXNOW_KEY_PATTERN } from '../growth/growthPlacementV1.js';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerPressV1Schema } from '../machines/managed/privateProvisionBrokerV1.js';
 import { BrokerDataViewDeliveryPinV1Schema } from '../dataViews/brokerDataViewDeliveryPinV1.js';
-import { PrivateBrokerDataViewSeriesV1Schema } from '../dataViews/privateBrokerDataViewV1.js';
 
 import {
   AutomationReplyHandoffStateV1Schema,
@@ -424,6 +423,12 @@ export type AutomationCloudDeploymentVersionEffectTarget = z.infer<typeof Automa
 export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.union([
   AutomationPublicCloudGrowthTargetSchema, AutomationCloudDeploymentVersionEffectTargetSchema,
 ]));
+const seasonality = z.enum(['none', 'weekday', 'hour', 'weekday_hour']);
+const HostedDataViewSeriesSchema = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('alert'), seasonality }),
+    z.strictObject({ kind: z.literal('digest') }),
+]);
+
 export const AutomationCloudDataViewTargetSchema = lazyZodSchema(() => z.strictObject({
   dataViewId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.positive()),
@@ -440,7 +445,7 @@ const HostedDataViewDeliveryReviewV1Schema = lazyZodSchema(() => z.discriminated
     brokerDelivery: BrokerDataViewDeliveryPinV1Schema,
     brokerDeliveryReview: z.string().check(z.minLength(1)),
   }),
-  z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: PrivateBrokerDataViewSeriesV1Schema }),
+  z.strictObject({ kind: z.literal('delivery'), target: AutomationCloudDataViewTargetSchema, series: HostedDataViewSeriesSchema }),
 ]));
 
 export { AutomationArmingResourceV1Schema };

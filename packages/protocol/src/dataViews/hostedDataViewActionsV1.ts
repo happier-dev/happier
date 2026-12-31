@@ -1,3 +1,5 @@
+import { BrokerDataViewSealedRunProjectionV1Schema } from './brokerDataViewDeliveryV1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
@@ -52,18 +54,27 @@ export const HostedDataViewReadResultFailureV1Schema = z.strictObject({
   ok: z.literal(false),
   code: z.enum(['data_view_result_not_found', 'data_view_result_unavailable']),
 });
-export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
+const resultAddress = {
   ok: z.literal(true),
   runId: id,
   viewId: id,
   viewRevision: positiveInt,
+};
+export const HostedDataViewReadResultSuccessV1Schema = z.strictObject({
+  ...resultAddress,
   sourceRevision: z.optional(positiveInt),
   sourceKind: z.enum(['database_query', 'analytics_view']),
   rowCount: z.number().check(z.int(), z.nonnegative()),
   projection: StrictJsonValueSchema,
 });
-export const HostedDataViewReadResultV1Schema = z.discriminatedUnion('ok', [
-  HostedDataViewReadResultSuccessV1Schema, HostedDataViewReadResultFailureV1Schema,
+export const HostedDataViewSealedResultSuccessV1Schema = lazyZodSchema(() => z.strictObject({
+  ...resultAddress,
+  automationId: id,
+  triggerId: id,
+  sealedProjection: BrokerDataViewSealedRunProjectionV1Schema,
+}));
+export const HostedDataViewReadResultV1Schema = z.union([
+  HostedDataViewReadResultSuccessV1Schema, HostedDataViewSealedResultSuccessV1Schema, HostedDataViewReadResultFailureV1Schema,
 ]);
 export type HostedDataViewReadResultV1 = z.infer<typeof HostedDataViewReadResultV1Schema>;
 

@@ -57,7 +57,7 @@ import {
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { newHostedDataViewAutomationDraft, readCommittedHostedDataViewSchedule, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -805,12 +805,6 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [view, setView] = React.useState<HostedDataViewSelection | null>(props.initialDataView ?? null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
-    // Once the Home holds the schedule, only that exact save can be retried, for the Account that made it.
-    const [committed, setCommitted] = React.useState<Readonly<{
-        saved: NonNullable<ReturnType<typeof readCommittedHostedDataViewSchedule>>;
-        draft: ReturnType<typeof newHostedDataViewAutomationDraft>;
-        lifetime: ServerAccountScopeLifetime;
-    }> | null>(null);
     const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
     const canChooseProvisioning = () => offersProvisioning() && brokerAvailable && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
@@ -830,7 +824,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     }, [beforeTriggersLifetime]);
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     const { savedSchedules, initialDataView } = props;
-    const saved = savedSchedules && initialDataView && !committed
+    const saved = savedSchedules && initialDataView
         ? readSavedDataViewSchedules(savedSchedules.sets, initialDataView.artifactId) : [];
     return (
         <TriggerPopover
@@ -868,16 +862,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 || readHostedScheduleDelivery(delivery) !== undefined)
                 : props.onAddWorkflowSchedule !== undefined || project !== null}
             lockWhileSubmitting={cloud}
-            committedSchedule={committed ? {
-                ...committed.saved,
-                retry: async () => {
-                    if (!committed.lifetime.isCurrent()) return false;
-                    if (!await saveHostedDataViewAutomation(committed.draft, 'retry_committed', committed.lifetime)) return false;
-                    fireAndForget(sync.refreshAutomations());
-                },
-            } : undefined}
-            setRows={(when) => committed ? <Item testID="workflows-column-new-trigger-committed-view" mode="info"
-                title={t('workflows.triggers.hosted.view')} detail={view?.title} showChevron={false} /> : <>
+            setRows={when => <>
                 {deploymentSchedule ? <EnvironmentTriggerController testID="workflows-column-new-trigger-runs-on"
                     environment={deploymentSchedule} /> : <TriggerRunsOnRow
                     testID="workflows-column-new-trigger-runs-on"
@@ -919,7 +904,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     }}
                 />}
             </>}
-            afterRows={cloud || committed || props.onAddWorkflowSchedule ? undefined : when => <ScheduleSpendingLimit
+            afterRows={cloud || props.onAddWorkflowSchedule ? undefined : when => <ScheduleSpendingLimit
                 testID="workflows-column-new-trigger" when={when} placement={project?.sessionPlacement} limit={limit} onChange={setLimit} />}
             onSubmit={async (value, write) => {
                 if (cloud) {
@@ -929,15 +914,8 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     const selectedDelivery = readHostedScheduleDelivery(delivery);
                     if (delivery.outcome !== 'read' && !selectedDelivery) return false;
                     const draft = cloudDraft.current ??= newHostedDataViewAutomationDraft(view.artifactId, selectedDelivery);
-                    let created = false;
-                    try {
-                        created = await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
-                            value.then.kind === 'notifyMe' ? value.then.title : undefined);
-                    } finally {
-                        const saved = created ? null : readCommittedHostedDataViewSchedule(draft);
-                        if (saved) setCommitted({ saved, draft, lifetime });
-                    }
-                    if (!created) return false;
+                    if (!await saveHostedDataViewAutomation(draft, write.trigger, lifetime,
+                        value.then.kind === 'notifyMe' ? value.then.title : undefined)) return false;
                     fireAndForget(sync.refreshAutomations());
                     return;
                 }

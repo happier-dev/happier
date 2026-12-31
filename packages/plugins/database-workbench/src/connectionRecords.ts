@@ -125,10 +125,10 @@ export const readConnectionSavedSecretAction = {
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: AccountDataContext) {
         const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
-        const { engine, savedSecretRef, teamReadSecretRef } = row.value;
+        const { label, engine, savedSecretRef, teamReadSecretRef } = row.value;
         const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal: context.signal }));
         const ref = parseSavedSecretRefV1(savedSecretRef);
-        return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
+        return { label, engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
             ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
             teamIds };
     },

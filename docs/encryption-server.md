@@ -284,15 +284,22 @@ occurrence. After the cutover, reconnect through Connected Accounts and use
 Allow again on an existing Search Console schedule. A brokerless Home
 continues to use its existing Home credential flow.
 
-#### Re-arm a scheduled Data View
+#### Schedule a Data View on the private broker
 
-Open the View in the installed Account client and renew Cloud Schedule consent
-using the operator enrollment package. The signed arming binds the trigger,
-schedule, View revision and exact query. For a funnel, open the View with its
-concrete ordered steps before renewing. The broker runs the signed steps on
-the pinned analytics partition. A run with missing or stale arming reports
-`data_view_rearm_required`. Run matching Home and broker builds so they agree
-on the private analytics partition request.
+Save the schedule in the installed Account client. The signed permission binds
+the trigger, schedule, View revision and exact query. No operator package is
+involved. For a SQL View the client asks for the database connection string and
+stores it in the broker as a separate saved secret for that schedule. The login
+of the connection itself stays where it is. A Product Analytics View needs a
+broker that serves a single Home; on a shared broker the client refuses it when
+the schedule is saved. For a funnel, open the View with its concrete ordered
+steps before saving.
+
+The result for an encrypted Account leaves the broker sealed to that Account and
+opens in an App signed in to that Account. The Home sees neither the readings nor the row
+count. A run whose permission no longer matches reports
+`data_view_rearm_required`: open the schedule and save it again. Run matching
+Home and broker builds so they agree on the analytics partition request.
 
 A Broker check keeps its prior observation when it is approved again with the
 same View query and condition. The next look can process completed periods
@@ -305,7 +312,7 @@ available through rotation to continue observations recorded under it.
 
 An existing alert or digest can reuse its current Channels consent and published
 View revision. The installed client reviews the saved query, schedule and
-calculation before signing the broker arm. On crossing, a private alert writes to
+calculation before signing the permission. On crossing, a private alert writes to
 the requester's Inbox whether or not a Channel is chosen. A Channel delivery
 requires a current Channels grant. The phone alert opens the check at the period
 reported by its own alert, when available. A computer sends that period inside

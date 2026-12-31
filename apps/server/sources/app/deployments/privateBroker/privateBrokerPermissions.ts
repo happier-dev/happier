@@ -614,7 +614,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
         if (Boolean(computer) !== (scheduledActionId === MANAGED_ACQUIRE_ACTION_ID_V1)) return reply.code(403).send(brokerUnavailable());
         const analytics = scheduled?.privateAnalytics;
         const ownerKey = computer?.renterSigningPublicKey ?? pins[0]?.scope.ownerSigningPublicKey ?? analytics?.signingPublicKey;
-        if (!ownerKey || pins.length !== digests.length
+        if (!ownerKey || (analytics && analytics.signingPublicKey !== ownerKey) || pins.length !== digests.length
             || !pins.every(({ scope }) => scope.homeId === homeId && scope.brokerId === brokerId
                 && (computer || (sameBrokerOwnerV1(readBrokerOwnerV1(scope), { kind: 'account', accountId }) && scope.ownerSigningPublicKey === ownerKey)))
             || !await verifyBrokerOwnerSignatureV1(ownerKey, signature, signingBytes)) {
@@ -627,7 +627,7 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
                 return reply.code(403).send(brokerUnavailable());
             }
             const operand = await openPrivateBrokerDataViewDeliveryOperand(settings, { homeId, permissionId }, privateAnalyticsInput);
-            if (operand?.source.kind !== 'analytics_view' || operand.delivery.kind !== 'alert' || operand.telegram
+            if (operand?.source.kind !== 'analytics_view'
                 || operand.source.projectId !== analytics.projectId || operand.source.environmentId !== analytics.environmentId
                 || operand.source.definition.input.serverId !== homeId
                 || operand.source.definition.input.environmentId !== analytics.environmentId) {
@@ -906,7 +906,7 @@ export async function admitPrivateBrokerScheduledJob(
         ok: true as const, operationId, digest, entries, digests,
         subject, requester: subject.requester, permissionResourceId: permissionResourceId(permission.permissionId),
         issuedAt, operandId: permission.permissionId, permissionRevision: row.revision,
-        manualOperationIds,
+        manualOperationIds, privateAnalytics: permission.privateAnalytics,
         // A replacement may reuse an occurrence receipt. Its reading belongs to the grant that holds the key.
         readGrantOperationId: () => origin === undefined ? operationId : scheduledOperationId(permission, scheduledFor, actionId),
     };

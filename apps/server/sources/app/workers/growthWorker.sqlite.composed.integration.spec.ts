@@ -5,7 +5,6 @@ import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
-import fastify from 'fastify';
 import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
@@ -29,10 +28,6 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, s
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import {
-    PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    PrivateBrokerDataViewRunV1Schema,
-} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
@@ -70,13 +65,11 @@ import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWo
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { db } from '@/storage/db';
-import { openHostedDataViewRunProjection } from '@/app/dataViews/hostedDataViewRunProjection';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { runAutomationNow } from '@/app/automations/automationCrudService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
@@ -84,7 +77,7 @@ import { claimNextCloudAutomationRun, settleCloudAutomationRun, startCloudAutoma
 import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress,
     reserveCloudGrowthOccurrenceUsage } from '@/app/automations/automationCloudGrowthUsage';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
-import { decryptString, encryptString } from '@/modules/encrypt';
+import { decryptString } from '@/modules/encrypt';
 
 import * as execution from './growthWorker';
 
@@ -2840,85 +2833,5 @@ describe('Growth worker SQLite execution', () => {
                 .toEqual({ state: 'failed', errorCode: 'scheduled_post_not_found' });
         }, { timeout: 3_000 });
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
-    });
-
-    it('runs a native analytics Data View offline and stores one encrypted projection on the Cloud Run', async () => {
-        const brokerOrigin = 'https://private-broker.invalid';
-        const brokerToken = randomUUID();
-        const analyticsEnv = { ...env,
-            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
-            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: brokerToken,
-        };
-        await worker.stop();
-        harness.resetEnv(analyticsEnv);
-        worker = execution.startGrowthWorker({ env: analyticsEnv });
-        const owner = await account('pro');
-        const environmentId = await analyticsEnvironment(owner.id);
-        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id, kind: 'fixture',
-            header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array(), bodyVersion: 1 } });
-        const viewId = randomUUID();
-        const view = await db.dataView.create({ data: { id: viewId, accountId: owner.id, viewArtifactId: artifact.id,
-            sourceKind: 'analytics_view', sourceRef: { kind: 'analytics_view' }, revision: 1,
-            hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, viewId], JSON.stringify({
-                operation: 'trend', input: { serverId, environmentId,
-                    since: Date.now() - 10 * 60_000, until: Date.now() + 10_000, bucketMs: 60_000 },
-            })), rowLimit: 1000, outputBytesLimit: 65536,
-        } });
-        // The Growth worker reaches the provider through the private Broker HTTP boundary.
-        const submit = vi.fn(async (_url: URL, _init: RequestInit) =>
-            Response.json({ ok: true, result: { kind: 'analytics_view', rowCount: 0,
-                projection: { totalEvents: 7, uniqueActors: null, buckets: [] },
-            } }));
-        vi.stubGlobal('fetch', submit);
-        const due = new Date(Date.now() - 1_000);
-        const automation = await db.automation.create({ data: {
-            accountId: owner.id, name: 'Checkout conversion', templateCiphertext: 'opaque-view-definition',
-            templateVersion: 1, cloudJobKind: 'data_view_run', cloudDataViewId: view.id,
-            cloudDataViewRevision: view.revision,
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
-                scheduledAt: due, nextRunAt: due } },
-        } });
-
-        const viewRead = createDeferred<void>();
-        let viewReads = 0;
-        let deliveryReadsWhileViewPending = 0;
-        const stopObserving = observeSqliteRequests({ async before({ model, action, args, transactionId }) {
-            if (model === 'DataView' && action === 'findFirst' && transactionId === undefined && viewReads === 0) {
-                viewReads++;
-                await viewRead.promise;
-            }
-            if (viewReads === 1 && model === 'AutomationRun' && action === 'findFirst'
-                && typeof args === 'object' && args !== null && 'select' in args
-                && typeof args.select === 'object' && args.select !== null && 'dataViewResultCiphertext' in args.select) {
-                deliveryReadsWhileViewPending++;
-            }
-        } });
-        try {
-            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
-            await vi.waitFor(() => expect(deliveryReadsWhileViewPending).toBe(1));
-        } finally {
-            stopObserving();
-            viewRead.resolve();
-        }
-        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
-        await vi.waitFor(async () => {
-            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true, errorCode: true } }))
-                .toEqual({ state: 'succeeded', errorCode: null });
-        }, { timeout: 3_000 });
-        expect(submit).toHaveBeenCalledExactlyOnceWith(new URL(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, brokerOrigin),
-            expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: `Bearer ${brokerToken}` }) }));
-        expect(PrivateBrokerDataViewRunV1Schema.parse(JSON.parse(String(submit.mock.calls[0]?.[1].body)))).toMatchObject({
-            accountId: owner.id, dataViewId: view.id, dataViewRevision: view.revision,
-            analyticsAddress: { serverId, environmentId },
-        });
-        const settled = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: {
-            dataViewResultCiphertext: true, dataViewResultRowCount: true,
-        } });
-        expect(settled.dataViewResultRowCount).toBe(0);
-        expect(openHostedDataViewRunProjection({ accountId: owner.id, viewId: view.id },
-            new Uint8Array(settled.dataViewResultCiphertext!)))
-            .toEqual({ sourceKind: 'analytics_view', projection: { totalEvents: 7, uniqueActors: null, buckets: [] } });
-        expect(await usage(owner.id, 'hosted_ingress_events')).toMatchObject({ settled: 1 });
-        harness.resetEnv(env);
     });
 });

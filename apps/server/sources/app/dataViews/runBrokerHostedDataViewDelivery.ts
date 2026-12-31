@@ -9,7 +9,7 @@ import type { CloudDataViewClaim, readHostedDataViewDeliveryForClaim, settleClou
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
-import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
+import { retainSealedHostedDataViewRunProjection, sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type Delivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'broker' }>;
 type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading' | 'sealedReading'> & {
@@ -97,6 +97,20 @@ export async function runBrokerHostedDataViewDelivery(
         };
         return plain && runProjection && outcome.kind === 'succeeded'
             ? retainProjection({ ...settlement, outcome }, runProjection) : settlement;
+    }
+    if ('kind' in result.data) {
+        const { cleanupCode } = result.data;
+        const settlement = { outcome: { kind: 'succeeded' as const, errorCode: cleanupCode }, cleanupCode };
+        if ('projection' in result.data) return retainProjection(settlement, result.data);
+        try {
+            return { ...settlement, projection: {
+                ciphertext: retainSealedHostedDataViewRunProjection(
+                    { accountId: claim.requesterAccountId, viewId: claim.dataViewId }, result.data.sealedProjection),
+                rowCount: 0,
+            } };
+        } catch {
+            return refused('data_view_result_unavailable', cleanupCode);
+        }
     }
     const { projection, observation, deliveryOutcome, cleanupCode } = result.data;
     if (!projection.reportSnapshot) return refused('data_view_rearm_required', cleanupCode);

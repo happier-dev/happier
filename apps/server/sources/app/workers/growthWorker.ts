@@ -462,58 +462,8 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         return;
                     }
                 }
-                const source = await db.dataView.findFirst({
-                    where: { id: view.id, accountId: view.accountId, revision: claim.dataViewRevision, invalidatedAt: null },
-                    select: { hostedSourceCiphertext: true },
-                });
-                if (!source) {
-                    await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                        outcome: { kind: 'failed', errorCode: 'data_view_revision_invalidated' } });
-                    return;
-                }
-                if (signal.aborted) return;
-                const { runPrivateHostedDataView } = await import('@/app/dataViews/runPrivateHostedDataView');
-                const result = await runPrivateHostedDataView(
-                    { ...view, hostedSourceCiphertext: source.hostedSourceCiphertext },
-                    claim,
-                    env,
-                    signal,
-                    delivery.kind === 'ready' && delivery.intent === 'digest',
-                );
-                if (signal.aborted) return;
-                const cleanupCode = result.cleanupCode;
-                if (cleanupCode) {
-                    warn({ module: 'growth-worker', runId: claim.runId, code: cleanupCode },
-                        'Data View cleanup failed');
-                }
-                let outcome;
-                const projection: Parameters<typeof settleCloudAutomationRun>[0]['projection'] = result.ok
-                    ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
-                if (!result.ok) {
-                    outcome = { kind: result.code === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' as const : 'failed' as const,
-                        errorCode: result.code };
-                } else if (delivery.kind === 'ready' && delivery.intent === 'alert') {
-                    const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
-                    outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.metricSeries, signal });
-                } else if (delivery.kind === 'ready') {
-                    if (result.reportSnapshot) {
-                        const { runArmedHostedDataViewDigest } = await import('./hostedWorkerExecution');
-                        outcome = await runArmedHostedDataViewDigest({
-                            claim, workerId, digest: delivery, report: result.reportSnapshot, signal, projection,
-                        });
-                    } else {
-                        outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
-                    }
-                } else {
-                    outcome = { kind: 'succeeded' as const };
-                }
-                if (signal.aborted) return;
-                const delivered = await tellAfterOwnerNotice(outcome);
                 await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt,
-                    outcome: delivered.kind === 'succeeded' && cleanupCode
-                        ? { ...delivered, errorCode: delivered.errorCode ?? cleanupCode } : delivered,
-                    projection,
-                });
+                    outcome: { kind: 'failed', errorCode: 'broker_operation_unavailable' } });
                 return;
             }
             const publication: { broker?: boolean } = {};

@@ -11,7 +11,7 @@ import type { BrokerRentalCloseSigningProjectionV1 } from '@happier-dev/protocol
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
 import type { BrokerConnectedAccountCredentialV1, BrokerEntryHeaderV1, BrokerEntryV1, BrokerJobV1, BrokerPressV1, BrokerSealedSecretV1, BrokerScopedEntryHeaderV1, BrokerScopedEntryV1, SignedBrokerEntryV1,
     SignedBrokerWithdrawalV1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof,
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signInitialAccountMlDsa65Proof, verifyAccountMlDsa65,
     signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1, sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -26,7 +26,7 @@ import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { deriveAccountSigningSeedV2, deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import {
@@ -865,4 +865,27 @@ export async function prepareScopedAutomationArmingGrant(
         if (code === RPC_ERROR_CODES.FORBIDDEN || code === RPC_ERROR_CODES.METHOD_NOT_FOUND) return null;
         throw error;
     });
+}
+
+/** Signs an operator-pinned credential intent for the installed Account. */
+export async function signInstalledBrokerConsent(account: LazyActionAccountContext,
+    binding: Readonly<{ homeId: string; accountId: string }>, publicKey: string | null, message: Uint8Array, signal?: AbortSignal) {
+    const homeId = account.serverIdentityId;
+    if (!homeId || homeId !== binding.homeId || account.accountId !== binding.accountId
+        || account.credentialAuthorityKind !== 'account') return null;
+    const mode = await account.resolveAccountMode(signal);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    const authority = { homeId, accountId: account.accountId, credentials: account.credentials,
+        isCurrent: () => account.accountLifetime.isCurrent() && !signal?.aborted };
+    const signature = mode === 'plain'
+        ? await withInstalledBrokerJobSigningSeed({ ...authority, encryptionMode: mode, signal }, false, async (_homeId, seed) => {
+            const signed = await signAccountMlDsa65(message, seed, getRandomBytes);
+            return publicKey === null || await verifyAccountMlDsa65(message, signed, decodeBase64(publicKey, 'base64url'))
+                ? encodeBase64(signed, 'base64url') : null;
+        })
+        : await signInstalledPrivateBrokerProof(authority, publicKey, message);
+    account.assertCurrent();
+    signal?.throwIfAborted();
+    return signature;
 }

@@ -711,7 +711,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     });
                     if (context.surface === 'ui' && context.authority === 'present_user'
                         && await readTargetArtifactKind() === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
-                        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+                        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
                         await disarmHostedDataViewBrokerForArtifact(args.artifactId, { accountLifetime: account.accountLifetime, signal });
                     }
                     const result = await account.workflowArtifacts.delete(args.artifactId, { expectedRevision: args.expectedRevision, signal });

@@ -1,3 +1,4 @@
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { Platform } from 'react-native';
@@ -177,7 +178,7 @@ describe('PluginWebhookAdministrationScreen', () => {
         const { Modal } = await import('@/modal');
         const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { withInstalledBrokerJobSigningSeed } = await import('@/sync/ops/actions/actionAccountAutomationArming');
         const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
         const harness = createProviderSettingsAccountHarness();
         const homes = harness.home;
@@ -200,7 +201,10 @@ describe('PluginWebhookAdministrationScreen', () => {
             });
             const { serverId } = await harness.restore({ serverIdentityId: homeId, accountId, currentAccount: true, features });
             const account = await captureLazyActionAccountContext(serverId);
-            const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime })
+            const accountSigningPublicKey = await withInstalledBrokerJobSigningSeed({
+                homeId, accountId, credentials: account.credentials, encryptionMode: 'plain',
+                isCurrent: () => account.accountLifetime.isCurrent(),
+            }, true, async (_home, seed) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'))
                 .finally(() => account.dispose());
             const enrollment = { v: 1, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
                 resourceId: 'broker:webhook', resourceRevision: 1 }, target: { provider: 'github-hmac', routeId: 'route',
@@ -269,7 +273,7 @@ describe('PluginWebhookAdministrationScreen', () => {
         const { Modal } = await import('@/modal');
         const { PluginWebhookAdministrationScreen } = await import('./PluginWebhookAdministrationScreen');
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-        const { resolvePlainHostedDataViewBrokerPublicKey } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { withInstalledBrokerJobSigningSeed } = await import('@/sync/ops/actions/actionAccountAutomationArming');
         const { createProviderSettingsAccountHarness } = await import('@/dev/testkit/harness/providerSettingsHarness');
         const { readPrivateWebhookEnrollment, retainPrivateWebhookEnrollment } = await import('@/sync/api/plugins/webhooks/privateCredential');
         const harness = createProviderSettingsAccountHarness();
@@ -293,7 +297,10 @@ describe('PluginWebhookAdministrationScreen', () => {
             });
             const { serverId } = await harness.restore({ serverIdentityId: homeId, accountId, currentAccount: true, features });
             const account = await captureLazyActionAccountContext(serverId);
-            const accountSigningPublicKey = await resolvePlainHostedDataViewBrokerPublicKey({ accountLifetime: account.accountLifetime })
+            const accountSigningPublicKey = await withInstalledBrokerJobSigningSeed({
+                homeId, accountId, credentials: account.credentials, encryptionMode: 'plain',
+                isCurrent: () => account.accountLifetime.isCurrent(),
+            }, true, async (_home, seed) => encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url'))
                 .finally(() => account.dispose());
             if (!accountSigningPublicKey) throw new Error('The test Account has no signing key');
             const enrollment = { v: 1 as const, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',

@@ -11,7 +11,6 @@ import { Pool, type PoolClient } from 'pg';
 import { log } from '@/utils/logging/log';
 
 import type { PrivateBrokerCredentialBindingV1, PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import type { PrivateBrokerDataViewArmV1, PrivateBrokerDataViewPinV1, PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { BROKER_WEBHOOK_VERIFIER_AUTHENTICATION_MODE_V1, BrokerWebhookVerifierSettingsV1Schema, type PrivateWebhookBrokerPin } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { PrivateBrokerOperationRequestV1, PrivateBrokerTargetPinV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
@@ -49,16 +48,6 @@ const install = `${brokerAccountClosureSchema}
     );
     ALTER TABLE broker_operation ADD COLUMN IF NOT EXISTS cloud_start jsonb;
     ${brokerRentalSchema}
-    CREATE TABLE IF NOT EXISTS broker_data_view_arm (
-        home_id text NOT NULL,
-        account_id text NOT NULL,
-        trigger_id text NOT NULL,
-        automation_id text NOT NULL,
-        revision bigint NOT NULL,
-        digest text NOT NULL,
-        arm jsonb,
-        PRIMARY KEY (home_id, account_id, trigger_id)
-    );
     CREATE TABLE IF NOT EXISTS broker_gsc_oauth_attempt (
         resource_id text PRIMARY KEY REFERENCES broker_credential_binding(resource_id),
         state_digest text NOT NULL UNIQUE,
@@ -66,7 +55,7 @@ const install = `${brokerAccountClosureSchema}
         expires_at bigint NOT NULL
     )`;
 
-export type BrokerTargetPin = PrivateBrokerTargetPinV1 | PrivateBrokerDataViewPinV1 | PrivateWebhookBrokerPin;
+export type BrokerTargetPin = PrivateBrokerTargetPinV1 | PrivateWebhookBrokerPin;
 
 type BindingRow = {
     scope: Omit<PrivateBrokerCredentialBindingV1, 'resourceRevision'>;
@@ -134,11 +123,6 @@ const credentialFailure = `CASE
     END AS credential_failure`;
 
 type CredentialMutation = Extract<PrivateBrokerOperationRequestV1, { operation: 'enroll' | 'rotate' | 'withdraw' }>;
-type StandingMutation = Pick<Extract<PrivateBrokerDataViewRequestV1, { operation: 'dataView.arm' }>,
-    'homeId' | 'accountId' | 'resourceId' | 'resourceRevision' | 'automationId' | 'triggerId' | 'triggerRevision'>
-    & { operation: 'dataView.arm' | 'dataView.disarm' };
-type StandingAddress = Pick<StandingMutation, 'homeId' | 'accountId' | 'triggerId'>;
-
 export function isRentalEntrySuccessor(previous: BrokerEntryHeaderV1, next: BrokerEntryHeaderV1): boolean {
     return previous.entryId === next.entryId && previous.entryVersion + 1 === next.entryVersion
         && previous.brokerId === next.brokerId && previous.homeId === next.homeId && previous.accountId === next.accountId
@@ -806,11 +790,8 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             [request.resourceId, request.resourceRevision, withdrawn, envelope]);
             return committed.rowCount === 1;
         },
-        /** Account erasure drops every sealed credential, pending enrollment and Data View arm this Home placed for the Account. */
+        /** Account erasure drops every sealed credential, and pending enrollment this Home placed for the Account. */
         async eraseAccountCredentials(client: PoolClient, homeId: string, accountId: string): Promise<void> {
-            // Occurrence admission locks the schedule before the binding.
-            await client.query(`UPDATE broker_data_view_arm SET arm = NULL
-                WHERE home_id = $1 AND account_id = $2 AND arm IS NOT NULL`, [homeId, accountId]);
             await client.query(`DELETE FROM broker_gsc_oauth_attempt AS attempt USING broker_credential_binding AS binding
                 WHERE binding.resource_id = attempt.resource_id AND binding.scope->>'homeId' = $1 AND binding.scope->>'accountId' = $2`,
             [homeId, accountId]);
@@ -826,78 +807,20 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 ) THEN target || '{"accountCloseWithdrawal":true}'::jsonb ELSE target END
                 WHERE scope->>'homeId' = $1 AND scope->>'accountId' = $2 AND (NOT withdrawn OR envelope IS NOT NULL)`, [homeId, accountId]);
         },
-        async writeStandingSchedule<T extends StandingMutation>(request: T, digest: string): Promise<{ startsAt?: number } | null> {
-            const address = [request.homeId, request.accountId, request.triggerId, request.automationId, request.triggerRevision, digest];
-            if (request.operation === 'dataView.disarm') {
-                // A disarm applies only to the exact standing authority. Keep its digest for retries.
-                const result = await pool.query(`
-                    UPDATE broker_data_view_arm SET digest = $6, arm = NULL
-                    WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3 AND automation_id = $4 AND revision = $5
-                    AND ((arm->>'resourceId' = $7 AND arm->'resourceRevision' = to_jsonb($8::bigint) AND arm->>'operation' = 'dataView.arm')
-                        OR (arm IS NULL AND digest = $6))`,
-                [...address, request.resourceId, request.resourceRevision]);
-                return result.rowCount === 1 ? {} : null;
-            }
-            const applied = await admitBrokerAccount(pool, request, client => client.query<{ startsAt: number }>(`
-                INSERT INTO broker_data_view_arm (home_id, account_id, trigger_id, automation_id, revision, digest, arm)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
-                ON CONFLICT (home_id, account_id, trigger_id) DO UPDATE
-                SET revision = EXCLUDED.revision,
-                    digest = CASE WHEN broker_data_view_arm.revision = EXCLUDED.revision THEN broker_data_view_arm.digest ELSE EXCLUDED.digest END,
-                    arm = CASE WHEN broker_data_view_arm.revision = EXCLUDED.revision THEN broker_data_view_arm.arm ELSE EXCLUDED.arm END
-                WHERE broker_data_view_arm.automation_id = EXCLUDED.automation_id
-                AND (broker_data_view_arm.arm IS NULL OR broker_data_view_arm.arm->>'operation' = EXCLUDED.arm->>'operation') AND (
-                    broker_data_view_arm.revision < EXCLUDED.revision
-                    OR (broker_data_view_arm.revision = EXCLUDED.revision AND broker_data_view_arm.digest = EXCLUDED.digest)
-                )
-                RETURNING arm->'startsAt' AS "startsAt"`, [...address, request]));
-            return applied?.rows[0] ?? null;
-        },
-        async readStandingSchedule({ homeId, accountId, triggerId }: StandingAddress,
-            { includeActiveCredential = false }: { includeActiveCredential?: boolean } = {}) {
-            const { rows } = await pool.query<{
-                automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | null; digest: string; binding: BindingRow | null; active_envelope?: PrivateBrokerCredentialEnvelopeV1 | null;
-            }>(
-                `SELECT a.automation_id, a.revision, a.arm, a.digest,
-                    CASE WHEN b.resource_id IS NOT NULL THEN json_build_object(
-                        'scope', b.scope, 'target', b.target, 'signing_public_key', b.signing_public_key,
-                        'proof_lifetime_ms', b.proof_lifetime_ms::text
-                    ) END AS binding${includeActiveCredential ? `, CASE
-                        WHEN NOT b.withdrawn AND b.revision::text = a.arm->>'resourceRevision'
-                            AND b.scope->>'brokerId' = a.arm->>'brokerId'
-                            AND b.scope->>'homeId' = a.home_id
-                            AND b.scope->>'accountId' = a.account_id
-                            AND b.scope->>'tenantId' = a.arm->>'tenantId'
-                            AND b.scope->>'projectId' = a.arm->>'projectId'
-                        THEN b.envelope END AS active_envelope` : ''}
-                FROM broker_data_view_arm a
-                LEFT JOIN broker_credential_binding b ON b.resource_id = a.arm->>'resourceId'
-                WHERE a.home_id = $1 AND a.account_id = $2 AND a.trigger_id = $3
-                    AND (a.arm IS NULL OR a.arm->>'operation' = 'dataView.arm')`,
-                [homeId, accountId, triggerId]);
-            return rows[0];
-        },
-        async consume(request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string }, digest: string,
-            standing?: StandingAddress & { digest: string; needsCredential: boolean }) {
+        async consume(request: Pick<PrivateBrokerCredentialBindingV1, 'resourceId' | 'resourceRevision'> & { operationId: string }, digest: string) {
             // Serialize acquisition against credential rotation and withdrawal. Release the database lock
             // before starting provider I/O. Only the successful insert permits an effect.
             const { rows } = await pool.query<{ envelope: PrivateBrokerCredentialEnvelopeV1 | null }>(`
-                WITH ${standing ? `armed AS (
-                    SELECT 1 FROM broker_data_view_arm
-                    WHERE home_id = $5 AND account_id = $6 AND trigger_id = $7 AND digest = $8 AND arm IS NOT NULL FOR UPDATE
-                ),` : ''} active AS (
+                WITH active AS (
                     SELECT resource_id, revision, envelope FROM broker_credential_binding
-                    WHERE resource_id = $1 AND revision = $2 AND NOT withdrawn
-                        ${!standing || standing.needsCredential ? 'AND envelope IS NOT NULL' : ''}
-                        ${standing ? 'AND EXISTS (SELECT 1 FROM armed)' : ''} FOR UPDATE
+                    WHERE resource_id = $1 AND revision = $2 AND NOT withdrawn AND envelope IS NOT NULL FOR UPDATE
                 ), consumed AS (
                     INSERT INTO broker_operation (operation_id, resource_id, credential_revision, digest)
                     SELECT $3, resource_id, revision, $4 FROM active
                     ON CONFLICT (operation_id) DO NOTHING RETURNING resource_id
                 )
                 SELECT envelope FROM active JOIN consumed USING (resource_id)`,
-            [request.resourceId, request.resourceRevision, request.operationId, digest,
-                ...(standing ? [standing.homeId, standing.accountId, standing.triggerId, standing.digest] : [])]);
+            [request.resourceId, request.resourceRevision, request.operationId, digest]);
             return rows[0];
         },
         /** Read the same custody pin at the next provider access, scoped to a consumed effect. */

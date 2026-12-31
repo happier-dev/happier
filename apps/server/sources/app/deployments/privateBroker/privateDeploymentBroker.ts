@@ -20,7 +20,6 @@ import {
     type PrivateBrokerInspectionRequestV1, type PrivateBrokerTargetPinV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
-import { PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
     DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_OBSERVE_HTTP_PATH_V1,
     DEPLOYMENT_BROKER_PRIVATE_CANCEL_HTTP_PATH_V1,
@@ -45,7 +44,6 @@ import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protoco
 import { PrivateWebhookBrokerPinSchema } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { registerPrivateWebhookBroker } from './privateWebhookBroker';
 import { registerPrivateBrokerJobRoutes, type HostedBrokerContribution } from './privateBrokerJobs';
-import { registerPrivateBrokerDataViewRoutes } from './privateBrokerDataView';
 import { registerPrivateProvisionBrokerRoutes, type PrivateProvisionBrokerKey } from './privateProvisionBrokerRoutes';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure as failure, brokerUnavailable as unavailable, brokerUncertain as uncertain, runPrivateBrokerOperation, verifyBrokerRequest } from './runPrivateBrokerOperation';
@@ -97,7 +95,7 @@ const brokerPinFields = {
 
 const privateBrokerPinSchema = z.union([
     z.strictObject({
-        ...brokerPinFields, target: z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]),
+        ...brokerPinFields, target: PrivateBrokerTargetPinV1Schema,
         accountRecoveryPublicKey: z.string(), enrollment: z.unknown(),
     }),
     z.strictObject({
@@ -105,14 +103,9 @@ const privateBrokerPinSchema = z.union([
             key => decodeCanonicalBase64UrlFixedLength(key, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
         )),
     }),
-    z.strictObject({
-        ...brokerPinFields, target: PrivateBrokerDataViewPinV1Schema, dataViewSigningPublicKey: z.string().check(z.refine(
-            key => decodeCanonicalBase64UrlFixedLength(key, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES) !== null,
-        )),
-    }),
 ]);
 
-/** Operator-only enrollment, with a signing-only key option for Data Views. */
+/** Operator-only enrollment for private credentials. */
 export async function registerPrivateBrokerCredential(databaseUrl: string, raw: unknown, brokerId?: string) {
     const input = privateBrokerPinSchema.parse(raw);
     const { binding, proofLifetimeMs, target } = input;
@@ -120,9 +113,7 @@ export async function registerPrivateBrokerCredential(databaseUrl: string, raw: 
     const repository = 'repository' in target ? normalizeScmHostingRepositoryIdentity(target.repository) : null;
     if ('repository' in target && !repository) throw new Error('Invalid broker repository pin');
     let accountSigningPublicKey: string;
-    if ('dataViewSigningPublicKey' in input) {
-        accountSigningPublicKey = input.dataViewSigningPublicKey;
-    } else if ('webhookSigningPublicKey' in input) {
+    if ('webhookSigningPublicKey' in input) {
         accountSigningPublicKey = input.webhookSigningPublicKey;
     } else {
         const proof = await verifyAccountPqCurrentBinding(input.enrollment, {
@@ -173,7 +164,6 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
     app.setErrorHandler((_error, _request, reply) => reply.code(503).send(unavailable()));
     const authenticatedHome = (request: FastifyRequest) => authenticatedHomes.get(request);
     registerBrokerRentalClosePreview(app, store, settings.brokerId, authenticatedHome);
-    registerPrivateBrokerDataViewRoutes(app, store, { ...settings, authenticatedHome });
     try {
         const { proofLifetimeMs } = settings;
         const rentals = proofLifetimeMs === undefined ? undefined

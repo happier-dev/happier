@@ -1791,12 +1791,18 @@ including the values in a database filter. Everyone who can open the Run can
 read them: you, and for a Run visible to a Team, its members who have access to
 the Workflow.
 
-To schedule a Product Analytics or saved SQL Data View on Happier Cloud, your
-Home needs a private Broker. Open the installed app and use the enrollment
-package from your operator. Approve access to the saved query and, for SQL,
-enroll a read-only database login. For a plaintext Account, choose **Copy public
-key** during enrollment and send it to your Broker operator. Return to the same
-device with the enrollment package and choose **Use enrollment package**.
+To schedule a Product Analytics or saved SQL Data View, your Home needs a
+private Broker. Product Analytics schedules require a Broker dedicated to one
+Home. Select **Show the result** to open the result from the Run. With an
+end-to-end encrypted Account, only your App can open this result.
+
+For a saved SQL View, approve access to the saved query. If the connection has
+a Saved Secret eligible for scheduled queries, the schedule uses it.
+Otherwise, enter a read-only database login. The App saves it as a separate
+Saved Secret named after the connection plus “schedule”. When editing that
+schedule, leave the login blank to keep the current value or enter a new login
+to replace it. The Saved Secret remains in your list after you delete the
+schedule. Withdrawing it stops the schedule from using that login.
 
 Private consent for scheduled Google Search Console sync and private webhook
 credential enrollment also require a private Broker configured on your Home.
@@ -1807,8 +1813,6 @@ saved View's time window to that occurrence's scheduled time. If Home returns
 a recurring start time earlier than your device clock when you set up or resume
 a hosted schedule, check the date and time on your device and Home, then try again.
 
-If the operator replaced the pin for an existing alert or digest, enter
-the replacement package when renewing Cloud access.
 For a scheduled funnel, save its exact ordered steps in the
 View before approving the schedule. A hosted trend alert uses the measure
 saved in the chart. For a checkout conversion alert, save an ordered funnel with

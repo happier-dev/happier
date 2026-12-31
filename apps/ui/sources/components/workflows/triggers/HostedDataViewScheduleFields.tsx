@@ -49,6 +49,7 @@ export const initialHostedScheduleDelivery = { outcome: 'read', destination: nul
 
 export function readHostedScheduleDelivery(draft: HostedScheduleDeliveryDraft): HostedDataViewAutomationDelivery | undefined {
     const { destination, credential, condition, outcome } = draft;
+    if (outcome === 'read') return { kind: 'read' };
     if (outcome === 'alert' && condition && !destination) return { kind: 'alert', condition };
     if (!destination || !credential) return;
     if (outcome === 'alert' && condition) return { kind: 'alert', condition, destination, credential };

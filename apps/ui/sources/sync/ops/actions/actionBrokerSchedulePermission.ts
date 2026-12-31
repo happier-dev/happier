@@ -115,7 +115,7 @@ async function prepareInstalledBrokerPermissions<Permission extends BrokerPermis
     const computer = schedule?.computer;
     const privateAnalytics = schedule?.privateAnalytics;
     if (!recipientPublicKey || (computer && schedule?.actionId !== MANAGED_ACQUIRE_ACTION_ID_V1)) return null;
-    if ((entries.entries.length === 0) !== Boolean(privateAnalytics)) return null;
+    if (entries.entries.length === 0 && !privateAnalytics) return null;
     return withInstalledBrokerJobSigningSeed(authority, Boolean(privateAnalytics), async (homeId, signingSeed) => {
         const { brokerId } = entries;
         const accountId = authority.accountId;
