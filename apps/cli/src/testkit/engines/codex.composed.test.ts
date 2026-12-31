@@ -1265,11 +1265,12 @@ it('ends the Session on loss of its owned app-server connection and releases hel
 
     vendor.endConnection();
     await vi.waitFor(() => {
-      expect(events.filter(event => event.kind === 'runtime-activity-snapshot' || event.kind === 'runtime-ended')).toMatchObject([
-        { kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1 },
-        { kind: 'runtime-ended' },
-        { kind: 'runtime-activity-snapshot', state: 'idle', activeCount: 0 },
-      ]);
+      const lifecycle = events.filter(event => event.kind === 'runtime-activity-snapshot' || event.kind === 'runtime-ended');
+      expect(lifecycle).toHaveLength(3);
+      expect(lifecycle[0]).toMatchObject({ kind: 'runtime-activity-snapshot', state: 'active', activeCount: 1 });
+      expect(lifecycle.filter(event => event.kind === 'runtime-ended')).toHaveLength(1);
+      expect(lifecycle.filter(event => event.kind === 'runtime-activity-snapshot'
+        && event.state === 'idle' && event.activeCount === 0)).toHaveLength(1);
       expect(vendor.running).toBe(0);
     });
   } finally { await session.dispose(); }

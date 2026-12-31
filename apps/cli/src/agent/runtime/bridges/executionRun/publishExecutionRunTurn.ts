@@ -127,6 +127,14 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const answerAlreadyCommitted = profile.transcriptMaterialization === 'completion'
     && (completedTurn?.committedResultLocalId !== undefined
       || (args.controller.streamWriter !== null && args.controller.sidechainStreamBuffer.trim().length > 0));
+  const answer = {
+    summary: completion.summary, latestToolResult: completion.toolResultOutput,
+    ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
+  };
+  // The turn already reads as completed, so its answer is readable before the transcript has it.
+  // publishedTurn still waits for that write: a restart relies on it.
+  const pending = args.runs.get(args.runId);
+  if (!args.started && pending?.status === 'running') args.runs.set(args.runId, { ...pending, ...answer });
   if (profile.transcriptMaterialization !== 'none' && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {
       type: 'message', message: completion.summary, sidechainId: run.sidechainId,
@@ -157,8 +165,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
       && !diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
   const updated = {
     ...latest,
-    summary: completion.summary,
-    latestToolResult: completion.toolResultOutput,
+    ...answer,
     publishedTurn: args.started ? undefined : {
       occurrenceId: readExecutionRunInputOccurrenceId(args.controller),
       turnId: args.turnId,
@@ -166,7 +173,6 @@ export async function publishExecutionRunTurn(args: Readonly<{
     },
     ...(publicationRefusal.success ? { error: { code: publicationRefusal.data, message: completion.summary } } : {}),
     ...(turnError ? { error: turnError } : {}),
-    ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
     ...(completion.updatedIntentInput !== undefined ? { intentInput: completion.updatedIntentInput } :
       completion.nextInput ? { intentInput: completion.nextInput.intentInput } : {}),
   };
