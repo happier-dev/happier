@@ -247,7 +247,8 @@ async function planHoldInTx(tx: Tx, input: Readonly<{
         throw new SandboxCreditError('plan_lapsed');
     }
     // A Team the person left pays for nothing more; their other hours don't take over.
-    const source = (await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans, input.seatedTeams)).find(({ team }) => (team?.id ?? null) === input.teamId);
+    const sources = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, input.now, plans, input.seatedTeams);
+    const source = findHomeComputerSource(sources, input.teamId);
     if (!source) throw new SandboxCreditError('insufficient_credits');
     const wallet = await readSandboxWalletInTx(tx, input, source.allowance, input.now);
     const available = Math.max(wallet.availableIncluded, 0) + Math.max(wallet.availablePurchased, 0);
@@ -273,6 +274,10 @@ export async function readHomeComputerSourcesInTx(tx: Tx, accountId: string, env
     return [{ team: null, allowance: access.who === 'nobody' ? { kind: 'disabled' }
         : access.standardHoursPerPersonPerMonth === undefined ? { kind: 'unlimited' }
         : { kind: 'limited', value: access.standardHoursPerPersonPerMonth } }];
+}
+
+export function findHomeComputerSource(sources: readonly CloudComputerSource[], teamId: string | null) {
+    return sources.find(({ team }) => (team?.id ?? null) === teamId);
 }
 
 function teamProviderHold(maxSeconds: number = HOLD_SECONDS) {

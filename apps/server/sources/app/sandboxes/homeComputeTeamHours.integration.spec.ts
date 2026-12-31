@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
-import { TeamUsageResponseV1Schema } from '@happier-dev/protocol';
+import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1, TeamUsageResponseV1Schema } from '@happier-dev/protocol';
 import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { enableMonitoring } from '@/app/api/utils/enableMonitoring';
-import { readPrepaidBalanceInTx } from '@/app/plans/creditLedgerFacade';
+import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx } from '@/app/plans/creditLedgerFacade';
+import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { registerTeamRoutes } from '@/app/teams/registerTeamRoutes';
 import { db } from '@/storage/db';
@@ -86,6 +87,75 @@ it.each(['included', 'purchased'] as const)('does not credit a wallet when measu
     });
     expect.soft(paid).toBe(bucket === 'purchased' ? 625 : 0);
     expect(await operatorView(env, readAt)).toMatchObject([{ entry: { id: bucket }, standardHoursThisMonth: 0.25 }]);
+});
+
+it('shows the paid seat hours in Plans and keeps prepaid hours in the personal wallet', async () => {
+    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'plus', planSource: 'admin' } });
+    const { id: proId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro', planSource: 'admin' } });
+    const { id: teamId } = await db.team.create({ data: { name: 'Paid seat hours', paidSeats: 2, memberships: {
+        create: [{ accountId, role: 'member' }],
+    } } });
+    const app = createAuthenticatedTestApp();
+    registerAccountPlanRoute(app);
+    const plan = async (id: string) => {
+        const response = await app.inject({ method: 'GET', url: '/v1/account/plan?includeQuota=1', headers: { 'x-test-user-id': id } });
+        expect(response.statusCode, response.body).toBe(200);
+        return AccountPlanResponseV1Schema.parse(response.json());
+    };
+    const balances = (included: number, available: number, purchased: number) => ({
+        sandboxIncludedMillicredits: included, sandboxAvailableMillicredits: available, sandboxPurchasedMillicredits: purchased,
+    });
+    const sources = async (now: Date) => Object.fromEntries(
+        (await inTx(tx => readCloudComputerOfferInTx(tx, accountId, now))).sources
+            .map(({ team, availableMillicredits }) => [team?.id ?? 'personal', availableMillicredits]),
+    );
+    const startedAt = new Date('2029-03-02T00:00:00Z');
+    const stoppedAt = new Date('2029-03-02T00:15:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        vi.setSystemTime(startedAt);
+        const unused = await plan(accountId);
+        expect(unused).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 30 } });
+        expect(await sources(startedAt)).toEqual({ [teamId]: 30_000 });
+        expect.soft(unused.quota?.live, 'unused Team seat').toMatchObject(balances(30_000, 30_000, 0));
+
+        const teamComputer = await start({ accountId, teamId, provider: 'amber', now: startedAt });
+        expect(await sources(startedAt)).toEqual({ [teamId]: 29_000 });
+        expect.soft((await plan(accountId)).quota?.live, 'Team hold').toMatchObject(balances(29_000, 29_000, 0));
+
+        vi.setSystemTime(stoppedAt);
+        expect(await settle(teamComputer, stoppedAt)).toMatchObject({ settledCredits: 250 });
+        await inTx(tx => adjustPrepaidCreditsInTx(tx, { meter: 'sandbox_credits', accountId, key: randomUUID(), amount: 10_000 }));
+        expect(await sources(stoppedAt)).toEqual({ personal: 10_000, [teamId]: 29_750 });
+        expect.soft((await plan(accountId)).quota?.live, 'settled Team use and personal prepaid credit')
+            .toMatchObject(balances(29_750, 39_750, 10_000));
+
+        const personalComputer = await start({ accountId, provider: 'personal', now: stoppedAt });
+        expect(await sources(stoppedAt)).toEqual({ personal: 9_000, [teamId]: 29_750 });
+        expect.soft((await plan(accountId)).quota?.live, 'personal prepaid hold')
+            .toMatchObject(balances(29_750, 38_750, 10_000));
+
+        const pro = await plan(proId);
+        expect(pro).toMatchObject({ plan: { via: 'account' }, limits: { cloudComputerHoursPerMonth: 30 } });
+        expect(pro.quota?.live).toMatchObject(balances(30_000, 30_000, 0));
+
+        const config = HAPPIER_CLOUD_PLANS_CONFIG_V1;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify({
+            ...config,
+            plans: config.plans.map(tier => tier.id === config.teams?.limitsFromPlanId
+                ? { ...tier, limits: { ...tier.limits, cloudComputerHoursPerMonth: 0 } }
+                : tier),
+        }));
+        const noSeatHours = await plan(accountId);
+        expect(noSeatHours).toMatchObject({ plan: { via: 'team' }, limits: { cloudComputerHoursPerMonth: 0 } });
+        expect(await sources(stoppedAt)).toEqual({ personal: 9_000 });
+        expect(noSeatHours.quota?.live).toMatchObject(balances(0, 9_000, 10_000));
+        await settle(personalComputer, new Date('2029-03-02T00:16:00Z'));
+    } finally {
+        vi.unstubAllEnvs();
+        vi.useRealTimers();
+        await app.close();
+    }
 });
 
 it('keeps three sources and each UTC month separate when a member leaves a Team with an active computer', async () => {

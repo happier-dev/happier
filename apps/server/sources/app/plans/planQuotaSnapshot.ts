@@ -4,7 +4,7 @@ import { ACCOUNT_PLAN_MONTHLY_QUOTA_LIMIT_KEYS, readAccountPlanMonthlyQuotaLimit
 
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { readHostedVoiceQuota } from '@/app/voice/hostedVoiceQuota';
-import { readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamComputerUsageInTx } from '@/app/sandboxes/sandboxLedger';
+import { findHomeComputerSource, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamComputerUsageInTx } from '@/app/sandboxes/sandboxLedger';
 import { readBackupVaultGenerationStartInTx } from '@/app/backupVault/lifecycle';
 import { measuredVaultBytes } from '@/app/economics/operatorCosts';
 import { countConcurrentAutomationRunsInTx, countConcurrentInteractiveRunsInTx, countRegisteredPersistentMachinesInTx,
@@ -91,8 +91,15 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const connectedMachines = await countRegisteredPersistentMachinesInTx(tx, input.accountId, entitlement.registeredMachinePool, now);
     const concurrentAgents = await countConcurrentInteractiveRunsInTx(tx, input.accountId, teamPool);
     const workflowRuns = await countConcurrentAutomationRunsInTx(tx, input.accountId, teamPool);
-    const [ownHours] = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, now);
-    const wallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null }, ownHours?.allowance ?? { kind: 'disabled' }, now);
+    const sources = await readHomeComputerSourcesInTx(tx, input.accountId, input.env, now);
+    const personalHours = findHomeComputerSource(sources, null);
+    const personalWallet = await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId: null },
+        personalHours?.allowance ?? { kind: 'disabled' }, now);
+    const seatHours = teamId === null ? undefined : findHomeComputerSource(sources, teamId);
+    const availableIncluded = seatHours
+        ? (await readSandboxWalletInTx(tx, { accountId: input.accountId, teamId }, seatHours.allowance, now)).availableIncluded
+        : personalWallet.availableIncluded;
+    const included = Number.isFinite(availableIncluded) ? Math.max(0, availableIncluded) : null;
     const vault = await tx.accountDailyCostRollup.findFirst({ where: { accountId: input.accountId }, orderBy: { dayKey: 'desc' },
         select: { dayKey: true, vaultBytes: true, measuredMask: true } });
     const vaultGenerationStart = input.vaultGenerationStart === undefined
@@ -111,9 +118,9 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
             : []),
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
-            sandboxAvailableMillicredits: Number.isFinite(wallet.availableIncluded)
-                ? Math.max(0, wallet.availableIncluded) + Math.max(0, wallet.availablePurchased) : null,
-            sandboxIncludedMillicredits: Number.isFinite(wallet.availableIncluded) ? Math.max(0, wallet.availableIncluded) : null,
+            // The included row follows the plan's seat; added hours are the Account's own prepaid hours.
+            sandboxAvailableMillicredits: included === null ? null : included + Math.max(0, personalWallet.availablePurchased),
+            sandboxIncludedMillicredits: included,
             sandboxPurchasedMillicredits: await readPrepaidBalanceInTx(tx, { meter: 'sandbox_credits', accountId: input.accountId }, now),
             // Daily estimates have no generation. The retirement day can include the prior repository.
             ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))
