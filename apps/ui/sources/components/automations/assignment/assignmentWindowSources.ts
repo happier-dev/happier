@@ -4,6 +4,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
     buildTriageEntryRouteSegmentV1,
+    MAX_TRIAGE_LIST_WINDOW_ROWS_V1,
     createTriageListSourceDirectoryReaderV1,
     TriageEntryLocatorV1Schema, TriageEntryRepositoryRefV1Schema, TriageSourceEntrySnapshotV1Schema,
     TriageSourceFailureV1Schema, TriageListInvocationErrorV1Schema, TriageScanContinuationV1Schema,
@@ -92,7 +93,8 @@ export async function readAssignmentWindowSources(accountLifetime: ServerAccount
     };
     const [configured, list] = await Promise.all([
         configuredRead.then(value => TriageReadConfiguredSourceInstancesResultV1Schema.parse(value)),
-        listRead(EXAMPLE_COUNT).catch(async failure => {
+        // Tasks and pull requests share this page, so read it whole to find the issues given to the person.
+        listRead(MAX_TRIAGE_LIST_WINDOW_ROWS_V1).catch(async failure => {
             if (signal.aborted) throw failure;
             // Recover the source directory when the optional issue scan fails as a whole.
             return await listRead(0).catch(() => ({ configuredSources: [], rows: [] }));

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { readAssignmentWindowSources } from './assignmentWindowSources';
+import { collectAssignmentExamples, readAssignmentWindowSources } from './assignmentWindowSources';
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock('@/sync/ops/actions/scopedHomeActionExecutor', () => ({ scopedHomeActionExecutor: () => execute }));
@@ -19,7 +19,7 @@ type Call = Readonly<{ action: { localId: string }; input: Record<string, unknow
 type Context = Readonly<{ externalActionTarget?: { machineId: string } }>;
 
 /** GitHub names its repositories only on a computer; the configured sources belong to the Account. */
-function answer({ action }: Call, context: Context) {
+function answer({ action, input }: Call, context: Context) {
     if (action.localId === 'sources/read-configured-v1') {
         return { kind: 'read', status: 'complete', instances: [{ v: 1, lifecycle: 'active', configured: {
             v: 1, instance: { source, sourceInstanceId }, localInstanceKey: 'github.com',
@@ -28,12 +28,23 @@ function answer({ action }: Call, context: Context) {
         } }] };
     }
     if (action.localId !== 'entries/list-v1') return { v: 1, kind: 'choices', actions: [], defaultActionId: null };
+    const observed = (kindId: string, entryId: string, involvement: string) => ({
+        entryRef: { source, kindId, collisionScope: 'github:1', entryId }, lane: '1-open', sortAtMs: 1,
+        presence: { kind: 'present', observedAtMs: 1 }, selected: { kind: 'selected', sourceInstanceId, reason: 'onlyPresent' },
+        otherObservations: [], observedByCount: 1, observation: { sourceInstanceId, observedAtMs: 1, outcome: {
+            kind: 'present', locator: { v: 1, displayPath: `${repository}#${entryId}`, routingToken: repository },
+            snapshot: { v: 1, title: `Work ${entryId}`, scopeLabel: repository, state: { presentation: 'active', nativeLabel: 'Open' }, facts: [] },
+            viewer: { involvement: [involvement] },
+        } },
+    });
+    const rows = [...['1', '2', '3', '4', '5'].map(id => observed('pull-request', id, 'reviewRequested')), observed('issue', '26', 'assignee')]
+        .slice(0, input.limit as number);
     return { v: 1, configuredSources: [{
         sourceInstanceId, configurationRowId: 'github', source, configurationRevision: 1, displayLabel: 'GitHub', available: true,
         scope: { unit: { singularLabel: 'Repository', pluralLabel: 'Repositories' }, projection: context.externalActionTarget?.machineId === 'studio'
             ? { kind: 'page', selection: { kind: 'selected', unitIds: [repository] }, units: [{ id: repository, label: repository }], status: 'complete' }
             : { kind: 'failed', failure: { class: 'unknown', code: 'plugin_action_machine_required' } } },
-    }], configuredSourcesStatus: 'complete', window: { v: 1, rows: [], lanes: [], coverage: 'partial', assembledAtMs: 1 } };
+    }], configuredSourcesStatus: 'complete', window: { v: 1, rows, lanes: [], coverage: 'partial', assembledAtMs: 1 } };
 }
 
 it('reads the repository of a source on the computer of the page, and asks where that repository lies', async () => {
@@ -41,6 +52,8 @@ it('reads the repository of a source on the computer of the page, and asks where
     const read = await readAssignmentWindowSources(lifetime, new AbortController().signal, 'studio');
 
     expect(read.sources.map(row => row.repositoryName)).toEqual([repository]);
+    // Pull requests come first on the same page; the person's own issue still makes the picture.
+    expect(collectAssignmentExamples(read.rows, new Set([sourceInstanceId])).map(row => row.label)).toEqual(['#26']);
     const choices = execute.mock.calls.map(([, call]) => call as Call).find(call => call.action.localId === 'actions/read-v1');
     expect(choices?.input.assignmentRepositories).toMatchObject([{ sourceId: sourceInstanceId }]);
 });

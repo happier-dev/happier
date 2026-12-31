@@ -1,7 +1,7 @@
 import { readSessionStartCheckoutChoiceV1, UNATTENDED_FIX_DEFAULT_CHECKOUT_V1 } from '@happier-dev/plugin-sdk/protocol';
 import { AgentTargetKeyV2Schema } from '@happier-dev/plugin-sdk/agents';
 import type { TriageDataActionContext, TriageDataActionHandler } from './dataContext.js';
-import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { prepareTriageActionDefaultsV1 } from './actionDefaults.js';
 import { TRIAGE_DEFAULT_FIX_ACTION_ID_V1, TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1, type TriageSessionHandoffChoicesV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -38,8 +38,6 @@ import { readTriageActionProfileV1, resolveTriageActionPlacementFromRegistryV1 }
 import { createTriageActionCheckoutReadsV1, readTriageActionExecutionPlacementV1, readTriageActionLaunchDirectoryV1, resolveTriageActionCheckoutV1 } from '../sessions/actionLaunch.js';
 import { readTriageInvestigationAgentV1 } from '../sessions/agentTarget.js';
 import { readTriageProjectRegistryV1 } from '../sessions/projectCandidates.js';
-import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionCapabilitiesActionIdsV1';
-import { SpawnCapabilitiesPreviewSuccessV1Schema } from '@happier-dev/protocol/actions/specs/sessionCapabilities';
 
 /**
  * The two portable Account Actions for the mounted editor's
@@ -269,15 +267,14 @@ async function readAssignmentStartDecision(
     const selectedAgentId = inventory.candidates.find(candidate => candidate.targetKey === inventory.selected?.targetKey)?.agentId;
     if (!selectedAgentId) return undefined;
     try {
-        const preview = await host.executeAction(SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1, {
+        const preview = await context.services.actions.execute('sessions.spawn.capabilities.preview', {
             machineId: input.machineId, directory: input.directory, agentId: selectedAgentId,
             startAgentTarget: inventory.selection.agentTarget,
             ...(start.profileId === null ? {} : { profileId: start.profileId }),
             outgoingAction: input.outgoingAction,
-        }, { machineId: input.machineId, signal: context.signal });
+        }, options);
         context.signal.throwIfAborted();
-        const parsedPreview = SpawnCapabilitiesPreviewSuccessV1Schema.safeParse(preview);
-        return parsedPreview.success ? parsedPreview.data.startDecision : undefined;
+        return !isPluginActionApprovalRequestCreated(preview) && preview.ok ? preview.startDecision : undefined;
     } catch (failure) {
         if (context.signal.aborted) throw failure;
         return undefined;

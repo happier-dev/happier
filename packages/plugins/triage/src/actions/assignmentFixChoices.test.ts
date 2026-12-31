@@ -51,8 +51,10 @@ it.each([
         reachable: true, worktrees: [],
     });
     const calls: unknown[] = [];
-    const execute = async (action: unknown, input: unknown) => {
+    const execute = async (action: unknown, input: unknown, options?: { machineId?: string }) => {
         calls.push(action);
+        // The host takes a separate placement for contributed Actions only; its own read theirs from the input.
+        if (options?.machineId !== undefined) throw new Error('plugin_action_execution_placement_unavailable');
         if (action === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
             return readTestCheckoutDefaults(input, saved, { serverId: 'home', projectKey: 'unique' });
         }
