@@ -24,6 +24,19 @@ describe('agent install failure presentation', () => {
         expect(presented.recovery.kind).toBe('retry');
     });
 
+    it.each([
+        ['libatomic.so.1', 'apt-get', 'agentInstallJob.missingLibraryInstallBody(library=libatomic.so.1,command=sudo apt-get install -y libatomic1)'],
+        ['libatomic.so.1', undefined, 'agentInstallJob.missingLibraryBody(library=libatomic.so.1)'],
+        ['libatomic.so.1', 'unlisted', 'agentInstallJob.missingLibraryBody(library=libatomic.so.1)'],
+        ['libstdc::.so.6', 'apt-get', 'agentInstallJob.missingLibraryBody(library=libstdc++.so.6)'],
+    ])('names the missing system library %s and only a known command (%s)', (nativeErrorCode, nativeErrorReason, body) => {
+        expect(presentAgentInstallJobFailure({ kind: 'failed', code: 'install_failed', stepId: 'cli', message: 'raw loader output',
+            failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+                nativeErrorCode, ...(nativeErrorReason ? { nativeErrorReason } : {}) } })).toMatchObject({
+            title: 'agentInstallJob.failed', body: `${body} machineAgents.failedKept`, recovery: { kind: 'retry' },
+        });
+    });
+
     it('preserves the recovery cause for refused installation changes', () => {
         for (const [code, body] of [
             ['in_use', 'agentInstallJob.inUseBody'],

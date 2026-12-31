@@ -1,4 +1,5 @@
 import { t } from '@/text';
+import { readMissingSystemLibraryV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import type { RegistryAgentInstallFailureV1 } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import type { MachineTargetV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { MachineAgentJob } from '../machineAgentTypes';
@@ -99,7 +100,13 @@ export function presentAgentInstallJobFailure(
             case 'verification_failed': return { title: t('agentInstallJob.verificationFailed'), body: t('agentInstallJob.verificationBody'), kind: 'retry' } as const;
             case 'timeout': return { title: t('agentInstallJob.timeout'), body: t('agentInstallJob.timeoutBody'), kind: 'retry' } as const;
             case 'cancelled': return { title: t('agentInstallJob.cancelled'), body: t('agentInstallJob.cancelledBody'), kind: 'retry' } as const;
-            default: return { title: t('agentInstallJob.failed'), body: t('agentInstallJob.failedBody'), kind: 'retry' } as const;
+            default: {
+                const missing = 'failureCause' in failure ? readMissingSystemLibraryV1(failure.failureCause) : null;
+                const body = !missing ? t('agentInstallJob.failedBody')
+                    : missing.installCommand ? t('agentInstallJob.missingLibraryInstallBody', { library: missing.library, command: missing.installCommand })
+                        : t('agentInstallJob.missingLibraryBody', { library: missing.library });
+                return { title: t('agentInstallJob.failed'), body, kind: 'retry' } as const;
+            }
         }
     })();
     const kind = copy.kind === 'guide' && !failure.guideUrl ? 'chooseAgent' : copy.kind;

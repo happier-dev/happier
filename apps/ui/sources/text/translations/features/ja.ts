@@ -4171,6 +4171,8 @@ const ja: typeof en = {
     previousUnfinishedBody: 'このエージェントの以前のインストールが正常に終了しませんでした。このマシンの Happier を再起動してから、もう一度お試しください。',
     failed: 'インストールに失敗しました',
     failedBody: 'もう一度試すか、エージェントのインストールガイドに従ってください。',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `このマシンにはシステムライブラリ ${library} がありません。このマシンで ${command} を実行してから、もう一度お試しください。`,
+    missingLibraryBody: ({ library }: { library: string }) => `このマシンにはシステムライブラリ ${library} がありません。インストールしてから、もう一度お試しください。`,
     retry: '再試行',
     openGuide: 'インストールガイドを開く',
     chooseAgent: '別のエージェントを選ぶ',

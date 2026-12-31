@@ -1,7 +1,7 @@
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { hasAgentCliManagedInstallForRuntime, installAgentCliForRuntime, removeAgentCliManagedInstallForRuntime, resolvePlatformFromNodePlatform, type AgentInstallProgressCallback } from '@happier-dev/cli-common/agents';
-import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId, formatMissingSystemLibraryMessageV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { PluginAgentCliInstallMetadataSchema } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import type { AgentInstallJobEvent, AgentInstallJobFailureCode, AgentInstallJobOutcome, DaemonAgentInstallStartRequest } from '@happier-dev/protocol';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -74,7 +74,9 @@ function buildPublicInstallFailure(code: AgentInstallJobFailureCode, stepId: str
   const message = code === 'rate_limited' && rateLimitResetAtMs != null
     ? `The GitHub API rate limit has been reached. Try again after ${new Date(rateLimitResetAtMs).toISOString()}.`
     : publicFailureMessages[code];
+  const missingLibraryMessage = formatMissingSystemLibraryMessageV1(failureCause);
   return { kind: 'failed', code, stepId, message,
+    ...(missingLibraryMessage ? { message: missingLibraryMessage } : {}),
     ...(failureCause ? { failureCause } : {}),
     ...(code === 'install_not_available' && guideUrl ? { guideUrl } : {}) };
 }

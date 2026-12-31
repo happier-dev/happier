@@ -4137,6 +4137,8 @@ const zhHant: typeof en = {
     previousUnfinishedBody: '該代理先前的安裝沒有正常結束。請重新啟動這台機器上的 Happier，然後重試。',
     failed: '安裝失敗',
     failedBody: '請重試，或依照代理的安裝指南操作。',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `此機器缺少系統程式庫 ${library}。請在該機器上執行 ${command}，然後重試。`,
+    missingLibraryBody: ({ library }: { library: string }) => `此機器缺少系統程式庫 ${library}。請先安裝，然後重試。`,
     retry: '重試',
     openGuide: '開啟安裝指南',
     chooseAgent: '選擇其他代理',

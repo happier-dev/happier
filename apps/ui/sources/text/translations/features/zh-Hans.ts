@@ -4116,6 +4116,8 @@ const zhHans: typeof en = {
     previousUnfinishedBody: '该智能体之前的安装没有正常结束。请重新启动这台机器上的 Happier，然后重试。',
     failed: '安装失败',
     failedBody: '请重试，或按照智能体的安装指南操作。',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `此机器缺少系统库 ${library}。请在该机器上运行 ${command}，然后重试。`,
+    missingLibraryBody: ({ library }: { library: string }) => `此机器缺少系统库 ${library}。请先安装，然后重试。`,
     retry: '重试',
     openGuide: '打开安装指南',
     chooseAgent: '选择其他智能体',

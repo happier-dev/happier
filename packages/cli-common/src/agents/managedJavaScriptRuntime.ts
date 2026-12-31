@@ -324,10 +324,12 @@ export async function ensureManagedJavaScriptRuntimeCommand(
       signal?.throwIfAborted();
       const stderr = typeof error === 'object' && error !== null && 'stderr' in error ? String(error.stderr) : '';
       const library = /error while loading shared libraries: ([A-Za-z0-9_.+-]+):/u.exec(stderr)?.[1];
-      const remedy = library === 'libatomic.so.1'
-        ? ' Install the libatomic1 package on Debian/Ubuntu, then retry.' : '';
-      throw Object.assign(new Error(`Managed JavaScript runtime is unavailable: ${library ? `missing native library ${library}.` : 'native runtime qualification failed.'}${remedy}`, { cause: error }),
-        { code: 'managed-runtime-unavailable' as const });
+      // Start scripts load this module; only this failure needs the install contract.
+      const { buildMissingSystemLibraryCauseV1, formatMissingSystemLibraryMessageV1 } = await import('@happier-dev/protocol/daemon/agent-install-jobs');
+      const failureCause = library ? buildMissingSystemLibraryCauseV1(library,
+        manager => resolveExecutableCommand(manager, { env: processEnv, cwd: options.cwd }) !== null) : undefined;
+      throw Object.assign(new Error(`Managed JavaScript runtime is unavailable: ${formatMissingSystemLibraryMessageV1(failureCause) ?? 'native runtime qualification failed.'}`, { cause: error }),
+        { code: 'managed-runtime-unavailable' as const, ...(failureCause ? { failureCause } : {}) });
     }
     return command;
   };

@@ -4,10 +4,41 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
+import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readMissingSystemLibraryV1 } from '@happier-dev/protocol/daemon/agent-install-jobs';
 
 import { ensureManagedJavaScriptRuntimeCommand, managedJavaScriptRuntimeBinPath, managedJavaScriptRuntimeInstallDir } from './managedJavaScriptRuntime.js';
 
 describe('ensureManagedJavaScriptRuntimeCommand bootstrap failures', () => {
+  it.skipIf(process.platform === 'win32').each([
+    { library: 'libatomic.so.1', managers: ['zypper', 'dnf'], packageManager: 'dnf', installCommand: 'sudo dnf install -y libatomic' },
+    { library: 'libatomic.so.1', managers: [], packageManager: undefined, installCommand: undefined },
+    { library: 'libstdc++.so.6', managers: ['apt-get'], packageManager: undefined, installCommand: undefined },
+  ])('names $library and the command of this computer ($managers) when the runtime program cannot load it', async ({ library, managers, packageManager, installCommand }) => {
+    const homeDir = join(tmpdir(), `happier-managed-runtime-remedy-${randomUUID()}`);
+    const binDir = join(homeDir, 'path-bin');
+    const env = { HAPPIER_HOME_DIR: homeDir, PATH: binDir };
+    const runtimeDir = join(managedJavaScriptRuntimeInstallDir(env), 'current');
+    try {
+      await mkdir(join(runtimeDir, 'runtime', 'bin'), { recursive: true });
+      await mkdir(join(runtimeDir, 'bin'), { recursive: true });
+      await mkdir(binDir, { recursive: true });
+      for (const manager of managers) await writeFile(join(binDir, manager), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      await writeFile(join(runtimeDir, 'runtime', 'bin', 'node'), `#!/bin/sh
+echo "$0: error while loading shared libraries: ${library}: cannot open shared object file: No such file or directory" >&2
+exit 127
+`, { mode: 0o755 });
+      await writeFile(managedJavaScriptRuntimeBinPath(env), '#!/bin/sh\nexec "${0%/*}/../runtime/bin/node" "$@"\n', { mode: 0o755 });
+
+      const error: unknown = await ensureManagedJavaScriptRuntimeCommand(env).then(() => null, failure => failure);
+      expect(error).toMatchObject({ code: 'managed-runtime-unavailable' });
+      const cause = projectActionFailureCauseV1(error);
+      expect(ActionFailureCauseV1Schema.parse(cause)).toEqual({ phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null,
+        httpStatus: null, nativeErrorCode: library.replaceAll('+', ':'), ...(packageManager ? { nativeErrorReason: packageManager } : {}) });
+      expect(readMissingSystemLibraryV1(cause)).toEqual({ library, ...(installCommand ? { installCommand } : {}) });
+    } finally { await rm(homeDir, { recursive: true, force: true }); }
+  });
+
   it.each([
     { kind: 'existing', library: 'libatomic.so.1' },
     { kind: 'downloaded', library: 'libatomic.so.1' },

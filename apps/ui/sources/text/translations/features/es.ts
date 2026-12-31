@@ -4107,6 +4107,8 @@ const es: typeof en = {
     previousUnfinishedBody: 'Una instalación anterior de este agente no terminó correctamente. Reinicia Happier en esta máquina y vuelve a intentarlo.',
     failed: 'La instalación ha fallado',
     failedBody: 'Vuelve a intentarlo o sigue la guía de instalación del agente.',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `A esta máquina le falta la biblioteca del sistema ${library}. Ejecuta ${command} en ella y vuelve a intentarlo.`,
+    missingLibraryBody: ({ library }: { library: string }) => `A esta máquina le falta la biblioteca del sistema ${library}. Instálala y vuelve a intentarlo.`,
     retry: 'Reintentar',
     openGuide: 'Abrir la guía de instalación',
     chooseAgent: 'Elegir otro agente',

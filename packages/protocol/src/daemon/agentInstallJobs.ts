@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
+import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
+import { GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS } from '../ssh/commandFailure.js';
 import { SessionAgentIsolationRefusalV1Schema } from '../sessions/creation/sessionSpawnLaunchErrorV1.js';
 
 // Development install-job operation, independent of the package version. Every
@@ -33,6 +34,33 @@ export const AgentInstallJobFailureCodeSchema = lazyZodSchema(() => z.enum([
   'archive_expanded_byte_limit', 'download_failed', 'rate_limited', 'verification_failed', 'timeout', 'cancelled',
   'install_failed', 'update_not_available', 'not_managed', 'in_use',
 ]));
+/** The cause phase when the managed JavaScript runtime needs a library the computer's system does not have. */
+const MISSING_SYSTEM_LIBRARY_PHASE = 'agent.install.system_library';
+
+/**
+ * Carries only the library's name and the computer's package manager; the command stays in its closed list.
+ * A cause's codes admit no `+` (libstdc++.so.6), so it travels as `:`, which no library name contains.
+ */
+export function buildMissingSystemLibraryCauseV1(library: string, isOnComputer: (packageManager: string) => boolean): ActionFailureCauseV1 {
+  const packageManager = library === 'libatomic.so.1'
+    ? Object.keys(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).find(isOnComputer) : undefined;
+  return { phase: MISSING_SYSTEM_LIBRARY_PHASE, errorClass: 'Error', errorCode: null, httpStatus: null,
+    nativeErrorCode: library.replaceAll('+', ':'), ...(packageManager ? { nativeErrorReason: packageManager } : {}) };
+}
+export function readMissingSystemLibraryV1(cause: ActionFailureCauseV1 | null | undefined): Readonly<{ library: string; installCommand?: string }> | null {
+  if (!cause || 'kind' in cause || cause.phase !== MISSING_SYSTEM_LIBRARY_PHASE || !cause.nativeErrorCode) return null;
+  const library = cause.nativeErrorCode.replaceAll(':', '+');
+  const installCommand = library === 'libatomic.so.1'
+    ? Object.entries(GUEST_CLI_LIBATOMIC_INSTALL_COMMANDS).find(([manager]) => manager === cause.nativeErrorReason)?.[1] : undefined;
+  return { library, ...(installCommand ? { installCommand } : {}) };
+}
+/** The public sentence of the command line, or null when the cause names no missing library. */
+export function formatMissingSystemLibraryMessageV1(cause: ActionFailureCauseV1 | null | undefined): string | null {
+  const missing = readMissingSystemLibraryV1(cause);
+  if (!missing) return null;
+  return `The computer is missing the system library ${missing.library}. ${missing.installCommand
+    ? `Run "${missing.installCommand}" on it, then try again.` : 'Install it there, then try again.'}`;
+}
 export const AgentInstallJobOutcomeSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('succeeded'), version: z.nullable(z.string()),
     checksum: z.optional(z.enum(['verified', 'not_published'])) }),

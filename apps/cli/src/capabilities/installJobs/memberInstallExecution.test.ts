@@ -55,22 +55,29 @@ vi.mock('node:child_process', async importOriginal => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 test.skipIf(process.platform !== 'linux').each([
-  { role: 'use', accountId: 'member', networkFailure: true, regranted: false },
-  { role: 'use', accountId: 'member', networkFailure: false, regranted: false },
-  { role: 'manage', accountId: 'member', networkFailure: false, regranted: false },
-  { role: 'manage', accountId: 'custodian', networkFailure: false, regranted: false },
-  { role: 'use', accountId: 'member', networkFailure: false, regranted: true },
-] as const)('registered $role $accountId install uses the Agent placement (networkFailure=$networkFailure, regranted=$regranted)', async ({ role, accountId, networkFailure, regranted }) => {
+  { role: 'use', accountId: 'member', failure: 'network', regranted: false },
+  { role: 'use', accountId: 'member', failure: 'missingLibrary', regranted: false },
+  { role: 'use', accountId: 'member', failure: false, regranted: false },
+  { role: 'manage', accountId: 'member', failure: false, regranted: false },
+  { role: 'manage', accountId: 'custodian', failure: false, regranted: false },
+  { role: 'use', accountId: 'member', failure: false, regranted: true },
+] as const)('registered $role $accountId install uses the Agent placement (failure=$failure, regranted=$regranted)', async ({ role, accountId, failure, regranted }) => {
   const directory = await mkdtemp(join(tmpdir(), 'member-install-boundary-'));
   const requester: AgentIsolationMemberRequester = { kind: 'isolated', separationRequired: role === 'use', homeServerIdentityId: 'home',
     requester: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } };
   const identity = deriveAgentIsolationMemberIdentity(requester);
-  const expectedOutcome: AgentInstallJobOutcome = networkFailure
+  const missingLibrary = failure === 'missingLibrary';
+  const expectedOutcome: AgentInstallJobOutcome = missingLibrary
+    ? { kind: 'failed', code: 'install_failed', stepId: 'cli.fixture', message: 'private member diagnostic',
+      failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+        nativeErrorCode: 'libatomic.so.1', nativeErrorReason: 'dnf' } }
+    : failure
     ? { kind: 'failed', code: 'download_failed', stepId: 'cli.fixture', message: 'Download failed',
       failureCause: { phase: 'agent.install.download', errorClass: 'Error', errorCode: 'ENOTFOUND', httpStatus: null } }
     : { kind: 'succeeded', version: '1.0.0' };
   // The member boundary intentionally sanitizes the diagnostic message.
-  const expectedRetainedOutcome = expectedOutcome.kind === 'failed' ? { ...expectedOutcome, message: expect.any(String) } : expectedOutcome;
+  const expectedRetainedOutcome = expectedOutcome.kind === 'failed' ? { ...expectedOutcome, message: missingLibrary
+    ? 'The computer is missing the system library libatomic.so.1. Run "sudo dnf install -y libatomic" on it, then try again.' : expect.any(String) } : expectedOutcome;
   Object.assign(os, { directory, home: identity.home, workspace: identity.workspaceRoot, capture: join(directory, 'capture'), dispatch: [], outcome: expectedOutcome });
   const boundary = createAgentIsolationMemberPreparationBoundary({ activeServerDir: directory, requesterIdentity: requester,
     custodianAccountId: 'custodian', encryptionMode: 'plain', uid: 2401 });

@@ -4224,6 +4224,8 @@ const ru: typeof en = {
     previousUnfinishedBody: 'Предыдущая установка этого агента завершилась некорректно. Перезапустите Happier на этой машине и повторите попытку.',
     failed: 'Не удалось установить',
     failedBody: 'Повторите попытку или следуйте руководству по установке агента.',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `На этой машине нет системной библиотеки ${library}. Выполните на ней ${command} и повторите попытку.`,
+    missingLibraryBody: ({ library }: { library: string }) => `На этой машине нет системной библиотеки ${library}. Установите её и повторите попытку.`,
     retry: 'Повторить',
     openGuide: 'Открыть руководство по установке',
     chooseAgent: 'Выбрать другого агента',

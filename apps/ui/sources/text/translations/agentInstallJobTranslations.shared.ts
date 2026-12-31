@@ -36,6 +36,8 @@ export const en = {
     previousUnfinishedBody: 'An earlier install of this agent did not end cleanly. Restart Happier on this machine, then try again.',
     failed: 'Install failed',
     failedBody: 'Try again, or follow the agent’s installation guide.',
+    missingLibraryInstallBody: ({ library, command }: { library: string; command: string }) => `This machine is missing the system library ${library}. Run ${command} on it, then try again.`,
+    missingLibraryBody: ({ library }: { library: string }) => `This machine is missing the system library ${library}. Install it there, then try again.`,
     retry: 'Try again',
     openGuide: 'Open installation guide',
     chooseAgent: 'Choose another agent',

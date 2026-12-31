@@ -7,7 +7,7 @@ import { mkdtemp, readdir, rm, access, readFile, writeFile, mkdir, chmod } from 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { resolveAgentCliManagedCommandPathForRuntime, resolvePypiWheelAssetHostCompatibility, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
+import { managedJavaScriptRuntimeInstallDir, resolveAgentCliManagedCommandPathForRuntime, resolvePypiWheelAssetHostCompatibility, type AgentCliRuntimeDescriptor } from '@happier-dev/cli-common/agents';
 import { execFileWithDeadline, isPidPresent, ExecFileTerminationError } from '@happier-dev/cli-common/process';
 import { create as createTar } from 'tar';
 import type { AgentInstallJobOutcome } from '@happier-dev/protocol';
@@ -861,6 +861,45 @@ test.skipIf(process.platform === 'win32')('only the plugin that owns a shared in
     httpsFixture.origin = '';
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== 'linux').each([
+  { library: 'libatomic.so.1', manager: 'apk', message: 'The computer is missing the system library libatomic.so.1. Run "sudo apk add libatomic" on it, then try again.' },
+  { library: 'libatomic.so.1', manager: null, message: 'The computer is missing the system library libatomic.so.1. Install it there, then try again.' },
+  { library: 'libstdc++.so.6', manager: 'apk', message: 'The computer is missing the system library libstdc++.so.6. Install it there, then try again.' },
+])('an install stopped by missing $library names it to the person (package manager: $manager)', async ({ library, manager, message }) => {
+  const root = await mkdtemp(join(tmpdir(), 'agent-job-library-'));
+  let owner: AgentInstallJobOwner | undefined;
+  try {
+    const bin = join(root, 'path-bin');
+    const env = { NODE_ENV: process.env.NODE_ENV, HOME: root, HAPPIER_HOME_DIR: root, PATH: bin, HAPPIER_PNPM_BIN: join(root, 'pnpm') };
+    const runtime = join(managedJavaScriptRuntimeInstallDir(env), 'current');
+    await mkdir(bin);
+    await mkdir(join(runtime, 'bin'), { recursive: true });
+    await mkdir(join(runtime, 'runtime', 'bin'), { recursive: true });
+    if (manager) await writeFile(join(bin, manager), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await writeFile(env.HAPPIER_PNPM_BIN, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await writeFile(join(runtime, 'runtime', 'bin', 'node'), `#!/bin/sh
+echo "$0: error while loading shared libraries: ${library}: cannot open shared object file: private-loader-clue" >&2
+exit 127
+`, { mode: 0o755 });
+    await writeFile(join(runtime, 'bin', 'happier-js-runtime'), '#!/bin/sh\nexec "${0%/*}/../runtime/bin/node" "$@"\n', { mode: 0o755 });
+    const spec: AgentCliRuntimeDescriptor = { id: 'fixture-library', title: 'Fixture library', binaryName: 'fixture-library',
+      sourcePreferenceDefault: 'managed-first', manualInstallKind: 'none', manualInstallRecipes: null, acceptsJavaScriptFileOverride: false,
+      managedInstall: { kind: 'managed_package', packageName: '@acme/library', binaryName: 'fixture-library' } };
+    owner = createAgentInstallJobOwner({ readRegistry: () => registryWith(spec), env });
+    const start = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: false } });
+    if (!start.ok) throw new Error('Expected install admission');
+    expect(await outcome(owner, start.jobId)).toEqual({ kind: 'failed', code: 'install_failed', stepId: `cli.${spec.id}`, message,
+      failureCause: { phase: 'agent.install.system_library', errorClass: 'Error', errorCode: null, httpStatus: null,
+        nativeErrorCode: library.replaceAll('+', ':'), ...(manager && library === 'libatomic.so.1' ? { nativeErrorReason: manager } : {}) } });
+    const read = JSON.stringify(DaemonAgentInstallReadResponseSchema.parse(owner.read({ jobId: start.jobId, cursor: 0 })));
+    expect(read).not.toContain('private-loader-clue');
+    expect(read).not.toContain(root);
+  } finally {
+    await stopFixture(owner);
     await rm(root, { recursive: true, force: true });
   }
 });
