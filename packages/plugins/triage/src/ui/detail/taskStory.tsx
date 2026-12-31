@@ -79,7 +79,7 @@ export function TriageTaskTopScope({ task, review, own, unstarted, running, read
     || (review?.state === 'completed' && (review.runLink !== undefined || review.earlierResult !== undefined)) ? 'returned'
     : own && running !== undefined && review?.state === 'started' ? 'running'
       : own && unstarted && quotes.length > 0 ? 'quotes' : null;
-  const card = !own ? null : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} />
+  const card = !own ? null : kind === 'quotes' ? <TriageDiscussionQuotesCard quotes={quotes} accounts={task.linkedDiscussion?.read?.quoteAuthorAccounts} narrow={narrow} />
     // Without a result to show, a yes or a message that wasn't sent still has its line.
     : <>{kind === 'running' && running !== undefined ? <TaskPersonTop {...running} /> : null}<TriageTaskReturned review={review} showResult={kind === 'returned'} complete={task.complete} agentName={agentName} acceptedBy={acceptedBy}
       mergeFailure={mergeFailure ?? null} ask={ask} narrow={narrow} own={{ agentMark }} /></>;

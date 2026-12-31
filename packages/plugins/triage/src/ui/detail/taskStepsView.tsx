@@ -23,7 +23,10 @@ export function TaskSteps({ steps }: Readonly<{ steps: readonly TaskStep[] }>): 
     switch (step.kind) {
       case 'saved': return step.job === undefined ? text('plugins.triage.tasks.steps.youSaved', '{date}: You saved it', { date })
         : text('plugins.triage.tasks.steps.youSavedWith', '{date}: You saved it with {job}', { date, job: step.job });
-      case 'added': return you ? text('plugins.triage.tasks.steps.youAdded', '{date}: You added it', { date })
+      case 'added': return you && step.messages !== undefined ? step.messages === 1
+        ? text('plugins.triage.tasks.steps.youMadeFrom.one', '{date}: You made it from a message', { date })
+        : text('plugins.triage.tasks.steps.youMadeFrom', '{date}: You made it from {count} messages', { date, count: step.messages })
+        : you ? text('plugins.triage.tasks.steps.youAdded', '{date}: You added it', { date })
         : text('plugins.triage.tasks.steps.added', '{date}: Added', { date });
       case 'asked': {
         const to = step.to?.kind === 'name' ? step.to.name : undefined;

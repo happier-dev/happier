@@ -85,7 +85,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null
-        : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
+        : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.notes.empty', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
     {detail.links === undefined ? null : <InternalTaskLinks links={detail.links} signal={context.signal} />}
   </Stack>;

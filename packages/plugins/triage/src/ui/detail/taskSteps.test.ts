@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 
 import { readInternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { formatDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 import { readTaskSteps } from './taskSteps.js';
 
 const you = { kind: 'you' };
@@ -27,6 +28,12 @@ it.each([
     { kind: 'returned', at: 40, who: name('Codex') },
     { kind: 'taken', at: 50, who: name('Claude') },
   ]);
+});
+
+it('says how many messages a Task was made from, not counting the notes under them', () => {
+  const notes = formatDiscussionTaskBody([{ author: 'Mara', text: 'Too short.' }, { author: 'Pat', text: 'Two metres.' }], 'By Friday.');
+  expect(readTaskSteps(readInternalTaskDetailDataV1({ state: 'unstarted', notes })!, { ...loaded, viewerIsAuthor: true, createdAtMs: 10 }))
+    .toEqual([{ kind: 'added', at: 10, who: you, messages: 2 }]);
 });
 
 it('keeps timed facts after Agent Sessions are deleted and uses the fixed order on ties', () => {

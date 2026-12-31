@@ -144,6 +144,8 @@ function TaskParticipantPickerBody({ accountLifetime, people, includeAccountPeop
     ];
     return <SelectionList
         rootStep={{ id: 'task-participant', inputPlaceholder: t('session.collaboration.discussion.controls.taskParticipantSearch'), sections }}
+        // A phone's sheet has its search as the quiet field under its title; at a button it is the list's first line.
+        inputPlacement={getDeviceType() === 'phone' ? 'searchField' : undefined}
         inputValue={query}
         onChangeInputValue={setQuery}
         onSelect={() => {}}

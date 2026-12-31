@@ -1,4 +1,5 @@
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { readDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 
 type TaskStepPerson = { kind: 'you' } | { kind: 'name'; name: string };
 export type TaskStep = {
@@ -6,6 +7,8 @@ export type TaskStep = {
   at: number;
   who?: TaskStepPerson;
   to?: TaskStepPerson;
+  /** How many messages of a Discussion it was made from. */
+  messages?: number;
   /** The saved job a Task came with. */
   job?: string;
 };
@@ -35,7 +38,8 @@ export function readTaskSteps(
   if (createdAtMs !== undefined && saved) {
     steps.push({ kind: 'saved', at: createdAtMs, who: { kind: 'you' }, ...(savedJobTitle === undefined ? {} : { job: savedJobTitle }) });
   } else if (createdAtMs !== undefined) {
-    steps.push({ kind: 'added', at: createdAtMs, ...(viewerIsAuthor ? { who: { kind: 'you' } } : {}) });
+    const messages = readDiscussionTaskBody(detail.notes ?? '').quotes.length;
+    steps.push({ kind: 'added', at: createdAtMs, ...(viewerIsAuthor ? { who: { kind: 'you' } } : {}), ...(messages === 0 ? {} : { messages }) });
   }
   if (ask !== undefined) {
     const to = person(ask.to);
