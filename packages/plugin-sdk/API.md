@@ -4341,6 +4341,7 @@
 | `./sessions` | `StructuredQuestionAnswersV1Schema` | value | daemon |
 | `./sessions` | `VendorPluginMentionV1` | type | daemon |
 | `./sessions` | `buildSessionInputForgeEvidenceAttachmentValueV1` | value | any |
+| `./sessions` | `buildUsageLimitIssueFingerprint` | value | daemon |
 | `./sessions` | `completeSessionInputLifecycleV1` | value | any |
 | `./sessions` | `composeSessionInputHandoffV1` | value | any |
 | `./sessions` | `composeSessionInputV1` | value | any |
