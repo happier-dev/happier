@@ -408,9 +408,12 @@ it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the
   await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
     { context: 'the Run owner reopens the stopped Session' });
 
-  const setMachineAccess = async (person: Person, accessClass: 'full' | 'restricted') => expect(await accept(owner, 'machines.access.grant.set', {
-    ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(person) },
-  })).toMatchObject({ kind: 'saved' });
+  const setMachineAccess = async (person: Person, accessClass: 'full' | 'restricted') => {
+    const saved = await accept(owner, 'machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass, principal: { kind: 'account', accountId: accountIdOf(person) },
+    });
+    expect(saved, JSON.stringify(saved)).toMatchObject({ kind: 'saved' });
+  };
   const read = async (accessClass: 'full' | 'restricted') => {
     const checks = [
       { verb: 'get', action: 'execution.run.get', input: { sessionId, runId }, result: { run: { runId } } },
@@ -440,18 +443,23 @@ it.each(['e2ee', 'plain'] as const)('reopens the guest’s retained Run from the
   await setMachineAccess(guest, 'restricted');
   await read('restricted');
 
-  await setMachineAccess(other, 'full');
-  await accept(owner, 'machines.access.prepareKeys', machine.target);
   const { dispatchOriginalAccountAction } = await import('../../../../apps/cli/src/api/externalActionExecutionAuthorization');
   const lookup = (id: string) => dispatchOriginalAccountAction({
     actionId: 'execution.run.get', input: { sessionId, runId: id }, requestId: randomUUID(),
     target: { kind: 'machine', machineId: machine.target.machineId }, credentials: other.credentials,
     serverHttpBaseUrl: fixture.actionServerApiUrl, serverIdentityId: fixture.serverId,
   });
-  const existing = await lookup(runId);
-  const absent = await lookup(`run_${randomUUID()}`);
-  expect.soft(existing).toMatchObject({ ok: false, errorCode: 'access_denied' });
-  expect.soft(absent).toMatchObject({ ok: false, errorCode: 'access_denied' });
+  const expectNothingToSee = async (errorCode: string) => {
+    for (const id of [runId, `run_${randomUUID()}`]) expect.soft(await lookup(id), id === runId ? 'existing Run' : 'absent Run').toMatchObject({ ok: false, errorCode });
+  };
+  await expectNothingToSee('access_denied');
+  // With full access to the computer, which only a person of the owner's Teams can get, the guest's Run looks like one that isn't there.
+  const readers = TeamSummaryV1Schema.parse(await accept(owner, 'teams.create', { v: 1, name: 'Other readers',
+    initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }));
+  await accept(owner, 'teams.members.add', { v: 1, teamId: readers.id, accountId: accountIdOf(other), role: 'member', historyAccess: 'all_existing' });
+  await setMachineAccess(other, 'full');
+  await accept(owner, 'machines.access.prepareKeys', machine.target);
+  await expectNothingToSee('execution_run_not_found');
 }, 600_000);
 
 it('reads the owner’s retained Run on their own scoped computer', async () => {
