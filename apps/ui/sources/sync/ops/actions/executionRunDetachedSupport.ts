@@ -18,6 +18,11 @@ export type DetachedExecutionRunSupport =
     /** The probe has not answered yet, or could not be reached. */
     | 'unknown';
 
+/** Whether the machine itself said it can't. A read that got no answer says nothing about what the machine offers. */
+export function isDetachedExecutionRunRefusal(support: ReturnType<typeof readExecutionRunProtocolV2Support>): boolean {
+    return !support.ok && (support.errorCode === 'execution_run_protocol_unsupported' || support.errorCode === 'execution_run_not_allowed');
+}
+
 /**
  * Asks the canonical machine-capability owner about one exact machine.
  *
@@ -47,8 +52,7 @@ export async function detectDetachedExecutionRunSupport(params: Readonly<{
             runScopedAgentBindings: false, secretReferenceOverlay: false,
         }, params.signal);
         if (support.ok) return 'supported';
-        return support.errorCode === 'execution_run_protocol_unsupported' || support.errorCode === 'execution_run_not_allowed'
-            ? 'unsupported' : 'unknown';
+        return isDetachedExecutionRunRefusal(support) ? 'unsupported' : 'unknown';
     } catch {
         return 'unknown';
     }

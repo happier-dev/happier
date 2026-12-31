@@ -264,6 +264,8 @@ let admissionGate: Promise<void> | null = null;
 /** Holds the Machine's capability read, or fails it, so a test can stand in the unanswered window. */
 let capabilitiesGate: Promise<void> | null = null;
 let capabilitiesFailure = false;
+/** Stands in the Machine's answer to what it supports: a network that is away loses it. */
+let describeBoundary: (() => Promise<void>) | undefined;
 /** Holds the Roles catalog read the same way. */
 let rolesGate: Promise<void> | null = null;
 let startResults: Array<unknown | Promise<unknown>>;
@@ -609,6 +611,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         emittedStarts = [];
         reviewTranscriptAvailable = false;
         reviewInventoryBoundary = undefined;
+        describeBoundary = undefined;
         countedReviews = [];
         answerCountReview = () => ({ count: 2, unit: 'slices' });
         relayedReviewStarts = [];
@@ -651,6 +654,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             const runProtocol = { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol,
                 features: { ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities[0]!.protocol.features,
                     detachedScope: detachedScopeSupported, runScopedAgentBindings: protocolSupported, secretReferenceOverlay: protocolSupported } };
+            if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) await describeBoundary?.();
             if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return {
                 ...EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE,
                 capabilities: EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE.capabilities.map(descriptor => ({ ...descriptor, protocol: runProtocol })),
@@ -2579,6 +2583,82 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await act(async () => report(false));
         await waitFor(() => expect(reads()).toBe(offlineReads + 2));
         expect(screen.getTextContent()).toContain(t('common.retry'));
+    });
+
+    /** The start sheet of a Review of a folder, with its footer drawn beside it as its host does. */
+    async function mountReviewSheet() {
+        let footer: React.ReactNode = null;
+        await mount({ sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' }, intent: 'review',
+            sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { target: { kind: 'detached' }, reviewers: [{ kind: 'engine', engineId: 'claude' }] } });
+        const footerScreen = await renderScreen(<>{footer}</>);
+        const start = async () => { await footerScreen.update(<>{footer}</>); return footerScreen.findByTestId('review-start-footer-start'); };
+        return { footerScreen, start };
+    }
+    it('opened while the network is away, never says the computer offers nothing, and starts by itself once its Home answers', async () => {
+        let asked = 0;
+        let lose!: () => void;
+        const away = new Promise<void>(resolve => { lose = resolve; });
+        describeBoundary = async () => {
+            if (++asked > 1) return;
+            await away;
+            throw new Error('RPC timeout');
+        };
+        const { footerScreen, start } = await mountReviewSheet();
+        const said: string[] = [];
+        try {
+            await act(async () => { lose(); await away; });
+            await vi.waitFor(async () => {
+                const ready = await start();
+                said.push(screen.getTextContent() + footerScreen.getTextContent());
+                expect(ready?.props.disabled).toBe(false);
+            });
+            expect(said.join()).not.toContain(t('runPage.launcher.unavailableReason'));
+            expect(asked).toBe(2);
+        } finally { await footerScreen.unmount(); }
+    });
+    it.each(['notice', 'footer'] as const)('reads everything again from the %s Retry when the reviewers and the computer both stayed unanswered', async place => {
+        let away = true;
+        describeBoundary = async () => { if (away) throw new Error('RPC timeout'); };
+        reviewInventoryBoundary = async request => {
+            if (away) throw new TypeError('Failed to fetch');
+            return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({
+                v: 1, actionId: 'review.engines.list', requestId: record(request.body).requestId,
+                execution: { ok: true, result: { sessionId: null, items: [ReviewEngineListItemSchema.parse({
+                    engineId: 'claude', label: 'Claude', enabled: true, available: true, capabilities: { structuredNarration: true },
+                })] } },
+            }));
+        };
+        const { footerScreen, start } = await mountReviewSheet();
+        try {
+            await vi.waitFor(async () => {
+                expect((await start())?.props.disabled).toBe(true);
+                expect(footerScreen.findByTestId('review-start-footer-retry')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(t('common.retry'));
+            });
+            expect(screen.getTextContent() + footerScreen.getTextContent()).not.toContain(t('runPage.launcher.unavailableReason'));
+            // One cause is said once in the sheet.
+            expect(screen.findByTestId('execution-run-start-blocked')).toBeNull();
+            away = false;
+            await act(async () => {
+                const retry = place === 'footer' ? footerScreen.findByTestId('review-start-footer-retry')!
+                    : screen.findAll(node => typeof node.props.onRetry === 'function')[0]!;
+                await (place === 'footer' ? retry.props.onPress() : retry.props.onRetry());
+            });
+            await vi.waitFor(async () => expect((await start())?.props.disabled).toBe(false));
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
+    });
+    it('says the computer offers no reviews, without a Retry, only when it answered so', async () => {
+        detachedScopeSupported = false;
+        const { footerScreen, start } = await mountReviewSheet();
+        try {
+            await vi.waitFor(async () => {
+                expect((await start())?.props.disabled).toBe(true);
+                expect(footerScreen.getTextContent()).toContain(t('runPage.launcher.unavailableReason'));
+            });
+            expect(footerScreen.findByTestId('review-start-footer-retry')).toBeNull();
+        } finally { await footerScreen.unmount(); }
     });
 
     it('offers the same Retry beside Start when the reviewers could not be read', async () => {

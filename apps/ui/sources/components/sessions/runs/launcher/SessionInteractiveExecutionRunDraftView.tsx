@@ -409,7 +409,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         serverId,
     );
     const readsMachineInventory = Boolean(machineId && !wakesDetachedMachine);
-    const { state: machineCapabilitiesState } = useDaemonScopedMachineCapabilitiesCache({
+    const { state: machineCapabilitiesState, refresh: refreshMachineCapabilities } = useDaemonScopedMachineCapabilitiesCache({
         machineId,
         enabled: readsMachineInventory,
         ...(serverId ? { serverId } : {}),
@@ -676,6 +676,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewRefusalWords = (startsRun && reviewInventoryRefused && needsReviewInventory) || reviewProfileRefusal?.noneCanRun
         ? (reviewFailure ? presentActionExecutionFailure(reviewFailure).reason : reviewError) ?? t('common.requestFailed') : null;
     const retryReviewInventory = reviewProfileRefusal ? reviewInventory.refresh : comparisonReview.fields.onRetry;
+    // One Retry asks again for everything this start still has no answer to.
+    const retryUnansweredReads = useEventCallback(() => {
+        retryReviewInventory?.();
+        if (detachedProtocol?.lost) detachedProtocol.refresh();
+        if (readsMachineInventory && resolveExecutionRunsCapabilityRead(machineCapabilitiesState) === 'unreadable') refreshMachineCapabilities();
+    });
+    const retryUnanswered = retryReviewInventory || detachedProtocol?.lost ? retryUnansweredReads : undefined;
     const reviewStartBlock = intent !== 'review' || selectingReviewInput ? null
         // A sleeping Machine names no running app either, so its testers need the address typed.
         : invalidFixRounds ? t('workflows.editor.wholeNumberRequired')
@@ -1126,6 +1133,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const canSendMessages = props.sessionId === null ? accountLifetime?.isCurrent() === true
         : session !== null && deriveTranscriptInteractionFromSession(session).canSendMessages;
     const capabilityRead = launchUnavailableReason !== null || canLaunchExecutionRuns === true ? 'answered'
+        : detachedProtocol?.lost ? 'unreadable'
         : runtimeSessionId === null && machineReachable && detachedProtocol === null ? 'reading'
         : executionRunsBackends && Object.keys(executionRunsBackends).length > 0 ? 'answered'
         : resolveExecutionRunsCapabilityRead(machineCapabilitiesState);
@@ -1139,12 +1147,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         : capabilityRead === 'unreadable' ? t('machineAgents.unknown')
         : canLaunchExecutionRuns !== true ? t('runPage.launcher.unavailableReason')
         : null;
+    // The reviewers' read got no answer either: the notice above already says why, with its Retry.
+    const lostReadWords = detachedProtocol?.lost && !machineOffline ? reviewRefusalWords ?? blockedReason : null;
     const reviewerNeeded = options.targetRequirement !== null ? chooseWho : null;
     const unavailableReason = (!usesSessionSelection && (exactSettings === null || !profileCatalogReady))
         || (props.sessionId !== null && !session) ? t('common.loading')
         : sharedSession && intent ? t('runPage.launcher.ownerOnly')
         : !canSendMessages ? t('errors.permissionDenied')
-        : canLaunchExecutionRuns !== true ? blockedReason ?? t('runPage.launcher.unavailableReason')
+        : canLaunchExecutionRuns !== true ? lostReadWords ?? blockedReason ?? t('runPage.launcher.unavailableReason')
         : usesSessionSelection ? null
         : reviewerNeeded ?? reviewStartBlock
             ?? (!secretOverlayState.readiness.ok ? t('secrets.catalog.operationFailed')
@@ -1792,7 +1802,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     [contextualComposer.where, contextualComposer.admissible, contextualSource.enabled, contextualSource.busy]);
     const footerMachineOffline = machineOffline;
     // A reason a new read can clear has its Retry beside it, the same one as on the notice above.
-    const footerRetry = reviewRefusalWords !== null && unavailableReason === reviewRefusalWords ? retryReviewInventory : undefined;
+    const footerRetry = unavailableReason !== null && (unavailableReason === reviewRefusalWords || unavailableReason === lostReadWords)
+        ? retryUnanswered : undefined;
     const footerMachine = React.useMemo(() => machineInFooter ? <View style={styles.footerWhere}>
         <ContextualStartWhere model={footerWhereModel} presentation="chip" part={folderFixed ? undefined : 'machine'} />
         {footerMachineOffline ? <Text testID="review-start-footer-machine-offline" variant="meta" style={styles.footerState}>{t('status.offline')}</Text> : null}
@@ -1942,14 +1953,14 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                         : t('agentStart.descriptions.conversation', { machine: machine.name })} />
             )}
             {/* Until a folder is chosen no Machine is being read, so there is nothing to say yet. */}
-            {blockedReason && !offlineExplainedInFooter && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
+            {blockedReason && !offlineExplainedInFooter && !(lostReadWords !== null && reviewRefusalWords !== null) && !(choosingReviewWorkspace && !workspace && launchUnavailableReason === null) ? (
                 <SurfaceStateCard
                     testID="execution-run-start-blocked"
                     size="line"
                     kind={checkingCapabilities ? 'loading' : sleeping?.tone === 'neutral' ? 'empty' : machineOffline || capabilityRead === 'unreadable' ? 'warning' : 'denied'}
                     title={blockedReason}
                     reason={sleeping?.reason}
-                    action={sleeping?.action}
+                    action={sleeping?.action ?? (lostReadWords !== null ? { label: t('common.retry'), onPress: retryUnansweredReads } : undefined)}
                     diagnosticCode={detachedProtocol?.result.ok === false && !checkingCapabilities ? detachedProtocol.result.errorCode : null}
                 />
             ) : null}
@@ -1972,7 +1983,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             {intent === 'review' && !offlineInventoryFailure ? <ComparisonReviewFailure
                 error={reviewError}
                 failure={reviewFailure}
-                onRetry={retryReviewInventory} /> : null}
+                onRetry={retryUnanswered} /> : null}
             {usesSessionSelection ? null : intent === 'review' && !credentialSelectionOnly ? <ReviewStartBody input={actionInput}
                 onChange={setActionInput} source={contextualSource} choices={options.backendChoices} counts={reviewCounts}
                 inheritedModel={reviewInheritedModel} inventory={reviewEngineInventory}
