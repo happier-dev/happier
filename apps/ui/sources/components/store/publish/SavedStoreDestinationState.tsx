@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 
 import { useConnectHappierCloud } from '@/components/account/auth/useHappierCloudSuggestion';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -11,12 +12,18 @@ import { t } from '@/text';
 
 import type { SavedStoreDestination } from './useStorePublishDestinations';
 
-/** Inside the chosen destination: why the Store this item is listed on can't be used now, and the one way on. */
-export function SavedStoreDestinationState({ saved, scope, onClose }: Readonly<{
+type SavedStoreDestinationStateProps = Readonly<{
   saved: SavedStoreDestination;
   scope: ServerAccountScope;
   onClose: () => void;
-}>) {
+}>;
+
+/** Inside the chosen destination, on its title's edge: why the Store this item is listed on can't be used now, and the one way on. */
+export function SavedStoreDestinationState(props: SavedStoreDestinationStateProps) {
+  return <HappierBodyEdgeContext.Provider value><DestinationState {...props} /></HappierBodyEdgeContext.Provider>;
+}
+
+function DestinationState({ saved, scope, onClose }: SavedStoreDestinationStateProps) {
   const router = useRouter();
   const openAccountSettings = useConnectHappierCloud(onClose);
   const managesHome = useHomeGovernanceViewerAccess(scope)?.access.capabilities.manageHomeSettings === true;
