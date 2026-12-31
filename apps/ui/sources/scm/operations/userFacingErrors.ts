@@ -78,6 +78,7 @@ export function getScmUserFacingError(input: {
             }
             return 'The source control request is invalid.';
         case SCM_OPERATION_ERROR_CODES.CHANGE_APPLY_FAILED:
+            if (looksLikeFilePermissionRefusal(rawError, rawFallback)) return t('errors.permissionDenied');
             if (looksLikeLockContention(rawError, rawFallback)) {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';
             }
@@ -121,6 +122,7 @@ export function getScmUserFacingError(input: {
             // The command was dispatched but its reply was lost: say so, never the raw code, and never claim it failed.
             return input.subject === 'message' ? t('errors.scmMessageOutcomeUnknown') : t('errors.scmOutcomeUnknown');
         case SCM_OPERATION_ERROR_CODES.COMMAND_FAILED:
+            if (looksLikeFilePermissionRefusal(rawError, rawFallback)) return t('errors.permissionDenied');
             if (looksLikeLockContention(rawError, rawFallback)) {
                 return 'Another source control operation is in progress (working copy lock). Wait for it to finish and try again.';
             }
@@ -170,6 +172,12 @@ function looksLikeRawScmOutput(value: string | undefined): boolean {
     if (trimmed.includes('\n')) return true;
 
     return /(^|\s)(fatal:|error:|remote:|hint:|usage:|pathspec|did not match any files|cannot lock ref)/i.test(trimmed);
+}
+
+function looksLikeFilePermissionRefusal(error: string, fallback: string): boolean {
+    // Git reports a refused file write only as text. One line must name both the file step and the refusal:
+    // SSH also says "Permission denied" for a rejected key.
+    return /\b(?:unable to|cannot|could not|failed to) (?:unlink|create|remove|delete|open|write)\b[^\n]*(?:permission denied|operation not permitted|access is denied)/.test(`${error}\n${fallback}`);
 }
 
 function looksLikeLockContention(error: string, fallback: string): boolean {

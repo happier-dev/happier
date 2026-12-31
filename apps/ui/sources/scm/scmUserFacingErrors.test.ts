@@ -230,4 +230,18 @@ describe('getScmUserFacingError', () => {
         expect(message).toBe(t('errors.scmPullRequestNotFound'));
         expect(message).not.toBe(getScmUserFacingError({ errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND, fallback: 'Read failed' }));
     });
+
+    it.each([
+        [SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, "error: unable to unlink old 'folder/file.txt': Permission denied"],
+        [SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, "error: unable to create file folder/file.txt: Operation not permitted"],
+        [SCM_OPERATION_ERROR_CODES.CHANGE_APPLY_FAILED, "error: unable to write file 'folder/file.txt' mode 100644: Permission denied"],
+    ])('says that the file may not be changed when Git was refused (%s)', (errorCode, diagnostic) => {
+        expect(getScmUserFacingError({ errorCode, error: diagnostic, fallback: diagnostic })).toBe(t('errors.permissionDenied'));
+    });
+
+    it('does not take a rejected SSH key for a refused file', () => {
+        const diagnostic = "could not create directory '/home/me/.ssh'.\ngit@example.test: Permission denied (publickey).";
+        expect(getScmUserFacingError({ errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: diagnostic, fallback: diagnostic }))
+            .not.toBe(t('errors.permissionDenied'));
+    });
 });
