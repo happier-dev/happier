@@ -6552,14 +6552,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     if (!returningWaitingInputs && this.restoredRunWaits.has(runId)) return;
     const leaving = this.controllers.get(runId);
     const leavingRun = this.runs.get(runId);
-    if (leaving && (
-      (leaving.cancelled && leavingRun?.status === 'running')
-      || (leavingRun?.runClass === 'bounded' && (leavingRun.status === 'succeeded'
-        || (leavingRun.status === 'cancelled' && leavingRun.terminalOccurrenceId !== undefined)))
+    if (leaving && leavingRun?.runClass === 'bounded' && (
+      (leaving.cancelled && leavingRun.status === 'running')
+      || leavingRun.status === 'succeeded'
+      || (leavingRun.status === 'cancelled' && leavingRun.terminalOccurrenceId !== undefined)
     )) {
       // Native shutdown must not hold the Session's ordered Home exchange.
       await leaving.terminalPromise;
-      // It is being opened again, which takes its waiting messages along.
+      // A replacement occurrence takes its waiting inputs.
       if (this.runs.get(runId)?.status === 'running') return;
     }
     const reconcile = () => this.reconcileExecutionRunPendingDeliveries(runId, retained === 'absent', options);
@@ -6619,13 +6619,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // Lifecycle owns ordinary-input admission as well as retained recovery.
       // A scheduled return can outlive the occurrence that ended.
       if (returningWaitingInputs && run.status === 'running') return false;
-      const inputController = returningWaitingInputs ? null : controller ?? null;
-      if (resolveExecutionRunLifecycle(run, inputController, 'input').projection.state === 'unavailable') return true;
-      if (!inputController) return false;
-      return inputController.cancelled
-        || inputController.kind !== 'backend'
+      const lifecycle = resolveExecutionRunLifecycle(run, returningWaitingInputs ? null : controller ?? null, 'input').projection.state;
+      if (lifecycle === 'unavailable') return true;
+      // A retiring controller belongs to recovery. Only a current Agent can rule out input by capability.
+      if (lifecycle !== 'current' || !controller) return false;
+      return controller.kind !== 'backend'
         // Lazy runtime capabilities are unknown until this occurrence is provisioned.
-        || (inputController.runtimeId !== null && inputController.backend.interaction == null);
+        || (controller.runtimeId !== null && controller.backend.interaction == null);
     };
 
     // A report admitted while the starter worked keeps its original Pending action.

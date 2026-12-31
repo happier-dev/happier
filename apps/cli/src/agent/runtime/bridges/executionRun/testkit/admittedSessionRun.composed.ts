@@ -181,6 +181,7 @@ type AdmittedSessionRunOptions = Readonly<{
   beforeRunReportPreferencesRead?: () => Promise<void>;
   beforeTranscriptAck?: () => Promise<void>;
   beforeRunPendingClaimAck?: () => Promise<void>;
+  beforeRunPendingList?: (localIds: readonly string[]) => Promise<void>;
   runInputLookupUnavailable?: (localId: string) => Promise<boolean>;
   observeTranscriptObservation?: (payload: unknown) => void;
   transcriptSaveFault?: (rows: readonly ReturnType<typeof SessionTranscriptObservationInputSchema.parse>[]) => 'reject' | 'lose_before_save' | 'lose_ack' | undefined;
@@ -711,7 +712,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
       const runId = request.params.runId;
       // Materialization moves the row to delivery custody before native acceptance.
-      return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
+      const pending = pendingHome.readRows(runId);
+      await options.beforeRunPendingList?.(pending.map(row => row.localId));
+      return { recipient: { kind: 'execution_run', runId }, pending };
     });
   }
   if (options?.parentRuntime) {

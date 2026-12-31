@@ -20,6 +20,8 @@ import { requestPlannedRunnerRestart } from '@/daemon/plannedRunnerRestart/reque
 import { waitForSessionRunnerChildTurns } from '@/daemon/plannedRunnerRestart/waitForSessionRunnerChildTurns';
 import { ConnectedServiceSpawnNoEligibleMemberError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
+import * as nativeProcessBoundary from '@/plugins/runtime/invocation/services/exec';
+import { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
 import { RUNNER_REPLACEMENT_RUN_LIST_REQUEST } from './executionRunBridgeContract';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -79,6 +81,7 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
     secondRun?: true;
     afterCancel?: () => Promise<void>;
     beforeBackupClaim?: () => Promise<void>;
+    beforeRunPendingList?: (localIds: readonly string[]) => Promise<void>;
     beforeBackupOpen?: () => Promise<void>;
     scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1];
     runInputLookupUnavailable?: (localId: string) => Promise<boolean>;
@@ -90,6 +93,7 @@ async function withIdleRun(pool: Pick<ReturnType<typeof createPool>, 'open' | 'i
     await withAdmittedSessionRun({ parentRuntime: true, resume: true, steer: true, verifiedRunPendingSender: 'authenticatedAccount',
         connectedAccounts: pool.open, connectedAccountsCurrent: pool.isCurrent,
         runInputLookupUnavailable: options.runInputLookupUnavailable,
+        beforeRunPendingList: options.beforeRunPendingList,
         beforeRunPendingClaimAck: async () => {
             if (native.opens.length === 2) await options.beforeBackupClaim?.();
         },
@@ -784,6 +788,130 @@ it('answers both waiting messages on the newest account when the pool changes du
         await vi.waitFor(async () => expect(await rows()).toEqual([]));
         expect(handedOver(native)).toEqual([['before the change'], ['second question'], ['third question']]);
     }, { beforeBackupOpen: async () => { opening.resolve(); await finishOpening.promise; } });
+});
+
+it.each([
+    { order: 'after the second message is claimed', nextAccount: 'newest account' },
+    { order: 'while the Run is opening', nextAccount: 'newest account' },
+    { order: 'after the second message is claimed', nextAccount: null },
+])('settles queued Run messages sent $order when the next account is $nextAccount', { timeout: 90_000 }, async ({ order, nextAccount }) => {
+    const pool = createPool();
+    const backupOpening = Promise.withResolvers<void>();
+    const openBackup = Promise.withResolvers<void>();
+    const secondClaimed = Promise.withResolvers<void>();
+    const answerClaim = Promise.withResolvers<void>();
+    const listRead = Promise.withResolvers<{ reconciliation: Promise<void> }>();
+    const answerList = Promise.withResolvers<void>();
+    const nativeStopping = Promise.withResolvers<void>();
+    const confirmNativeExit = Promise.withResolvers<void>();
+    const third = 'third question';
+    let holdNativeExit = false;
+    let heldList = false;
+
+    const createProcessOwner = nativeProcessBoundary.createNativeProcessCustodyForHost;
+    const processOwner = vi.spyOn(nativeProcessBoundary, 'createNativeProcessCustodyForHost').mockImplementation(() => {
+        const owner = createProcessOwner();
+        return { ...owner, custody: { ...owner.custody, async requestStop() {
+            await owner.custody.requestStop();
+            if (holdNativeExit) {
+                nativeStopping.resolve();
+                await confirmNativeExit.promise;
+            }
+        } } };
+    });
+    const reconcile = vi.spyOn(ExecutionRunHostBridge.prototype, 'reconcilePendingExecutionRunTarget');
+    try {
+        await withIdleRun(pool, async ({ native, write, rows, read }) => {
+            await answerFirst(native, rows);
+            await vi.waitFor(async () => expect(await read()).toMatchObject({ turnInFlight: false }));
+            pool.change('second account');
+            await write('second question');
+            try {
+                await backupOpening.promise;
+                if (order === 'while the Run is opening') {
+                    await write(third);
+                    await listRead.promise;
+                }
+                openBackup.resolve();
+                await secondClaimed.promise;
+                if (order === 'after the second message is claimed') await write(third);
+                const { reconciliation } = await listRead.promise;
+
+                holdNativeExit = true;
+                pool.change(nextAccount);
+                answerClaim.resolve();
+                await nativeStopping.promise;
+                answerList.resolve();
+                await reconciliation;
+                expect(await read()).toMatchObject({ status: 'running' });
+                expect(await rows()).toMatchObject([
+                    { localId: 'second question' },
+                    { localId: third, deliveryStatus: { status: 'queued' } },
+                ]);
+            } finally {
+                answerList.resolve();
+                openBackup.resolve();
+                answerClaim.resolve();
+                confirmNativeExit.resolve();
+                holdNativeExit = false;
+            }
+
+            if (nextAccount === null) {
+                await vi.waitFor(async () => {
+                    const failed = await read();
+                    expect(failed).toMatchObject({ status: 'failed', error: { code: 'no_eligible_member',
+                        runtimeIssueV1: { failureCause: { code: 'no_eligible_member' } },
+                    } });
+                    expect(await rows()).toMatchObject(['second question', third].map(localId => ({
+                        localId,
+                        deliveryStatus: {
+                            status: 'blocked', reason: 'session_input_target_unavailable',
+                            runtimeIssueV1: {
+                                failureCause: { code: 'no_eligible_member' },
+                                occurredAt: failed?.error?.runtimeIssueV1?.occurredAt,
+                            },
+                        },
+                    })));
+                }, { timeout: 10_000 });
+                expect(handedOver(native)).toEqual([['before the change']]);
+                return;
+            }
+
+            await native.waitForInputs(2);
+            native.complete('Second answer');
+            await native.waitForInputs(3);
+            native.complete('Third answer');
+            await vi.waitFor(async () => expect(await read()).toMatchObject({
+                status: 'running', turnInFlight: false, inputTurns: { last: {
+                    state: 'completed', inputIds: [third], result: { kind: 'text', value: 'Third answer' },
+                } },
+            }));
+            await write('fourth question');
+            await native.waitForInputs(4);
+            native.complete('Fourth answer');
+            await vi.waitFor(async () => expect(await read()).toMatchObject({
+                status: 'running', turnInFlight: false, inputTurns: { last: {
+                    state: 'completed', inputIds: ['fourth question'], result: { kind: 'text', value: 'Fourth answer' },
+                } },
+            }));
+            await vi.waitFor(async () => expect(await rows()).toEqual([]));
+            expect(handedOver(native)).toEqual([['before the change'], ['second question'], [third], ['fourth question']]);
+        }, {
+            beforeBackupOpen: async () => { backupOpening.resolve(); await openBackup.promise; },
+            beforeBackupClaim: async () => { secondClaimed.resolve(); await answerClaim.promise; },
+            beforeRunPendingList: async localIds => {
+                if (heldList || !localIds.includes(third)) return;
+                heldList = true;
+                const latest = reconcile.mock.results.at(-1);
+                if (latest?.type !== 'return') throw new Error('Pending list has no Run reconciliation');
+                listRead.resolve({ reconciliation: latest.value });
+                await answerList.promise;
+            },
+        });
+    } finally {
+        reconcile.mockRestore();
+        processOwner.mockRestore();
+    }
 });
 
 it('explains blocked messages and lets the person resume the same Run after refilling the pool', { timeout: 90_000 }, async () => {
