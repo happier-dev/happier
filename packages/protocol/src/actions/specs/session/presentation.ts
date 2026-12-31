@@ -13,7 +13,7 @@ function createSessionPresentationActionSpecs() {
     placements: [], bindings: { mcpToolName: 'session_update_post', voiceClientToolName: 'session_update_post', rpcMethod: 'session.update.post' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     cli: { commands: [] },
-    inputHints: { description: 'Persist an update from the current session for its selected followers. Files you list as deliverables are kept with it; checks on a file or Artifact name what you really tested on it, each with its outcome.', fields: [{ path: 'summary', title: 'Update', widget: 'text', required: true }] },
+    inputHints: { description: 'Persist an update from the current session for its selected followers. Files you list as deliverables are kept with it; checks on a file or Artifact name what you really tested on it, each with its outcome. `notKept` on an Artifact in the answer means only that it wasn’t added to this Session’s results; nothing in the document changed, so don’t save a copy. With code `not_found`, check the id and version you listed.', fields: [{ path: 'summary', title: 'Update', widget: 'text', required: true }] },
     inputSchema: SessionUpdatePostInputV1Schema, outputSchema: SessionUpdatePostOutputV1Schema,
   } satisfies PreNormalizedActionSpec,
   // The four shared human/Agent Board intents. People reach them through the UI

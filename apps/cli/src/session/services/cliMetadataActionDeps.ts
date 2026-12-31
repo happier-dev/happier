@@ -149,7 +149,8 @@ export function createCliMetadataActionDeps(
       const deliverables = workerReply ? report.deliverables?.flatMap(ref => isVersionedArtifact(ref)
         ? [{ kind: ref.kind, artifactId: ref.artifactId, bodyVersion: ref.bodyVersion,
           ...(ref.title !== undefined ? { title: ref.title } : {}),
-          ...(ref.sourcePath !== undefined ? { sourcePath: ref.sourcePath } : {}) }]
+          ...(ref.sourcePath !== undefined ? { sourcePath: ref.sourcePath } : {}),
+          ...(ref.kind === 'artifact' && ref.notKept ? { notKept: ref.notKept } : {}) }]
         : []) : undefined;
       return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
         ...(workerReply && filesNotKept ? { filesNotKept } : {}),

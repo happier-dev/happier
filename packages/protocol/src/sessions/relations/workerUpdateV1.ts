@@ -147,6 +147,8 @@ export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObjec
     bodyVersion: asProtocolZod(ArtifactBodyVersion),
     title: KeptDeliverableFields.title,
     sourcePath: KeptDeliverableFields.sourcePath,
+    /** The document is there as before. Only its return couldn't be recorded on it. */
+    notKept: DeliverableNotKept,
   }))),
   /** Immediate agent feedback. The transcript's kept-file reference still carries only the code. */
   filesNotKept: z.optional(z.array(z.strictObject({

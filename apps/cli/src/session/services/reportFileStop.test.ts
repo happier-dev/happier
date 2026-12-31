@@ -383,7 +383,7 @@ describe('Stop while keeping a worker report', () => {
         ? Promise.resolve({ status: 403, data: { error: 'artifact_access_forbidden' } })
         : originalPost(url, input, config));
 
-    await createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report, deliverables: [edition],
+    const receipt = await createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report, deliverables: [edition],
       context: { surface: 'agent', actionRequestId: 'refused-return', defaultSessionId: sessionId,
         actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
     });
@@ -391,6 +391,9 @@ describe('Stop while keeping a worker report', () => {
     expect(committed.map(({ report }) => report.deliverables)).toEqual([
       [{ ...edition, notKept: { code: 'artifact_access_forbidden' } }],
     ]);
+    // The worker reads the same reason as the person, in an answer that otherwise stays a success.
+    expect(SessionUpdatePostOutputV1Schema.parse(receipt)).toEqual({ sessionId, localId: expect.any(String), persisted: true,
+      deliverables: [{ ...edition, notKept: { code: 'artifact_access_forbidden' } }] });
     const saved = await runWithServerHttpBaseUrl(homeUrl, () =>
       store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
     expect(saved).toMatchObject({ body: 'Already saved', revision: { headerVersion: 1, bodyVersion: 1 } });
